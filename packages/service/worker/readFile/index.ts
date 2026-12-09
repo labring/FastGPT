@@ -1,6 +1,6 @@
 import { parentPort } from 'worker_threads';
 import { readFileRawText } from './extension/rawText';
-import { type ReadRawTextByBuffer, type ReadRawTextProps } from './type';
+import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
 import { readDocsFile } from './extension/docx';
@@ -11,11 +11,11 @@ import { readOfdFile } from './extension/ofd';
 import { isAnydocDocumentExtension, readAnydocRawText } from './extension/anydoc';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { documentFileType } from '@fastgpt/global/common/file/constants';
-import { type UploadFileHandler } from './type';
 import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
   id: string;
@@ -24,6 +24,7 @@ type IncomingMessage = {
     buffer?: ArrayBuffer;
     sharedBuffer?: SharedArrayBuffer;
     bufferSize: number;
+    sparseXlsxRows?: boolean;
     imageKeyOptions?: {
       prefix: string;
       expiredTime?: Date;
@@ -82,8 +83,11 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
 
 const read = async (
   params: ReadRawTextByBuffer,
-  options: { uploadFile?: UploadFileHandler } = {}
+  options: { uploadFile?: UploadFileHandler; sparseXlsxRows?: boolean } = {}
 ) => {
+  if (options.sparseXlsxRows && params.extension !== 'xlsx') {
+    throw new Error('Expected an XLSX workbook for structured import');
+  }
   switch (params.extension) {
     case 'txt':
     case 'md':
@@ -103,7 +107,7 @@ const read = async (
     case 'pptx':
       return readPptxRawText(params);
     case 'xlsx':
-      return readXlsxRawText(params);
+      return readXlsxRawText(params, { sparseRows: options.sparseXlsxRows });
     case 'csv':
       return readCsvRawText(params);
     case 'ofd':
@@ -135,41 +139,44 @@ parentPort?.on('message', async (props: IncomingMessage) => {
     bufferSize,
     extension,
     encoding,
-    imageKeyOptions
+    imageKeyOptions,
+    sparseXlsxRows
   } = props;
 
-  try {
-    const loadedFile =
-      transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
-    const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
-    if (!rawBuffer) throw new Error('Read file worker missing buffer');
-
-    // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-    const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
-    const finalExtension = loadedFile?.metadata?.extension ?? extension;
-    const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
-
-    const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
-      taskId: id,
-      parentPort,
-      enabled: Boolean(imageKeyOptions?.prefix)
-    });
-
+  await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
     try {
-      const data = await read(
-        { extension: finalExtension, encoding: finalEncoding, buffer },
-        { uploadFile: uploadFileHandler.uploadFile }
-      );
+      const loadedFile =
+        transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
+      const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
+      if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
-      parentPort?.postMessage({
-        id,
-        type: 'success',
-        data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
+      // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
+      const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
+      const finalExtension = loadedFile?.metadata?.extension ?? extension;
+      const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
+
+      const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
+        taskId: id,
+        parentPort,
+        enabled: Boolean(imageKeyOptions?.prefix)
       });
-    } finally {
-      uploadFileHandler.cleanup();
+
+      try {
+        const data = await read(
+          { extension: finalExtension, encoding: finalEncoding, buffer },
+          { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows }
+        );
+
+        parentPort?.postMessage({
+          id,
+          type: 'success',
+          data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
+        });
+      } finally {
+        uploadFileHandler.cleanup();
+      }
+    } catch (error) {
+      parentPort?.postMessage({ id, type: 'error', data: error });
     }
-  } catch (error) {
-    parentPort?.postMessage({ id, type: 'error', data: error });
-  }
+  });
 });

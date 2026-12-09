@@ -39,6 +39,7 @@ export const searchDatasetTestForApi = async ({
         { type: 'llm', authorizedIds, fallbackToDefault: true }
       )
     : undefined;
+  const maxTokens = Math.min(params.limit ?? 5000, 20000);
   // 旧协议已由 API 边界校验；只补齐共享服务的默认值，保留历史数值和文本范围。
   const searchParams: DatasetSearchParams = {
     scope: { datasetIds: [params.datasetId] },
@@ -62,7 +63,7 @@ export const searchDatasetTestForApi = async ({
           background: params.datasetSearchExtensionBg ?? ''
         }
       : { enabled: false },
-    result: { maxTokens: Math.min(params.limit ?? 5000, 20000), similarity: params.similarity ?? 0 }
+    result: { maxTokens, similarity: params.similarity ?? 0 }
   };
   const result = await searchDatasetForApi({
     params: searchParams,
@@ -74,7 +75,7 @@ export const searchDatasetTestForApi = async ({
   return {
     list: result.list,
     duration: `${(result.meta.durationMs / 1000).toFixed(3)}s`,
-    limit: result.meta.maxTokens,
+    limit: result.meta.maxTokens ?? maxTokens,
     searchMode: result.meta.searchMode,
     similarity: result.meta.similarity,
     usingReRank: result.meta.usingReRank,

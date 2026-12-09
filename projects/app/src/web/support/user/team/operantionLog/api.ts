@@ -7,4 +7,7 @@ import type {
 
 /** 列表与导出使用同一份筛选合约，分页只在列表请求中附加。 */
 export const getOperationLogs = (props: PaginationProps<AuditFilterType>) =>
-  POST<PaginationResponse<AuditListItemType>>('/proApi/support/user/team/audit/list', props);
+  POST<PaginationResponse<AuditListItemType>>({
+    url: '/proApi/support/user/team/audit/list',
+    data: props
+  });

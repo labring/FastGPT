@@ -6,7 +6,6 @@ export default defineConfig({
   plugins: [blockPrivateDalRepoImports()],
   resolve: {
     alias: {
-      '@fastgpt-sdk/otel/logger': resolve('../../sdk/otel/src/logger-entry.ts'),
       '@fastgpt': resolve('..')
     }
   },
@@ -19,7 +18,14 @@ export default defineConfig({
       reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['redis/**/*.ts', 'db/**/*.ts'],
-      exclude: ['**/test/**', '**/*.test.ts', '**/index.ts'],
+      exclude: [
+        '**/test/**',
+        '**/*.test.ts',
+        '**/index.ts',
+        'testing/**',
+        'db/testing.ts',
+        'db/testing/**'
+      ],
       cleanOnRerun: false
     },
     outputFile: 'test-results.json',

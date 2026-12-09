@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
@@ -26,12 +27,15 @@ async function handler(
     return Promise.reject('Tag name is required');
   }
 
-  const firstTag = await MongoPluginToolTag.findOne().sort({ tagOrder: 1 }).lean();
+  const tagRepo = injectRepo(SystemPluginToolTagRepoToken);
+  const minTagOrder = await tagRepo.findMinTagOrder();
 
-  return await MongoPluginToolTag.create({
-    tagId: getNanoid(6),
-    tagName: tagName.trim(),
-    tagOrder: firstTag ? firstTag.tagOrder - 1 : 0
+  return tagRepo.create({
+    data: {
+      tagId: getNanoid(6),
+      tagName: tagName.trim(),
+      tagOrder: minTagOrder !== null ? minTagOrder - 1 : 0
+    }
   });
 }
 

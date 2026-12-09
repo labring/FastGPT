@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box, Flex, Grid } from '@chakra-ui/react';
 import type { FlexProps, GridProps } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '../../../hooks/useSafeTranslation';
 import Avatar from '../Avatar';
 
 // 跨路由切换时组件会重新挂载，通过业务 key 在当前页面会话内恢复横向位置。
@@ -39,7 +39,7 @@ const LightRowTabs = <ValueType = string,>({
   inlineStyles,
   ...props
 }: Props<ValueType>) => {
-  const { t } = useTranslation();
+  const { tNode } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement>(null);
   const hasSavedScrollPosition = scrollPositionKey
@@ -164,7 +164,7 @@ const LightRowTabs = <ValueType = string,>({
                 <Avatar src={item.icon} alt={''} w={'1.25rem'} borderRadius={'sm'} mr={1} />
               </>
             )}
-            <Box>{typeof item.label === 'string' ? t(item.label as any) : item.label}</Box>
+            <Box>{tNode(item.label)}</Box>
           </Flex>
         ))}
       </Grid>

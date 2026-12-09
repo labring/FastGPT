@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { withTeamLock } from '@fastgpt/service/support/user/lock';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -10,11 +11,16 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { AuditResourceTypeEnum, type AuditResourceType, buildAppAuditResource, buildEntityAuditResource } from '@fastgpt/global/support/user/audit/type';
+import {
+  AuditResourceTypeEnum,
+  type AuditResourceType,
+  buildAppAuditResource,
+  buildEntityAuditResource
+} from '@fastgpt/global/support/user/audit/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '@fastgpt/service/common/system/migrationCoverageLog';
-import { validateOpenApiTags } from '@fastgpt/service/support/openapi/tag/service';
+import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import {
   CreateApiKeyBodySchema,
   CreateApiKeyResponseSchema,
@@ -22,10 +28,6 @@ import {
   type CreateApiKeyResponseType
 } from '@fastgpt/global/openapi/support/openapi/api';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import {
-  getOpenApiTypeFilter,
-  getOpenApiAppIdFilter
-} from '@fastgpt/service/support/openapi/utils';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -66,10 +68,11 @@ export async function handler(
       boundAppResource = buildAppAuditResource(app);
     }
 
-    const count = await MongoOpenApi.countDocuments({
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const count = await openApiRepo.countForCreateQuota({
       teamId,
-      ...getOpenApiTypeFilter(type),
-      ...(type === ApiKeyTypeEnum.app ? getOpenApiAppIdFilter([boundAppId!]) : { tmbId })
+      type,
+      ...(type === ApiKeyTypeEnum.app ? { appId: boundAppId! } : { tmbId, excludeDisabled: true })
     });
 
     // 应用固定按每个应用 100 个计数，与成员个人密钥的实例配置额度互不占用。
@@ -93,23 +96,25 @@ export async function handler(
     });
     const apiKey = `${configuredPrefix || 'fastgpt'}-${nanoid}`;
     const tagIds = tags
-      ? await validateOpenApiTags({
+      ? await openApiTagService.validateTags({
           teamId,
           tmbId,
           tags
         })
       : [];
 
-    const key = await MongoOpenApi.create({
-      teamId,
-      tmbId,
-      type,
-      ...(boundAppId ? { appId: boundAppId } : {}),
-      apiKey,
-      authProxy,
-      name,
-      tagIds,
-      limit
+    const key = await openApiRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type,
+        ...(boundAppId ? { appId: boundAppId } : {}),
+        apiKey,
+        authProxy,
+        name,
+        tagIds,
+        ...(limit ? { limit } : {})
+      }
     });
 
     (async () => {
@@ -137,11 +142,9 @@ export async function handler(
 
     return CreateApiKeyResponseSchema.parse(apiKey);
   };
-  if (type === ApiKeyTypeEnum.app) {
-    const { teamId } = await parseHeaderCert({ req, authToken: true });
-    return withTeamLock(teamId, createKey);
-  }
-  return createKey();
+  const { teamId } = await parseHeaderCert({ req, authToken: true });
+  // 个人 Key 与应用 Key 共用团队锁，防止离职批量停用/交接完成后并发落库漏停或归属离职者。
+  return withTeamLock(teamId, createKey);
 }
 
 export default NextAPI(handler);

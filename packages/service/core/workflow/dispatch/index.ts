@@ -7,9 +7,15 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { normalizeAIChatValue } from '@fastgpt/global/core/chat/adapt';
+import {
+  compactAssistantPlanSnapshots,
+  normalizeAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
 import type { WorkflowDispatchProps } from '../types/runtime';
-import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type {
+  RuntimeNodeItemType,
+  WorkflowResourceContext
+} from '@fastgpt/global/core/workflow/runtime/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -36,7 +42,6 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
-import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
 import { WorkflowQueue } from './queue';
 import type { WorkflowRuntimeControl } from './context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -253,7 +258,11 @@ export async function dispatchWorkFlow({
             return usageId;
           })(),
           // 复用 Context 的鉴权和请求级签名缓存，刷新 history 里其它服务端文件引用。
-          addPreviewUrlToChatItems(preparedHistories, 'chatFlow', getHistoryPreviewUrl)
+          addPreviewUrlToChatItems({
+            histories: preparedHistories,
+            type: 'chatFlow',
+            getPreviewUrl: getHistoryPreviewUrl
+          })
         ])
     );
 
@@ -427,12 +436,12 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
     const isRootRuntime = currentWorkflowDispatchDeep === 1;
 
-    return await observeWorkflowRun(
-      {
+    return await observeWorkflowRun({
+      attributes: {
         mode: runtimeControl.mode,
         isRoot: isRootRuntime
       },
-      () => {
+      fn: () => {
         onWorkflowStart({
           isRootRuntime,
           mode: runtimeControl.mode,
@@ -569,7 +578,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 workflowInteractiveResponse: interactiveResult,
                 [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
                 [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(
-                  workflowQueue.chatAssistantResponse
+                  compactAssistantPlanSnapshots(workflowQueue.chatAssistantResponse)
                 ),
                 [DispatchNodeResponseKeyEnum.toolResponse]: workflowQueue.toolRunResponse,
                 [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),
@@ -588,10 +597,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           }
         );
       },
-      {
+      options: {
         getRunTimes: (result) => result[DispatchNodeResponseKeyEnum.runTimes]
       }
-    );
+    });
   } finally {
     if (runtimeControl.workflowDispatchDeep === currentWorkflowDispatchDeep) {
       runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;

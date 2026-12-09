@@ -11,6 +11,8 @@ import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
@@ -19,9 +21,9 @@ import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/sch
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
-import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
+import { mockVectorInsert } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
@@ -120,11 +122,13 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
   const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
   expect(collection?.training?.usageId).toBe(billId);
   expect(
-    await MongoUsageItem.countDocuments({
-      usageId: billId,
-      itemType: UsageItemTypeEnum.training_vector
-    })
-  ).toBe(1);
+    (
+      await injectRepo(UsageItemRepoToken).listByUsageIds({
+        teamId: scope.teamId,
+        usageIds: [billId]
+      })
+    ).filter((item) => item.itemType === UsageItemTypeEnum.training_vector)
+  ).toHaveLength(1);
 
   const sibling = await MongoDatasetCollection.create({
     ...scope,
@@ -255,8 +259,16 @@ it.skipIf(!redisUrl)(
             )
           ).toEqual(['Unique custom index']);
           expect(
+            mockVectorInsert.mock.calls.filter(
+              ([call]) =>
+                call.collectionId === scope.collectionId &&
+                Array.isArray(call.texts) &&
+                call.texts.length > 0
+            )
+          ).toHaveLength(3);
+          expect(
             await MongoDatasetDataText.countDocuments({ collectionId: scope.collectionId })
-          ).toBe(3);
+          ).toBe(0);
           const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
           expect(collection?.training).toBeUndefined();
           expect(

@@ -32,9 +32,9 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -120,7 +120,7 @@ const setDatasetCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type, teamId },
       resourceModel: MongoDataset,
       resourceType: PerResourceTypeEnum.dataset,
@@ -292,7 +292,7 @@ describe('update dataset', () => {
 
   it('should return 200 when update dataset with token auth', async () => {
     const users = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -848,7 +848,7 @@ describe('update dataset', () => {
     const member = members[0];
     const teamId = String(owner.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId,
       resourceId: null,
@@ -1326,12 +1326,13 @@ describe('update dataset audit', () => {
    */
   const waitForAuditLogs = async (teamId: string, expected: number) => {
     for (let i = 0; i < 50; i++) {
-      const logs = await MongoTeamAudit.find({
-        teamId,
-        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
-      })
-        .sort({ _id: 1 })
-        .lean();
+      const logs = await findTeamAuditDocs(
+        {
+          teamId,
+          event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+        },
+        { sort: { _id: 1 } }
+      );
       if (logs.length >= expected) return logs;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -1339,9 +1340,10 @@ describe('update dataset audit', () => {
   };
 
   const readAuditLogs = async (teamId: string) =>
-    MongoTeamAudit.find({ teamId, event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE })
-      .sort({ _id: 1 })
-      .lean();
+    findTeamAuditDocs(
+      { teamId, event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE },
+      { sort: { _id: 1 } }
+    );
 
   it('writes one audit log per changed config item', async () => {
     const owner = (await getFakeUsers(1)).members[0];

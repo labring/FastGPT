@@ -37,7 +37,13 @@ const hoverStyle: LinkProps = {
   }
 };
 
-const Navbar = ({ unread }: { unread: number }) => {
+const Navbar = ({
+  unread,
+  hasPendingLeave = false
+}: {
+  unread: number;
+  hasPendingLeave?: boolean;
+}) => {
   const { t } = useTranslation();
   const router = useRouter();
   const { userInfo } = useUserStore();
@@ -147,6 +153,7 @@ const Navbar = ({ unread }: { unread: number }) => {
           return (
             <Box
               key={item.link}
+              position={'relative'}
               {...itemStyles}
               {...(isActive
                 ? {
@@ -172,6 +179,18 @@ const Navbar = ({ unread }: { unread: number }) => {
                   }
                 : {})}
             >
+              {hasPendingLeave && item.link === '/account/info' && (
+                <Box
+                  position={'absolute'}
+                  top={'5px'}
+                  right={'8px'}
+                  w={'8px'}
+                  h={'8px'}
+                  borderRadius={'full'}
+                  bg={'red.600'}
+                  data-testid="navbar-account-pending-leave-dot"
+                />
+              )}
               <MyIcon
                 {...(isActive
                   ? {

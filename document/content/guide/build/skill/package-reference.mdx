@@ -26,8 +26,7 @@ description: 详细说明 Skill 资源包目录规范、SKILL.md 元数据定义
 
 核心结构约定：
 
-- `skills/` 必须位于根目录，其一级子目录为各个具体的技能单元。
-- 每个技能单元目录下必须存在 `SKILL.md` 文件作为入口声明。
+- 默认工作区模板采用 `skills/<技能目录>/SKILL.md` 布局；**自 V4.18.0 起**，发布与运行时扫描支持将 `SKILL.md` 放置在工作区内的**任意目录层级**（自动跳过依赖目录和无效 `SKILL.md`，每次发布至少需包含一个有效的 `SKILL.md`）。
 - 根目录可选放置全局共享脚本、依赖描述文件以及环境初始化配置。
 
 ## 2. SKILL.md 元数据格式
@@ -67,17 +66,19 @@ python3 skills/extract-emails/extract.py "<input_text>"
 
 ## 3. 多技能组织结构
 
-单个 Skill 资源支持组织多个相关技能。在 `skills/` 下建立多个同级子目录，各子目录独立维护对应的 `SKILL.md` 与执行代码。
+单个 Skill 资源支持组织多个相关技能。你可以在 `skills/` 下或工作区任意嵌套子目录中分别维护多个 `SKILL.md` 与执行代码（保持各个 `name` 唯一）。
 
-Agent 关联该 Skill 资源后，将读取资源内包含的所有技能描述，并根据用户具体指令在运行时调度相匹配的技能单元。
+Agent 关联该 Skill 资源后，将自动扫描并读取其中全部有效技能描述，并根据用户具体指令在运行时调度相匹配的技能单元。
 
 ## 4. 打包发布与忽略规则
 
-发布版本时，系统将工作区文件压缩打包为标准 ZIP 发布快照。打包过程遵循以下排除与安全规则：
+点击 **发布** 时，系统将工作区文件实时流式压缩打包为 **`.tar.zst`** 发布快照（同时兼容导入和读取历史 `.zip` 技能包）；发布打包会自动跳过工作区中的软链接（不会随版本分发；服务端同时拒绝包含软链接的异常归档包），且总压缩与解压体积受 **管理员 → 子服务 → Agent 沙盒** 中的 **开发调试存储上限 (Gi)** 约束。
+
+与之相对，菜单中的 **导出配置** 会流式导出完整工作区为 `.zip`（不要求已存在 `SKILL.md`，也不应用 `.gitignore`，仅排除 `.fastgpt/`、`package.zip` 并跳过软链接）。发布打包遵循以下排除与安全规则：
 
 ### 系统默认忽略规则
 
-系统始终自动应用内置的 `DEFAULT_GITIGNORE_CONTENT` 规则，默认排除以下目录与临时产物：
+系统始终自动应用内置的默认忽略规则，排除以下目录与临时产物：
 
 - 依赖目录：`node_modules/`、`.npm/`、`.yarn/`、`.pnpm-store/`、`.venv/`、`venv/`、`env/`
 - 构建与缓存产物：`dist/`、`build/`、`.next/`、`out/`、`.nuxt/`、`__pycache__/`、`*.pyc`、`.pytest_cache/`、`*.egg-info/`、`.eggs/`
@@ -89,7 +90,7 @@ Agent 关联该 Skill 资源后，将读取资源内包含的所有技能描述�
 
 ### 凭证、Git 元数据与自定义缓存排除
 
-`.env`、`.env.*`、`.git/` 与 `.cache/` 均在系统默认排除清单之外。为防止本地调试凭证、Git 历史对象或自定义缓存目录随 ZIP 包分发，开发者应在根目录 `.gitignore` 中显式声明排除项：
+`.env`、`.env.*`、`.git/` 与 `.cache/` 均不在系统默认排除清单中。为防止本地调试凭证、Git 历史对象或自定义缓存目录随技能发布包分发，开发者应在根目录 `.gitignore` 中显式声明排除项：
 
 ```text
 .env
@@ -121,22 +122,22 @@ fi
 
 ### versionId 成功去重
 
-虚拟机内通过 `/var/lib/fastgpt-runtime/state.json` 记录已成功初始化的 `versionId`。后续对话复用同一虚拟机实例时，已成功的版本自动跳过脚本执行，实现秒级热启动。
+虚拟机在当前容器运行态中记录已成功初始化的技能 `versionId`。后续对话复用同一虚拟机实例时，已成功的版本自动跳过脚本执行，实现秒级热启动；当发布新版本、冷归档恢复或升级镜像重建容器时会自动重新执行。
 
-初始化详细约束与容错策略见[初始化脚本指南](/zh-CN/guide/build/skill/initialization)。
+初始化详细约束与容错策略见[初始化脚本指南](/guide/build/skill/initialization)。
 
 ## 6. 运行时约定
 
 Skill 发布并在应用中运行后遵循以下环境约定：
 
-- **部署工作路径**：技能包在虚拟机中解压至 `./projects/<versionId>/` 目录。
-- **运行环境支持**：沙箱默认提供标准 Python 3 与 Node.js 运行时及标准类库。
+- **部署工作路径**：技能包在虚拟机中流式解压至 `/home/sandbox/workspace/projects/<versionId>/`（相对工作区根路径 `./projects/<versionId>/`）。
+- **运行环境支持**：官方沙盒镜像基于 Debian 13，默认提供 Python 3、Node.js 与 Bun 运行时及常用工具链。
 - **调用结果回传**：脚本的标准输出（stdout）将作为 Agent 步骤的观察结果返回给模型。
 - **版本隔离**：线上运行始终采用已发布的不可变快照版本，编辑工作区的未发布修改对生产环境保持隔离。
 
 ## 7. 相关阅读
 
-- [技能开发教程](/zh-CN/guide/build/skill/development)
-- [初始化脚本](/zh-CN/guide/build/skill/initialization)
-- [版本与发布](/zh-CN/guide/build/skill/version)
-- [在 Agent 中使用 Skill](/zh-CN/guide/build/skill/integration)
+- [技能开发教程](/guide/build/skill/development)
+- [初始化脚本](/guide/build/skill/initialization)
+- [版本与发布](/guide/build/skill/version)
+- [在 Agent 中使用 Skill](/guide/build/skill/integration)

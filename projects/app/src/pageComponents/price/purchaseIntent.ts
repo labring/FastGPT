@@ -107,11 +107,15 @@ const isPricePurchaseIntent = (value: unknown): value is PricePurchaseIntent => 
 };
 
 /** 保存短期、当前标签页独享的购买意图，供登录回跳后恢复。 */
-export const savePricePurchaseIntent = (
-  intent: PricePurchaseIntent,
+export const savePricePurchaseIntent = ({
+  intent,
   storage = getSessionStorage(),
   now = Date.now()
-) => {
+}: {
+  intent: PricePurchaseIntent;
+  storage?: ReturnType<typeof getSessionStorage>;
+  now?: number;
+}) => {
   if (!storage) return false;
 
   try {
@@ -142,16 +146,20 @@ export const consumePricePurchaseIntent = (
     storage.removeItem(PRICE_PURCHASE_INTENT_KEY);
     if (!value) return;
 
-    const stored = JSON.parse(value) as Partial<StoredPurchaseIntent>;
+    const parsed: unknown = JSON.parse(value);
     if (
-      typeof stored.expiresAt !== 'number' ||
-      stored.expiresAt <= now ||
-      !isPricePurchaseIntent(stored.intent)
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !('expiresAt' in parsed) ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt <= now ||
+      !('intent' in parsed) ||
+      !isPricePurchaseIntent(parsed.intent)
     ) {
       return;
     }
 
-    return stored.intent;
+    return parsed.intent;
   } catch {
     return;
   }

@@ -1,9 +1,10 @@
 import { getSystemCpuInfo } from '../common/system/resource';
 import { fileParseResourceConstants, getFileParseMemoryState } from './fileParseResource';
-import type { WorkerPoolResourcePolicy } from './utils';
+import { getWorkerResourceLimits, type WorkerPoolResourcePolicy } from './utils';
 
 export const lightweightWorkerResourceConstants = {
-  maxWorkers: 5,
+  maxWorkers: 8,
+  maxOldGenerationSizeMb: 1024,
   queueTimeoutMs: fileParseResourceConstants.queueTimeoutMs,
   resourcePollIntervalMs: 30 * 1000,
   idleWorkerTimeoutMs: fileParseResourceConstants.idleWorkerTimeoutMs,
@@ -13,7 +14,7 @@ export const lightweightWorkerResourceConstants = {
 /**
  * 返回轻量转换 Worker 的并发硬上限。
  *
- * CPU 并行度已考虑容器配额与进程亲和性；额外限制为 5，避免轻量任务在大规格机器上瞬间创建过多线程。
+ * CPU 并行度已考虑容器配额与进程亲和性；额外限制为 8，避免轻量任务在大规格机器上瞬间创建过多线程。
  */
 export const getLightweightWorkerMaxWorkers = (
   parallelism = getSystemCpuInfo().availableCpuCount
@@ -26,8 +27,8 @@ export const getLightweightWorkerMaxWorkers = (
 };
 
 /**
- * 轻量转换任务不根据输入大小估算峰值，只在系统安全预留之外仍有可调度内存时启动。
- * 当前无余量时任务留在 WorkerPool 队列，由任务完成事件或定时轮询再次尝试。
+ * 轻量转换任务不根据输入大小估算峰值，并发扩容（第 2 个及以上任务）需系统安全预留之外仍有可调度内存；
+ * 池内无在途任务时由 WorkerPool 保底放行第 1 个任务，其余任务留队列等待释放或定时轮询。
  */
 export const createLightweightWorkerResourcePolicy = <
   Props
@@ -46,9 +47,15 @@ export const createLightweightWorkerResourcePolicy = <
   resourcePollIntervalMs: lightweightWorkerResourceConstants.resourcePollIntervalMs
 });
 
+const getLightweightWorkerResourceLimits = () =>
+  getWorkerResourceLimits({
+    maxOldGenerationSizeMbCap: lightweightWorkerResourceConstants.maxOldGenerationSizeMb
+  });
+
 /** 返回 HTML 转 Markdown 和文本切块共用的 WorkerPool 资源参数。 */
 export const getLightweightWorkerPoolOptions = <Props>() => ({
   maxReservedThreads: getLightweightWorkerMaxWorkers(),
+  resourceLimits: getLightweightWorkerResourceLimits,
   resourcePolicy: createLightweightWorkerResourcePolicy<Props>(),
   idleWorkerTimeoutMs: lightweightWorkerResourceConstants.idleWorkerTimeoutMs,
   minIdleWorkers: lightweightWorkerResourceConstants.minIdleWorkers

@@ -93,19 +93,29 @@ export const markMultipartCompletingHandler =
   async ({
     token,
     completingAt,
-    reclaimBefore
+    reclaimBefore,
+    leaseMs
   }: {
     token: string;
     completingAt?: Date;
     reclaimBefore?: Date;
+    leaseMs?: number;
   }) => {
     assertUploadTokenFormat(token);
+    if (leaseMs !== undefined && (!Number.isSafeInteger(leaseMs) || leaseMs < 0)) {
+      throw new RangeError('leaseMs must be a non-negative safe integer');
+    }
     const completionAttemptId = idGenerator.multipartCompletionAttemptId();
+    // 显式传入 leaseMs 时优先按相对租期下发并忽略旧 reclaimBefore，统一内存与存储适配器的优先级语义。
     return stores.uploadSession.markMultipartCompleting({
       tokenHash: crypto.hashUploadToken(token),
       completionAttemptId,
       completingAt: completingAt ?? clock(),
-      reclaimBefore
+      ...(leaseMs !== undefined
+        ? { leaseMs }
+        : reclaimBefore !== undefined
+          ? { reclaimBefore }
+          : {})
     });
   };
 

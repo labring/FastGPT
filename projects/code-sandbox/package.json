@@ -37,7 +37,7 @@
     "proxy-from-env": "^1.1.0",
     "qs": "catalog:",
     "socks-proxy-agent": "^8.0.5",
-    "uuid": "^9.0.1",
+    "uuid": "^11.1.1",
     "zod": "catalog:"
   },
   "devDependencies": {

@@ -1,5 +1,6 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { resolveTestPlan } from '../scripts/test/run.mjs';
 
@@ -103,5 +104,114 @@ describe('resolveTestPlan', () => {
     expect(() => resolveTestPlan({ args: ['test'], scopeValue: 'app' })).toThrow(
       'cannot be combined'
     );
+    expect(() =>
+      resolveTestPlan({ scopeValue: 'global,service', testFilesValue: 'test/a.test.ts' })
+    ).toThrow('requires a single unit workspace');
+  });
+
+  it('starts MongoMemoryReplSet only for workspaces that require MongoDB', () => {
+    const globalPlan = resolveTestPlan({ scopeValue: 'global' });
+    expect(globalPlan).toHaveLength(1);
+    expect(globalPlan[0]?.command).toBe('pnpm');
+    expect(globalPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
+
+    const sdkPlan = resolveTestPlan({ scopeValue: 'sdk,sdk-codegen' });
+    expect(sdkPlan).toHaveLength(1);
+    expect(sdkPlan[0]?.command).toBe('pnpm');
+    expect(sdkPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
+
+    const dalPlan = resolveTestPlan({ scopeValue: 'dal' });
+    expect(dalPlan).toHaveLength(1);
+    expect(dalPlan[0]?.command).toBe('node');
+    expect(dalPlan[0]?.args[0]).toBe('./scripts/test/withMongo.mjs');
+  });
+
+  it('routes skip, incremental and full modes from FASTGPT_TEST_PLAN_FILE', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'fastgpt-test-runner-'));
+    try {
+      const planPath = join(tempDir, 'test-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          scopes: {
+            global: {
+              mode: 'incremental',
+              selectedTests: ['test/common/string/entityId.test.ts'],
+              changedCoverageFiles: ['common/string/entityId.ts'],
+              needsMongo: false
+            },
+            service: {
+              mode: 'incremental',
+              selectedTests: ['test/common/middle/reqFrequencyLimit.test.ts'],
+              changedCoverageFiles: [],
+              needsMongo: true
+            },
+            web: {
+              mode: 'skip',
+              selectedTests: [],
+              changedCoverageFiles: [],
+              needsMongo: false
+            },
+            dal: {
+              mode: 'full',
+              selectedTests: [],
+              changedCoverageFiles: [],
+              needsMongo: true
+            }
+          }
+        })
+      );
+
+      // 1. 无 DB 包增量且有变更源码 → 直跑 vitest + --coverage.include
+      const globalPlan = resolveTestPlan({ scopeValue: 'global', planFileValue: planPath });
+      expect(globalPlan).toEqual([
+        {
+          command: 'pnpm',
+          args: [
+            '--dir',
+            'packages/global',
+            'exec',
+            'vitest',
+            'run',
+            '-c',
+            'vitest.config.ts',
+            '--passWithNoTests',
+            '--coverage.include=common/string/entityId.ts',
+            'test/common/string/entityId.test.ts'
+          ]
+        }
+      ]);
+
+      // 2. DB 包增量且无本包源码变更 → 包 withMongo + 关闭 coverage
+      const servicePlan = resolveTestPlan({ scopeValue: 'service', planFileValue: planPath });
+      expect(servicePlan[0]?.command).toBe('node');
+      expect(servicePlan[0]?.args).toEqual(
+        expect.arrayContaining([
+          './scripts/test/withMongo.mjs',
+          'pnpm',
+          '--dir',
+          'packages/service',
+          '--coverage.enabled=false',
+          'test/common/middle/reqFrequencyLimit.test.ts'
+        ])
+      );
+
+      // 3. skip 模式返回空执行计划
+      expect(resolveTestPlan({ scopeValue: 'web', planFileValue: planPath })).toEqual([]);
+
+      // 4. full 模式回退到原有 turbo 全量命令
+      const dalPlan = resolveTestPlan({ scopeValue: 'dal', planFileValue: planPath });
+      expect(dalPlan[0]?.args).toEqual(
+        expect.arrayContaining([
+          './scripts/test/withMongo.mjs',
+          'turbo',
+          'run',
+          'test',
+          '--filter=@fastgpt/dal'
+        ])
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

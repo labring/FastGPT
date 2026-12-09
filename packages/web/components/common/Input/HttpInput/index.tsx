@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import type { LexicalEditor } from 'lexical';
-import { useCallback } from 'react';
 import type { EditorVariableLabelPickerType } from '../../Textarea/PromptEditor/type';
 import type { EditorVariablePickerType } from '@fastgpt/global/core/workflow/type/io';
 import Editor from './Editor';

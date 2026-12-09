@@ -44,7 +44,6 @@ const publicCompletionValueKeys = [
   'tools',
   'skills',
   'plan',
-  'planStatus',
   'agentPlanUpdate',
   'workflowBuilderVersion',
   'chatAgentBuilderVersion',
@@ -169,7 +168,6 @@ export const formatCompletionResponseContent = ({
       value.interactive ||
       'file' in value ||
       value.plan !== undefined ||
-      value.planStatus !== undefined ||
       value.agentPlanUpdate ||
       value.workflowBuilderVersion ||
       value.chatAgentBuilderVersion;

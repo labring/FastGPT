@@ -14,7 +14,7 @@ async function handler(
 ): Promise<ChatWorkflowSseResponseType> {
   const { body } = parseApiInput({ req, bodySchema: SkillDebugChatBodySchema });
 
-  return handleSkillDebugChat(req, res, body);
+  return handleSkillDebugChat({ req, res, body });
 }
 
 export default NextAPI(handler);

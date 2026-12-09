@@ -16,7 +16,8 @@ import {
   AIModelDataSchema,
   AIModelDocumentDataSchema,
   TTSModelConfigSchema,
-  TTSModelDocumentSchema
+  TTSModelDocumentSchema,
+  TTSModelPricingSchema
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
@@ -761,6 +762,25 @@ const ImportedLLMPricingSchema = z
   })
   .optional();
 
+/** 4.17.6 导出的 TTS 单价固定按字符计费；剥离无关字段并拒绝冲突计价字段，显式指定计价类型时按当前合约校验。 */
+const ImportedTTSPricingSchema = z
+  .union([
+    TTSModelPricingSchema,
+    z
+      .object({
+        unitPrice: ModelPricingSchema.shape.unitPrice,
+        type: z.never().optional(),
+        inputPrice: z.never().optional(),
+        outputPrice: z.never().optional(),
+        tiers: z.never().optional()
+      })
+      .transform(({ unitPrice }) => ({
+        type: 'characters' as const,
+        ...(unitPrice !== undefined ? { unitPrice } : {})
+      }))
+  ])
+  .optional();
+
 /** 4.17.5 导出的 STT 单价固定按时长计费；显式指定计价类型时按当前合约校验。 */
 const ImportedSTTPricingSchema = z
   .union([
@@ -784,7 +804,8 @@ export const ImportedSystemModelSchema = z.discriminatedUnion('type', [
   }),
   TTSModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,
-    config: TTSModelConfigSchema
+    config: TTSModelConfigSchema,
+    pricing: ImportedTTSPricingSchema
   }),
   STTModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,

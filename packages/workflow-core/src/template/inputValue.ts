@@ -1,3 +1,4 @@
+import { mapSelectedDatasetsToIds } from '@fastgpt/global/common/workflow/input';
 import {
   getSelectedInputRenderType,
   getWorkflowDatasetFilterInputKind,
@@ -59,6 +60,13 @@ export const getWorkflowInputValueForValidation = ({
     isDatasetTagFilterValue(value)
   ) {
     return formatCollectionFilterMatchParam({ value }) ?? '';
+  }
+  if (
+    getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+    input.customJsonSchema &&
+    Array.isArray(value)
+  ) {
+    return mapSelectedDatasetsToIds(value);
   }
   return value;
 };

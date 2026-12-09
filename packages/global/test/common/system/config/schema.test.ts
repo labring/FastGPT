@@ -26,36 +26,6 @@ import {
 } from '@fastgpt/global/common/system/config/registry';
 
 describe('Domain default config and overrides validation', () => {
-  it('defaults independent sandbox overcommit factors to 1 and validates finite values >= 1', () => {
-    const defaults = getDomainDefaultConfig('subservice').agentSandbox.opensandbox;
-    expect(defaults.cpuOvercommitFactor).toBe(1);
-    expect(defaults.memoryOvercommitFactor).toBe(1);
-    expect(defaults.enableDynamicPvcResize).toBe(false);
-    expect(
-      resolveDomainEffectiveConfig({
-        domain: 'subservice',
-        overrides: { agentSandbox: { opensandbox: { enableDynamicPvcResize: true } } }
-      }).agentSandbox.opensandbox.enableDynamicPvcResize
-    ).toBe(true);
-    for (const key of ['cpuOvercommitFactor', 'memoryOvercommitFactor'] as const) {
-      for (const value of [1, 1.5, 10]) {
-        expect(
-          resolveDomainEffectiveConfig({
-            domain: 'subservice',
-            overrides: { agentSandbox: { opensandbox: { [key]: value } } }
-          }).agentSandbox.opensandbox[key]
-        ).toBe(value);
-      }
-      for (const value of [0, 0.5, -1, NaN, Infinity]) {
-        expect(() =>
-          parseDomainOverrides({
-            domain: 'subservice',
-            overrides: { agentSandbox: { opensandbox: { [key]: value } } }
-          })
-        ).toThrow();
-      }
-    }
-  });
   it('defaults evaluation rows to 1000 and preserves explicit limits including zero', () => {
     expect(getDomainDefaultConfig('resource').evaluationMaxRows).toBe(1000);
     for (const evaluationMaxRows of [0, 1, 2000]) {
@@ -693,7 +663,7 @@ describe('systemInstanceConfigRegistry', () => {
     // 可选开关没有默认值，显式提供后才能纳入叶子字段覆盖检查。
     const config = parseSystemInstanceConfig({
       security: { allowedOriginsEnabled: false }
-    }) as unknown as Record<string, unknown>;
+    });
 
     const getLeafPaths = (obj: Record<string, unknown>, prefix = ''): string[] => {
       const paths: string[] = [];
@@ -906,99 +876,99 @@ describe('systemInstanceConfigRegistry', () => {
   });
 });
 
-describe('agentSandbox.opensandbox.volumeNamePrefix validation', () => {
-  const withPrefix = (volumeNamePrefix: string) => ({
-    agentSandbox: { opensandbox: { volumeNamePrefix } }
-  });
+describe('agentSandbox subservice config validation', () => {
+  const resolveSandbox = (agentSandbox: Record<string, unknown>) =>
+    resolveDomainEffectiveConfig({ domain: 'subservice', overrides: { agentSandbox } })
+      .agentSandbox;
+  const parseSandbox = (agentSandbox: Record<string, unknown>) =>
+    parseDomainOverrides({ domain: 'subservice', overrides: { agentSandbox } });
 
-  it('accepts a DNS-label-safe prefix', () => {
-    const config = resolveDomainEffectiveConfig({
-      domain: 'subservice',
-      overrides: withPrefix('fastgpt-session')
+  it('validates defaults and bounds for storage, concurrency, overcommit, and dynamic PVC resize', () => {
+    const defaults = getDomainDefaultConfig('subservice').agentSandbox;
+    expect(defaults.common).toMatchObject({
+      storageSizeGi: 1,
+      devStorageSizeGi: 1,
+      lifecycleConcurrency: 10
     });
-    expect(config.agentSandbox.opensandbox.volumeNamePrefix).toBe('fastgpt-session');
-  });
+    expect(defaults.opensandbox).toMatchObject({
+      cpuOvercommitFactor: 1,
+      memoryOvercommitFactor: 1,
+      enableDynamicPvcResize: false
+    });
+    expect(
+      systemInstanceConfigRegistry.find(
+        (item) => item.key === 'subservice.agentSandbox.common.lifecycleConcurrency'
+      )?.applyMode
+    ).toBe('live');
+    expect(
+      resolveSandbox({ opensandbox: { enableDynamicPvcResize: true } }).opensandbox
+        .enableDynamicPvcResize
+    ).toBe(true);
 
-  it('rejects prefixes with uppercase, underscore, or dot (must match runtime volume name rules)', () => {
-    // 运行时 createSessionVolumeName 会对 `${prefix}-${id}` 做 DNS label 校验，
-    // 管理端必须提前拒绝非法前缀，否则保存成功但沙箱启动才报错。
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withPrefix('FastGPT') })
-    ).toThrow();
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withPrefix('fast_gpt') })
-    ).toThrow();
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withPrefix('fast.gpt') })
-    ).toThrow();
-  });
-
-  it('rejects a prefix that does not end with an alphanumeric character', () => {
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withPrefix('fastgpt-') })
-    ).toThrow();
-  });
-});
-
-describe('agentSandbox.common storage size validation', () => {
-  it.each(['storageSizeGi', 'devStorageSizeGi'] as const)(
-    'requires positive integer Gi values for %s',
-    (field) => {
-      const defaults = getDomainDefaultConfig('subservice').agentSandbox.common;
-      expect(defaults[field]).toBe(1);
-      for (const invalid of [0, 0.1, 1.5, -2]) {
-        expect(() =>
-          resolveDomainEffectiveConfig({
-            domain: 'subservice',
-            overrides: { agentSandbox: { common: { [field]: invalid } } }
-          })
-        ).toThrow();
+    const numericCases = [
+      { section: 'common', field: 'storageSizeGi', valid: [1, 10], invalid: [0, 0.1, 1.5, -2] },
+      { section: 'common', field: 'devStorageSizeGi', valid: [1, 10], invalid: [0, 0.1, 1.5, -2] },
+      {
+        section: 'common',
+        field: 'lifecycleConcurrency',
+        valid: [1, 10, 100],
+        invalid: [0, -1, 1.5, 101, NaN, Infinity]
+      },
+      {
+        section: 'opensandbox',
+        field: 'cpuOvercommitFactor',
+        valid: [1, 1.5, 10],
+        invalid: [0, 0.5, -1, NaN, Infinity]
+      },
+      {
+        section: 'opensandbox',
+        field: 'memoryOvercommitFactor',
+        valid: [1, 1.5, 10],
+        invalid: [0, 0.5, -1, NaN, Infinity]
       }
-      for (const size of [1, 2, 10]) {
-        expect(
-          resolveDomainEffectiveConfig({
-            domain: 'subservice',
-            overrides: { agentSandbox: { common: { [field]: size } } }
-          }).agentSandbox.common[field]
-        ).toBe(size);
+    ] as const;
+
+    for (const { section, field, valid, invalid } of numericCases) {
+      for (const value of valid) {
+        expect(Reflect.get(resolveSandbox({ [section]: { [field]: value } })[section], field)).toBe(
+          value
+        );
+      }
+      for (const value of invalid) {
+        expect(() => parseSandbox({ [section]: { [field]: value } })).toThrow();
       }
     }
-  );
-});
+  });
 
-describe('agentSandbox.common outbound proxy validation', () => {
-  it('defaults to empty/false, trims valid http/https proxy URLs, and rejects invalid URLs', () => {
+  it('validates volumeNamePrefix DNS label rules and outbound proxy settings', () => {
     const defaults = getDomainDefaultConfig('subservice').agentSandbox;
     expect(defaults.common).toMatchObject({ httpProxy: '', httpsProxy: '', noProxy: '' });
     expect(defaults.opensandbox.enableUpstreamProxy).toBe(false);
 
-    const effective = resolveDomainEffectiveConfig({
-      domain: 'subservice',
-      overrides: {
-        agentSandbox: {
-          common: {
-            httpProxy: ' http://127.0.0.1:7890 ',
-            httpsProxy: 'https://user:pass@10.1.2.3:8443/',
-            noProxy: '.corp.local,10.0.0.0/8'
-          },
-          opensandbox: { enableUpstreamProxy: true }
-        }
-      }
-    }).agentSandbox;
+    const effective = resolveSandbox({
+      common: {
+        httpProxy: ' http://127.0.0.1:7890 ',
+        httpsProxy: 'https://user:pass@10.1.2.3:8443/',
+        noProxy: '.corp.local,10.0.0.0/8'
+      },
+      opensandbox: { volumeNamePrefix: 'fastgpt-session', enableUpstreamProxy: true }
+    });
     expect(effective.common).toMatchObject({
       httpProxy: 'http://127.0.0.1:7890',
       httpsProxy: 'https://user:pass@10.1.2.3:8443/',
       noProxy: '.corp.local,10.0.0.0/8'
     });
-    expect(effective.opensandbox.enableUpstreamProxy).toBe(true);
+    expect(effective.opensandbox).toMatchObject({
+      volumeNamePrefix: 'fastgpt-session',
+      enableUpstreamProxy: true
+    });
 
-    for (const bad of ['ftp://proxy.corp.local:21', 'not-a-url']) {
-      expect(() =>
-        parseDomainOverrides({
-          domain: 'subservice',
-          overrides: { agentSandbox: { common: { httpProxy: bad } } }
-        })
-      ).toThrow();
+    for (const badProxy of ['ftp://proxy.corp.local:21', 'not-a-url']) {
+      expect(() => parseSandbox({ common: { httpProxy: badProxy } })).toThrow();
+    }
+    // 运行时 createSessionVolumeName 会对 `${prefix}-${id}` 做 DNS label 校验，管理端必须提前拒绝非法前缀。
+    for (const badPrefix of ['FastGPT', 'fast_gpt', 'fast.gpt', 'fastgpt-']) {
+      expect(() => resolveSandbox({ opensandbox: { volumeNamePrefix: badPrefix } })).toThrow();
     }
   });
 });

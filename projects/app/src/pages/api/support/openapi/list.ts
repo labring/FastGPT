@@ -1,9 +1,11 @@
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import type { OpenApiDomainDTO } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getOpenApiTagMap } from '@fastgpt/service/support/openapi/tag/service';
+import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import {
   GetApiKeyListQuerySchema,
   GetApiKeyListResponseSchema,
@@ -13,11 +15,7 @@ import {
 } from '@fastgpt/global/openapi/support/openapi/api';
 import type { OpenApiSchema } from '@fastgpt/global/support/openapi/type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import {
-  getOpenApiTypeFilter,
-  getOpenApiAppIdFilter,
-  resolveApiKeyScope
-} from '@fastgpt/service/support/openapi/utils';
+import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
@@ -82,7 +80,7 @@ const sortOpenApiList = ({
     return String(b._id).localeCompare(String(a._id));
   });
 
-const filterOpenApiListByKeyword = (list: OpenApiSchema[], keyword?: string) => {
+const filterOpenApiListByKeyword = (list: OpenApiDomainDTO[], keyword?: string) => {
   if (!keyword) {
     return list;
   }
@@ -120,24 +118,16 @@ async function handler(
   if (type === ApiKeyTypeEnum.app) {
     await authAppByTmbId({ tmbId, appId: appId!, per: ManagePermissionVal });
   }
-  const findResponse = await MongoOpenApi.find({
+  const rawList = await injectRepo(OpenApiRepoToken).listForManage({
     teamId,
-    ...getOpenApiTypeFilter(type),
-    ...(type === ApiKeyTypeEnum.app ? getOpenApiAppIdFilter([appId!]) : { tmbId }),
-    ...(tags && tags.length > 0
-      ? {
-          tagIds: {
-            $all: tags
-          }
-        }
-      : {})
-  })
-    .sort({ _id: -1 })
-    .lean();
+    type,
+    ...(type === ApiKeyTypeEnum.app ? { appId: appId! } : { tmbId }),
+    tags
+  });
 
-  const openApis = filterOpenApiListByKeyword(findResponse as OpenApiSchema[], keyword);
+  const openApis = filterOpenApiListByKeyword(rawList, keyword);
   const [tagMap, members] = await Promise.all([
-    getOpenApiTagMap({
+    openApiTagService.getTagMap({
       teamId,
       tmbId,
       tagIds: type === ApiKeyTypeEnum.personal ? openApis.flatMap((item) => item.tagIds ?? []) : []
@@ -153,6 +143,7 @@ async function handler(
       const scope = resolveApiKeyScope(item);
       return {
         ...item,
+        disabled: Boolean(item.disabled),
         appId: scope.type === ApiKeyTypeEnum.app ? scope.appId : undefined,
         ...scope,
         sourceMember: members.get(String(item.tmbId)),
@@ -164,7 +155,7 @@ async function handler(
           const tag = tagMap.get(String(tagId));
           return tag ? [tag] : [];
         }),
-        canCopy: true
+        canCopy: !item.disabled
       };
     }),
     sortBy

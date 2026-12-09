@@ -41,13 +41,18 @@ export const CreateTTSBufferWriteSchema = z.object({
 export type CreateTTSBufferWriteInput = z.input<typeof CreateTTSBufferWriteSchema>;
 
 export type TTSBufferRepository = {
-  findById: (params: { id: string; tx?: DbSession }) => Promise<TTSBufferDomainDTO | null>;
+  findById: (params: {
+    id: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TTSBufferDomainDTO | null>;
   findAudioByKey: (params: {
     bufferId: string;
     text: string;
     /** 若提供，仅返回 `createTime > minCreateTime` 的未过期记录（跨引擎内联 TTL 过滤）。 */
     minCreateTime?: Date;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }) => Promise<TTSBufferAudioDTO | null>;
   create: (params: {
     data: CreateTTSBufferWriteInput;

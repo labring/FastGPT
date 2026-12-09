@@ -1,13 +1,100 @@
 import { Jieba } from '@node-rs/jieba';
 
-let jieba: Jieba | undefined;
+let jiebaReady: Promise<Jieba> | undefined;
 
-(async () => {
-  const dictData = await import('./dict.json');
-  // @ts-ignore
-  const dictBuffer = Buffer.from(dictData.dict?.replace(/\\n/g, '\n'), 'utf-8');
-  jieba = Jieba.withDict(dictBuffer);
-})();
+export type JiebaDictStats = {
+  freqs: ReadonlyMap<string, number>;
+  pseudoDocCount: number;
+};
+
+let jiebaDictStatsReady: Promise<JiebaDictStats> | undefined;
+
+/**
+ * 按需解析内置 jieba 词典的词频表，供 PG 原生 GIN + SQL BM25 估算查询词先验 IDF。
+ * 与 getJieba 共享同一份 dict.json，仅在首次检索计算权重时懒加载，避免模块导入即占用内存。
+ */
+export const getJiebaDictStats = (): Promise<JiebaDictStats> => {
+  if (!jiebaDictStatsReady) {
+    jiebaDictStatsReady = (async () => {
+      const dictData = await import('./dict.json');
+      // @ts-ignore
+      const raw: string = dictData.dict ?? '';
+      const freqs = new Map<string, number>();
+      let totalFreq = 0;
+      for (const line of raw.split(/\r?\n|\\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const firstSpace = trimmed.indexOf(' ');
+        if (firstSpace <= 0) continue;
+        const secondSpace = trimmed.indexOf(' ', firstSpace + 1);
+        const word = trimmed.slice(0, firstSpace).toLowerCase();
+        const freqStr =
+          secondSpace === -1
+            ? trimmed.slice(firstSpace + 1)
+            : trimmed.slice(firstSpace + 1, secondSpace);
+        const freq = Number(freqStr) || 1;
+        freqs.set(word, (freqs.get(word) ?? 0) + freq);
+        totalFreq += freq;
+      }
+      // 按常见语料单篇词数折算等效文档规模，使 log((N+1)/(freq+1)) 落在标准 BM25 IDF 区间
+      return { freqs, pseudoDocCount: Math.max(1000, totalFreq / 50) };
+    })().catch((error) => {
+      jiebaDictStatsReady = undefined;
+      throw error;
+    });
+  }
+  return jiebaDictStatsReady;
+};
+
+/**
+ * 词典按需异步加载一次，所有分词入口共享同一个实例。
+ * 延迟到首次真正执行非空分词时才加载词典并构建原生前缀树，避免仅因模块被传递引用
+ * 就在每个测试隔离上下文或未启用全文分词的路径中重复分配原生内存及悬空异步任务。
+ * 词典未生效时 jieba 只能靠 HMM 猜词，结果明显变差却不会报错；因此加载后用关闭 HMM 的切词做自检，
+ * 失败时重置缓存并拒绝，避免 SQL 全文写入和检索在劣化的分词上静默运行。
+ */
+const getJieba = (): Promise<Jieba> => {
+  if (!jiebaReady) {
+    jiebaReady = (async () => {
+      const dictData = await import('./dict.json');
+      // @ts-ignore
+      const dictBuffer = Buffer.from(dictData.dict?.replace(/\\n/g, '\n'), 'utf-8');
+      const instance = Jieba.withDict(dictBuffer);
+      if (instance.cut('镇静定义', false).join(' ') !== '镇静 定义') {
+        throw new Error('Jieba dictionary did not load; refusing to tokenize');
+      }
+      return instance;
+    })().catch((error) => {
+      jiebaReady = undefined;
+      throw error;
+    });
+  }
+  return jiebaReady;
+};
+
+/**
+ * 网址内部允许的普通字符：排除空白、包裹分隔符（尖括号、引号、反引号、括号、竖线、反斜杠、脱字符）、
+ * Unicode 通用标点（弯引号、破折号、省略号等）以及中日韩文字、全角字符与中文标点，
+ * 避免把含网址的无空格中文整段删空，或吞掉闭合符号后紧贴的英文与数字。
+ */
+const URL_SAFE_CHAR =
+  '[^\\s<>"\'`()\\[\\]{}|\\\\^\\u2000-\\u206f\\u3000-\\u303f\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uac00-\\ud7af\\uff00-\\uffef]';
+
+/**
+ * 匹配 http(s):// 开头的网址（兼容 IPv6 主机与网址内部成对的一层圆括号，如百科链接），
+ * 不吞掉 Markdown `[文本](https://...)v4.18` 的外层右括号与后续内容，也不误删“使用http协议”等普通词。
+ */
+const URL_PATTERN = new RegExp(
+  `https?:\\/\\/(?:\\[[0-9a-f:.]+\\])?${URL_SAFE_CHAR}*(?:\\(${URL_SAFE_CHAR}*\\)${URL_SAFE_CHAR}*)*`,
+  'gi'
+);
+
+/** jiebaSplit 与 SQL 全文外置分词共用的预处理：去掉网址本身与 Markdown 标记符号。 */
+const stripMarkdownAndUrl = (text: string) =>
+  text
+    .replace(URL_PATTERN, ' ')
+    .replace(/[#*`_~>[\](){}|]/g, '')
+    .trim();
 
 const stopWords = new Set([
   '\n',
@@ -1519,14 +1606,39 @@ const stopWords = new Set([
   ]
 ]);
 
+/** 去掉全角标点并修剪空白；jiebaSplit 与 SQL 全文外置分词共用。 */
+const stripFullWidthPunctuation = (item: string) =>
+  item.replace(/[\u3000-\u303f\uff00-\uffef]/g, '').trim();
+
+/** Mongo 旧全文分词：普通模式切词，保留原始大小写，结果以空格连接。 */
 export async function jiebaSplit({ text }: { text: string }) {
-  text = text.replace(/[#*`_~>[\](){}|]|\S*https?\S*/g, '').trim();
-  const tokens = (await jieba!.cutAsync(text, true)) as string[];
+  const cleaned = stripMarkdownAndUrl(text);
+  if (!cleaned) return '';
+
+  const jieba = await getJieba();
+  const tokens = (await jieba.cutAsync(cleaned, true)) as string[];
 
   return (
     tokens
-      .map((item) => item.replace(/[\u3000-\u303f\uff00-\uffef]/g, '').trim())
+      .map(stripFullWidthPunctuation)
       .filter((item) => item && !stopWords.has(item))
       .join(' ') || ''
   );
+}
+
+/**
+ * SQL 全文外置分词：预处理与停用词沿用 jiebaSplit，切词改为搜索模式并统一转小写。
+ * 搜索模式会同时输出重叠词（如“复旦”“大学”“复旦大学”），保证文档写简称、查询写全称（或反之）都能匹配；
+ * 转小写后再过滤停用词，英文停用词不受大小写影响。
+ * 写入、回填核对与检索必须共用本函数，否则两侧词项对不上会静默漏检。
+ */
+export async function jiebaSearchTokens({ text }: { text: string }): Promise<string[]> {
+  const cleaned = stripMarkdownAndUrl(text);
+  if (!cleaned) return [];
+
+  const jieba = await getJieba();
+  return jieba
+    .cutForSearch(cleaned, true)
+    .map((item) => stripFullWidthPunctuation(item).toLowerCase())
+    .filter((item) => item && !stopWords.has(item));
 }

@@ -43,8 +43,13 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => ({
 }));
 vi.mock('@fastgpt/web/components/common/MyMenu', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/UserBox', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Avatar', () => ({
+  default: ({ src }: { src?: string }) => React.createElement('span', { 'data-avatar': src ?? '' })
+}));
+vi.mock('@fastgpt/web/components/common/Tag', () => ({
+  default: ({ children, colorSchema }: React.PropsWithChildren<{ colorSchema?: string }>) =>
+    React.createElement('span', { 'data-tag-schema': colorSchema ?? '' }, children)
+}));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
   default: ({ text }: { text: React.ReactNode }) => text
 }));
@@ -86,6 +91,7 @@ vi.mock('@chakra-ui/react', () => {
   return {
     Box: container('div'),
     Flex: container('div'),
+    HStack: container('div'),
     Link: container('a'),
     Table: container('table'),
     Tbody: container('tbody'),
@@ -138,6 +144,8 @@ describe('audit filters and export interactions', () => {
   });
 
   it('resets to page one on confirmed filters, retains page size and exports every match without pagination', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 0, 3, 12, 30, 45));
     await render();
     expect(mocks.getLogs).toHaveBeenLastCalledWith(
       expect.objectContaining({ pageNum: 3, pageSize: 50 })
@@ -156,6 +164,9 @@ describe('audit filters and export interactions', () => {
       expect.objectContaining({ pageNum: 1, pageSize: 50, tmbIds: ['member-a'], events: ['LOGIN'] })
     );
     await act(async () => exportButton().click());
+    expect(mocks.download.mock.calls[0][0].filename).toBe(
+      'account_team:audit_export_filename_2020-01-01_2020-01-02_2026-01-03_12-30-45.xlsx'
+    );
     const downloadBody = mocks.download.mock.calls[0][0].body;
     expect(downloadBody).toMatchObject({
       dateStart: expect.stringContaining('2020-01-01'),
@@ -214,5 +225,52 @@ describe('audit filters and export interactions', () => {
     await act(async () => exportButton().click());
     expect(mocks.download).toHaveBeenCalledTimes(2);
     await act(async () => finish());
+  });
+
+  it('renders real UserBox with status badges for active, pendingLeave, forbidden, and leave transfer targets', async () => {
+    const cases = [
+      { event: 'CONFIRM_LEAVE_TEAM', name: 'Target Active', status: 'active', badge: null },
+      {
+        event: 'CONFIRM_LEAVE_TEAM',
+        name: 'Target Pending',
+        status: 'pendingLeave',
+        badge: 'common:user_leaved'
+      },
+      {
+        event: 'KICK_OUT_TEAM',
+        name: 'Target Forbidden',
+        status: 'forbidden',
+        badge: 'account_team:forbidden'
+      },
+      { event: 'LEAVE_TEAM', name: 'Target Leave', status: 'leave', badge: 'common:user_leaved' }
+    ] as const;
+    mocks.getLogs.mockResolvedValue({
+      total: cases.length,
+      list: cases.map((c, idx) => ({
+        _id: `68ad85a7463006c963799b1${idx}`,
+        event: c.event,
+        timestamp: `2026-11-29T12:0${idx}:00.000Z`,
+        sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+        transferTargetMember: { name: c.name, avatar: `/${c.status}.png`, status: c.status },
+        metadata: { memberName: `Leaving ${idx}`, transferTargetName: c.name }
+      }))
+    });
+    await render();
+
+    const detailCells = Array.from(host.querySelectorAll('tbody tr')).map(
+      (tr) => tr.querySelectorAll('td')[4]
+    );
+    expect(detailCells).toHaveLength(cases.length);
+    cases.forEach((c, idx) => {
+      expect(detailCells[idx]?.textContent).toContain(c.name);
+      const tag = detailCells[idx]?.querySelector('[data-tag-schema]');
+      if (c.badge === null) {
+        expect(detailCells[idx]?.querySelector(`[data-avatar="/${c.status}.png"]`)).not.toBeNull();
+        expect(tag).toBeNull();
+      } else {
+        expect(tag?.getAttribute('data-tag-schema')).toBe('gray');
+        expect(tag?.textContent).toBe(c.badge);
+      }
+    });
   });
 });

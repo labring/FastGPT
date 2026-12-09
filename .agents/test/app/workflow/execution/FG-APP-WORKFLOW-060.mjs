@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success, poll } from '../../../support/scenario.mjs';
 import { workflowModel } from './workflow-model.mjs';
 import { workflowScenario } from './workflow-api.mjs';
-import { fixtureNode, fixtureEdge } from './workflow-fixtures.mjs';
+import { fixtureNode, fixtureEdge, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 import { verifyParallelRetry } from './workflow-parallel-retry.mjs';
 
 await runNodeCase('FG-APP-WORKFLOW-060', {
@@ -74,13 +72,6 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
       fixtureEdge({ source: 'Verify', target: 'Invalid', handle: 'ELSE' })
     );
     const appId = await c.create('typed-variables', graph);
-    const req = createRequire(new URL('../../../../../projects/app/package.json', import.meta.url));
-    const runtime = req('tsx/cjs/api').require(
-      fileURLToPath(
-        new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
-      ),
-      fileURLToPath(import.meta.url)
-    );
     for (const mode of ['debug', 'published']) {
       const chatId = c.run + '-' + mode;
       const file = await c.upload({ appId, chatId });
@@ -95,13 +86,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         assert.notEqual(values.password.secret, 'FG-TEST-after');
       };
       if (mode === 'debug') {
-        let state = {
-          nodes: runtime.storeNodes2RuntimeNodes(
-            graph.nodes,
-            runtime.getWorkflowEntryNodeIds(graph.nodes)
-          ),
-          edges: runtime.storeEdges2RuntimeEdges(graph.edges)
-        };
+        let state = toDebugRuntimeGraph(graph);
         let verified = false;
         for (let step = 0; step < 8; step++) {
           const data = success(

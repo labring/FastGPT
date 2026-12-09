@@ -17,7 +17,8 @@
 - **拒绝两条死胡同**：① 不自研通用 Mongo Query → SQL 翻译器；② 不按 JSON 嵌套层数机械拆表，仅遵循**四信号拆表法则**（需进 `WHERE/ORDER BY` 反查、高频局部更新/CAS、数组无上限增长、跨行 `SUM/COUNT` 之一才拆关系列或子表，其余直接存 OceanBase 原生 `JSON`）。
 - **物理包硬隔离（与 Redis DAL 对称）**：
   - `@fastgpt/global`（browser-safe）：仅放 24 位 Hex `EntityId`、业务枚举与 OpenAPI DTO，不放物理表/集合名；
-  - `@fastgpt/dal`（纯服务端）：收口持久化基础设施与领域仓储 `packages/dal/db/repos/<domain>/`（Pro 10 表落 `pro/admin/src/dal/db/repos/`），`packages/dal/package.json` 仅暴露 `repo` 与 `repo.type`，显式把 `mongo/*` 与 `oceanbase/*` 设为 `null` 并辅以 Vitest 插件阻断；
+  - `@fastgpt/dal`（纯服务端，零 `@fastgpt-sdk/otel` 反向依赖）：收口持久化基础设施与领域仓储 `packages/dal/db/repos/<domain>/`（Pro 专属表落 `pro/admin/src/dal/db/repos/`），`packages/dal/package.json` 仅显式暴露目标域 `repo` 与 `repo.type`，并由 `privateBoundary.mjs`（Vitest + ESLint + AST 门禁）阻断 `mongo/*`、`oceanbase/*`、`_catalog/*`、`_shared/*`、业务层直连 `@fastgpt/dal/db/{mongo,oceanbase}/*` 以及生产代码导入 `@fastgpt/dal/testing/*`；单引擎 `contractPurity.mjs` 驱动根 ESLint 规则 `fastgpt/dal-contract-purity` 统一校验主仓与 Pro 全部 `repo.type.ts` 与 `_shared/*.ts` 的 DB 无关纯净度，Main/Pro 独立 `schema-drift-guard.test.ts` 基于 `@fastgpt/dal/testing/schemaGuard` 校验实库索引同步、OceanBase DDL 二次幂等与注册完整性；DAL 内部按 L0 `types/errors/parse` → L1 `runtime/transaction` → L2 `container/base/mongo/{collection,errors,session,runtime}` → L3 `mongo/{query,base}` → L4 `repos/` 严格单向零环分层；
+  - **过渡期窄视图冻结与 CQRS 只读视图**：严禁新增面向未迁移旧集合的部分窄视图仓储（现有 6 个过渡窄视图由 `schema-drift-guard.test.ts` 冻结并随完整迁移单调收缩）；跨集合只读查询（如 `datasetTrainingError`）须独立落目录且不持有写契约与物理索引；
   - `@fastgpt/service`：领域编排封装为 `XxxService` 类 + 构造函数对象注入（默认 `injectRepo(Token)`），单测零 DB 隔离运行。
 
 ```text
@@ -45,13 +46,13 @@ packages/dal/db/repos/<domain>/
 3. **24 位 Hex `EntityId`（`@fastgpt/global/common/string/entityId`）**：
    - 零驱动依赖的 12B 时间序生成器（`4B 秒时间戳 + 5B 进程熵 + 3B 单调计数器`），100% 兼容现有 94 处 24-hex OpenAPI 契约、S3 路径与 `_id > cursor` 字典序游标，OceanBase 中存为 `VARCHAR(24)`。
 4. **出口 Zod 分级校验（`parse.ts`）**：
-   - 单行读取 `parseRepoRow` 走 **Fail-Fast**（失败抛 `DbRecordCorruptedError`）；
-   - 列表批量读取 `parseRepoRows` 走 **Warn & Skip**（整批快路径失败时退化逐行校验，记录结构化告警并跳过坏行）。
+   - 单行读取 `parseRepoRow` 走 **Fail-Fast**（失败抛 `DbRecordCorruptedError`；写后/删后/抢占返回路径须配合 `.pick()` 窄视图隔离无关历史脏字段）；
+   - 列表批量读取 `parseRepoRows` 走单遍逐行 **Warn & Skip**（记录结构化告警并跳过坏行，避免整批二次重复解析；系统配置快照、引用保护与冷归档等权威读取须避免误走静默跳行）。
 5. **消除 Mongo Change Streams（Redis Pub/Sub + Cron 兜底）**：
-   - 删除 `watch.ts` 与 `volumnMongoWatch.ts`；`@fastgpt/dal/redis` 增加 `subscriber` 角色与 `SignalPubSubChannel`，写操作通过 `afterMongoCommit` 发布轻量信号，丢消息由周期 Cron 对账兜底。
+   - 删除 `watch.ts` 与 `volumnMongoWatch.ts`；`@fastgpt/dal/redis` 增加 `subscriber` 角色与 `SignalPubSubChannel`，写操作通过 `tx.afterCommit` 发布轻量信号，丢消息由周期 Cron 对账兜底。
 6. **生产生效 vs OceanBase 预置能力解耦（三步演进）**：
    - **当前基线（Phase 0 — Mongo 生产 + OceanBase 底座与 Pilot 0 验通）**：Mongo 侧禁用 `autoIndex` + 独立无超时 DDL 连接后台只增补建 + 清零 `deprecated: true` 墓碑；OceanBase 侧建立极简 `mysql2 + Kysely` 运行时与 Pilot 0（`AppRegistration`），并在 CI 保持 SeekDB 真库回归门禁；
-   - **Phase 1A（MongoDB 先行收口重构）**：逐域将 81 张存量业务表收敛至 **DB 无关领域契约 `repo.type.ts` + `mongo/{schema.ts,repo.ts}` + `XxxService` 构造函数注入**，删旧 `schema.ts` 并清退 `packages/service/common/mongo/`。此阶段 `defineRepoToken` 允许暂缺 `oceanbase`：在**未挂载伴生 `fallbackMongo` 的纯 OceanBase** 运行时下拒绝访问并 fail-closed 抛 `DbConfigurationError`；在**已挂载 `fallbackMongo` 的混合模式**下，Mongo-only 仓储自动路由至伴生 Mongo，而默认 `runInTransaction(fn)` 仍走主 OceanBase 方言，因此涉及 Mongo-only 写入的事务编排必须由编排层显式使用 `runInTransaction(fn, { dialect: 'mongo' })` 以防 `DbSession` 方言不匹配。`createContractBackends` 支持同时省略 `oceanBaseTables` 与 `oceanBaseDdls` 仅跑 Mongo 套件，仅对同时显式提供非空 `oceanBaseTables` 与 `oceanBaseDdls` 的仓储运行 SeekDB 套件，避免提前堆砌或误报错，同时保证 `AppRegistration` 与 `schema-drift-guard` 持续绿灯；
+   - **Phase 1A（MongoDB 先行收口重构）**：逐域将 81 张存量业务表收敛至 **DB 无关领域契约 `repo.type.ts`（复用 `DbReadOptions`/`DbWriteOptions`）+ `mongo/{schema.ts,repo.ts}`（复用 `MongoRepositoryBase` 的 `findOffsetPage` / `findManyByInChunks` / `findAllByIdCursor` / `findKeysetPage` / `bulkUpsertChunked` 等高频原语）+ `XxxService` 构造函数注入**，删旧 `schema.ts` 并清退 `packages/service/common/mongo/`（过渡期历史直连判断统一走 `hasLegacyMongoSource()`）。此阶段 `defineRepoToken` 允许暂缺 `oceanbase`：在**未挂载伴生 `fallbackMongo` 的纯 OceanBase** 运行时下拒绝访问并 fail-closed 抛 `DbConfigurationError`；在**已挂载 `fallbackMongo` 的混合模式**下，Mongo-only 仓储自动路由至伴生 Mongo，编排层优先通过 `runInTransaction(fn, { repos: [XxxRepoToken] })` 自动推导单一方言（无 Token 上下文时再显式传 `{ dialect: 'mongo' }`）以防 `DbSession` 方言不匹配。`createContractBackends` 支持同时省略 `oceanBaseTables` 与 `oceanBaseDdls` 仅跑 Mongo 套件，仅对同时显式提供非空 `oceanBaseTables` 与 `oceanBaseDdls` 的仓储运行 SeekDB 套件，避免提前堆砌或误报错，同时保证 `AppRegistration` 与 `schema-drift-guard` 持续绿灯；
    - **Phase 1B（OceanBase 集中补齐）**：在 MongoDB 仓储全部收敛验证后，基于已定型的 DB 无关契约按 Wave 拓扑逐域补齐 `oceanbase/{table.ts,repo.ts}`、接入 `repo.ts` 与 `coreOceanBaseDdls`/`proOceanBaseDdls`、在 `repo.contract.test.ts` 同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls` 跑通 SeekDB 双引擎等价验证，并将编排层显式 `{ dialect: 'mongo' }` 事务切回默认主方言事务（领域契约与上层业务零返工）；
    - **Phase 2（OceanBase 上生产前置阶段）**：补齐版本化 OceanBase DDL 迁移器（Redis 租约锁 + `_fg_migrations` 账本 + 向前兼容回滚）、OceanBase 读写分离/事务超时/慢查询观测，以及带过期时间表的后台分批 TTL 清理。
 

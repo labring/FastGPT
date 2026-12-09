@@ -1,6 +1,6 @@
 import React from 'react';
 import { Box, Flex, Grid, type GridProps, HStack } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '../../../hooks/useSafeTranslation';
 import QuestionTip from '../MyTooltip/QuestionTip';
 
 type Props<T> = Omit<GridProps, 'onChange'> & {
@@ -16,7 +16,7 @@ type Props<T> = Omit<GridProps, 'onChange'> & {
 };
 
 const RadioGroup = <T = any,>({ list, value, onChange, ...props }: Props<T>) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <Flex gap={[3, 5]} fontSize={['sm', 'md']} alignItems={'center'} {...props}>
@@ -55,7 +55,7 @@ const RadioGroup = <T = any,>({ list, value, onChange, ...props }: Props<T>) => 
             </Flex>
           </Box>
           <HStack spacing={0.5} color={'myGray.900'} whiteSpace={'nowrap'} fontSize={'sm'}>
-            <Box>{typeof item.title === 'string' ? t(item.title as any) : item.title}</Box>
+            <Box>{t(item.title)}</Box>
             {!!item.tooltip && <QuestionTip label={item.tooltip} color={'myGray.600'} />}
           </HStack>
         </Flex>

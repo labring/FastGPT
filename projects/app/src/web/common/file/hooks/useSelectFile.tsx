@@ -22,7 +22,7 @@ export const useSelectFile = (props?: {
           key={`${fileType}__${multiple}__${maxCount}`}
           ref={SelectFileDom}
           type="file"
-          accept={fileType}
+          accept={fileType === '*' || !fileType ? undefined : fileType}
           multiple={multiple}
           onChange={(e) => {
             const files = e.target.files;

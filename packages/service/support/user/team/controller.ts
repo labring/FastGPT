@@ -3,6 +3,7 @@ import { type ClientSession, Types } from '../../../common/mongo';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum,
+  effectiveTeamMemberStatuses,
   notLeaveStatus
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoTeamMember } from './teamMemberSchema';
@@ -12,16 +13,19 @@ import { type UpdateTeamProps } from '@fastgpt/global/support/user/team/controll
 import { getTmbPermission } from '../../permission/controller';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupSchema';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import {
+  TeamDefaultRoleVal,
+  TeamDefaultPermissionVal
+} from '@fastgpt/global/support/permission/user/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
 import { getAIApi } from '../../../core/ai/config';
 import { createRootOrg } from '../../permission/org/controllers';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
-import { TeamDefaultPermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { initTeamFreePlan } from '../../wallet/sub/utils';
 import { getUserFallbackTeam } from './fallback';
 import {
@@ -51,20 +55,22 @@ async function getTeamMember(
   if (session) query.session(session);
   const tmb = await query.lean();
   if (!tmb || !tmb.team || tmb.team.deleteTime) {
-    return Promise.reject('member not exist');
+    throw TeamErrEnum.unAuthTeam;
   }
 
-  const [[cancellation], roleResult, memberUser] = await Promise.all([
-    getActiveAccountCancellationsByTeamIds([String(tmb.teamId)]),
-    getTmbPermission({
-      resourceType: PerResourceTypeEnum.team,
-      teamId: tmb.teamId,
-      tmbId: tmb._id,
-      session
-    }),
-    MongoUser.findById(tmb.userId, 'username')
-      .session(session ?? null)
-      .lean()
+  const [[cancellation], roleResult, memberUser] = await runMongoSessionTasks(session, [
+    () => getActiveAccountCancellationsByTeamIds([String(tmb.teamId)]),
+    () =>
+      getTmbPermission({
+        resourceType: PerResourceTypeEnum.team,
+        teamId: String(tmb.teamId),
+        tmbId: String(tmb._id),
+        session
+      }),
+    () =>
+      MongoUser.findById(tmb.userId, 'username')
+        .session(session ?? null)
+        .lean()
   ]);
 
   const role = roleResult ?? TeamDefaultRoleVal;
@@ -110,12 +116,29 @@ export const getTeamOwner = async (teamId: string) => {
   return tmb;
 };
 
+/**
+ * API Key / MCP 运行时与下游执行态允许 `active` 及非手动停用转入的 `pendingLeave` 成员；
+ * 曾被管理员显式停用（`forbidden`）后进入 `pendingLeave` 的成员继续保持拒绝，防止已停用凭证意外恢复。
+ */
+export const buildActiveOrPendingLeaveMemberFilter = () => ({
+  $or: [
+    { status: TeamMemberStatusEnum.active },
+    {
+      status: TeamMemberStatusEnum.pendingLeave,
+      forbiddenBeforePendingLeave: { $ne: true }
+    }
+  ]
+});
+
 export async function getTmbInfoByTmbId({
   tmbId,
-  session
+  session,
+  allowPendingLeave = false
 }: {
   tmbId: string;
   session?: ClientSession;
+  /** 仅限个人 API Key / MCP 运行时调用链放行暂存态成员，Web 登录态保持默认 false。 */
+  allowPendingLeave?: boolean;
 }) {
   if (!tmbId) {
     return Promise.reject('tmbId or userId is required');
@@ -123,7 +146,7 @@ export async function getTmbInfoByTmbId({
   return getTeamMember(
     {
       _id: new Types.ObjectId(String(tmbId)),
-      status: notLeaveStatus
+      ...(allowPendingLeave ? buildActiveOrPendingLeaveMemberFilter() : { status: notLeaveStatus })
     },
     session
   );
@@ -263,7 +286,7 @@ export async function createDefaultTeam({
       ],
       { session }
     );
-    await createTeamDefaultGroup({ teamId: newMember.teamId, avatar, session });
+    await createTeamDefaultGroup({ teamId: String(newMember.teamId), avatar, session });
     await createRootOrg({ teamId: newMember.teamId, session });
     logger.info('Default team created', { userId, teamId: newMember.teamId, tmbId: newMember._id });
     return newMember;
@@ -353,16 +376,11 @@ export async function updateTeam({
 
     // Update member group avatar
     if (avatar) {
-      await MongoMemberGroupModel.updateOne(
-        {
-          teamId: teamId,
-          name: DefaultGroupName
-        },
-        {
-          avatar
-        },
-        { session }
-      );
+      await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
+        teamId: String(teamId),
+        avatar,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       await getS3AvatarSource().refreshAvatar(avatar, team?.avatar, session);
     }
@@ -473,7 +491,7 @@ export async function countEffectiveTeamMembers(teamId: string): Promise<number>
 
   return MongoTeamMember.countDocuments({
     teamId,
-    status: { $ne: TeamMemberStatusEnum.leave },
+    status: { $in: [...effectiveTeamMemberStatuses] },
     ...(shouldExcludeRoot ? { userId: { $ne: rootUser!._id } } : {})
   });
 }

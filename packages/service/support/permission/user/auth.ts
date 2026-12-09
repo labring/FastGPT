@@ -2,7 +2,7 @@ import { type TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { type AuthModeType, type AuthResponseType } from '../type';
-import { NullPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, NullPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import { authCert, parseHeaderCert } from '../auth/common';
 import { MongoUser } from '../../user/schema';
@@ -16,7 +16,10 @@ export async function authUserPer(props: AuthModeType): Promise<
   }
 > {
   const result = await parseHeaderCert(props);
-  const tmb = await getTmbInfoByTmbId({ tmbId: result.tmbId });
+  const tmb = await getTmbInfoByTmbId({
+    tmbId: result.tmbId,
+    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
+  });
 
   if (result.isRoot) {
     return {

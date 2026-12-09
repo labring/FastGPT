@@ -10,10 +10,21 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     ? await MongoTeamMember.findOne({ _id: input.memberId, teamId }).lean()
     : undefined;
   if (input.memberId) assert.ok(member, '成员必须属于本轮团队');
-  global.systemConfig = { teamMode: input.action === 'sync' ? 'sync' : 'multi' };
+  const { getSystemInstanceConfig } = load(
+    'packages/service/common/system/systemInstanceConfig/runtime.ts'
+  );
+  const currentConfig = getSystemInstanceConfig();
+  global.systemInstanceConfig = {
+    ...currentConfig,
+    proEnv: {
+      ...currentConfig.proEnv,
+      teamMode: input.action === 'sync' ? 'sync' : 'multi'
+    }
+  };
   const controller = load('pro/admin/src/service/support/user/controller.ts');
   const { changeOwner } = load('pro/admin/src/service/core/changeOwner.ts');
-  const { mongoSessionRun } = load('packages/service/common/mongo/sessionRun.ts');
+  const { runInTransaction } = load('packages/dal/db/transaction.ts');
+  const { bridgeDbSessionToClientSession } = load('packages/service/common/mongo/sessionRun.ts');
   const { withTeamLock } = load('packages/service/support/user/lock.ts');
   /** 快照只含本团队业务归属，不读取凭证明文或混入其他团队。 */
   const snapshot = async () =>
@@ -24,7 +35,7 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
           [
             'openapis',
             { teamId: oid(teamId) },
-            { _id: 1, tmbId: 1, appId: 1, type: 1, limit: 1, usagePoints: 1 }
+            { _id: 1, tmbId: 1, appId: 1, type: 1, disabled: 1, limit: 1, usagePoints: 1 }
           ],
           ['team_members', { teamId: oid(teamId) }, { _id: 1, role: 1, status: 1 }],
           [
@@ -43,20 +54,25 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     const before = await snapshot();
     let wroteKeys = false;
     await assert.rejects(
-      mongoSessionRun(async (session) => {
-        const changes = await controller.removeUserFromTeam({
-          teamId,
-          memberId: input.memberId,
-          session
-        });
-        assert.ok(changes.length > 0, '必须在真实 Key 交接写入后注入故障');
-        const key = await db
-          .collection('openapis')
-          .findOne({ _id: oid(changes[0].keyId) }, { session });
-        assert.equal(String(key.tmbId), changes[0].toTmbId);
-        wroteKeys = true;
-        throw Error('FG_TEST_ROLLBACK_AFTER_KEY_WRITE');
-      }),
+      runInTransaction(
+        async (tx) => {
+          const { appKeyChanges } = await controller.removeUserFromTeam({
+            teamId,
+            memberId: input.memberId,
+            tx
+          });
+          assert.ok(appKeyChanges.length > 0, '必须在真实 Key 交接写入后注入故障');
+          const session = bridgeDbSessionToClientSession(tx);
+          assert.ok(session, '必须在真实 Mongo 事务会话内校验已写入数据');
+          const key = await db
+            .collection('openapis')
+            .findOne({ _id: oid(appKeyChanges[0].keyId) }, { session });
+          assert.equal(String(key.tmbId), appKeyChanges[0].toTmbId);
+          wroteKeys = true;
+          throw Error('FG_TEST_ROLLBACK_AFTER_KEY_WRITE');
+        },
+        { dialect: 'mongo' }
+      ),
       /FG_TEST_ROLLBACK_AFTER_KEY_WRITE/
     );
     assert.ok(wroteKeys);
@@ -77,7 +93,6 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     await controller.syncUser({ teamId, latestUserList: input.latestUserList });
     return {
       action: input.action,
-      transferResources: input.transferResources,
       state: await snapshot()
     };
   }
@@ -88,12 +103,15 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
       memberships.every((row) => String(row.teamId) === teamId),
       '注销服务不能涉及清单外团队'
     );
+    const { delUserAllSession } = load('packages/service/support/user/session/index.ts');
     const { cleanupAccountCancellationTeams } = load(
       'pro/admin/src/service/support/user/account/cancellation/finalize/cleanupTeams.ts'
     );
     const { checkAccountCancellationResiduals } = load(
       'pro/admin/src/service/support/user/account/cancellation/finalize/residualCheck.ts'
     );
+    // 与 finalizeAccountCancellation 保持一致：清理团队前先吊销会话，避免非 owner 转入 pendingLeave 时因 session 残留阻塞。
+    await delUserAllSession(String(member.userId));
     const cleanup = await cleanupAccountCancellationTeams(String(member.userId));
     let residual;
     const deadline = Date.now() + 60000;
@@ -165,7 +183,18 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     for (let index = 0; index < results.length; index++) {
       const row = results[index];
       if (row.status === 'rejected') {
-        assert.equal(row.reason.name, 'RedisLeaseUnavailableError', '仅允许实际锁竞争拒绝');
+        const isLockContention =
+          row.reason?.name === 'RedisLeaseUnavailableError' ||
+          (row.reason?.name === 'ApiHttpError' && row.reason?.statusCode === 409);
+        assert.ok(
+          isLockContention,
+          '仅允许实际锁竞争拒绝，实际异常：' +
+            JSON.stringify({
+              name: row.reason?.name,
+              statusCode: row.reason?.statusCode,
+              message: row.reason?.message
+            })
+        );
         await (index === 0 ? remove() : transfer());
       }
     }
@@ -174,7 +203,7 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     const keys = await db
       .collection('openapis')
       .find(
-        { teamId: oid(teamId), appId: input.appId, type: 'app' },
+        { teamId: oid(teamId), appId: oid(input.appId), type: 'app' },
         { projection: { _id: 1, tmbId: 1 } }
       )
       .toArray();

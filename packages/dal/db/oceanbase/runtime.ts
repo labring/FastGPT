@@ -136,7 +136,7 @@ export const extractOceanBaseQueryMeta = (
  */
 export const createOceanBaseKyselyLogger = ({
   datasource,
-  getRuntime = getConfiguredDbRuntime
+  getRuntime = () => getConfiguredDbRuntime('oceanbase')
 }: {
   datasource: DbDatasource;
   getRuntime?: () => DbRuntime | undefined;
@@ -166,6 +166,14 @@ export const createOceanBaseKyselyLogger = ({
   };
 };
 
+const isKyselyMysqlPool = (value: unknown): value is MysqlPool =>
+  typeof value === 'object' &&
+  value !== null &&
+  'getConnection' in value &&
+  typeof value.getConnection === 'function' &&
+  'end' in value &&
+  typeof value.end === 'function';
+
 const createOceanBaseKysely = ({
   url,
   connectionLimit,
@@ -182,7 +190,7 @@ const createOceanBaseKysely = ({
       // 交由 Kysely 驱动在首次执行 SQL 时延迟建池，避免未执行查询即 close() 时跳过 destroy() 泄露连接池与 maxIdle 定时器。
       pool: async () => {
         assertOpen();
-        return createPool({
+        const pool: unknown = createPool({
           uri: url,
           connectionLimit,
           waitForConnections: true,
@@ -190,7 +198,11 @@ const createOceanBaseKysely = ({
           charset: 'utf8mb4',
           supportBigNumbers: true,
           bigNumberStrings: true
-        }) as unknown as MysqlPool;
+        });
+        if (!isKyselyMysqlPool(pool)) {
+          throw new DbConfigurationError('mysql2 pool does not implement Kysely MysqlPool');
+        }
+        return pool;
       }
     }),
     log: createOceanBaseKyselyLogger({ datasource })

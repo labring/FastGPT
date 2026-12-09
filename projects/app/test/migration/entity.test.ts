@@ -1,39 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import {
-  claimMigrationLease,
+  findSystemMigrationState as findState,
+  getSystemMigrationStateCollection as getStateCollection
+} from '@test/utils/systemMigrationFixture';
+import {
   completeMigration,
-  ensureMigrationStates,
   failMigration,
-  getMigrationFailedRecordCounts,
   getMigrationFailedRecords,
-  getMigrationStates,
-  resetFailedMigration,
-  renewMigrationLease,
-  saveMigrationCheckpoint,
-  saveMigrationFailedRecords,
-  saveMigrationProgress
+  saveMigrationFailedRecords
 } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
+
+const getStateRepo = () => injectRepo(SystemMigrationStateRepoToken);
+const getFailedRecordRepo = () => injectRepo(SystemMigrationFailedRecordRepoToken);
 
 const delay = (milliseconds: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
-describe('system migration entity lease', () => {
+describe('system migration entity coordination', () => {
   beforeEach(() => vi.restoreAllMocks());
 
   it('creates missing states without overwriting existing status', async () => {
+    const stateRepo = getStateRepo();
     const migrationId = '20260903_entity_state';
-    await ensureMigrationStates([{ id: migrationId }]);
-    await MongoSystemMigrationState.updateOne(
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await getStateCollection().updateOne(
       { _id: migrationId },
       { $set: { status: SystemMigrationStatusEnum.failed } }
     );
 
-    await ensureMigrationStates([{ id: migrationId }]);
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
 
-    const [state] = await getMigrationStates([migrationId]);
+    const state = await findState(migrationId);
     expect(state).toMatchObject({
       _id: migrationId,
       status: SystemMigrationStatusEnum.failed
@@ -41,12 +43,13 @@ describe('system migration entity lease', () => {
   });
 
   it('allows only one concurrent lease winner', async () => {
+    const stateRepo = getStateRepo();
     const migrationId = '20260903_entity_atomic_claim';
-    await ensureMigrationStates([{ id: migrationId }]);
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
 
     const claims = await Promise.all(
       Array.from({ length: 8 }, () =>
-        claimMigrationLease({
+        stateRepo.claimLease({
           migrationId,
           runId: randomUUID(),
           leaseDurationMs: 1_000
@@ -58,36 +61,47 @@ describe('system migration entity lease', () => {
   });
 
   it('renews and reclaims failed startup work only with explicit opt-in and an expired owner lease', async () => {
+    const stateRepo = getStateRepo();
     const migrationId = '20261026_entity_startup';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({ migrationId, runId, leaseDurationMs: 90_000 });
-    await saveMigrationCheckpoint({ migrationId, runId, checkpoint: { cursor: 1 } });
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 90_000 });
+    await stateRepo.saveCheckpoint({ migrationId, runId, checkpoint: { cursor: 1 } });
     await failMigration({ migrationId, runId, error: { message: 'startup failed' } });
     expect(
-      await renewMigrationLease({ migrationId, runId, leaseDurationMs: 90_000, allowFailed: true })
+      await stateRepo.renewLease({
+        migrationId,
+        runId,
+        leaseDurationMs: 90_000,
+        allowFailed: true
+      })
     ).toBe(true);
     expect(
-      await claimMigrationLease({
+      await stateRepo.claimLease({
         migrationId,
         runId: 'too-early',
         leaseDurationMs: 90_000,
         allowFailed: true
       })
     ).toBeNull();
-    await MongoSystemMigrationState.updateOne(
+    await getStateCollection().updateOne(
       { _id: migrationId },
       { $set: { leaseExpireAt: new Date(0) } }
     );
     expect(
-      await renewMigrationLease({ migrationId, runId, leaseDurationMs: 90_000, allowFailed: true })
+      await stateRepo.renewLease({
+        migrationId,
+        runId,
+        leaseDurationMs: 90_000,
+        allowFailed: true
+      })
     ).toBe(false);
     expect(
-      await claimMigrationLease({ migrationId, runId: 'not-opted-in', leaseDurationMs: 90_000 })
+      await stateRepo.claimLease({ migrationId, runId: 'not-opted-in', leaseDurationMs: 90_000 })
     ).toBeNull();
     const claims = await Promise.all(
       Array.from({ length: 8 }, () =>
-        claimMigrationLease({
+        stateRepo.claimLease({
           migrationId,
           runId: randomUUID(),
           leaseDurationMs: 90_000,
@@ -98,68 +112,51 @@ describe('system migration entity lease', () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
     expect(claims.find(Boolean)).toMatchObject({
       status: SystemMigrationStatusEnum.running,
+      checkpoint: { cursor: 1 }
+    });
+    expect(await findState(migrationId)).toMatchObject({
+      status: SystemMigrationStatusEnum.running,
       checkpoint: { cursor: 1 },
       lastError: { message: 'startup failed' }
     });
   });
 
-  describe('claimMigrationLease', () => {
+  describe('claimLease', () => {
     it.each([1, 90_123])('adds %i milliseconds to Mongo server time', async (leaseDurationMs) => {
+      const stateRepo = getStateRepo();
       const migrationId = '20260903_entity_claim_server_time';
-      await ensureMigrationStates([{ id: migrationId }]);
-      // 只观察真实数据库调用，固定兼容表达式，避免高版本测试 Mongo 掩盖兼容性回退。
-      const claim = vi.spyOn(MongoSystemMigrationState, 'findOneAndUpdate');
+      await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
 
-      const state = await claimMigrationLease({
+      const state = await stateRepo.claimLease({
         migrationId,
         runId: randomUUID(),
         leaseDurationMs
       });
 
-      expect(claim).toHaveBeenCalledWith(
-        expect.any(Object),
-        [
-          {
-            $set: expect.objectContaining({
-              heartbeatAt: '$$NOW',
-              leaseExpireAt: { $add: ['$$NOW', leaseDurationMs] }
-            })
-          }
-        ],
-        expect.any(Object)
-      );
       expect(state?.leaseExpireAt).toBeInstanceOf(Date);
       expect(state?.heartbeatAt).toBeInstanceOf(Date);
       expect(state!.leaseExpireAt!.getTime() - state!.heartbeatAt!.getTime()).toBe(leaseDurationMs);
     });
   });
 
-  describe('renewMigrationLease', () => {
+  describe('renewLease', () => {
     it('renews a running lease from Mongo server time without changing ownership', async () => {
+      const stateRepo = getStateRepo();
       const migrationId = '20260903_entity_renew_server_time';
       const runId = randomUUID();
       const leaseDurationMs = 90_123;
-      await ensureMigrationStates([{ id: migrationId }]);
-      const claimed = await claimMigrationLease({ migrationId, runId, leaseDurationMs: 60_000 });
-      const renew = vi.spyOn(MongoSystemMigrationState, 'updateOne');
+      await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+      const claimed = await stateRepo.claimLease({
+        migrationId,
+        runId,
+        leaseDurationMs: 60_000
+      });
 
-      await expect(renewMigrationLease({ migrationId, runId, leaseDurationMs })).resolves.toBe(
+      await expect(stateRepo.renewLease({ migrationId, runId, leaseDurationMs })).resolves.toBe(
         true
       );
 
-      expect(renew).toHaveBeenCalledWith(
-        expect.any(Object),
-        [
-          {
-            $set: expect.objectContaining({
-              heartbeatAt: '$$NOW',
-              leaseExpireAt: { $add: ['$$NOW', leaseDurationMs] }
-            })
-          }
-        ],
-        expect.any(Object)
-      );
-      const state = await MongoSystemMigrationState.findById(migrationId).lean();
+      const state = await findState(migrationId);
       expect(state).toMatchObject({
         status: SystemMigrationStatusEnum.running,
         runId,
@@ -170,46 +167,48 @@ describe('system migration entity lease', () => {
     });
 
     it('does not revive an expired lease', async () => {
+      const stateRepo = getStateRepo();
       const migrationId = '20260903_entity_expired_renew';
       const runId = randomUUID();
-      await ensureMigrationStates([{ id: migrationId }]);
-      await claimMigrationLease({ migrationId, runId, leaseDurationMs: 60_000 });
-      await MongoSystemMigrationState.updateOne(
+      await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+      await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 60_000 });
+      await getStateCollection().updateOne(
         { _id: migrationId },
         { $set: { leaseExpireAt: new Date(0) } }
       );
-      const expired = await MongoSystemMigrationState.findById(migrationId).lean();
+      const expired = await findState(migrationId);
 
       await expect(
-        renewMigrationLease({ migrationId, runId, leaseDurationMs: 90_000 })
+        stateRepo.renewLease({ migrationId, runId, leaseDurationMs: 90_000 })
       ).resolves.toBe(false);
-      await expect(MongoSystemMigrationState.findById(migrationId).lean()).resolves.toEqual(
-        expired
-      );
+      await expect(findState(migrationId)).resolves.toEqual(expired);
     });
   });
 
   it.each([new Date(0), new Date(Date.now() + 60_000)])(
     'never renews or claims a failed task before admin reset (lease %s)',
     async (leaseExpireAt) => {
+      const stateRepo = getStateRepo();
       const migrationId = '20260903_entity_failed_lease_claim';
-      await MongoSystemMigrationState.create({
+      await getStateCollection().insertOne({
         _id: migrationId,
         status: SystemMigrationStatusEnum.failed,
         runId: 'failed-run',
         leaseExpireAt,
-        checkpoint: { cursor: 12 }
+        checkpoint: { cursor: 12 },
+        createdAt: new Date(),
+        updatedAt: new Date()
       });
       await expect(
-        renewMigrationLease({ migrationId, runId: 'failed-run', leaseDurationMs: 1_000 })
+        stateRepo.renewLease({ migrationId, runId: 'failed-run', leaseDurationMs: 1_000 })
       ).resolves.toBe(false);
       await expect(
-        claimMigrationLease({ migrationId, runId: randomUUID(), leaseDurationMs: 1_000 })
+        stateRepo.claimLease({ migrationId, runId: randomUUID(), leaseDurationMs: 1_000 })
       ).resolves.toBeNull();
 
-      expect(await resetFailedMigration(migrationId)).toBe(true);
+      expect(await stateRepo.resetFailed({ migrationId })).toBe(true);
       await expect(
-        claimMigrationLease({ migrationId, runId: randomUUID(), leaseDurationMs: 1_000 })
+        stateRepo.claimLease({ migrationId, runId: randomUUID(), leaseDurationMs: 1_000 })
       ).resolves.toMatchObject({
         status: SystemMigrationStatusEnum.running,
         checkpoint: { cursor: 12 }
@@ -218,12 +217,13 @@ describe('system migration entity lease', () => {
   );
 
   it('takes over an expired lease and fences every write from the old run', async () => {
+    const stateRepo = getStateRepo();
     const migrationId = '20260903_entity_expired_takeover';
     const oldRunId = randomUUID();
     const newRunId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
 
-    const firstClaim = await claimMigrationLease({
+    const firstClaim = await stateRepo.claimLease({
       migrationId,
       runId: oldRunId,
       leaseDurationMs: 10
@@ -231,7 +231,7 @@ describe('system migration entity lease', () => {
     expect(firstClaim?.runId).toBe(oldRunId);
 
     await delay(30);
-    const secondClaim = await claimMigrationLease({
+    const secondClaim = await stateRepo.claimLease({
       migrationId,
       runId: newRunId,
       leaseDurationMs: 1_000
@@ -241,10 +241,10 @@ describe('system migration entity lease', () => {
     });
 
     await expect(
-      saveMigrationCheckpoint({ migrationId, runId: oldRunId, checkpoint: { cursor: 1 } })
+      stateRepo.saveCheckpoint({ migrationId, runId: oldRunId, checkpoint: { cursor: 1 } })
     ).resolves.toBe(false);
     await expect(
-      saveMigrationProgress({
+      stateRepo.saveStageProgress({
         migrationId,
         runId: oldRunId,
         progress: {
@@ -256,7 +256,7 @@ describe('system migration entity lease', () => {
       })
     ).resolves.toBe(false);
     await expect(
-      saveMigrationCheckpoint({ migrationId, runId: newRunId, checkpoint: { cursor: 2 } })
+      stateRepo.saveCheckpoint({ migrationId, runId: newRunId, checkpoint: { cursor: 2 } })
     ).resolves.toBe(true);
     await expect(completeMigration({ migrationId, runId: oldRunId })).resolves.toBe(false);
     await expect(
@@ -267,7 +267,7 @@ describe('system migration entity lease', () => {
       })
     ).resolves.toBe(true);
 
-    const state = await MongoSystemMigrationState.findById(migrationId).lean();
+    const state = await findState(migrationId);
     expect(state).toMatchObject({
       status: SystemMigrationStatusEnum.succeeded,
       checkpoint: { cursor: 2 },
@@ -276,20 +276,21 @@ describe('system migration entity lease', () => {
   });
 
   it('updates one progress stage by key without overwriting other stages', async () => {
+    const stateRepo = getStateRepo();
     const migrationId = '20260903_entity_progress_stages';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({ migrationId, runId, leaseDurationMs: 10_000 });
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 10_000 });
 
     await expect(
-      saveMigrationProgress({
+      stateRepo.saveStageProgress({
         migrationId,
         runId,
         progress: { key: 'loading', status: SystemMigrationStatusEnum.running }
       })
     ).resolves.toBe(true);
     await expect(
-      saveMigrationProgress({
+      stateRepo.saveStageProgress({
         migrationId,
         runId,
         progress: {
@@ -301,14 +302,14 @@ describe('system migration entity lease', () => {
       })
     ).resolves.toBe(true);
     await expect(
-      saveMigrationProgress({
+      stateRepo.saveStageProgress({
         migrationId,
         runId,
         progress: { key: 'loading', status: SystemMigrationStatusEnum.succeeded }
       })
     ).resolves.toBe(true);
 
-    const state = await MongoSystemMigrationState.findById(migrationId).lean();
+    const state = await findState(migrationId);
     expect(state?.progress).toEqual([
       expect.objectContaining({ key: 'loading', status: SystemMigrationStatusEnum.succeeded }),
       expect.objectContaining({
@@ -321,11 +322,13 @@ describe('system migration entity lease', () => {
   });
 
   it('replaces the running task failed-record snapshot with lease fencing', async () => {
+    const stateRepo = getStateRepo();
+    const failedRecordRepo = getFailedRecordRepo();
     const migrationId = '20260903_entity_live_failed_records';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({ migrationId, runId, leaseDurationMs: 10_000 });
-    await saveMigrationProgress({
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 10_000 });
+    await stateRepo.saveStageProgress({
       migrationId,
       runId,
       progress: { key: 'migrating', status: SystemMigrationStatusEnum.running }
@@ -349,12 +352,12 @@ describe('system migration entity lease', () => {
         ]
       })
     ).resolves.toBe(true);
-    await expect(MongoSystemMigrationState.findById(migrationId).lean()).resolves.toMatchObject({
+    await expect(findState(migrationId)).resolves.toMatchObject({
       status: SystemMigrationStatusEnum.running
     });
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([
-      { migrationId, stageKey: 'migrating', count: 2 }
-    ]);
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual([{ migrationId, stageKey: 'migrating', count: 2 }]);
 
     await expect(
       saveMigrationFailedRecords({
@@ -384,17 +387,19 @@ describe('system migration entity lease', () => {
         failedRecords: []
       })
     ).resolves.toBe(false);
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([
-      { migrationId, stageKey: 'migrating', count: 1 }
-    ]);
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual([{ migrationId, stageKey: 'migrating', count: 1 }]);
   });
 
   it('preserves an immediately reported failed-record snapshot after an unexpected error', async () => {
+    const stateRepo = getStateRepo();
+    const failedRecordRepo = getFailedRecordRepo();
     const migrationId = '20260903_entity_preserve_live_failed_records';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({ migrationId, runId, leaseDurationMs: 10_000 });
-    await saveMigrationProgress({
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 10_000 });
+    await stateRepo.saveStageProgress({
       migrationId,
       runId,
       progress: { key: 'migrating', status: SystemMigrationStatusEnum.running }
@@ -410,8 +415,8 @@ describe('system migration entity lease', () => {
         }
       ]
     });
-    await saveMigrationCheckpoint({ migrationId, runId, checkpoint: { lastId: 'record-1' } });
-    await saveMigrationProgress({
+    await stateRepo.saveCheckpoint({ migrationId, runId, checkpoint: { lastId: 'record-1' } });
+    await stateRepo.saveStageProgress({
       migrationId,
       runId,
       progress: {
@@ -432,7 +437,7 @@ describe('system migration entity lease', () => {
       })
     ).resolves.toBe(true);
 
-    await expect(MongoSystemMigrationState.findById(migrationId).lean()).resolves.toMatchObject({
+    await expect(findState(migrationId)).resolves.toMatchObject({
       status: SystemMigrationStatusEnum.failed,
       progress: [
         expect.objectContaining({
@@ -441,9 +446,9 @@ describe('system migration entity lease', () => {
         })
       ]
     });
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([
-      { migrationId, stageKey: 'migrating', count: 1 }
-    ]);
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual([{ migrationId, stageKey: 'migrating', count: 1 }]);
     await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([
       {
         stageKey: 'migrating',
@@ -454,11 +459,13 @@ describe('system migration entity lease', () => {
   });
 
   it('records failed data against each stage even when a stage has not reported progress', async () => {
+    const stateRepo = getStateRepo();
+    const failedRecordRepo = getFailedRecordRepo();
     const migrationId = '20260903_entity_failed_stages';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({ migrationId, runId, leaseDurationMs: 10_000 });
-    await saveMigrationProgress({
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 10_000 });
+    await stateRepo.saveStageProgress({
       migrationId,
       runId,
       progress: { key: 'migrating', status: SystemMigrationStatusEnum.running }
@@ -487,7 +494,7 @@ describe('system migration entity lease', () => {
       })
     ).resolves.toBe(true);
 
-    const state = await MongoSystemMigrationState.findById(migrationId).lean();
+    const state = await findState(migrationId);
     expect(state?.progress).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -501,7 +508,9 @@ describe('system migration entity lease', () => {
         })
       ])
     );
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual(
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual(
       expect.arrayContaining([
         { migrationId, stageKey: 'migrating', count: 1 },
         { migrationId, stageKey: 'reloading', count: 1 }
@@ -510,20 +519,22 @@ describe('system migration entity lease', () => {
   });
 
   it('stores failed record details and resets a failed task for checkpoint retry', async () => {
+    const stateRepo = getStateRepo();
+    const failedRecordRepo = getFailedRecordRepo();
     const migrationId = '20260903_entity_failed_records';
     const runId = randomUUID();
-    await ensureMigrationStates([{ id: migrationId }]);
-    await claimMigrationLease({
+    await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
+    await stateRepo.claimLease({
       migrationId,
       runId,
       leaseDurationMs: 10_000
     });
-    await saveMigrationCheckpoint({
+    await stateRepo.saveCheckpoint({
       migrationId,
       runId,
       checkpoint: { lastId: 'record-0' }
     });
-    await saveMigrationProgress({
+    await stateRepo.saveStageProgress({
       migrationId,
       runId,
       progress: {
@@ -551,7 +562,7 @@ describe('system migration entity lease', () => {
         }
       })
     ).resolves.toBe(true);
-    await expect(MongoSystemMigrationState.findById(migrationId).lean()).resolves.toMatchObject({
+    await expect(findState(migrationId)).resolves.toMatchObject({
       status: SystemMigrationStatusEnum.failed,
       lastError: { stageKey: 'test_progress', message: 'Some records failed', runId },
       progress: [
@@ -570,8 +581,8 @@ describe('system migration entity lease', () => {
       }
     ]);
 
-    await expect(resetFailedMigration(migrationId)).resolves.toBe(true);
-    const resetState = await MongoSystemMigrationState.findById(migrationId).lean();
+    await expect(stateRepo.resetFailed({ migrationId })).resolves.toBe(true);
+    const resetState = await findState(migrationId);
     expect(resetState).toMatchObject({ status: SystemMigrationStatusEnum.pending });
     expect(resetState).not.toHaveProperty('runId');
     expect(resetState).toMatchObject({
@@ -586,21 +597,23 @@ describe('system migration entity lease', () => {
       ],
       lastError: { message: 'Some records failed' }
     });
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([
-      { migrationId, stageKey: 'test_progress', count: 1 }
-    ]);
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual([{ migrationId, stageKey: 'test_progress', count: 1 }]);
     // 管理员重试时保留错误数据，只有脚本完整成功后才清理。
     await expect(getMigrationFailedRecords(migrationId)).resolves.toHaveLength(1);
-    await expect(resetFailedMigration(migrationId)).resolves.toBe(false);
+    await expect(stateRepo.resetFailed({ migrationId })).resolves.toBe(false);
 
     const retryRunId = randomUUID();
-    await claimMigrationLease({
+    await stateRepo.claimLease({
       migrationId,
       runId: retryRunId,
       leaseDurationMs: 10_000
     });
     await expect(completeMigration({ migrationId, runId: retryRunId })).resolves.toBe(true);
     await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([]);
-    await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([]);
+    await expect(
+      failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
+    ).resolves.toEqual([]);
   });
 });

@@ -10,35 +10,35 @@ import type {
  * 在 API 边界收敛为数组，调用方（模板管理页）无需重复判断降级形态。
  */
 export const getSystemTemplates = async () => {
-  const res = await GET<AppTemplateSchemaType[]>('/proApi/admin/app/templates/list');
+  const res = await GET<AppTemplateSchemaType[]>({ url: '/proApi/admin/app/templates/list' });
   return Array.isArray(res) ? res : [];
 };
 
 export const postCreateTemplate = (data: CreateTemplateBodyType) =>
-  POST('/proApi/admin/app/templates/create', data);
+  POST({ url: '/proApi/admin/app/templates/create', data });
 
 export const putUpdateTemplate = (data: UpdateTemplateBodyType) =>
-  PUT('/proApi/admin/app/templates/update', data);
+  PUT({ url: '/proApi/admin/app/templates/update', data });
 
 export const delTemplate = (data: { id: string }) =>
-  DELETE('/proApi/admin/app/templates/delete', data);
+  DELETE({ url: '/proApi/admin/app/templates/delete', data });
 
 export const putUpdateQuickTemplate = (data: { templateIds: string[] }) =>
-  PUT('/proApi/admin/app/templates/updateQuickTemplate', data);
+  PUT({ url: '/proApi/admin/app/templates/updateQuickTemplate', data });
 
 export const putUpdateTemplateOrder = (data: {
   templates: { templateId: string; order: number }[];
-}) => PUT('/proApi/admin/app/templates/updateOrder', data);
+}) => PUT({ url: '/proApi/admin/app/templates/updateOrder', data });
 
 export const postSaveTemplateType = (data: {
   typeId: string;
   typeName: string;
   typeOrder: number;
-}) => POST('/proApi/admin/app/templateType/save', data);
+}) => POST({ url: '/proApi/admin/app/templateType/save', data });
 
 export const delTemplateType = (data: { typeId: string }) =>
-  DELETE('/proApi/admin/app/templateType/delete', data);
+  DELETE({ url: '/proApi/admin/app/templateType/delete', data });
 
 export const putUpdateTemplateTypeOrder = (data: {
   types: { typeId: string; typeOrder: number }[];
-}) => PUT('/proApi/admin/app/templateType/updateOrder', data);
+}) => PUT({ url: '/proApi/admin/app/templateType/updateOrder', data });

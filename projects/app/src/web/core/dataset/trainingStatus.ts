@@ -2,6 +2,7 @@ import {
   CollectionTrainingStatusEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { TFunction } from 'next-i18next';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
@@ -23,26 +24,36 @@ export const getTrainingStageText = (mode?: TrainingModeEnum) => {
     [TrainingModeEnum.rebuildIndex]: i18nT('dataset:process.Index_Rebuild'),
     [TrainingModeEnum.rebuildSynonym]: i18nT('dataset:process.Synonym_Rebuild'),
     [TrainingModeEnum.index]: i18nT('dataset:process.Vectorizing')
-  };
+  } as const;
 
   return mode ? textMap[mode] : i18nT('dataset:process.Waiting');
+};
+
+const pausedStatusTextMap: Record<DatasetCollectionTrainingPausedStatus, string> = {
+  paused_capacity: i18nT('dataset:training.status_paused_capacity'),
+  paused_unpaid: i18nT('dataset:training.status_paused_unpaid')
 };
 
 /**
  * 根据集合中最慢的训练任务和状态，获取整体训练状态文本
  * @param params.slowestTrainingMode - 最慢任务的训练模式
  * @param params.slowestTrainingStatus - 最慢任务的训练状态
- * @returns 国际化后的状态文本（错误/进行中具体阶段/等待中/已就绪）
+ * @param params.pausedStatus - 团队额度不足暂停原因
+ * @returns 国际化后的状态文本（暂停原因/错误/进行中具体阶段/等待中/已就绪）
  */
 export const getCollectionTrainingStatusText = ({
   slowestTrainingMode,
-  slowestTrainingStatus
+  slowestTrainingStatus,
+  pausedStatus
 }: {
   slowestTrainingMode?: TrainingModeEnum;
   slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }) => {
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
-    return i18nT('dataset:training.status_error');
+    return pausedStatus
+      ? pausedStatusTextMap[pausedStatus]
+      : i18nT('dataset:training.status_error');
   }
 
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.running && slowestTrainingMode) {
@@ -63,24 +74,27 @@ export const getCollectionTrainingStatusText = ({
  * @returns 国际化后的阶段文本字符串
  */
 export const formatTrainingStageText = (mode: TrainingModeEnum | undefined, t: TFunction) => {
-  return t(getTrainingStageText(mode) as any);
+  return t(getTrainingStageText(mode));
 };
 
 /**
  * 根据集合中最慢的训练任务和状态，获取状态标签的颜色主题
  * @param params.slowestTrainingMode - 最慢任务的训练模式
  * @param params.slowestTrainingStatus - 最慢任务的训练状态
+ * @param params.pausedStatus - 团队额度不足暂停原因
  * @returns MyTag 可消费的颜色主题名
  */
 export const getCollectionTrainingStatusColorSchema = ({
   slowestTrainingMode,
-  slowestTrainingStatus
+  slowestTrainingStatus,
+  pausedStatus
 }: {
   slowestTrainingMode?: TrainingModeEnum;
   slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }): ColorSchemaType => {
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
-    return 'lightRed';
+    return pausedStatus ? 'yellow' : 'lightRed';
   }
 
   if (slowestTrainingStatus !== CollectionTrainingStatusEnum.running) {

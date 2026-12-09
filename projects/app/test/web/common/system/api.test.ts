@@ -21,23 +21,23 @@ describe('getUserModelCatalog', () => {
 
     getUserModelCatalog({ version: 'version-1', outLinkAuthData });
 
-    expect(requestMocks.GET).toHaveBeenCalledWith(
-      '/core/ai/model/catalog',
-      {
+    expect(requestMocks.GET).toHaveBeenCalledWith({
+      url: '/core/ai/model/catalog',
+      params: {
         version: 'version-1',
         outLinkAuthData: JSON.stringify(outLinkAuthData)
       },
-      { deduplicate: true }
-    );
+      config: { deduplicate: true }
+    });
   });
 
   it('forwards explicit creator expansion for member display requests', () => {
     getUserModelCatalog({ includeSourceMember: true, orderBy: 'custom' });
 
-    expect(requestMocks.GET).toHaveBeenCalledWith(
-      '/core/ai/model/catalog',
-      { includeSourceMember: true, orderBy: 'custom', outLinkAuthData: undefined },
-      { deduplicate: true }
-    );
+    expect(requestMocks.GET).toHaveBeenCalledWith({
+      url: '/core/ai/model/catalog',
+      params: { includeSourceMember: true, orderBy: 'custom', outLinkAuthData: undefined },
+      config: { deduplicate: true }
+    });
   });
 });

@@ -3,6 +3,7 @@
 */
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
+import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
@@ -84,7 +85,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionDetailRespons
       dataCounts,
       qaCounts,
       parseStatus: document?.training?.parse?.status,
-      pausedUnpaid: document?.training?.status === 'paused_unpaid'
+      pausedStatus: getDatasetTrainingPausedStatus(document?.training?.status)
     });
   };
 

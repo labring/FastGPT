@@ -2,6 +2,7 @@ import { createChatSourceInputSchema, transformChatSourceInput } from '../api';
 import { z } from 'zod';
 import { createPaginationSchema } from '../../../api';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 
 /* ============================================================================
  * API: 获取对话输入引导列表
@@ -89,7 +90,7 @@ export type CreateChatInputGuideResponseType = z.infer<typeof CreateChatInputGui
 export const DeleteChatInputGuideBodySchema = z.object({
   appId: z.string().meta({ example: '68ad85a7463006c963799a05', description: '应用 ID' }),
   dataIdList: z
-    .array(z.string())
+    .array(EntityIdStringSchema)
     .min(1)
     .meta({
       example: ['68ad85a7463006c963799a05', '68ad85a7463006c963799a06'],
@@ -153,7 +154,10 @@ export type QueryChatInputGuideResponseType = z.infer<typeof QueryChatInputGuide
 
 export const UpdateChatInputGuideBodySchema = z.object({
   appId: z.string().meta({ example: '68ad85a7463006c963799a05', description: '应用 ID' }),
-  dataId: z.string().meta({ example: '68ad85a7463006c963799a05', description: '要更新的引导 ID' }),
+  dataId: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '要更新的引导 ID'
+  }),
   text: z.string().min(1).meta({ example: '如何开始使用？', description: '新的引导文本' })
 });
 export type UpdateChatInputGuideBodyType = z.infer<typeof UpdateChatInputGuideBodySchema>;

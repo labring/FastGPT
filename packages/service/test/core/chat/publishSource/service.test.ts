@@ -2,16 +2,18 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import {
   extendChatPublishSources,
   updateChatPublishSource
 } from '@fastgpt/service/core/chat/publishSource/service';
-import { buildChatPublishSourceFilter } from '@fastgpt/service/core/chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 
 const oid = () => new Types.ObjectId().toString();
 let scope: { teamId: string; tmbId: string; sourceId: string; sourceType: ChatSourceTypeEnum };
@@ -256,30 +258,69 @@ describe('updateChatPublishSource', () => {
       create.mockRestore();
     }
   });
+
+  it('仅对 test 来源在创建与更新时同步 appSandboxEnabled 且保留其他 metadata 字段', async () => {
+    await updateChatPublishSource({
+      ...scope,
+      chatId,
+      source: ChatSourceEnum.test,
+      appSandboxEnabled: true
+    });
+    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+      [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: true
+    });
+
+    await MongoChat.updateOne({ chatId }, { $set: { 'metadata.custom': 'keep' } });
+    await updateChatPublishSource({
+      ...scope,
+      chatId,
+      source: ChatSourceEnum.test,
+      appSandboxEnabled: false
+    });
+    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+      [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false,
+      custom: 'keep'
+    });
+
+    await updateChatPublishSource({
+      ...scope,
+      chatId: 'online-chat',
+      source: ChatSourceEnum.online,
+      appSandboxEnabled: true
+    });
+    expect((await MongoChat.findOne({ chatId: 'online-chat' }).lean())?.metadata).toBeUndefined();
+  });
 });
 
 describe('extendChatPublishSources', () => {
   it('按渠道批量关联当前名称，遵守团队和资源归属并兼容旧名', async () => {
-    const key = await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.app,
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      apiKey: 'test-credential',
-      name: '改名后的后台',
-      appId: oid()
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const key = await openApiRepo.create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        apiKey: 'test-credential',
+        name: '改名后的后台',
+        appId: oid()
+      }
     });
-    const foreign = await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.personal,
-      teamId: oid(),
-      tmbId: oid(),
-      apiKey: 'foreign-credential',
-      name: '不可泄漏'
+    const foreign = await openApiRepo.create({
+      data: {
+        type: ApiKeyTypeEnum.personal,
+        teamId: oid(),
+        tmbId: oid(),
+        apiKey: 'foreign-credential',
+        name: '不可泄漏'
+      }
     });
-    const mcp = await MongoMcpKey.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      name: '工具',
-      apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
+    const mcp = await injectRepo(McpKeyRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        name: '工具',
+        apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
+      }
     });
     const share = await MongoOutLink.create({
       teamId: scope.teamId,

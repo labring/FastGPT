@@ -25,9 +25,6 @@ import { getOutputDisconnectCommands } from '@/web/core/workflow/utils';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 
-/** 选项源柄的平移量：模块级常量，避免每次渲染换数组身份打穿 MySourceHandle 的 React.memo。 */
-const optionHandleTranslate = [9, 0] as [number, number];
-
 const NodeUserSelect = ({ data, selected }: CanvasNodeProps) => {
   const { t } = useTranslation();
   const { nodeId } = data;
@@ -110,9 +107,8 @@ const NodeUserSelect = ({ data, selected }: CanvasNodeProps) => {
                 !snapshot.isDragging && (
                   <MySourceHandle
                     nodeId={nodeId}
-                    handleId={getHandleId(nodeId, 'source', item.key)}
+                    handleId={getHandleId({ nodeId, type: 'source', key: item.key })}
                     position={Position.Right}
-                    translate={optionHandleTranslate}
                     nodeAnchored
                   />
                 )

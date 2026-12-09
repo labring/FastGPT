@@ -6,24 +6,42 @@ import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
+import type {
+  AgentSkillsVersionDTO,
+  AgentSkillsVersionRepository
+} from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { createTarZstStream, type TarEntry } from '@fastgpt/service/common/file/tarZst';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const encodeTarZst = (entries: TarEntry[]) => buffer(createTarZstStream(entries));
+
+const versionRepoOverrides = vi.hoisted(
+  (): Partial<Pick<AgentSkillsVersionRepository, 'findByIdAndSkillId'>> => ({})
+);
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<
+    Pick<
+      SandboxInstanceRepository,
+      'findBySandboxIdAndSource' | 'findBySource' | 'updateRunningBySandboxId'
+    >
+  > => ({})
+);
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   mongoSkillFindOne: vi.fn(),
-  mongoVersionFindOne: vi.fn(),
   packSandboxDirectory: vi.fn(),
   uploadSkillPackageStream: vi.fn(),
-  deleteSkillPackage: vi.fn(),
   connectToOpenSandbox: vi.fn(),
   disconnectSandbox: vi.fn(),
   getSandboxClient: vi.fn(),
-  findSandboxInstanceBySandboxIdAndSource: vi.fn(),
-  findSandboxInstanceBySource: vi.fn(),
-  hasPendingLegacySandboxInstance: vi.fn(),
-  updateSandboxInstanceRecordBySandboxId: vi.fn(),
+  findSandboxInstanceBySandboxIdAndSource:
+    vi.fn<SandboxInstanceRepository['findBySandboxIdAndSource']>(),
+  findSandboxInstanceBySource: vi.fn<SandboxInstanceRepository['findBySource']>(),
+  hasPendingLegacySandboxInstance: vi.fn<() => Promise<boolean>>(),
+  updateSandboxInstanceRecordBySandboxId:
+    vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
   assertSandboxAvailable: vi.fn(),
   prepareSandbox: vi.fn(),
   preparePackageMirrors: vi.fn(),
@@ -37,9 +55,22 @@ vi.mock('@fastgpt/service/core/ai/skill/model/schema', () => ({
   MongoAgentSkills: { findOne: mocks.mongoSkillFindOne }
 }));
 
-vi.mock('@fastgpt/service/core/ai/skill/version/schema', () => ({
-  MongoAgentSkillsVersion: { findOne: mocks.mongoVersionFindOne }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const withVersionMock = createDalRepoContainerMock({
+    actual,
+    tokenName: 'AgentSkillsVersionRepository',
+    overrides: versionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withVersionMock,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/ai/skill/package/constants', () => ({
   DEFAULT_GITIGNORE_CONTENT: '.venv/\nnode_modules/\n'
@@ -50,8 +81,7 @@ vi.mock('@fastgpt/service/core/ai/skill/package/storage', async (importOriginal)
     await importOriginal<typeof import('@fastgpt/service/core/ai/skill/package/storage')>();
   return {
     ...actual,
-    uploadSkillPackageStream: mocks.uploadSkillPackageStream,
-    deleteSkillPackage: mocks.deleteSkillPackage
+    uploadSkillPackageStream: mocks.uploadSkillPackageStream
   };
 });
 
@@ -98,11 +128,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
   getSandboxClient: mocks.getSandboxClient
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  findSandboxInstanceBySandboxIdAndSource: mocks.findSandboxInstanceBySandboxIdAndSource,
-  findSandboxInstanceBySource: mocks.findSandboxInstanceBySource,
-  hasPendingLegacySandboxInstance: mocks.hasPendingLegacySandboxInstance,
-  updateSandboxInstanceRecordBySandboxId: mocks.updateSandboxInstanceRecordBySandboxId
+vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy', () => ({
+  hasPendingLegacySandboxInstance: mocks.hasPendingLegacySandboxInstance
 }));
 
 vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
@@ -152,16 +179,29 @@ const createResource = (status = 'running', overrides: Record<string, unknown> =
     ...overrides
   }) as any;
 
+const createMockVersion = (
+  overrides: Partial<AgentSkillsVersionDTO> = {}
+): AgentSkillsVersionDTO => ({
+  _id: 'version-1',
+  skillId: 'skill-1',
+  tmbId: 'tmb-1',
+  versionName: '',
+  storageKey: 'storage-key',
+  runtimeSkills: [],
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides
+});
+
 const createContext = (
   params: {
-    existingInstance?: any;
+    existingInstance?: SkillEditRuntimeContext['existingInstance'];
   } = {}
 ): SkillEditRuntimeContext => ({
   skillId: 'skill-1',
   teamId: 'team-1',
   createConfig: { image: 'runtime-image:v2' },
   runtimeImage: 'runtime-image:v2',
-  currentVersion: { _id: 'version-1', skillId: 'skill-1', storageKey: 'storage-key' } as any,
+  currentVersion: createMockVersion(),
   sessionId: 'edit-debug-skill-1',
   targetVersionId: 'version-1',
   existingInstance: params.existingInstance ?? null
@@ -174,9 +214,12 @@ const createPackageSandbox = () => ({
 describe('skillEdit streaming packaging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     (global as any).systemInstanceConfig = createDefaultInstanceConfig();
     mocks.disconnectSandbox.mockResolvedValue(undefined);
-    mocks.deleteSkillPackage.mockResolvedValue(undefined);
     mocks.withSandboxLease.mockImplementation(async ({ fn }) =>
       fn({ signal: new AbortController().signal, assertValid: vi.fn() })
     );
@@ -245,11 +288,10 @@ describe('skillEdit streaming packaging', () => {
         }
       ]
     });
-    expect(mocks.deleteSkillPackage).not.toHaveBeenCalled();
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(sandbox);
   });
 
-  it('cleans up uploaded uncommitted S3 object when no SKILL.md exists at any depth', async () => {
+  it('relies on upload TTL instead of deleting S3 object when no SKILL.md exists at any depth', async () => {
     const sandbox = createPackageSandbox();
     mocks.connectToOpenSandbox.mockResolvedValueOnce(sandbox);
 
@@ -281,9 +323,6 @@ describe('skillEdit streaming packaging', () => {
     expect(err).toBeInstanceOf(UserError);
     expect(err.message).toBe(SkillErrEnum.missingSkillMd);
     expect(mocks.logger.error).not.toHaveBeenCalled();
-    expect(mocks.deleteSkillPackage).toHaveBeenCalledWith(
-      'agent-skills/team-1/skill-1/orphan-v.tar.zst'
-    );
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(sandbox);
   });
 
@@ -335,9 +374,6 @@ describe('skillEdit streaming packaging', () => {
     }).catch((error) => error);
     expect(err).toBeInstanceOf(UserError);
     expect(err.message).toBe(SkillErrEnum.archiveSymlinkNotAllowed);
-    expect(mocks.deleteSkillPackage).toHaveBeenCalledWith(
-      'agent-skills/team-1/skill-1/orphan-symlink.tar.zst'
-    );
   });
 
   it('exports full workspace without gitignore rules, without requiring SKILL.md, and skips symlinks', async () => {
@@ -423,6 +459,10 @@ describe('skill edit runtime initialization', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     mocks.getSandboxClient.mockResolvedValue(client);
     mocks.prepareSandbox.mockResolvedValue(undefined);
     mocks.preparePackageMirrors.mockReturnValue({ step: 'mirrors' });
@@ -553,6 +593,11 @@ describe('skill edit runtime initialization', () => {
 
 describe('skill edit runtime context and read-only query', () => {
   beforeEach(() => {
+    resetDalRepoOverrides(versionRepoOverrides);
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     vi.clearAllMocks();
     mocks.assertSandboxAvailable.mockResolvedValue(undefined);
     mocks.mongoSkillFindOne.mockResolvedValue({
@@ -560,11 +605,9 @@ describe('skill edit runtime context and read-only query', () => {
       name: 'Test skill',
       currentVersionId: 'version-1'
     });
-    mocks.mongoVersionFindOne.mockResolvedValue({
-      _id: 'version-1',
-      skillId: 'skill-1',
-      storageKey: 'storage-key'
-    });
+    versionRepoOverrides.findByIdAndSkillId = vi
+      .fn<AgentSkillsVersionRepository['findByIdAndSkillId']>()
+      .mockResolvedValue(createMockVersion());
     mocks.findSandboxInstanceBySource.mockResolvedValue(null);
     mocks.hasPendingLegacySandboxInstance.mockResolvedValue(false);
   });

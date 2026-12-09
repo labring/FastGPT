@@ -6,18 +6,18 @@ import { runAgentLoop } from './base';
 import { parseAgentAskToolCall } from '../../../domain/systemTool/ask';
 import type { AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
 import { applyPlanUpdate, applySetPlan } from '../../../domain/systemTool/plan';
-import type { AgentLoopEvent } from './type';
-import { normalizeAgentLoopUsages, type AgentLoopUsage } from '../../../domain';
-import { getToolsForFastAgentLoop, normalizeToolCatalog } from '../tools';
-import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
-import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
-import { AgentUsageModuleName } from '../../../domain/usage';
 import type {
+  AgentLoopEvent,
   AgentLoopRuntime,
   AgentLoopToolExecutionResult,
   FastAgentLoopInput,
   FastAgentLoopResult
 } from './type';
+import { normalizeAgentLoopUsages, type AgentLoopUsage } from '../../../domain';
+import { getToolsForFastAgentLoop, normalizeToolCatalog } from '../tools';
+import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
+import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
+import { AgentUsageModuleName } from '../../../domain/usage';
 import { runSandboxTools } from '../../../../../sandbox/application/toolCall';
 import {
   isModerationBlockErrorMessage,
@@ -305,13 +305,6 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       });
     },
     onToolCall: ({ call }) => {
-      if (call.function.name === setPlanToolName || call.function.name === updatePlanToolName) {
-        emitAgentLoopEvent(runtime, {
-          type: 'plan_status',
-          status: call.function.name === setPlanToolName ? 'generating' : 'updating'
-        });
-      }
-
       if (controlToolNames.has(call.function.name)) return;
 
       emitAgentLoopEvent(runtime, { type: 'tool_call', call });
@@ -366,7 +359,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         metadata
       });
     },
-    onRunTool: async ({ call, messages }) => {
+    onRunTool: async ({ call, messages, attachedMediaUrls }) => {
       const toolResult = await (async (): Promise<
         AgentLoopToolExecutionResult<TChildrenResponse | AgentAskInteractive>
       > => {
@@ -468,7 +461,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
           const fileResult = await runtime.executeReadFileTool({
             call,
-            messages
+            messages,
+            ...(attachedMediaUrls ? { attachedMediaUrls } : {})
           });
 
           return createToolResponse(fileResult.response, {

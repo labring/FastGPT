@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { buffer } from 'node:stream/consumers';
 import zlib from 'node:zlib';
 import { createTarZstStream } from '@fastgpt/service/common/file/tarZst';
@@ -7,12 +8,21 @@ import { SANDBOX_ARCHIVE_PREFIX } from '@fastgpt/service/common/s3/sources/sandb
 import { readTarZstEntries } from '@test/utils/tarZst';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import type { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
-import { SandboxInstanceZodSchema } from '@fastgpt/service/core/ai/sandbox/type';
+  SandboxInstanceReadSchema,
+  type SandboxInstanceRepository
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  SandboxInstanceStatusSchema,
+  SandboxLimitSchema,
+  SandboxSourceTypeSchema
+} from '@fastgpt/global/core/ai/sandbox/type';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import {
   createMigrationContext as createSharedMigrationContext,
   getMockS3SandboxSource,
@@ -20,6 +30,11 @@ import {
   insertV3SandboxRow,
   seedMigrationApp
 } from '../sandbox_opensandbox_shared/helpers';
+
+const dalMockState = vi.hoisted(() => ({
+  overrides: {} as Partial<SandboxInstanceRepository>,
+  actualInjectRepo: undefined as typeof injectRepo | undefined
+}));
 
 const s3State = vi.hoisted(() => ({
   objects: new Map<string, Buffer>(),
@@ -44,6 +59,19 @@ const extraMocks = vi.hoisted(() => ({
   packSandboxDirectory: vi.fn(),
   disconnectSandbox: vi.fn(async () => undefined)
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  dalMockState.actualInjectRepo = actual.injectRepo;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: dalMockState.overrides
+  });
+});
 
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', async (importOriginal) => {
   const actual =
@@ -118,6 +146,56 @@ import {
   type SandboxMigrationDoc
 } from '@/migration/tasks/4180/sandbox_opensandbox_shared/utils';
 
+const SandboxMigrationDocSchema = z.object({
+  _id: z.instanceof(Types.ObjectId),
+  sandboxId: z.string(),
+  sourceType: SandboxSourceTypeSchema,
+  sourceId: z.string(),
+  userId: z.string(),
+  teamId: z.string().nullish(),
+  provider: z.enum(['opensandbox', 'sealosdevbox']),
+  status: SandboxInstanceStatusSchema,
+  createdAt: z.date().optional(),
+  lastActiveAt: z.date().optional(),
+  limit: SandboxLimitSchema.nullish(),
+  versionId: z.string().nullish(),
+  storage: z
+    .object({
+      volumes: z
+        .array(
+          z.object({
+            name: z.string(),
+            claimName: z.string().optional(),
+            mountPath: z.string().default('/workspace'),
+            subPath: z.string().optional()
+          })
+        )
+        .optional(),
+      mountPath: z.string().optional(),
+      archive: z
+        .object({
+          objectKey: z.string(),
+          generation: z.string(),
+          format: z.literal('tar.zst'),
+          sizeBytes: z.number(),
+          archivedAt: z.coerce.date()
+        })
+        .optional()
+    })
+    .nullish(),
+  operation: z
+    .object({
+      type: z.string().optional(),
+      phase: z.string().optional(),
+      previousStatus: z.string().optional()
+    })
+    .loose()
+    .optional()
+});
+
+const toSandboxMigrationDoc = (doc: Record<string, unknown>): SandboxMigrationDoc =>
+  SandboxMigrationDocSchema.parse(doc);
+
 const createMigrationContext = () =>
   createSharedMigrationContext('20261117_migrate_sandbox_to_opensandbox');
 
@@ -144,6 +222,7 @@ describe('migrateSandboxToOpenSandbox', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    resetDalRepoOverrides(dalMockState.overrides);
     extraMocks.assertSessionVolumeExists.mockClear();
     extraMocks.deleteSessionVolume.mockClear();
     extraMocks.openSandboxDelete.mockClear();
@@ -155,7 +234,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     s3State.objects.clear();
     s3State.throwOnAccess = false;
     await getLegacySandboxInstanceCollection().deleteMany({});
-    await MongoSandboxInstance.collection.deleteMany({});
+    await getSandboxInstanceCollection().deleteMany({});
   });
 
   it('fast-paths an empty v2 collection without Sealos or S3 configuration', async () => {
@@ -216,7 +295,9 @@ describe('migrateSandboxToOpenSandbox', () => {
       legacyArchives: 1
     });
 
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated).toMatchObject({
       _id: row._id,
       provider: 'opensandbox',
@@ -243,7 +324,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(migrated).not.toHaveProperty('operation');
     expect(migrated?.storage).not.toHaveProperty('volumes');
     expect(() =>
-      SandboxInstanceZodSchema.parse({
+      SandboxInstanceReadSchema.parse({
         ...migrated,
         _id: String(migrated?._id)
       })
@@ -298,7 +379,9 @@ describe('migrateSandboxToOpenSandbox', () => {
       legacyArchives: 1
     });
 
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated?.storage?.archive).toMatchObject({
       format: 'tar.zst',
       sizeBytes: 0
@@ -365,8 +448,10 @@ describe('migrateSandboxToOpenSandbox', () => {
     const lastCheckpointOrder = state.context.saveCheckpoint.mock.invocationCallOrder.at(-1)!;
     expect(lastReportOrder).toBeLessThan(lastCheckpointOrder);
 
-    expect(await MongoSandboxInstance.collection.findOne({ _id: slipRow._id })).toBeNull();
-    const migratedSymlinkRow = await MongoSandboxInstance.collection.findOne({
+    expect(
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({ _id: slipRow._id })
+    ).toBeNull();
+    const migratedSymlinkRow = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: symlinkRow._id
     });
     expect(migratedSymlinkRow).toMatchObject({
@@ -518,7 +603,9 @@ describe('migrateSandboxToOpenSandbox', () => {
       'failed to migrate'
     );
     expect(s3State.objects.size).toBe(0);
-    expect(await MongoSandboxInstance.collection.findOne({ _id: row._id })).toBeNull();
+    expect(
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({ _id: row._id })
+    ).toBeNull();
     expect((await getLegacySandboxInstanceCollection().findOne({ _id: row._id }))?.provider).toBe(
       'sealosdevbox'
     );
@@ -550,7 +637,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     });
 
     expect(truncatedState.failures()).toEqual([]);
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated).toMatchObject({
       provider: 'opensandbox',
       status: 'archived',
@@ -703,7 +792,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     });
     expect(stageSequence).toEqual([runningRow.sandboxId, stoppedRow.sandboxId, zipRow.sandboxId]);
     // 已软删除来源的记录不得在迁移任务中被迁入 v3 或改写 v2，保留给清理任务统一销毁。
-    expect(await MongoSandboxInstance.collection.findOne({ _id: orphanRow._id })).toBeNull();
+    expect(
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({ _id: orphanRow._id })
+    ).toBeNull();
     expect(
       (await getLegacySandboxInstanceCollection().findOne({ _id: orphanRow._id }))?.provider
     ).toBe('sealosdevbox');
@@ -749,7 +840,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     });
 
     expect(state.failures()).toEqual([]);
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated).toMatchObject({
       provider: 'opensandbox',
       status: SandboxInstanceStatusEnum.archived,
@@ -795,10 +888,14 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(extraMocks.openSandboxDelete).not.toHaveBeenCalled();
     expect(extraMocks.deleteSessionVolume).not.toHaveBeenCalled();
     expect(
-      await MongoSandboxInstance.collection.findOne({ _id: deletingDevboxRow._id })
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+        _id: deletingDevboxRow._id
+      })
     ).toBeNull();
     expect(
-      await MongoSandboxInstance.collection.findOne({ _id: deletingOpenSandboxRow._id })
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+        _id: deletingOpenSandboxRow._id
+      })
     ).toBeNull();
     expect(
       (await getLegacySandboxInstanceCollection().findOne({ _id: deletingDevboxRow._id }))?.status
@@ -853,7 +950,7 @@ describe('migrateSandboxToOpenSandbox', () => {
       legacyArchives: 2
     });
 
-    const updatedRestoring = await MongoSandboxInstance.collection.findOne({
+    const updatedRestoring = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: restoringRow._id
     });
     expect(updatedRestoring?.status).toBe(SandboxInstanceStatusEnum.archived);
@@ -863,7 +960,7 @@ describe('migrateSandboxToOpenSandbox', () => {
       new RegExp(`^${SANDBOX_ARCHIVE_PREFIX}/`)
     );
 
-    const updatedArchiving = await MongoSandboxInstance.collection.findOne({
+    const updatedArchiving = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: archivingRow._id
     });
     expect(updatedArchiving?.status).toBe(SandboxInstanceStatusEnum.archived);
@@ -900,7 +997,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     s3State.objects.set(sourceKeyUpload.objectKey, Buffer.from('raced-zst-1'));
 
     const committedSameSource = await commitMigratedSandboxArchive({
-      current: existingV3 as unknown as SandboxMigrationDoc,
+      current: toSandboxMigrationDoc(existingV3),
       archive: sourceKeyUpload
     });
     expect(committedSameSource).toBe(false);
@@ -920,7 +1017,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     s3State.objects.set(dupSandboxUpload.objectKey, Buffer.from('raced-zst-2'));
 
     const committedDupSandboxId = await commitMigratedSandboxArchive({
-      current: dupSandboxDoc as unknown as SandboxMigrationDoc,
+      current: toSandboxMigrationDoc(dupSandboxDoc),
       archive: dupSandboxUpload
     });
     expect(committedDupSandboxId).toBe(false);
@@ -981,19 +1078,17 @@ describe('migrateSandboxToOpenSandbox', () => {
       status: SandboxInstanceStatusEnum.deleting
     });
 
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(blockedWithoutOp as unknown as SandboxMigrationDoc)
-    ).toBe(true);
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(blockedWrongOp as unknown as SandboxMigrationDoc)
-    ).toBe(true);
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(activeArchiveRow as unknown as SandboxMigrationDoc)
-    ).toBe(false);
-
-    expect(await hasMigratedV3Record(activeArchiveRow as unknown as SandboxMigrationDoc)).toBe(
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(blockedWithoutOp))).toBe(
+      true
+    );
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(blockedWrongOp))).toBe(
+      true
+    );
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(activeArchiveRow))).toBe(
       false
     );
+
+    expect(await hasMigratedV3Record(toSandboxMigrationDoc(activeArchiveRow))).toBe(false);
     await insertV3SandboxRow({
       provider: 'opensandbox',
       sandboxId: activeArchiveRow.sandboxId,
@@ -1002,9 +1097,7 @@ describe('migrateSandboxToOpenSandbox', () => {
       userId: activeArchiveRow.userId,
       status: SandboxInstanceStatusEnum.archived
     });
-    expect(await hasMigratedV3Record(activeArchiveRow as unknown as SandboxMigrationDoc)).toBe(
-      true
-    );
+    expect(await hasMigratedV3Record(toSandboxMigrationDoc(activeArchiveRow))).toBe(true);
 
     const matchedIds = (
       await getLegacySandboxInstanceCollection()
@@ -1084,7 +1177,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     const unchangedV2 = await getLegacySandboxInstanceCollection().findOne({ _id: row._id });
     expect(unchangedV2?.status).toBe(SandboxInstanceStatusEnum.restoring);
 
-    const insertedV3 = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const insertedV3 = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(insertedV3?.status).toBe(SandboxInstanceStatusEnum.archived);
     const zstKey = insertedV3?.storage?.archive?.objectKey as string;
     expect(zstKey).toMatch(new RegExp(`^${SANDBOX_ARCHIVE_PREFIX}/`));
@@ -1146,7 +1241,9 @@ describe('migrateSandboxToOpenSandbox', () => {
 
     const unchanged = await getLegacySandboxInstanceCollection().findOne({ _id: row._id });
     expect(unchanged?.status).toBe(SandboxInstanceStatusEnum.restoring);
-    expect(await MongoSandboxInstance.collection.findOne({ _id: row._id })).toBeNull();
+    expect(
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({ _id: row._id })
+    ).toBeNull();
     expect(s3State.objects.has(zipKey)).toBe(true);
     const zstKeys = [...s3State.objects.keys()].filter((key) => key.endsWith('.tar.zst'));
     expect(zstKeys).toEqual([]);
@@ -1198,7 +1295,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(extraMocks.openSandboxDelete).not.toHaveBeenCalled();
     expect(extraMocks.deleteSessionVolume).not.toHaveBeenCalled();
     expect(s3State.objects.size).toBe(0);
-    expect(await MongoSandboxInstance.collection.countDocuments({})).toBe(0);
+    expect(await getSandboxInstanceCollection().countDocuments({})).toBe(0);
 
     expect(state.failures()).toHaveLength(2);
     expect(state.failures()).toEqual(
@@ -1260,7 +1357,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(extraMocks.openSandboxDelete).toHaveBeenCalledTimes(2);
     expect(extraMocks.deleteSessionVolume).not.toHaveBeenCalled();
 
-    const migratedUploaded = await MongoSandboxInstance.collection.findOne({
+    const migratedUploaded = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: uploadedPhaseRow._id
     });
     expect(migratedUploaded?.status).toBe(SandboxInstanceStatusEnum.archived);
@@ -1276,7 +1373,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     );
     expect(tarEntries).toEqual(['workspace/src/', 'workspace/src/index.ts']);
 
-    const migratedV415 = await MongoSandboxInstance.collection.findOne({
+    const migratedV415 = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: v415InterruptedRow._id
     });
     expect(migratedV415?.status).toBe(SandboxInstanceStatusEnum.archived);
@@ -1380,7 +1477,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     );
     expect(extraMocks.deleteSessionVolume).not.toHaveBeenCalled();
 
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated).toMatchObject({
       provider: 'opensandbox',
       status: SandboxInstanceStatusEnum.archived,
@@ -1394,7 +1493,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(migrated?.storage).not.toHaveProperty('volumes');
     expect(migrated?.storage).not.toHaveProperty('mountPath');
     expect(() =>
-      SandboxInstanceZodSchema.parse({
+      SandboxInstanceReadSchema.parse({
         ...migrated,
         _id: String(migrated?._id)
       })
@@ -1469,7 +1568,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(extraMocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
     expect(extraMocks.deleteSessionVolume).not.toHaveBeenCalled();
     expect(s3State.objects.size).toBe(0);
-    expect(await MongoSandboxInstance.collection.countDocuments({})).toBe(0);
+    expect(await getSandboxInstanceCollection().countDocuments({})).toBe(0);
 
     expect(state.failures()).toHaveLength(2);
     expect(state.failures()).toEqual(
@@ -1557,7 +1656,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     const calledUrl = String(fetchSpy.mock.calls[0]?.[0]);
     expect(calledUrl).toContain(stoppedMissingRemoteRow.sandboxId);
 
-    const migratedRestoring = await MongoSandboxInstance.collection.findOne({
+    const migratedRestoring = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
       _id: restoringDevboxRow._id
     });
     expect(migratedRestoring).toMatchObject({
@@ -1566,7 +1665,9 @@ describe('migrateSandboxToOpenSandbox', () => {
       storage: { archive: { format: 'tar.zst' } }
     });
     expect(
-      await MongoSandboxInstance.collection.findOne({ _id: stoppedMissingRemoteRow._id })
+      await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+        _id: stoppedMissingRemoteRow._id
+      })
     ).toBeNull();
     expect(state.failures()).toEqual([
       expect.objectContaining({
@@ -1615,7 +1716,9 @@ describe('migrateSandboxToOpenSandbox', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(extraMocks.openSandboxDelete).not.toHaveBeenCalled();
-    const preservedV3 = await MongoSandboxInstance.collection.findOne({ _id: v3LiveRow._id });
+    const preservedV3 = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: v3LiveRow._id
+    });
     expect(preservedV3).toMatchObject({
       status: SandboxInstanceStatusEnum.running,
       instanceId: 'live-v3-container'
@@ -1653,7 +1756,9 @@ describe('migrateSandboxToOpenSandbox', () => {
     });
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    const migrated = await MongoSandboxInstance.collection.findOne({ _id: row._id });
+    const migrated = await getSandboxInstanceCollection().findOne<SandboxMigrationDoc>({
+      _id: row._id
+    });
     expect(migrated?.status).toBe(SandboxInstanceStatusEnum.archived);
     const entries = await readTarZstEntries(
       s3State.objects.get(migrated?.storage?.archive?.objectKey as string)!
@@ -1928,7 +2033,7 @@ describe('migrateSandboxToOpenSandbox', () => {
 
     // 3. 验证遗留失败记录重跑（stage.done 已为 true）仍推进 current/total 至 succeeded。
     await getLegacySandboxInstanceCollection().deleteMany({});
-    await MongoSandboxInstance.collection.deleteMany({});
+    await getSandboxInstanceCollection().deleteMany({});
     s3State.objects.clear();
     extraMocks.packSandboxDirectory.mockReset();
     extraMocks.tempSandboxDelete.mockImplementation(async () => undefined);
@@ -2029,30 +2134,23 @@ describe('migrateSandboxToOpenSandbox', () => {
       }
     ]);
 
-    const origUpdateOne = MongoSandboxInstance.collection.updateOne.bind(
-      MongoSandboxInstance.collection
-    );
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
     let row1Committed!: () => void;
     const row1CommittedPromise = new Promise<void>((resolve) => {
       row1Committed = resolve;
     });
-    vi.spyOn(MongoSandboxInstance.collection, 'updateOne').mockImplementation((async (
-      filter: Record<string, unknown>,
-      update: Record<string, unknown>,
-      options?: Record<string, unknown>
-    ) => {
-      const insertedId = (update as { $setOnInsert?: { _id?: Types.ObjectId } }).$setOnInsert?._id;
-      if (insertedId && String(insertedId) !== String(row1._id)) {
+    dalMockState.overrides.insertArchivedIfAbsent = async (params) => {
+      if (params.data._id && params.data._id !== String(row1._id)) {
         await row1CommittedPromise;
         abortController.abort(new Error('Simulated worker crash before cursor checkpoint'));
         throw abortController.signal.reason;
       }
-      const res = await origUpdateOne(filter as any, update as any, options as any);
-      if (insertedId && String(insertedId) === String(row1._id)) {
+      const inserted = await realRepo.insertArchivedIfAbsent(params);
+      if (params.data._id === String(row1._id)) {
         row1Committed();
       }
-      return res;
-    }) as any);
+      return inserted;
+    };
 
     await expect(migrateSandboxToOpenSandbox(abortedRun.context)).rejects.toThrow(
       'Simulated worker crash before cursor checkpoint'
@@ -2060,6 +2158,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     expect(abortedRun.context.saveCheckpoint).toHaveBeenCalledTimes(1);
 
     vi.restoreAllMocks();
+    resetDalRepoOverrides(dalMockState.overrides);
     const resumedRun = createMigrationContext();
     await resumedRun.context.saveCheckpoint(
       vi.mocked(abortedRun.context.saveCheckpoint).mock.calls.at(-1)![0]
@@ -2098,7 +2197,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     });
 
     // 2. 若游标前方同时存在已从 DB 物理删除的幽灵失败项，仍应在 retry 阶段将其清理，且不触发既有 ahead 文档的重复计数。
-    await MongoSandboxInstance.collection.deleteMany({});
+    await getSandboxInstanceCollection().deleteMany({});
     const staleAheadId = new Types.ObjectId(
       `${(Number.parseInt(row3._id.toHexString().slice(0, 8), 16) + 10).toString(16).padStart(8, '0')}${row3._id.toHexString().slice(8)}`
     );

@@ -38,24 +38,28 @@ export const saveLLMResponseRecord = ({
   outputTokens: number;
   error?: any;
 }) => {
-  void saveLLMRequestRecord({
-    teamId,
-    requestId,
-    body: requestBody,
-    response: {
-      ...(answerText && { answerText }),
-      ...(reasoningText && { reasoningText }),
-      ...(toolCalls?.length && { toolCalls }),
-      finish_reason: finishReason,
-      usage: {
-        inputTokens,
-        outputTokens,
-        cacheReadTokens: usage.cache_read_tokens,
-        cacheCreationTokens: usage.cache_write_tokens
-      },
-      error
-    }
-  });
+  // `saveLLMRequestRecord` 内部已记录完整结构化错误日志；此处吸收因 DbTransactionOutcomeUnknownError
+  // 重抛的拒绝状态，防止非事务 fire-and-forget 日志写入触发 Node UnhandledPromiseRejection。
+  void Promise.resolve(
+    saveLLMRequestRecord({
+      teamId,
+      requestId,
+      body: requestBody,
+      response: {
+        ...(answerText && { answerText }),
+        ...(reasoningText && { reasoningText }),
+        ...(toolCalls?.length && { toolCalls }),
+        finish_reason: finishReason,
+        usage: {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens: usage.cache_read_tokens,
+          cacheCreationTokens: usage.cache_write_tokens
+        },
+        error
+      }
+    })
+  ).catch(() => undefined);
 };
 
 /**
@@ -74,12 +78,15 @@ export const saveLLMErrorRecord = ({
   requestBody: ChatCompletionCreateParams;
   error: any;
 }) => {
-  void saveLLMRequestRecord({
-    teamId,
-    requestId,
-    body: requestBody,
-    response: {
-      error: getErrText(error)
-    }
-  });
+  // 同上：吸收后台日志写入重抛的提交结果未知异常，避免非事务 fire-and-forget 路径导致进程未捕获拒绝。
+  void Promise.resolve(
+    saveLLMRequestRecord({
+      teamId,
+      requestId,
+      body: requestBody,
+      response: {
+        error: getErrText(error)
+      }
+    })
+  ).catch(() => undefined);
 };

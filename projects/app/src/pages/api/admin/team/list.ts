@@ -8,7 +8,7 @@ import {
   type AdminTeamSelectorQueryType,
   type AdminTeamSelectorResponseType
 } from '@fastgpt/global/openapi/admin/team/api';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -75,7 +75,7 @@ async function handler(
                     { $eq: ['$teamId', '$$teamId'] }
                   ]
                 },
-                status: { $ne: TeamMemberStatusEnum.leave },
+                status: { $in: [...effectiveTeamMemberStatuses] },
                 lastSwitchTime: { $exists: true, $ne: null }
               }
             },
@@ -136,7 +136,7 @@ async function handler(
           {
             $match: {
               userId: currentUserObjectId,
-              status: { $ne: TeamMemberStatusEnum.leave },
+              status: { $in: [...effectiveTeamMemberStatuses] },
               lastSwitchTime: { $exists: true, $ne: null },
               ...(currentTeamObjectId ? { teamId: { $ne: currentTeamObjectId } } : {})
             }
@@ -207,7 +207,7 @@ async function handler(
                         { $eq: ['$teamId', '$$teamId'] }
                       ]
                     },
-                    status: { $ne: TeamMemberStatusEnum.leave },
+                    status: { $in: [...effectiveTeamMemberStatuses] },
                     lastSwitchTime: { $exists: true, $ne: null }
                   }
                 },

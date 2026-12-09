@@ -55,10 +55,16 @@ const dataset = {
   vectorModelId: 'embedding',
   vlmModelId: 'vision'
 };
-const handle = {
+const handle: ModelHandle = {
+  ...createModelHandle({
+    models: [],
+    configuredDefaultModelIds: {},
+    revision: 0,
+    version: 'test'
+  }),
   getModelData: mocks.getModel,
   findModelData: mocks.findModel
-} as unknown as ModelHandle;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -100,7 +106,10 @@ describe('createDatasetSearchRuntime', () => {
       datasetIds: ['dataset'],
       tmbInfo
     });
-    expect(mocks.getTmbInfo).toHaveBeenCalledExactlyOnceWith({ tmbId: actor.tmbId });
+    expect(mocks.getTmbInfo).toHaveBeenCalledExactlyOnceWith({
+      tmbId: actor.tmbId,
+      allowPendingLeave: true
+    });
   });
 
   it('uses one supplied catalog snapshot for model resolution and authorization', async () => {

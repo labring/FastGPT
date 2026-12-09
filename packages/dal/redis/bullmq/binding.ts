@@ -1,19 +1,19 @@
 import { getRedisRuntime } from '../runtime';
 import { getRedisBullMQRuntime } from './context';
 import type { QueueNames } from './names';
+import { defaultRemoveOnFail } from './options';
 import type { Processor, Queue, QueueOptions, Worker, WorkerOptions } from './types';
 
 const defaultWorkerOpts: Omit<WorkerOptions, 'connection'> = {
   removeOnComplete: {
     count: 0 // Delete jobs immediately on completion
   },
-  removeOnFail: {
-    count: 0 // Delete jobs immediately on failure
-  },
+  // 与 options.ts 保持单一事实源：默认保留最新 10,000 条失败任务，仅需释放固定 jobId 的队列显式覆盖。
+  removeOnFail: defaultRemoveOnFail,
   // BullMQ Worker important settings
   lockDuration: 30_000, // 30s, default for BullMQ.
   stalledInterval: 30000, // Check for stalled jobs every 30s
-  maxStalledCount: 3 // Move job to failed after 1 stall (default behavior)
+  maxStalledCount: 3 // Move job to failed after 3 stalls
 };
 
 /**

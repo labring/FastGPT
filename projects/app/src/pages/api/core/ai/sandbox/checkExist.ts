@@ -29,6 +29,15 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
   const { uid, sourceType: resolvedSourceType, sourceId: resolvedSourceId } = authResult;
   const availability = await resolveSandboxSessionAvailability(authResult);
 
+  // 当前会话在产品态不可用（如父应用未开沙箱而子 Agent 复用同一物理容器）时，
+  // 对外固定返回 exists: false 并保留 unavailableReason，避免顶栏误亮或跨空白会话污染。
+  if (!availability.available) {
+    return SandboxCheckExistResponseSchema.parse({
+      exists: false,
+      unavailableReason: availability.reason
+    });
+  }
+
   const sandboxQuery = buildSandboxClientQueryFromChatSource({
     sourceType: resolvedSourceType,
     sourceId: resolvedSourceId,
@@ -37,8 +46,7 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
   });
 
   return SandboxCheckExistResponseSchema.parse({
-    exists: await checkSandboxSessionExist(sandboxQuery),
-    unavailableReason: availability.available ? undefined : availability.reason
+    exists: await checkSandboxSessionExist(sandboxQuery)
   });
 }
 

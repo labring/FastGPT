@@ -14,12 +14,157 @@ import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/i
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import InputRender from '@/components/core/app/formRender';
+import { InputTypeEnum } from '@/components/core/app/formRender/constant';
 import { nodeInputTypeToInputType } from '@/components/core/app/formRender/utils';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useDeepCompareEffect } from 'ahooks';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
+
+const parseBooleanPreset = (val: unknown): boolean | undefined => {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') {
+    if (val === 1) return true;
+    if (val === 0) return false;
+    return undefined;
+  }
+  if (typeof val === 'string') {
+    const normalized = val.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') return true;
+    if (normalized === 'false' || normalized === '0') return false;
+  }
+  return undefined;
+};
+
+const isEmptyPresetItem = (val: unknown) => val === undefined || val === null || val === '';
+
+const normalizeTimeRangeTuple = (items: unknown[]): [string, string] => [
+  isEmptyPresetItem(items[0]) ? '' : String(items[0]),
+  isEmptyPresetItem(items[1]) ? '' : String(items[1])
+];
+
+/**
+ * 按工具输入声明把分享链接等外部预设值转换为表单控件和运行提交一致的类型。
+ * 空值或无法解析的值回退到 `input.defaultValue`。
+ */
+export const resolvePluginInitialValue = (input: FlowNodeInputItemType, preset: unknown) => {
+  if (isEmptyPresetItem(preset)) {
+    return input.defaultValue;
+  }
+
+  if (Array.isArray(preset) && preset.every(isEmptyPresetItem)) {
+    return input.defaultValue;
+  }
+
+  const inputType = nodeInputTypeToInputType(input.renderTypeList);
+  const valueType = input.valueType;
+
+  // 时间范围按位置区分 [开始, 结束]，不能先过滤空元素，否则只传结束时间会被前移成开始时间。
+  if (inputType === InputTypeEnum.timeRangeSelect) {
+    if (Array.isArray(preset)) {
+      return normalizeTimeRangeTuple(preset);
+    }
+    if (typeof preset === 'string') {
+      const trimmed = preset.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            return parsed.every(isEmptyPresetItem)
+              ? input.defaultValue
+              : normalizeTimeRangeTuple(parsed);
+          }
+        } catch {
+          // 非法 JSON 按单个开始时间透传
+        }
+      }
+      return [preset, ''];
+    }
+    return input.defaultValue;
+  }
+
+  const nonEmptyArray = Array.isArray(preset)
+    ? preset.filter((item) => !isEmptyPresetItem(item))
+    : undefined;
+
+  // 布尔开关/布尔变量：将 URL 字符串 "false"/"true" 转为真实布尔值，避免 Switch 误判为选中并提交字符串。
+  if (inputType === InputTypeEnum.switch || valueType === WorkflowIOValueTypeEnum.boolean) {
+    const scalar = nonEmptyArray ? nonEmptyArray[nonEmptyArray.length - 1] : preset;
+    const parsed = parseBooleanPreset(scalar);
+    return parsed !== undefined ? parsed : input.defaultValue;
+  }
+
+  // 多选控件仅接受字符串数组：单值 URL 参数包成单元素数组，JSON 数组字符串按数组解析。
+  if (inputType === InputTypeEnum.multipleSelect) {
+    if (nonEmptyArray) {
+      return nonEmptyArray.map(String);
+    }
+    if (typeof preset === 'string') {
+      const trimmed = preset.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            const items = parsed
+              .filter((item) => item !== undefined && item !== null && item !== '')
+              .map(String);
+            return items.length > 0 ? items : input.defaultValue;
+          }
+        } catch {
+          // 非法 JSON 仍按单个选项值透传
+        }
+      }
+      return [preset];
+    }
+    return [String(preset)];
+  }
+
+  // 数字输入：把有效数字字符串转为 number，非法值回退默认值。
+  if (inputType === InputTypeEnum.numberInput || valueType === WorkflowIOValueTypeEnum.number) {
+    const scalar = nonEmptyArray ? nonEmptyArray[nonEmptyArray.length - 1] : preset;
+    if (typeof scalar === 'number') {
+      return Number.isFinite(scalar) ? scalar : input.defaultValue;
+    }
+    if (typeof scalar === 'string') {
+      const trimmed = scalar.trim();
+      if (!trimmed) return input.defaultValue;
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : input.defaultValue;
+    }
+    return input.defaultValue;
+  }
+
+  // 密码控件期望 `{ value }` 对象结构。
+  if (inputType === InputTypeEnum.password) {
+    const scalar = nonEmptyArray ? nonEmptyArray[nonEmptyArray.length - 1] : preset;
+    if (typeof scalar === 'string') {
+      return { value: scalar };
+    }
+    return scalar;
+  }
+
+  // JSONEditor 接收字符串，非 JSONEditor 的数组型变量（如隐藏 customVariable）转为数组。
+  if (inputType !== InputTypeEnum.JSONEditor && valueType?.startsWith('array')) {
+    if (nonEmptyArray) return nonEmptyArray;
+    if (typeof preset === 'string') {
+      const trimmed = preset.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {
+          // 解析失败按单元素数组处理
+        }
+      }
+      return [preset];
+    }
+    return [preset];
+  }
+
+  return nonEmptyArray ? nonEmptyArray[nonEmptyArray.length - 1] : preset;
+};
 
 const RenderInput = () => {
   const { t } = useTranslation();
@@ -46,6 +191,7 @@ const RenderInput = () => {
   const isChatting = useContextSelector(PluginRunContext, (v) => v.isChatting);
   const isReady = useContextSelector(PluginRunContext, (v) => v.isReady ?? true);
   const instruction = useContextSelector(PluginRunContext, (v) => v.instruction);
+  const initialVariables = useContextSelector(PluginRunContext, (v) => v.initialVariables);
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
 
   const { control, handleSubmit, reset } = inputForm;
@@ -102,13 +248,14 @@ const RenderInput = () => {
     resetFormVariables({
       variables: formatPluginInputs.reduce(
         (acc, input) => {
-          acc[input.key] = input.defaultValue;
+          // 分享链接带非空预设参数时按输入声明转换类型后作为表单初值，空值仍回退插件配置的 defaultValue。
+          acc[input.key] = resolvePluginInitialValue(input, initialVariables?.[input.key]);
           return acc;
         },
         {} as Record<string, any>
       )
     });
-  }, [formatPluginInputs, resetFormVariables]);
+  }, [formatPluginInputs, initialVariables, resetFormVariables]);
 
   // Reset input value
   useDeepCompareEffect(() => {
@@ -132,7 +279,7 @@ const RenderInput = () => {
     resetFormVariables({
       variables: historyVariables
     });
-  }, [hasHistory, historyInputSnapshot, formatPluginInputs]);
+  }, [hasHistory, historyInputSnapshot, formatPluginInputs, initialVariables]);
 
   const formFileUploading = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploading);
 

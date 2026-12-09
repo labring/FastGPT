@@ -11,12 +11,17 @@ import {
   FlowNodeOutputTypeEnum,
   LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  WorkflowIOValueTypeEnum,
+  NodeInputKeyEnum,
+  NodeOutputKeyEnum,
+  VARIABLE_NODE_ID
+} from '@fastgpt/global/core/workflow/constants';
 import {
   nodeTemplate2FlowNode,
   storeNode2FlowNode,
-  getNodeAllSource
+  getNodeAllSource,
+  shouldRenderNodeIntro
 } from '@/web/core/workflow/utils';
 import {
   filterWorkflowNodeOutputsByType,
@@ -25,7 +30,6 @@ import {
 } from '@fastgpt/global/common/workflow/reference';
 import { applyWorkflowStartInputAutoFill } from '@fastgpt/global/common/workflow/editor/startAutoFill';
 import type { FlowNodeOutputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { NodeOutputKeyEnum, VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
 import { uiWorkflow2StoreWorkflow } from '@/web/core/workflow/editor/codec';
 import { AiChatModule } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { DatasetSearchModule } from '@fastgpt/global/core/workflow/template/system/datasetSearch';
@@ -1380,5 +1384,46 @@ describe('getNodeAllSource', () => {
       'pluginStart',
       VARIABLE_NODE_ID
     ]);
+  });
+});
+
+describe('shouldRenderNodeIntro', () => {
+  it('hides empty intro placeholder for workflow and loop start/end nodes', () => {
+    for (const flowNodeType of [
+      FlowNodeTypeEnum.workflowStart,
+      FlowNodeTypeEnum.nestedStart,
+      FlowNodeTypeEnum.loopRunStart,
+      FlowNodeTypeEnum.nestedEnd
+    ]) {
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '' })).toBe(false);
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '   ' })).toBe(false);
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: undefined })).toBe(false);
+    }
+  });
+
+  it('renders intro when start/end nodes have non-empty intro or override text', () => {
+    expect(
+      shouldRenderNodeIntro({
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        intro: '自定义开始说明'
+      })
+    ).toBe(true);
+    expect(
+      shouldRenderNodeIntro({
+        flowNodeType: FlowNodeTypeEnum.nestedEnd,
+        intro: '并行执行结束说明'
+      })
+    ).toBe(true);
+  });
+
+  it('keeps rendering empty intro placeholder for regular editable nodes', () => {
+    for (const flowNodeType of [
+      FlowNodeTypeEnum.chatNode,
+      FlowNodeTypeEnum.toolSet,
+      FlowNodeTypeEnum.pluginInput,
+      FlowNodeTypeEnum.pluginOutput
+    ]) {
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '' })).toBe(true);
+    }
   });
 });

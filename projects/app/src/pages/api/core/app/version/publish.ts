@@ -5,7 +5,7 @@ import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/strin
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
   PublishAppBodySchema,
   type PublishAppBodyType,
@@ -118,7 +118,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       teamId,
       modelHandle,
       // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
-      onToolDetailError: isPublish ? 'throw' : 'ignore'
+      onToolDetailError: isPublish ? 'throw' : 'ignore',
+      normalizeToolModelConfig: true
     });
 
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */

@@ -33,7 +33,10 @@ import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestPa
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import * as resourceLookup from '@fastgpt/service/core/app/resourceLookup';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -299,7 +302,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
         tmbId: owner.tmbId
       }
     ]);
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: owner.teamId,
@@ -349,21 +352,21 @@ describe('POST /api/core/ai/skill/listV2', () => {
       tmbId: owner.tmbId
     });
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: folder._id,
       tmbId: member.tmbId,
       permission: ReadPermissionVal
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: inheritedSkill._id,
       tmbId: owner.tmbId,
       permission: OwnerRoleVal
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: inheritedSkill._id,
@@ -439,7 +442,9 @@ describe('POST /api/core/ai/skill/listV2', () => {
 
     const legacyModel = getCachedSystemModelHandle()
       ?.getActiveModels()
-      .find((model) => model.type === ModelTypeEnum.llm)!;
+      .find((model) => model.type === ModelTypeEnum.llm);
+    expect(legacyModel).toBeDefined();
+    if (!legacyModel) return;
     const draftNode = createSkillNode(draftSkill);
     draftNode.inputs.push({
       key: NodeInputKeyEnum.aiModel,
@@ -629,7 +634,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
         parentId: otherFolder._id
       }
     ]);
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       [nestedSkill, unrelatedSkill].map((skill) => ({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: owner.teamId,

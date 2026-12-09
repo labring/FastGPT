@@ -1,3 +1,4 @@
+import { cloneDeep } from 'lodash-es';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
@@ -11,9 +12,12 @@ import {
   isValidReferenceValueFormat,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
-import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
+import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeFlowNodeInputType } from '@fastgpt/global/core/app/formEdit/utils';
-import { isToolParamInput } from '@fastgpt/global/common/workflow/editor/utils';
+import {
+  isToolParamInput,
+  isWorkflowTemplateOutputLabel
+} from '@fastgpt/global/common/workflow/editor/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { DatasetTagFilterVersionEnum } from '@fastgpt/global/core/dataset/constants';
@@ -31,7 +35,6 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
-import { isWorkflowTemplateOutputLabel } from '@fastgpt/global/common/workflow/editor/utils';
 import { EmptyNode } from '@fastgpt/global/core/workflow/template/system/emptyNode';
 import type { ClassifyQuestionAgentItemType } from '@fastgpt/global/core/workflow/template/system/classifyQuestion/type';
 import { HttpToolSetNode } from '@fastgpt/global/core/workflow/template/system/httpToolSet';
@@ -478,7 +481,7 @@ export const filterSensitiveChatConfig = (chatConfig: AppChatConfigType): AppCha
 
 export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
   // 只清理已确认的凭据容器，避免误删普通业务字段中的 value/defaultValue。
-  const cloneNodes = JSON.parse(JSON.stringify(nodes)) as StoreNodeItemType[];
+  const cloneNodes = cloneDeep(nodes);
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   const keepSecretRef = (value: unknown) => isRecord(value) && 'ref' in value;
@@ -748,7 +751,7 @@ export const getOutputDisconnectCommands = ({
   nodeId: string;
   outputKey: string;
 }): { index: number }[] => {
-  const handle = getHandleId(nodeId, 'source', outputKey);
+  const handle = getHandleId({ nodeId, type: 'source', key: outputKey });
   const indexes: number[] = [];
   edges.forEach((edge, index) => {
     if (edge.source === nodeId && edge.sourceHandle === handle) indexes.push(index);
@@ -798,4 +801,23 @@ export const getWorkflowGlobalVariables = ({
   chatConfig: AppChatConfigType;
 }): EditorVariablePickerType[] => {
   return formatEditorVariablePickerIcon(getWorkflowReferenceVariables({ chatConfig }));
+};
+
+const OPTIONAL_INTRO_NODE_TYPES = new Set<FlowNodeTypeEnum>([
+  FlowNodeTypeEnum.workflowStart,
+  FlowNodeTypeEnum.nestedStart,
+  FlowNodeTypeEnum.loopRunStart,
+  FlowNodeTypeEnum.nestedEnd
+]);
+
+/** 判断节点卡片是否渲染介绍区域：流程/循环起止类节点无介绍时不展示“节点缺少介绍”占位提示。 */
+export const shouldRenderNodeIntro = ({
+  flowNodeType,
+  intro
+}: {
+  flowNodeType?: FlowNodeTypeEnum;
+  intro?: string;
+}): boolean => {
+  if (intro?.trim()) return true;
+  return !flowNodeType || !OPTIONAL_INTRO_NODE_TYPES.has(flowNodeType);
 };

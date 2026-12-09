@@ -11,12 +11,12 @@ status: ready
 tags: [ide-agent, agent-sandbox-proxy, archive, preview, websocket, abnormal, boundary]
 evidence: [response, storage]
 sources:
-  - projects/fastgpt-ide-agent/src/archive.rs
-  - projects/fastgpt-ide-agent/src/connection.rs
-  - projects/fastgpt-ide-agent/src/password.rs
-  - projects/fastgpt-ide-agent/src/preview.rs
-  - projects/agent-sandbox-proxy/src/auth.rs
-  - projects/agent-sandbox-proxy/src/preview.rs
+  - pro/fastgpt-ide-agent/src/archive.rs
+  - pro/fastgpt-ide-agent/src/connection.rs
+  - pro/fastgpt-ide-agent/src/password.rs
+  - pro/fastgpt-ide-agent/src/preview.rs
+  - pro/agent-sandbox-proxy/src/auth.rs
+  - pro/agent-sandbox-proxy/src/preview.rs
   - packages/service/common/file/zip.ts
   - packages/service/common/file/tarZst.ts
   - packages/service/core/ai/sandbox/application/ideAgent.ts

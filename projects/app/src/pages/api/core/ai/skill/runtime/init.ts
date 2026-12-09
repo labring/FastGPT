@@ -1,7 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { sseErrRes } from '@fastgpt/service/common/response';
-import { responseWrite } from '@fastgpt/service/common/response';
+import { sseErrRes, responseWrite } from '@fastgpt/service/common/response';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
@@ -12,6 +11,7 @@ import { SkillRuntimeBodySchema } from '@fastgpt/global/openapi/core/ai/skill/ap
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
 import { isValidObjectId } from 'mongoose';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -82,8 +82,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     res.end();
   } catch (error) {
+    // 保留已登记的业务/会话错误码（含 message 命中 ERROR_RESPONSE 的 Error，如 session_access_expired），
+    // 避免被包装成通用错误阻塞 SSE 续约。
+    const errorKey =
+      typeof error === 'string' ? error : error instanceof Error ? error.message : undefined;
     const responseError =
-      error instanceof UserError || error instanceof ApiRequestInputParseError
+      error instanceof UserError ||
+      error instanceof ApiRequestInputParseError ||
+      (typeof errorKey === 'string' && Object.hasOwn(ERROR_RESPONSE, errorKey))
         ? error
         : new Error('Failed to initialize skill runtime', { cause: error });
     sseErrRes(res, responseError);

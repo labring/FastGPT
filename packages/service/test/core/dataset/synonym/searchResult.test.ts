@@ -22,7 +22,7 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
 vi.mock('@fastgpt/service/core/dataset/data/controller', () => ({
   formatDatasetDataTextValue: ({ q, a }: { q: string; a?: string }) => ({ q, a })
 }));
-vi.mock('@fastgpt/service/core/dataset/synonym/entity', () => ({
+vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
   getDatasetSynonymMatcher: mocks.matcher,
   getCachedDatasetSynonymConfig: mocks.config
 }));

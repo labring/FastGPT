@@ -5,7 +5,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { getAuthorizedSandboxClient } from '@/service/core/sandbox/runtime';
 import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
-import archiver from 'archiver';
+import { ZipArchive, type Archiver } from 'archiver';
 import { SandboxDownloadBodySchema } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -22,7 +22,7 @@ export const writeDirectoryArchiveResponse = async ({
   path
 }: {
   sandbox: SandboxClient;
-  archive: archiver.Archiver;
+  archive: Archiver;
   res: NextApiResponse;
   path: string;
 }) => {
@@ -113,7 +113,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
 
     await writeDirectoryArchiveResponse({
       sandbox,
-      archive: archiver('zip', { zlib: { level: 9 } }),
+      archive: new ZipArchive({ zlib: { level: 9 } }),
       res,
       path
     });

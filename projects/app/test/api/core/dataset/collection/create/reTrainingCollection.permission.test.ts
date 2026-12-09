@@ -8,19 +8,19 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, vi } from 'vitest';
 
-// delCollection 会调用 deleteDatasetFilesByKeys，而全局 s3 mock 未提供该方法；本地补齐。
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
     createGetDatasetFileURL: vi.fn(),
-    createUploadDatasetFileURL: vi.fn(),
-    deleteDatasetFile: vi.fn(),
-    deleteDatasetFilesByKeys: vi.fn()
+    createUploadDatasetFileURL: vi.fn()
   })
 }));
 
@@ -57,7 +57,7 @@ const setupCollection = async ({
     inheritPermission
   });
 
-  await MongoResourcePermission.create([
+  await insertResourcePermissionDocs([
     // 协作者先通过 dataset read 门槛
     {
       resourceType: PerResourceTypeEnum.dataset,
@@ -97,14 +97,11 @@ const collectionPermissions = async ({
   teamId: string;
   collectionId: string;
 }) => {
-  const rows = await MongoResourcePermission.find(
-    {
-      resourceType: PerResourceTypeEnum.collection,
-      teamId,
-      resourceId: collectionId
-    },
-    'tmbId permission'
-  ).lean();
+  const rows = await findResourcePermissionDocs({
+    resourceType: PerResourceTypeEnum.collection,
+    teamId,
+    resourceId: collectionId
+  });
 
   return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
 };

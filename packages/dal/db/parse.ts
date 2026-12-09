@@ -1,6 +1,10 @@
 import z from 'zod';
+import {
+  isValidEntityId,
+  normalizeEntityId,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from './errors';
-import { getDbLogger } from './runtime';
 import type { DbLogger } from './types';
 
 /**
@@ -26,6 +30,112 @@ export const PersistedBinarySchema = z
     return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
   });
 
+/**
+ * 数据库读契约空值归约工具：将 SQL `NULL` 或 Mongo 缺失字段（`undefined`）统一归约为默认值。
+ *
+ * 相比直接写 `.default(...)`（仅处理 `undefined` 并在遇到 `null` 时报校验错误），本工具天然兼容
+ * MongoDB 缺字段与 OceanBase `NULL` 双引擎读路径；通过工厂函数返回默认值避免可变数组/对象共享引用。
+ */
+export const nullishToDefault = <TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
+  defaultOrFactory: NoInfer<z.output<TSchema>> | (() => NoInfer<z.output<TSchema>>)
+) =>
+  schema.nullish().transform((value): z.output<TSchema> => {
+    if (value !== null && value !== undefined) {
+      return value;
+    }
+    return typeof defaultOrFactory === 'function'
+      ? (defaultOrFactory as () => z.output<TSchema>)()
+      : defaultOrFactory;
+  });
+
+/**
+ * 统一查询/清理条数上限钳制：拦截 `NaN`、`Infinity` 与非正数，防止 MongoDB `limit(0)` 退化为全表无界扫描。
+ */
+export const clampQueryLimit = (
+  limit: number | undefined,
+  {
+    defaultLimit,
+    maxLimit,
+    minLimit = 1
+  }: {
+    defaultLimit: number;
+    maxLimit: number;
+    minLimit?: number;
+  }
+): number => {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return defaultLimit;
+  }
+  const normalized = Math.trunc(limit);
+  if (normalized < minLimit) {
+    return minLimit;
+  }
+  return Math.min(normalized, maxLimit);
+};
+
+/** 统一分页偏移量钳制：非法值或负数归零并向下取整。 */
+export const clampQueryOffset = (offset: number | undefined): number => {
+  if (offset === undefined || !Number.isFinite(offset) || offset <= 0) {
+    return 0;
+  }
+  return Math.trunc(offset);
+};
+
+/** 过滤空字符串并保序去重（供跨引擎字符串键 `IN` / `$in` 查询统一复用）。 */
+export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (value.length > 0 && !seen.has(value)) {
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
+};
+
+/**
+ * 方言无关的单 ID 与 ID 列表作用域归约（同时传入时求交集，避免互相覆盖）：
+ * - 均未传入返回 `undefined`（调用方按需忽略该过滤维度或按空作用域早退）；
+ * - 任一输入非法或交集为空返回 `null`（调用方短路返回空结果 / `0`）；
+ * - 否则返回去重且小写规范化后的非空 ID 数组。
+ */
+export const resolveEntityIdScope = ({
+  singleId,
+  multiIds
+}: {
+  singleId?: string;
+  multiIds?: readonly string[];
+}): string[] | undefined | null => {
+  let normalizedSingle: string | undefined;
+  if (singleId !== undefined) {
+    if (!isValidEntityId(singleId)) {
+      return null;
+    }
+    normalizedSingle = normalizeEntityId(singleId);
+  }
+
+  let validMulti: string[] | undefined;
+  if (multiIds !== undefined) {
+    validMulti = toUniqueEntityIds(multiIds);
+    if (validMulti.length === 0) {
+      return null;
+    }
+  }
+
+  if (normalizedSingle !== undefined && validMulti !== undefined) {
+    return validMulti.includes(normalizedSingle) ? [normalizedSingle] : null;
+  }
+  if (normalizedSingle !== undefined) {
+    return [normalizedSingle];
+  }
+  if (validMulti !== undefined) {
+    return validMulti;
+  }
+  return undefined;
+};
+
 const extractRecordId = (rawRow: unknown): string => {
   if (rawRow !== null && rawRow !== undefined && typeof rawRow === 'object') {
     const record = rawRow as Record<string, unknown>;
@@ -40,8 +150,8 @@ const extractRecordId = (rawRow: unknown): string => {
 };
 
 /**
- * 单条数据库记录出口校验与归一化（Fail-Fast 策略）。
- * 校验失败时记录错误日志并抛出 `DbRecordCorruptedError`，阻断脏数据进入核心业务。
+ * 单条数据库记录出口校验与归一化（Fail-Fast 策略，L0 零运行时单例依赖）。
+ * 由 `RepositoryBase` 显式注入 `this.runtime.getLogger()`；直接调用且未传 `logger` 时仅抛出 `DbRecordCorruptedError`。
  */
 export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
   table,
@@ -60,8 +170,7 @@ export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
   }
 
   const recordId = extractRecordId(row);
-  const activeLogger = logger ?? getDbLogger();
-  activeLogger.error('Repository single row failed schema validation', {
+  logger?.error('Repository single row failed schema validation', {
     table,
     recordId,
     issues: parsed.error.issues
@@ -76,8 +185,8 @@ export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
 };
 
 /**
- * 列表/批量数据库记录出口校验与脏数据隔离降级（Warn & Skip 策略）。
- * 正常走整批数组快路径；混入历史脏数据时退化为逐行校验，记录告警并跳过坏行。
+ * 列表/批量数据库记录出口校验与脏数据隔离降级（Warn & Skip 策略，L0 零运行时单例依赖）。
+ * 单趟逐行校验并隔离历史脏数据，避免先跑整批数组校验失败后再二次全量解析。
  */
 export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
   table,
@@ -94,12 +203,6 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     return [];
   }
 
-  const fastResult = z.array(schema).safeParse(rows);
-  if (fastResult.success) {
-    return fastResult.data;
-  }
-
-  const activeLogger = logger ?? getDbLogger();
   const validRows: z.output<TSchema>[] = [];
 
   for (const rawRow of rows) {
@@ -110,7 +213,7 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     }
 
     const recordId = extractRecordId(rawRow);
-    activeLogger.error('Repository row failed schema validation, skipping corrupted record', {
+    logger?.error('Repository row failed schema validation, skipping corrupted record', {
       table,
       recordId,
       issues: parsed.error.issues

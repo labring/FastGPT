@@ -6,6 +6,7 @@ import {
 } from './validation';
 import { readLegacyInstanceConfigEnv } from './env';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
+import { isPlainRecord, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import { PDF_PARSE_TIMEOUT_DEFAULT_SECONDS } from '@fastgpt/global/common/system/config/schemas/providers';
 import { NumSchema } from '@fastgpt/global/common/zod';
 import { clampLlmTraceRetentionHours } from '@fastgpt/global/common/system/config/schemas/performance';
@@ -22,8 +23,11 @@ import {
   hasOverridePath,
   pruneDefaultOverrides
 } from '@fastgpt/global/common/system/config/merge';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
@@ -35,6 +39,8 @@ import {
   readDefaultInstanceConfig,
   type DefaultConfigInitialization
 } from './defaultConfig';
+
+const upgradeLogger = getLogger(LogCategories.SYSTEM.UPGRADE);
 
 type LegacyFeConfigs = Record<string, any>;
 type LegacySystemEnv = Record<string, any>;
@@ -430,9 +436,8 @@ export const buildLegacyDomainOverrides = ({
 
   // ---------- subservice ----------
   const codeSandboxBaseUrl = optionalText(legacyEnv.CODE_SANDBOX_URL);
-  const rawEnv = legacyEnv as unknown as Record<string, unknown>;
-  const readExtraLegacyEnv = (key: string) =>
-    Object.hasOwn(rawEnv, key) ? rawEnv[key] : process.env[key];
+  const readExtraLegacyEnv = (key: string): unknown =>
+    Object.hasOwn(legacyEnv, key) ? Reflect.get(legacyEnv, key) : process.env[key];
   const rawSandboxProvider = readExtraLegacyEnv('AGENT_SANDBOX_PROVIDER');
   const normalizedSandboxProvider =
     typeof rawSandboxProvider === 'string' ? rawSandboxProvider.trim().toLowerCase() : undefined;
@@ -872,9 +877,6 @@ export const sanitizeOverridesForSchema = ({
   return structuredClone(overrides);
 };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /**
  * 计算 target 相对已有 overrides 缺失的子树（只补缺、不覆盖）。
  *
@@ -895,7 +897,7 @@ const computeMissingOverrides = ({
   explicitDefaultPaths: Set<string>;
   prefix?: string[];
 }): Record<string, unknown> | undefined => {
-  const existingObject = isPlainObject(existing) ? existing : undefined;
+  const existingObject = isPlainRecord(existing) ? existing : undefined;
   const missing: Record<string, unknown> = {};
 
   for (const [key, targetValue] of Object.entries(target)) {
@@ -905,9 +907,9 @@ const computeMissingOverrides = ({
     const keyPresent = !!existingObject && key in existingObject;
     const existingValue = existingObject?.[key];
 
-    if (isPlainObject(targetValue)) {
+    if (isPlainRecord(targetValue)) {
       // 已有键是非对象原子值：视为已配置，不再下钻
-      if (keyPresent && !isPlainObject(existingValue)) continue;
+      if (keyPresent && !isPlainRecord(existingValue)) continue;
 
       // 即使整棵子树缺失也要下钻，才能识别更深层的"显式默认值"
       const nested = computeMissingOverrides({
@@ -938,7 +940,7 @@ const mergeMissingOverrides = (
 
   for (const [key, value] of Object.entries(missing)) {
     const current = merged[key];
-    if (isPlainObject(current) && isPlainObject(value)) {
+    if (isPlainRecord(current) && isPlainRecord(value)) {
       merged[key] = mergeMissingOverrides(current, value);
     } else if (!(key in merged)) {
       merged[key] = value;
@@ -951,7 +953,7 @@ const mergeMissingOverrides = (
 /** 展开补缺子树的叶子路径（数组与 null 视为叶子），用于日志与迁移结果统计。 */
 const flattenOverridePaths = (value: Record<string, unknown>, prefix: string[] = []): string[] =>
   Object.entries(value).flatMap(([key, child]) =>
-    isPlainObject(child)
+    isPlainRecord(child)
       ? flattenOverridePaths(child, [...prefix, key])
       : [[...prefix, key].join('.')]
   );
@@ -978,7 +980,7 @@ const deriveImplicitLegacyDisabledPaths = (
 ): string[] => {
   if (
     domain === 'subservice' &&
-    isPlainObject(existingOverrides.agentSandbox) &&
+    isPlainRecord(existingOverrides.agentSandbox) &&
     typeof existingOverrides.agentSandbox.provider === 'string' &&
     existingOverrides.agentSandbox.provider !== 'opensandbox' &&
     !Object.hasOwn(existingOverrides.agentSandbox, 'enabled')
@@ -998,18 +1000,32 @@ const deriveImplicitLegacyDisabledPaths = (
  *   因为环境变量只在这条迁移链路上进入实例配置。
  */
 export const inspectInstanceConfigMigration = async () => {
-  const [existingDocs, legacyFastgpt, legacyPro] = await Promise.all([
-    MongoSystemInstanceConfig.find(
-      { domain: { $in: SYSTEM_INSTANCE_CONFIG_DOMAINS } },
-      { _id: 1, domain: 1, overrides: 1, explicitDefaultPaths: 1 }
-    ).lean(),
-    MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
-      .sort({ type: 1, _id: -1 })
-      .lean(),
-    MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgptPro })
-      .sort({ type: 1, _id: -1 })
-      .lean()
+  const skipLegacySystemConfigs = !hasLegacyMongoSource();
+  if (skipLegacySystemConfigs) {
+    upgradeLogger.info(
+      'Skipping legacy Mongo systemConfigs inspection without legacy Mongo source'
+    );
+  }
+  const [rawExistingDocs, legacyFastgpt, legacyPro] = await Promise.all([
+    injectRepo(SystemInstanceConfigRepoToken).listRawDocuments({
+      domains: SYSTEM_INSTANCE_CONFIG_DOMAINS
+    }),
+    skipLegacySystemConfigs
+      ? Promise.resolve(null)
+      : MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
+          .sort({ type: 1, _id: -1 })
+          .lean(),
+    skipLegacySystemConfigs
+      ? Promise.resolve(null)
+      : MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgptPro })
+          .sort({ type: 1, _id: -1 })
+          .lean()
   ]);
+  const existingDocs = rawExistingDocs.filter(
+    (doc): doc is typeof doc & { domain: SystemInstanceConfigDomainKey } =>
+      typeof doc.domain === 'string' &&
+      SYSTEM_INSTANCE_CONFIG_DOMAINS.includes(doc.domain as SystemInstanceConfigDomainKey)
+  );
 
   const feConfigs = (legacyFastgpt?.value?.feConfigs ?? {}) as LegacyFeConfigs;
   const systemEnv = (legacyFastgpt?.value?.systemEnv ?? {}) as LegacySystemEnv;
@@ -1043,9 +1059,7 @@ export const inspectInstanceConfigMigration = async () => {
       explicitDefaultPaths: initialPlan.explicitDefaultPaths
     };
   }
-  const existingDomains = new Set<string>(
-    existingDocs.map((doc) => String((doc as any).domain ?? doc._id))
-  );
+  const existingDomains = new Set<string>(existingDocs.map((doc) => doc.domain));
   // 完成条件必须按全部 Domain 判断：applyInstanceConfigMigration 会为没有 overrides 的
   // Domain 也写入空文档（Schema 默认值），这里若只统计"有非默认 overrides 的域"，
   // 缺失的默认域会被误判为已完成，迁移入口直接 skipped，Pro 的 11 域启动断言随后失败。
@@ -1062,20 +1076,22 @@ export const inspectInstanceConfigMigration = async () => {
       damagedSecurityOverrides: boolean;
     }
   >(
-    existingDocs.map((doc) => [
-      String((doc as any).domain ?? doc._id),
-      {
-        overrides: decryptDomainSecrets(
-          (doc as any).domain ?? doc._id,
-          (doc.overrides ?? {}) as Record<string, unknown>
-        ),
-        explicitDefaultPaths: new Set(
-          Array.isArray((doc as any).explicitDefaultPaths) ? (doc as any).explicitDefaultPaths : []
-        ),
-        damagedSecurityOverrides:
-          doc.domain === 'security' && hasDamagedSecurityOverrides(doc.overrides)
-      }
-    ])
+    existingDocs.map((doc) => {
+      const decrypted = decryptDomainSecrets(doc.domain, doc.overrides);
+      return [
+        doc.domain,
+        {
+          overrides: toPlainRecord(decrypted),
+          explicitDefaultPaths: new Set(
+            Array.isArray(doc.explicitDefaultPaths)
+              ? doc.explicitDefaultPaths.filter((path): path is string => typeof path === 'string')
+              : []
+          ),
+          damagedSecurityOverrides:
+            doc.domain === 'security' && hasDamagedSecurityOverrides(doc.overrides)
+        }
+      ];
+    })
   );
   const pendingBackfillPaths: string[] = [];
   const pendingBackfillDomainCount = SYSTEM_INSTANCE_CONFIG_DOMAINS.filter((domain) => {
@@ -1152,6 +1168,7 @@ export const applyInstanceConfigMigration = async ({
   initialization?: DefaultConfigInitialization;
   logger: SystemMigrationLogger;
 }) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   const domains = SYSTEM_INSTANCE_CONFIG_DOMAINS;
   const createdDomains: SystemInstanceConfigDomainKey[] = initialization
     ? await initializeEmptyInstanceConfig(initialization)
@@ -1166,7 +1183,7 @@ export const applyInstanceConfigMigration = async ({
     targetOverrides: Record<string, unknown>
   ): Promise<{ acceptedPaths: string[]; skippedPaths: string[] }> => {
     for (let attempt = 0; attempt <= MAX_BACKFILL_CONFLICT_RETRIES; attempt++) {
-      const doc = await MongoSystemInstanceConfig.findOne({ domain }).lean();
+      const doc = await instanceConfigRepo.findRawByDomain({ domain });
       // 文档被并发删除：本次不处理，交给下一轮迁移补齐
       if (!doc) return { acceptedPaths: [], skippedPaths: [] };
       if (domain === 'security' && hasDamagedSecurityOverrides(doc.overrides)) {
@@ -1174,14 +1191,9 @@ export const applyInstanceConfigMigration = async ({
         return { acceptedPaths: [], skippedPaths: [] };
       }
 
-      const existingOverrides = decryptDomainSecrets(
-        domain,
-        (doc.overrides ?? {}) as Record<string, unknown>
-      );
+      const existingOverrides = decryptDomainSecrets(domain, toPlainRecord(doc.overrides));
       const existingExplicitDefaultPaths = new Set(
-        Array.isArray((doc as any).explicitDefaultPaths)
-          ? ((doc as any).explicitDefaultPaths as string[])
-          : []
+        Array.isArray(doc.explicitDefaultPaths) ? (doc.explicitDefaultPaths as string[]) : []
       );
       const declaredExplicitDefaultPaths = explicitDefaultPaths?.[domain] ?? [];
       const implicitDisabledPaths = deriveImplicitLegacyDisabledPaths(domain, existingOverrides);
@@ -1212,22 +1224,21 @@ export const applyInstanceConfigMigration = async ({
         new Set([...existingExplicitDefaultPaths, ...missingExplicitPaths])
       );
 
-      const updated = await MongoSystemInstanceConfig.updateOne(
-        { domain, revision: doc.revision },
-        {
-          $set: {
-            overrides: encryptDomainSecrets({
-              domain,
-              data: mergedOverrides,
-              previousStored: doc.overrides
-            }),
-            explicitDefaultPaths: nextExplicitDefaultPaths,
-            updatedAt: new Date()
-          },
-          $inc: { revision: 1 }
-        },
-        { runValidators: false }
-      );
+      const updated = await instanceConfigRepo.updateRawByCas({
+        data: {
+          id: doc._id,
+          domain,
+          expectedRevision: doc.revision,
+          matchMissingRevision: doc.revision === undefined,
+          setOverrides: encryptDomainSecrets({
+            domain,
+            data: mergedOverrides,
+            previousStored: doc.overrides
+          }),
+          explicitDefaultPaths: nextExplicitDefaultPaths,
+          updatedAt: new Date()
+        }
+      });
       if (updated.modifiedCount > 0) {
         const acceptedExplicitPaths = missingExplicitPaths.filter((path) =>
           nextExplicitDefaultPaths.includes(path)
@@ -1247,24 +1258,20 @@ export const applyInstanceConfigMigration = async ({
     // 迁入前只诊断配置，不因新的保存规则剔除历史值。
     readMigrationDomainConfig({ domain, overrides: targetOverrides });
 
-    const inserted = await MongoSystemInstanceConfig.updateOne(
-      { domain },
-      {
-        $setOnInsert: {
-          domain,
-          schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
-          revision: 1,
-          overrides: encryptDomainSecrets({ domain, data: targetOverrides }),
-          ...(explicitDefaultPaths?.[domain]?.length
-            ? { explicitDefaultPaths: explicitDefaultPaths[domain] }
-            : {}),
-          updatedBy: { actor: 'migration' }
-        }
-      },
-      { upsert: true, runValidators: false }
-    );
+    const { upserted } = await instanceConfigRepo.upsertRawDomainIfMissing({
+      data: {
+        domain,
+        schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
+        revision: 1,
+        overrides: encryptDomainSecrets({ domain, data: targetOverrides }),
+        ...(explicitDefaultPaths?.[domain]?.length
+          ? { explicitDefaultPaths: explicitDefaultPaths[domain] }
+          : {}),
+        updatedBy: { actor: 'migration' }
+      }
+    });
 
-    if (inserted.upsertedCount > 0) {
+    if (upserted) {
       createdDomains.push(domain);
       continue;
     }

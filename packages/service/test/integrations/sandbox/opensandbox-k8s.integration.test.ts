@@ -1,16 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
-import {
-  ORPHAN_VOLUME_GRACE_PERIOD_MS,
-  SandboxInstanceStatusEnum
-} from '@fastgpt/service/core/ai/sandbox/constants';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { ORPHAN_VOLUME_GRACE_PERIOD_MS } from '@fastgpt/service/core/ai/sandbox/constants';
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import {
   reconcileOrphanSandboxResources,
@@ -18,7 +17,7 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/resource';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import type { SandboxClientQuery } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
 import {
   createRuntimeOpenSandboxClient,
   disconnectSandbox
@@ -62,7 +61,8 @@ const runKubectl = (args: string[], input?: string): string => {
   });
 };
 
-const kubectlJson = <T>(args: string[]): T => JSON.parse(runKubectl([...args, '-o', 'json'])) as T;
+const kubectlJson = <T>(args: string[], schema: z.ZodType<T>): T =>
+  schema.parse(JSON.parse(runKubectl([...args, '-o', 'json'])) as unknown);
 
 /** 将 Kubernetes CPU 数量字符串换算为毫核，便于精确比较超售比例。 */
 const parseCpuMillicores = (raw?: string): number => {
@@ -110,42 +110,75 @@ const createAppQuery = async (
   };
 };
 
-type K8sPodList = {
-  items: Array<{
-    metadata: { name: string; uid?: string; labels?: Record<string, string> };
-    spec: {
-      securityContext?: { fsGroup?: number };
-      volumes?: Array<{ name: string; persistentVolumeClaim?: { claimName: string } }>;
-      containers: Array<{
-        name: string;
-        image: string;
-        resources?: {
-          limits?: Record<string, string>;
-          requests?: Record<string, string>;
-        };
-        volumeMounts?: Array<{ name: string; mountPath: string }>;
-      }>;
-    };
-    status: { phase?: string; hostIP?: string };
-  }>;
-};
+const K8sPodListSchema = z.object({
+  items: z.array(
+    z.object({
+      metadata: z.object({
+        name: z.string(),
+        uid: z.string().optional(),
+        labels: z.record(z.string(), z.string()).optional()
+      }),
+      spec: z.object({
+        securityContext: z.object({ fsGroup: z.number().optional() }).optional(),
+        volumes: z
+          .array(
+            z.object({
+              name: z.string(),
+              persistentVolumeClaim: z.object({ claimName: z.string() }).optional()
+            })
+          )
+          .optional(),
+        containers: z.array(
+          z.object({
+            name: z.string(),
+            image: z.string(),
+            resources: z
+              .object({
+                limits: z.record(z.string(), z.string()).optional(),
+                requests: z.record(z.string(), z.string()).optional()
+              })
+              .optional(),
+            volumeMounts: z.array(z.object({ name: z.string(), mountPath: z.string() })).optional()
+          })
+        )
+      }),
+      status: z.object({
+        phase: z.string().optional(),
+        hostIP: z.string().optional()
+      })
+    })
+  )
+});
 
-type K8sPvc = {
-  metadata: {
-    name: string;
-    uid?: string;
-    labels?: Record<string, string>;
-    deletionTimestamp?: string;
-    finalizers?: string[];
-  };
-  spec: {
-    accessModes?: string[];
-    storageClassName?: string;
-    volumeName?: string;
-    resources?: { requests?: { storage?: string } };
-  };
-  status: { phase?: string };
-};
+const K8sPvcSchema = z.object({
+  metadata: z.object({
+    name: z.string(),
+    uid: z.string().optional(),
+    labels: z.record(z.string(), z.string()).optional(),
+    deletionTimestamp: z.string().optional(),
+    finalizers: z.array(z.string()).optional()
+  }),
+  spec: z.object({
+    accessModes: z.array(z.string()).optional(),
+    storageClassName: z.string().optional(),
+    volumeName: z.string().optional(),
+    resources: z
+      .object({
+        requests: z.object({ storage: z.string().optional() }).optional()
+      })
+      .optional()
+  }),
+  status: z.object({ phase: z.string().optional() })
+});
+
+const K8sServiceSchema = z.object({
+  spec: z
+    .object({
+      clusterIP: z.string().optional(),
+      ports: z.array(z.object({ port: z.number().optional() })).optional()
+    })
+    .optional()
+});
 
 describe
   .skipIf(!canRunK8sIntegration)
@@ -223,17 +256,15 @@ describe
       // 兼容软链 `/workspace -> /home/sandbox/workspace` 保持可读
       expect((await client.exec('cat /workspace/spec.txt')).stdout).toBe('k8s-spec-ok');
 
-      const doc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc?.instanceId).toBeTruthy();
       const claimName = getSessionVolumeClaimName(doc?.storage)!;
       expect(claimName).toBeTruthy();
 
-      const podList = kubectlJson<K8sPodList>([
-        'get',
-        'pods',
-        '-l',
-        `opensandbox.io/id=${doc!.instanceId}`
-      ]);
+      const podList = kubectlJson(
+        ['get', 'pods', '-l', `opensandbox.io/id=${doc!.instanceId}`],
+        K8sPodListSchema
+      );
       expect(podList.items.length).toBe(1);
       const pod = podList.items[0];
       expect(pod.spec.securityContext?.fsGroup).toBe(10001);
@@ -259,7 +290,7 @@ describe
       const boundVol = pod.spec.volumes?.find((v) => v.name === pvcMount!.name);
       expect(boundVol?.persistentVolumeClaim?.claimName).toBe(claimName);
 
-      const pvc = kubectlJson<K8sPvc>(['get', 'pvc', claimName]);
+      const pvc = kubectlJson(['get', 'pvc', claimName], K8sPvcSchema);
       expect(pvc.metadata.labels?.app).toBe('fastgpt');
       expect(pvc.metadata.labels?.['managed-by']).toBe('fastgpt-volume-manager');
       expect(pvc.spec.accessModes).toContain('ReadWriteOnce');
@@ -283,24 +314,22 @@ describe
       await client1.exec(
         'printf "persist-on-local-path-pv" > /home/sandbox/workspace/pv-check.txt && printf "home-dot-ok" > /home/sandbox/.custom-home-rc && mkdir -p /home/sandbox/workspace/node_modules/pkg && printf "cache-kept" > /home/sandbox/workspace/node_modules/pkg/index.js'
       );
-      const doc1 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc1 = await findSandboxInstanceBySandboxId(query.sandboxId);
       const firstInstanceId = doc1!.instanceId!;
       const firstClaimName = getSessionVolumeClaimName(doc1?.storage)!;
-      const pvcBeforeStop = kubectlJson<K8sPvc>(['get', 'pvc', firstClaimName]);
+      const pvcBeforeStop = kubectlJson(['get', 'pvc', firstClaimName], K8sPvcSchema);
       expect(pvcBeforeStop.status.phase).toBe('Bound');
       const pvName = pvcBeforeStop.spec.volumeName;
       expect(pvName).toBeTruthy();
 
       await client1.stop();
       // 停止后 BatchSandbox/Pod 已被回收，但 PVC 与底层 PV 必须保持 Bound
-      const podsAfterStop = kubectlJson<K8sPodList>([
-        'get',
-        'pods',
-        '-l',
-        `opensandbox.io/id=${firstInstanceId}`
-      ]);
+      const podsAfterStop = kubectlJson(
+        ['get', 'pods', '-l', `opensandbox.io/id=${firstInstanceId}`],
+        K8sPodListSchema
+      );
       expect(podsAfterStop.items.length).toBe(0);
-      const pvcAfterStop = kubectlJson<K8sPvc>(['get', 'pvc', firstClaimName]);
+      const pvcAfterStop = kubectlJson(['get', 'pvc', firstClaimName], K8sPvcSchema);
       expect(pvcAfterStop.status.phase).toBe('Bound');
       expect(pvcAfterStop.spec.volumeName).toBe(pvName);
 
@@ -310,7 +339,7 @@ describe
         'persist-on-local-path-pv'
       );
       expect((await client2.exec('cat /home/sandbox/.custom-home-rc')).stdout).toBe('home-dot-ok');
-      const doc2 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc2 = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc2!.instanceId).not.toBe(firstInstanceId);
       expect(getSessionVolumeClaimName(doc2?.storage)).toBe(firstClaimName);
       await client2.opensandbox.close();
@@ -319,9 +348,7 @@ describe
       const archiveRes = await archiveSandboxResource(doc2!);
       expect(archiveRes.status).toBe('success');
 
-      const docArchived = await MongoSandboxInstance.findOne({
-        sandboxId: query.sandboxId
-      }).lean();
+      const docArchived = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(docArchived?.status).toBe(SandboxInstanceStatusEnum.archived);
       expect(docArchived?.storage?.archive?.format).toBe('tar.zst');
       expect(docArchived?.storage?.archive?.objectKey).toMatch(/\.tar\.zst$/);
@@ -344,9 +371,7 @@ describe
       expect(
         (await client3.exec('cat /home/sandbox/workspace/node_modules/pkg/index.js')).stdout
       ).toBe('cache-kept');
-      const docRestored = await MongoSandboxInstance.findOne({
-        sandboxId: query.sandboxId
-      }).lean();
+      const docRestored = await findSandboxInstanceBySandboxId(query.sandboxId);
       const restoredClaimName = getSessionVolumeClaimName(docRestored?.storage)!;
       expect(restoredClaimName).toBeTruthy();
       expect(restoredClaimName).not.toBe(firstClaimName);
@@ -359,22 +384,18 @@ describe
       cleanupTasks.push(() => cleanupAppSandbox(query, s3Sandbox));
 
       const client = await getSandboxClient(query);
-      const doc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc?.instanceId).toBeTruthy();
 
       // 从当前集群动态解析宿主机节点 IP（kubelet 10250 端口）与 volume-manager ClusterIP，避免硬编码环境 IP
-      const podList = kubectlJson<K8sPodList>([
-        'get',
-        'pods',
-        '-l',
-        `opensandbox.io/id=${doc!.instanceId}`
-      ]);
+      const podList = kubectlJson(
+        ['get', 'pods', '-l', `opensandbox.io/id=${doc!.instanceId}`],
+        K8sPodListSchema
+      );
       const hostIp = podList.items[0]?.status.hostIP;
       expect(hostIp).toBeTruthy();
 
-      const vmService = kubectlJson<{
-        spec?: { clusterIP?: string; ports?: Array<{ port?: number }> };
-      }>(['get', 'svc', 'fastgpt-volume-manager']);
+      const vmService = kubectlJson(['get', 'svc', 'fastgpt-volume-manager'], K8sServiceSchema);
       const vmClusterIp = vmService.spec?.clusterIP;
       const vmPort = vmService.spec?.ports?.[0]?.port ?? 3005;
       expect(vmClusterIp).toBeTruthy();
@@ -518,7 +539,7 @@ describe
 
       // 3. Terminating PVC 代次等待与删除前置 UID 校验
       await ensureSessionVolume(terminatingPvc);
-      const firstGenPvc = kubectlJson<K8sPvc>(['get', 'pvc', terminatingPvc]);
+      const firstGenPvc = kubectlJson(['get', 'pvc', terminatingPvc], K8sPvcSchema);
       expect(firstGenPvc.metadata.uid).toBeTruthy();
 
       runKubectl([
@@ -531,7 +552,7 @@ describe
       ]);
       // 先触发后台异步删除使 PVC 进入 Terminating 状态（kubernetes 默认保护锁外还多一层测试 finalizer）
       runKubectl(['delete', 'pvc', terminatingPvc, '--wait=false']);
-      const deletingPvc = kubectlJson<K8sPvc>(['get', 'pvc', terminatingPvc]);
+      const deletingPvc = kubectlJson(['get', 'pvc', terminatingPvc], K8sPvcSchema);
       expect(deletingPvc.metadata.deletionTimestamp).toBeTruthy();
 
       const recreatePromise = ensureSessionVolume(terminatingPvc);
@@ -545,7 +566,7 @@ describe
         '{"metadata":{"finalizers":null}}'
       ]);
       await expect(recreatePromise).resolves.toBe(terminatingPvc);
-      const secondGenPvc = kubectlJson<K8sPvc>(['get', 'pvc', terminatingPvc]);
+      const secondGenPvc = kubectlJson(['get', 'pvc', terminatingPvc], K8sPvcSchema);
       expect(secondGenPvc.metadata.uid).not.toBe(firstGenPvc.metadata.uid);
       await deleteSessionVolume(terminatingPvc);
 
@@ -601,12 +622,10 @@ describe
         finalState = (await orphanClient.getInfo())?.status.state ?? 'UnExist';
       }
       expect(finalState).toBe('UnExist');
-      const remainingPods = kubectlJson<K8sPodList>([
-        'get',
-        'pods',
-        '-l',
-        `opensandbox.io/id=${orphanInstanceId}`
-      ]);
+      const remainingPods = kubectlJson(
+        ['get', 'pods', '-l', `opensandbox.io/id=${orphanInstanceId}`],
+        K8sPodListSchema
+      );
       expect(remainingPods.items.length).toBe(0);
     });
   });

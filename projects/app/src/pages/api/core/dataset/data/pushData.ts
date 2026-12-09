@@ -113,6 +113,7 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     datasetId: String(collection.datasetId),
     collectionId,
     teamPoints,
+    hasDatasetCapacity: true,
     data: normalized.data,
     ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
     billId,

@@ -29,7 +29,10 @@ import {
 import { getNodeContainerCheckError } from '../../../../core/workflow/template/context';
 import type { NodeContainerCheckError } from '../../../../core/workflow/template/context';
 import { moduleTemplatesFlat } from '../../../../core/workflow/template/constants';
-import type { FlowNodeTemplateOutputItemType } from '../../../../core/workflow/template/output';
+import type {
+  FlowNodeTemplateOutputItemType,
+  WorkflowLLMModelMap
+} from '../../../../core/workflow/template/output';
 import type {
   NodeViewState,
   WorkflowCommandError,
@@ -49,7 +52,6 @@ import {
 } from './kernel';
 import { compactReferenceSnapshotsForNodes, updateReferenceGraphNode } from './referenceModule';
 import { updateWorkflowNodeOutputValidity } from '../utils';
-import type { WorkflowLLMModelMap } from '../../../../core/workflow/template/output';
 import type {
   CanonicalResult,
   EdgeRecord,

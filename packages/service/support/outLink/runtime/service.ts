@@ -409,7 +409,10 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         teamId: app.teamId,
         tmbId: app.tmbId
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(app.tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(app.tmbId)),
+        isAnonymousVisitor: true
+      },
       uid: chatUserId || outLinkConfig.tmbId,
       chatId: preparedRound.chatId,
       responseChatItemId: preparedRound.responseChatItemId,

@@ -14,7 +14,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-如果只需要以 OpenAI 兼容协议接入基础对话接口，可直接使用兼容 OpenAI 的客户端，参见 [API 快速入门](/zh-CN/openapi/intro)；在 Java 后端服务中集成完整对话流、工作流交互、知识库文档处理、批量归档下载与应用日志时，推荐使用本官方 SDK。
+如果只需要以 OpenAI 兼容协议接入基础对话接口，可直接使用兼容 OpenAI 的客户端，参见 [API 快速入门](/openapi/intro)；在 Java 后端服务中集成完整对话流、工作流交互、知识库文档处理、批量归档下载与应用日志时，推荐使用本官方 SDK。
 
 </Alert>
 
@@ -22,14 +22,14 @@ import { Alert } from '@/components/docs/Alert';
 
 - 运行环境：**Java 17（LTS）及以上**
 - 运行时依赖：`com.fasterxml.jackson.core:jackson-databind:2.18.3`（无 SLF4J 等日志门面强制依赖）
-- Maven Central 坐标：`io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1`（代码包路径为 `cn.fastgpt.sdk.*`）
+- Maven Central 坐标：`io.github.fastgpt-apps:fastgpt-sdk:0.1.0`（代码包路径为 `cn.fastgpt.sdk.*`）
 
-当前 Beta 版本已发布至 Maven Central，可在 Gradle（Kotlin DSL）或 Maven 中直接引入：
+可在 Gradle（Kotlin DSL）或 Maven 中直接引入：
 
 ```kotlin
 // build.gradle.kts
 dependencies {
-  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1")
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0")
 }
 ```
 
@@ -38,7 +38,7 @@ dependencies {
 <dependency>
   <groupId>io.github.fastgpt-apps</groupId>
   <artifactId>fastgpt-sdk</artifactId>
-  <version>0.1.0-beta.1</version>
+  <version>0.1.0</version>
 </dependency>
 ```
 
@@ -146,7 +146,7 @@ try (var memberClient = client.withOptions(opts ->
 }
 ```
 
-`Identity.customUid(...)` 与 `Identity.authProxy(...)` 严格互斥，身份代理规则参见 [身份代理机制](/zh-CN/openapi/identity-proxy)。
+`Identity.customUid(...)` 与 `Identity.authProxy(...)` 严格互斥，身份代理规则参见 [身份代理机制](/openapi/identity-proxy)。
 
 ### 单次请求覆盖（`RequestOptions`）
 
@@ -243,7 +243,7 @@ try (ChatStream stream = client.chat().completionsV2Stream(params)) {
 
 ## 工作流交互节点续跑
 
-`client.chat().interactive()` 提供人工选择与表单填写节点的识别、嵌套解包及续跑助手方法（协议详情参见 [交互与变量](/zh-CN/openapi/interactive-and-variables)）：
+`client.chat().interactive()` 提供人工选择与表单填写节点的识别、嵌套解包及续跑助手方法（协议详情参见 [交互与变量](/openapi/interactive-and-variables)）：
 
 ```java
 import cn.fastgpt.sdk.interactive.InteractivePayload;

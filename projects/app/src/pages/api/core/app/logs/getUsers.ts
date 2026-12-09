@@ -1,9 +1,8 @@
-import { buildChatPublishSourceFilter } from '@fastgpt/service/core/chat/publishSource/utils';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { NextAPI } from '@/service/middleware/entry';
-import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -20,19 +19,6 @@ import { DEFAULT_USER_AVATAR } from '@fastgpt/global/common/system/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-
-type LogUserGroup = {
-  _id: {
-    userId: string;
-    source: ChatSourceEnum;
-  };
-  count: number;
-};
-
-type LogUserAggregationResult = {
-  list: LogUserGroup[];
-  total: Array<{ count: number }>;
-};
 
 /**
  * 从应用聚合日志中按用户统计会话数；用户名搜索先转换为团队成员 ID，再执行聚合和分页。
@@ -90,58 +76,22 @@ async function handler(req: ApiRequestProps): Promise<GetLogUsersResponse> {
         ).lean();
       })()
     : [];
-  const userMatch = searchPattern
-    ? {
-        $or: [
-          { userId: searchPattern },
-          ...(matchedTeamMemberIds.length
-            ? [{ userId: { $in: matchedTeamMemberIds.map((item) => String(item._id)) } }]
-            : [])
-        ]
-      }
-    : {};
+  const { list: userGroups, total } = await injectRepo(AppChatLogRepoToken).aggregateUsers({
+    teamId: String(teamId),
+    appId: String(appId),
+    dateStart: new Date(dateStart),
+    dateEnd: new Date(dateEnd),
+    sources,
+    userIdSearch: searchKey?.trim() || undefined,
+    ...(searchPattern
+      ? { matchedUserIds: matchedTeamMemberIds.map((item) => String(item._id)) }
+      : {}),
+    offset: resolvedOffset,
+    limit: resolvedPageSize,
+    useReadReplica: true
+  });
 
-  const [aggregateResult] = await MongoAppChatLog.aggregate<LogUserAggregationResult>(
-    [
-      {
-        $match: {
-          teamId: teamObjectId,
-          appId: new Types.ObjectId(appId),
-          updateTime: {
-            $gte: new Date(dateStart),
-            $lte: new Date(dateEnd)
-          },
-          userId: { $exists: true, $nin: [null, ''] },
-          $and: [buildChatPublishSourceFilter(sources)],
-          ...userMatch
-        }
-      },
-      {
-        $group: {
-          _id: {
-            userId: '$userId',
-            source: { $ifNull: ['$publishSource.type', '$source'] }
-          },
-          count: { $sum: 1 }
-        }
-      },
-      {
-        $facet: {
-          list: [
-            { $sort: { count: -1, '_id.userId': 1, '_id.source': 1 } },
-            { $skip: resolvedOffset },
-            { $limit: resolvedPageSize }
-          ],
-          total: [{ $count: 'count' }]
-        }
-      }
-    ],
-    { ...readFromSecondary }
-  );
-
-  const userGroups = aggregateResult?.list ?? [];
-  const total = aggregateResult?.total?.[0]?.count ?? 0;
-  const userIds = userGroups.map((item) => String(item._id.userId));
+  const userIds = userGroups.map((item) => item.userId);
   const teamMembers = await getTeamMemberMap({
     teamId: teamObjectId,
     memberIds: userIds,
@@ -150,9 +100,9 @@ async function handler(req: ApiRequestProps): Promise<GetLogUsersResponse> {
   const tmbMap = teamMembers;
 
   const list = userGroups.map((item): LogUserType => {
-    const userId = String(item._id.userId);
+    const userId = item.userId;
     const member = tmbMap.get(userId);
-    const isShareUser = item._id.source === ChatSourceEnum.share;
+    const isShareUser = item.source === ChatSourceEnum.share;
     return {
       outLinkUid: isShareUser || !member ? userId : null,
       tmbId: !isShareUser && member ? userId : null,

@@ -26,6 +26,10 @@ export const isAccountVerificationRateLimitError = (error: unknown) => {
   );
 };
 
+/** 识别扫码或 OAuth 验证返回的账号与当前登录用户不一致的错误。 */
+export const isAccountVerificationAccountMismatchError = (error: unknown) =>
+  getErrResponse(error)?.statusText === UserErrEnum.verifiedAccountMismatch;
+
 /** 识别轮询期间可恢复的 网络、超时、频控和服务端暂时错误。 */
 export const isRetryableAccountVerificationPollingError = (error: unknown) => {
   const response = getErrResponse(error) as

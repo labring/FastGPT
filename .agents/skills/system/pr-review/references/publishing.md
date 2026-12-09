@@ -7,16 +7,18 @@
 1. 核对目标 `owner/repo` 与 PR 编号一致，避免误投个人 fork；报告须基于独立 worktree 的固定主仓/`pro` 提交，未获取 `pro` 只能报 `blocked`。
 2. 重新核实 PR 仍为 open、非 draft，且 `head`、`base` 分支与 `merge-base` 与本次快照一致（base 正常前进但 `merge-base` 不变不算代码变化）。
 3. 查当前发布账号已提交 Review：同一 `commit_id` 已有同快照标记的 `COMMENTED` Review 时直接复用其链接，不重复发布；若仅上次清理未完成，确认其仍为最新报告后只补清理。不将其他账号、旧提交、`PENDING` 或 dismissed Review 当成已发布凭据。
-4. 所有结论均提交 `event: "COMMENT"`，不批准、请求修改或合并；正文与行级意见均注明 **AI Review**。
+4. 常规结论均提交 `event: "COMMENT"`，不批准、请求修改或合并；仅当命中 [前置规则](pre-rules.md) 中明确要求关闭的规则且处于授权远端模式时，先确认发布说明 `COMMENT` Review（`verdict: rejected`），再执行 `gh pr close "$PR_NUMBER" --repo "$REPO"`（标注不关闭的规则仅发说明 Review，不关闭 PR）。正文与行级意见均注明 **AI Review**。
 
 ## 发布内容与提交
 
-正文以 `# AI Review：{PR Title}` 开头，采用主 skill 精简结构（无内容章节省略），列出 `pro` 两端 SHA 及变化情况，末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_changes`、`blocked` 或 `rejected`）：
+正文以 `# AI Review：{PR Title}` 开头，严格按主 skill 固定二级标题与顺序输出（`## 审查结论` → `## PR 总结` → `## 必须修复` → `## 讨论项` → `## 非阻塞建议` → `## 评论与复审核对` → `## 验证与摘要`）：除 `rejected` 外，**`## 审查结论`、`## PR 总结`、`## 验证与摘要` 及各自的固定加粗子项在首审与复审中均不得省略、合并或改名**，`base / head / merge-base / pro / worktree`（含 `pro` 两端 SHA 及变化情况）固定写在 `## 审查结论` 第二行，仅无内容的条件章节整节省略；末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_human`、`needs_changes`、`blocked` 或 `rejected`）：
 
 ```text
 <!-- fastgpt-codex-review:v2:{owner}/{repo}:{number}:{headRefOid}:{baseRefName}:{merge_base_commit.sha} -->
 <!-- fastgpt-codex-verdict:pass -->
 ```
+
+- 结论标记与宿主标签映射：宿主流水线维护五个互斥 GitHub 标签（`review: queued`、`review: running`、`review: need-fix`、`review: needs-human`、`review: pass`），审查进程只负责输出精确的 `fastgpt-codex-verdict` 标记，不直接修改标签或发送飞书消息。其中 `pass` 映射 `review: pass`、`needs_human`（需求不确定、方案不确定或存在待确认疑问）映射 `review: needs-human`（二者均会触发飞书 Webhook 通知），`needs_changes` / `blocked` / `rejected` 映射 `review: need-fix`。
 
 - 行级评论仅添加到 GitHub diff 可定位行（新版本行号 + `side: RIGHT`），优先仅针对 `必须修复` 与需就地定位的 `讨论项`，避免刷屏。`pro` 内部问题写入总报告并注明固定 `pro` SHA、文件与行号，不伪造主仓定位、不跨仓评论 `pro` PR。
 - payload 写入本任务独立临时目录（避免并行共用 `/tmp/review-data.json`）：

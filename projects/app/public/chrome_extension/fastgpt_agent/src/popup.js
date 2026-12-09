@@ -53,14 +53,13 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 function generateUUID() {
-    const randomString = 'xxxxxxxxxxxxxxxx'.replace(/[x]/g, function () {
-        const randomHex = (Math.random() * 16) | 0;
-        return randomHex.toString(16);
-    });
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const toHex = (arr) => Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
 
+    const randomString = toHex(bytes.subarray(0, 8));
     const timestamp = Date.now().toString(16);
-
-    const extraRandom = (Math.random() * 1e16).toString(16);
+    const extraRandom = toHex(bytes.subarray(8));
 
     return `${randomString}-${timestamp}-${extraRandom}`;
 }

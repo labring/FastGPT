@@ -7,8 +7,10 @@ import type { CollectionWithDatasetType } from '@fastgpt/global/core/dataset/typ
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { type ClientSession } from '../../../common/mongo';
 import { type AuditLogInput } from '../../../support/user/audit/util';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getDatasetCollectionPaths } from '../collection/paths';
-import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
 
 export type CollectionUpdateAuditEvent =
   | {
@@ -236,15 +238,17 @@ export const buildCollectionTagAuditLogs = async ({
   ];
   if (changedTagIds.length === 0) return [];
 
-  const tagDocs = await MongoDatasetCollectionTagsV2.find(
-    { _id: { $in: changedTagIds }, teamId, datasetId },
-    'tag'
-  )
-    .lean()
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  const tagDocs = await datasetCollectionTagV2Repo
+    .findNamesByDatasetAndIds({
+      teamId,
+      datasetId: String(datasetId),
+      ids: changedTagIds
+    })
     .catch(() => []);
-  const tagNameById = new Map(tagDocs.map((tag) => [String(tag._id), tag.tag]));
+  const tagNameById = new Map(tagDocs.map((tag) => [tag._id, tag.tag]));
   const formatTagNames = (tagIds: string[]) =>
-    tagIds.map((tagId) => tagNameById.get(tagId) ?? tagId).join(', ');
+    tagIds.map((tagId) => tagNameById.get(normalizeEntityId(tagId)) ?? tagId).join(', ');
 
   const auditLogs: AuditLogInput[] = [];
   for (const { collection, addedTagIds, removedTagIds } of changes) {

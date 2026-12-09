@@ -16,15 +16,19 @@ import type {
   GetVectorCountPropsType
 } from './type';
 import { type EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { getVectorType } from './constants';
+import { getVectorType, type VectorType } from './constants';
 import { MilvusCtrl } from './milvus';
 import { MongoVectorCtrl } from './mongo';
+import { getFullTextAdapter } from './fullText/controller';
 import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../logger';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 
-const getVectorObj = (): VectorControllerType => {
-  switch (getVectorType()) {
+/** 根据部署配置创建向量存储控制器，迁移验收也通过同一实现写入探测向量。 */
+export const createVectorController = (
+  type: VectorType = getVectorType()
+): VectorControllerType => {
+  switch (type) {
     case 'mongo':
       return new MongoVectorCtrl();
     case 'seekdb':
@@ -41,7 +45,17 @@ const getVectorObj = (): VectorControllerType => {
   }
 };
 
-const Vector = getVectorObj();
+const initialVectorType = getVectorType();
+const Vector = createVectorController(initialVectorType);
+const vectorControllers = new Map<VectorType, VectorControllerType>([[initialVectorType, Vector]]);
+const getVectorController = (type: VectorType = getVectorType()): VectorControllerType => {
+  let controller = vectorControllers.get(type);
+  if (!controller) {
+    controller = createVectorController(type);
+    vectorControllers.set(type, controller);
+  }
+  return controller;
+};
 const recallLease = new LeaseCache();
 // 执行期间每 10 秒续租；释放失败时，额度在最后一次续租后 30 秒过期。
 const RECALL_LEASE_TTL_MS = 30_000;
@@ -55,7 +69,19 @@ const vectorStoreHooksKey = Symbol.for('fastgpt.vectorStore.hooks');
 /** 启动时由业务入口注入计数通知；provider 保持不依赖 MQ 的纯向量存取职责。 */
 export const initVectorStore = async (hooks: VectorStoreHooks = {}) => {
   Reflect.set(globalThis, vectorStoreHooksKey, hooks);
-  await Vector.init();
+  const type = getVectorType();
+  const initialized = await getVectorController(type).init();
+  if (initialized !== false && type !== 'milvus') {
+    // 仅在基础向量表/集合初始化成功后，统一由启动入口后台准备原生全文索引，避免基础 DDL 失败后留下额外库变更。
+    void getFullTextAdapter(type)
+      .prepare()
+      .catch((error) => {
+        getLogger(LogCategories.INFRA.VECTOR).warn('Full-text background index build failed', {
+          provider: type,
+          error
+        });
+      });
+  }
 };
 /**
  * 所有向量库召回共用跨实例并发额度；每次数据库重试都重新获取额度并读取最新配置。
@@ -80,6 +106,10 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
   if (!result.success) throw result.error;
   return result.value;
 };
+
+/** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，重试由控制层统一包装。 */
+export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) =>
+  retryFn(() => getVectorController().fullTextRecall(props));
 
 type DatasetVectorInput = string | GetVectorsProps['inputs'][number];
 
@@ -200,17 +230,17 @@ const getCachedVectorCount = async (
     const onDatasetCounted = hooks?.onDatasetCounted;
     if (notifyDatasetCounted && datasetId && onDatasetCounted) {
       // 通知失败不改变统计结果；下一次真实统计仍会再通知，缓存命中不重复投递。
-      void withTimeout(
-        Promise.resolve().then(() =>
+      void withTimeout({
+        promise: Promise.resolve().then(() =>
           onDatasetCounted({
             teamId: scope.teamId,
             datasetId,
             rows: count
           })
         ),
-        3000,
-        'Dataset vector count notification timed out'
-      ).catch((error) =>
+        timeoutMs: 3000,
+        timeoutMessage: 'Dataset vector count notification timed out'
+      }).catch((error) =>
         getLogger(LogCategories.INFRA.QUEUE).warn('Dataset vector count notification failed', {
           ...scope,
           error

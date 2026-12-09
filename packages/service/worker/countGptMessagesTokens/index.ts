@@ -4,10 +4,10 @@ import {
   type ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import { parentPort } from 'worker_threads';
-import { getLogger, LogCategories } from '../../common/logger';
+import { getWorkerLogger, runWithWorkerLogger } from '../utils/logger';
 import { countGptMessagesTokensInWorker, countPromptTokensInWorker } from './count';
 
-const logger = getLogger(LogCategories.INFRA.WORKER);
+const logger = getWorkerLogger();
 
 type CountGptMessagesTokensWorkerPayload = {
   id: string;
@@ -35,37 +35,39 @@ parentPort?.on(
     tools,
     functionCall
   }: CountGptMessagesTokensWorkerPayload) => {
-    try {
-      const data = (() => {
-        // 上下文裁剪会频繁计算多组 messages，批量放进一次 worker 消息能降低 IPC 开销。
-        if (messageGroups) {
-          return messageGroups.map((messages) => countGptMessagesTokensInWorker({ messages }));
-        }
+    runWithWorkerLogger({ taskId: id, parentPort }, () => {
+      try {
+        const data = (() => {
+          // 上下文裁剪会频繁计算多组 messages，批量放进一次 worker 消息能降低 IPC 开销。
+          if (messageGroups) {
+            return messageGroups.map((messages) => countGptMessagesTokensInWorker({ messages }));
+          }
 
-        // embedding/rerank 等路径多为纯文本 prompt，走轻量分支可少做 chat message 拼装。
-        if (prompts) {
-          return prompts.map((prompt) => countPromptTokensInWorker(prompt));
-        }
+          // embedding/rerank 等路径多为纯文本 prompt，走轻量分支可少做 chat message 拼装。
+          if (prompts) {
+            return prompts.map((prompt) => countPromptTokensInWorker(prompt));
+          }
 
-        return countGptMessagesTokensInWorker({
-          messages: messages || [],
-          tools,
-          functionCall
+          return countGptMessagesTokensInWorker({
+            messages: messages || [],
+            tools,
+            functionCall
+          });
+        })();
+
+        parentPort?.postMessage({
+          id,
+          type: 'success',
+          data
         });
-      })();
-
-      parentPort?.postMessage({
-        id,
-        type: 'success',
-        data
-      });
-    } catch (error) {
-      logger.error('Token count worker failed', { error });
-      parentPort?.postMessage({
-        id,
-        type: 'error',
-        data: error instanceof Error ? error.message : String(error)
-      });
-    }
+      } catch (error) {
+        logger.error('Token count worker failed', { error });
+        parentPort?.postMessage({
+          id,
+          type: 'error',
+          data: error instanceof Error ? error.message : String(error)
+        });
+      }
+    });
   }
 );

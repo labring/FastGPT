@@ -175,8 +175,11 @@ const Wechat = ({
                       onClick={async () => {
                         setIsLoading(true);
                         try {
-                          await POST('/support/outLink/wechat/logout', {
-                            outLinkId: item._id
+                          await POST({
+                            url: '/support/outLink/wechat/logout',
+                            data: {
+                              outLinkId: item._id
+                            }
                           });
                           refetch();
                         } finally {

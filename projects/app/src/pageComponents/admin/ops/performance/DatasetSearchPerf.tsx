@@ -30,10 +30,12 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import LineChartComponent from '@fastgpt/web/components/common/charts/LineChartComponent';
-import type {
-  DatasetIndexScale,
-  DatasetSearchModeMetricValue,
-  OpsPerfEventReason
+import { createLatencyYAxisFormatter } from '@fastgpt/web/components/common/charts/yAxisWidth';
+import {
+  OPS_PERF_EVENT_RETENTION_DAYS,
+  type DatasetIndexScale,
+  type DatasetSearchModeMetricValue,
+  type OpsPerfEventReason
 } from '@fastgpt/global/common/opsPerf/constants';
 import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/ops/performance';
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
@@ -53,7 +55,6 @@ const ModelPerfTableColWidths = ['36%', '14%', '16%', '20%', '14%'] as const;
 
 const formatPct = (ratio: number) => `${(ratio * 100).toFixed(ratio > 0 && ratio < 0.01 ? 2 : 1)}%`;
 const formatMs = (ms: number) => `${Math.round(ms).toLocaleString()} ms`;
-const formatLatencyAxisTick = (ms: number) => `${ms.toLocaleString()}ms`;
 
 /** 运维看板 → 性能分析 → 知识库搜索性能主视图。 */
 export default function DatasetSearchPerf(): JSX.Element {
@@ -219,6 +220,15 @@ export default function DatasetSearchPerf(): JSX.Element {
       }
     ],
     [t]
+  );
+
+  const trendYAxisFormatter = useMemo(
+    () =>
+      createLatencyYAxisFormatter({
+        data: trendChartData,
+        dataKeys: trendLines.map((line) => line.dataKey)
+      }),
+    [trendChartData, trendLines]
   );
 
   const trendTooltipItems = useMemo(
@@ -413,15 +423,10 @@ export default function DatasetSearchPerf(): JSX.Element {
         gap={3}
       >
         <HStack spacing={2} flexWrap={'wrap'} fontSize={'xs'}>
-          {overview?.meta && (
-            <>
-              <MyTag type={'borderFill'} colorSchema={'blue'}>
-                {t('admin:ops_perf_vector_engine')}: {overview.meta.vectorEngine.toUpperCase()}
-              </MyTag>
-              <MyTag type={'borderFill'} colorSchema={'purple'}>
-                {t('admin:ops_perf_fulltext_engine')}: {overview.meta.fullTextEngine.toUpperCase()}
-              </MyTag>
-            </>
+          {overview?.meta?.searchEngine && (
+            <MyTag type={'borderFill'} colorSchema={'blue'}>
+              {t('admin:ops_perf_search_engine')}: {overview.meta.searchEngine.toUpperCase()}
+            </MyTag>
           )}
         </HStack>
 
@@ -496,29 +501,26 @@ export default function DatasetSearchPerf(): JSX.Element {
                     </Text>
                     {card.tip && <QuestionTip label={card.tip} w={'14px'} flexShrink={0} />}
                   </Flex>
-                  <Text
-                    fontSize={'xl'}
-                    fontWeight={'bold'}
-                    color={card.color}
-                    mt={1.5}
-                    lineHeight={1.25}
-                    fontFamily={'mono'}
-                    whiteSpace={'nowrap'}
-                    isTruncated
-                    title={card.value}
-                  >
-                    {card.value}
-                  </Text>
-                  {card.sub && (
+                  <MyTooltip label={card.value} showOnlyWhenOverflow>
                     <Text
-                      fontSize={'xs'}
-                      color={'myGray.500'}
-                      mt={1}
-                      noOfLines={1}
-                      title={card.sub}
+                      fontSize={'xl'}
+                      fontWeight={'bold'}
+                      color={card.color}
+                      mt={1.5}
+                      lineHeight={1.25}
+                      fontFamily={'mono'}
+                      whiteSpace={'nowrap'}
+                      isTruncated
                     >
-                      {card.sub}
+                      {card.value}
                     </Text>
+                  </MyTooltip>
+                  {card.sub && (
+                    <MyTooltip label={card.sub} showOnlyWhenOverflow>
+                      <Text fontSize={'xs'} color={'myGray.500'} mt={1} noOfLines={1}>
+                        {card.sub}
+                      </Text>
+                    </MyTooltip>
                   )}
                 </Box>
               </Skeleton>
@@ -565,7 +567,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                 }
                 lines={trendLines}
                 tooltipItems={trendTooltipItems}
-                yAxisFormatter={formatLatencyAxisTick}
+                yAxisFormatter={trendYAxisFormatter}
               />
             </MyBox>
 
@@ -807,7 +809,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms).toLocaleString()} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms).toLocaleString()} ms
                         </Text>
                       </Td>
@@ -896,7 +898,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>
@@ -969,7 +971,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 2000 ? 'red.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 5000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>
@@ -1198,7 +1200,9 @@ export default function DatasetSearchPerf(): JSX.Element {
                   )}
                 </HStack>
                 <Text fontSize={'xs'} color={'myGray.500'}>
-                  {t('admin:ops_perf_events_sub')}
+                  {t('admin:ops_perf_events_sub', {
+                    days: overview?.meta.eventRetentionDays ?? OPS_PERF_EVENT_RETENTION_DAYS
+                  })}
                 </Text>
               </Box>
               <HStack spacing={2} flexWrap={'wrap'}>

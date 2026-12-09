@@ -10,13 +10,13 @@ import {
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -74,7 +74,7 @@ const setSkillCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: skillId, type, teamId },
       resourceModel: MongoAgentSkills,
       resourceType: PerResourceTypeEnum.agentSkill,
@@ -361,7 +361,7 @@ describe('move skill', () => {
     const member = members[0];
     const teamId = String(owner.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId,
       resourceId: null,

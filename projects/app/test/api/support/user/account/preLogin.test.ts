@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import * as preLoginApi from '@/pages/api/support/user/account/preLogin';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import * as preLoginApi from '@/pages/api/support/user/account/session/preLogin';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import { Call } from '@test/utils/request';
+import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 
 describe('preLogin API', () => {
   beforeEach(async () => {
-    await MongoTmpData.deleteMany({});
+    await clearTmpDataCollection();
   });
 
   it('should return a 6-char verification code for valid username', async () => {
@@ -26,7 +28,7 @@ describe('preLogin API', () => {
     });
 
     expect(res.code).toBe(200);
-    const record = await MongoTmpData.findOne({
+    const record = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'password', key: 'testuser' })
     });
     expect(record).toBeDefined();
@@ -44,10 +46,10 @@ describe('preLogin API', () => {
     expect(res1.code).toBe(200);
     expect(res2.code).toBe(200);
 
-    const record1 = await MongoTmpData.findOne({
+    const record1 = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'password', key: 'user1' })
     });
-    const record2 = await MongoTmpData.findOne({
+    const record2 = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'password', key: 'user2' })
     });
     expect(record1?.data).toEqual({ preLoginCode: res1.data.code });
@@ -58,23 +60,25 @@ describe('preLogin API', () => {
     await Call(preLoginApi.default, { query: { username: 'testuser' } });
     const res2 = await Call(preLoginApi.default, { query: { username: 'testuser' } });
 
-    const records = await MongoTmpData.find({
-      dataId: getDataId({ scene: 'login', type: 'password', key: 'testuser' })
-    });
+    const records = await getTmpDataCollection()
+      .find({
+        dataId: getDataId({ scene: 'login', type: 'password', key: 'testuser' })
+      })
+      .toArray();
     // upsert: only one record per key+type
     expect(records.length).toBe(1);
     expect(records[0].data).toEqual({ preLoginCode: res2.data.code });
   });
 
   it('should set code expiredTime about 30 seconds from now', async () => {
-    const before = new Date();
+    const before = await getMongoServerTime(connectionMongo);
     const res = await Call(preLoginApi.default, {
       query: { username: 'testuser' }
     });
-    const after = new Date();
+    const after = await getMongoServerTime(connectionMongo);
 
     expect(res.code).toBe(200);
-    const record = await MongoTmpData.findOne({
+    const record = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'password', key: 'testuser' })
     });
     expect(record?.expireAt).toBeDefined();

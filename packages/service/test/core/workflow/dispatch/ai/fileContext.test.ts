@@ -4,17 +4,22 @@ import { chatValue2RuntimePrompt, runtimePrompt2ChatsValue } from '@fastgpt/glob
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import {
   parseWorkflowAIInputFiles as parseWorkflowAIInputFilesWithoutContext,
+  rewriteWorkflowAIHistoryMessageWithFiles as rewriteWorkflowAIHistoryMessageWithFilesWithoutContext,
   rewriteWorkflowAIUserMessageWithFiles as rewriteWorkflowAIUserMessageWithFilesWithoutContext
 } from '@fastgpt/service/core/workflow/dispatch/ai/fileContext';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
+  runWithTestWorkflowContext as runWithContext,
   createTestWorkflowFileContext,
   runInTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import type { LLMAttachedMediaType } from '@fastgpt/service/core/ai/llm/request/types';
 
 const parseWorkflowAIInputFiles: typeof parseWorkflowAIInputFilesWithoutContext = (params) =>
   runInTestWorkflowContext(() => parseWorkflowAIInputFilesWithoutContext(params));
+const rewriteWorkflowAIHistoryMessageWithFiles: typeof rewriteWorkflowAIHistoryMessageWithFilesWithoutContext =
+  (params) =>
+    runInTestWorkflowContext(() => rewriteWorkflowAIHistoryMessageWithFilesWithoutContext(params));
 const rewriteWorkflowAIUserMessageWithFiles: typeof rewriteWorkflowAIUserMessageWithFilesWithoutContext =
   (params) =>
     runInTestWorkflowContext(() => rewriteWorkflowAIUserMessageWithFilesWithoutContext(params));
@@ -84,17 +89,16 @@ describe('parseWorkflowAIInputFiles', () => {
   it('uses Workflow Context identity and modelUrl for registered files', async () => {
     const inputUrl = 'https://app.example.com/api/system/file/d/signed';
     const modelUrl = 'https://model-files.example.com/report.pdf?signature=1';
-    const fileContext = {
+    const fileContext: WorkflowFileContext = {
       ...(await createTestWorkflowFileContext()),
       limits: { maxFileAmount: 20, maxBytesPerFile: 1024 },
       resolve: vi.fn((url: string) =>
         url === inputUrl
           ? {
-              id: 'ref-1',
               name: 'report.pdf',
               type: ChatFileTypeEnum.file,
               modelUrl,
-              source: { type: 'chatObject', objectKey: 'chat/report.pdf' }
+              source: { type: 'chatObject' as const, objectKey: 'chat/report.pdf' }
             }
           : undefined
       ),
@@ -109,9 +113,8 @@ describe('parseWorkflowAIInputFiles', () => {
       ),
       getIdentity: vi.fn(() => 'chat:report.pdf'),
       resolveInputFile: vi.fn(),
-      read: vi.fn(),
       derive: vi.fn()
-    } as unknown as WorkflowFileContext;
+    };
 
     await runWithContext(
       {
@@ -225,6 +228,136 @@ describe('rewriteWorkflowAIUserMessageWithFiles', () => {
     expect(text).toContain('<url>https://files.example.com/report.pdf</url>');
     expect(text).toContain('<url>https://files.example.com/chart.png</url>');
     expect(text).not.toContain('<id>');
+    expect(text).not.toContain('<attached>');
+    expect(text).not.toContain('read_files');
+  });
+
+  it('keeps historical file reminder invariant and outbound media authoritative across vision capability switch (without inputContext)', async () => {
+    const { chats2GPTMessages } = await import('@fastgpt/global/core/chat/adapt');
+    const { loadRequestMessages } = await import('@fastgpt/service/core/ai/llm/utils');
+    const { getMultipleDataToBase64 } = await import('@fastgpt/service/common/system/constants');
+    const pngUrl = 'https://files.example.com/chart.png';
+    const historyHuman: ChatItemMiniType = {
+      obj: ChatRoleEnum.Human,
+      value: runtimePrompt2ChatsValue({
+        text: 'describe this chart',
+        files: [
+          {
+            type: ChatFileTypeEnum.image,
+            name: 'chart.png',
+            url: pngUrl
+          }
+        ]
+      })
+    };
+
+    const { message: rewrittenHistory } = await rewriteWorkflowAIHistoryMessageWithFiles({
+      message: historyHuman,
+      maxFileAmount: 20,
+      parseHistoryFiles: true
+    });
+    const { text: historyText } = chatValue2RuntimePrompt(rewrittenHistory.value);
+    expect(historyText).toContain('<name>chart.png</name>');
+    expect(historyText).toContain('<type>image</type>');
+    expect(historyText).toContain(`<url>${pngUrl}</url>`);
+    expect(historyText).not.toContain('<attached>');
+    expect(historyText).not.toContain('read_files');
+
+    // Replay the exact same rewritten history under vision=true and vision=false without mutating reminder text.
+    const gptMessages = chats2GPTMessages({
+      messages: [rewrittenHistory],
+      reserveId: false,
+      reserveTool: true
+    });
+    expect(getMultipleDataToBase64()).toBe(false);
+
+    const attachedWhenVisionOn = new Map<string, LLMAttachedMediaType>();
+    const outboundVisionOn = await loadRequestMessages({
+      messages: gptMessages,
+      useVision: true,
+      attachedMediaUrls: attachedWhenVisionOn
+    });
+    expect(attachedWhenVisionOn.get(pngUrl)).toBe('image');
+    expect(Array.isArray(outboundVisionOn[0].content)).toBe(true);
+
+    const attachedWhenVisionOff = new Map<string, LLMAttachedMediaType>();
+    const outboundVisionOff = await loadRequestMessages({
+      messages: gptMessages,
+      useVision: false,
+      attachedMediaUrls: attachedWhenVisionOff
+    });
+    expect(attachedWhenVisionOff.size).toBe(0);
+    // Outbound text matches Turn 1's pure metadata text verbatim, without claiming the image is attached.
+    expect(outboundVisionOff[0].content).toBe(historyText);
+  });
+
+  it('avoids contradictory attached assertions when replaying persisted inputContext after switching vision off', async () => {
+    const { chats2GPTMessages } = await import('@fastgpt/global/core/chat/adapt');
+    const { loadRequestMessages } = await import('@fastgpt/service/core/ai/llm/utils');
+    const pngUrl = 'https://files.example.com/chart.png';
+    const turn1Human: ChatItemMiniType = {
+      obj: ChatRoleEnum.Human,
+      value: runtimePrompt2ChatsValue({
+        text: 'describe this chart',
+        files: [
+          {
+            type: ChatFileTypeEnum.image,
+            name: 'chart.png',
+            url: pngUrl
+          }
+        ]
+      })
+    };
+
+    // Turn 1 builds current user message and persists its content in AI.inputContext.
+    const { message: turn1Rewritten } = await rewriteWorkflowAIUserMessageWithFiles({
+      message: turn1Human,
+      maxFileAmount: 20
+    });
+    const [turn1GptUser] = chats2GPTMessages({
+      messages: [turn1Rewritten],
+      reserveId: false,
+      reserveTool: true
+    });
+    if (turn1GptUser.role !== 'user') {
+      throw new Error('Expected rewritten turn 1 message to be a user message');
+    }
+    const persistedHistories: ChatItemMiniType[] = [
+      turn1Human,
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            inputContext: {
+              content: turn1GptUser.content
+            },
+            text: { content: 'It shows a bar chart.' }
+          }
+        ]
+      }
+    ];
+
+    // Turn 2 replays persisted inputContext under vision=false.
+    const replayedGptMessages = chats2GPTMessages({
+      messages: persistedHistories,
+      reserveId: false,
+      reserveTool: true
+    });
+    const attachedWhenVisionOff = new Map<string, LLMAttachedMediaType>();
+    const outboundVisionOff = await loadRequestMessages({
+      messages: replayedGptMessages,
+      useVision: false,
+      attachedMediaUrls: attachedWhenVisionOff
+    });
+
+    expect(attachedWhenVisionOff.size).toBe(0);
+    expect(typeof outboundVisionOff[0].content).toBe('string');
+    const replayedText = outboundVisionOff[0].content as string;
+    expect(replayedText).toContain('<name>chart.png</name>');
+    expect(replayedText).toContain(`<url>${pngUrl}</url>`);
+    expect(replayedText).not.toContain('<attached>');
+    expect(replayedText).not.toContain('已直接包含在本条消息中');
+    expect(replayedText).not.toContain('read_files');
   });
 });
 

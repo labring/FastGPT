@@ -2,6 +2,7 @@ import z from 'zod';
 import { Types } from '@fastgpt/service/common/mongo';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { trainingMigrationError as errorMessage } from './errors';
 
 export const MongoIdSchema = z.instanceof(Types.ObjectId);
 export const ScopeSchema = z.object({
@@ -72,7 +73,7 @@ export const parseRecord = <T>(schema: z.ZodType<T>, value: unknown): T => {
   if (result.success) return result.data;
   const field = result.error.issues[0]?.path[0];
   throw new MigrationRecordError(
-    `Invalid record field: ${typeof field === 'string' ? field : 'document'}`
+    errorMessage('invalidRecordField', typeof field === 'string' ? field : 'document')
   );
 };
 
@@ -86,5 +87,5 @@ export const getTaskError = (task: LegacyTask) => {
   if (blocked && task.errorMsg === insufficientPoints) return undefined;
   if (!blocked && (task.retryCount ?? 0) > 0) return undefined;
   if (task.errorMsg?.trim()) return task.errorMsg;
-  throw new MigrationRecordError('Stopped legacy training is missing its error');
+  throw new MigrationRecordError(errorMessage('stoppedJobErrorMissing'));
 };

@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { readXlsxRows } from '@test/utils/xlsx';
+import { StreamCall } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -11,10 +12,10 @@ const mocks = vi.hoisted(() => ({
   authCollectionInChat: vi.fn(),
   authDatasetCollection: vi.fn(),
   getCollectionWithDataset: vi.fn(),
-  loggerError: vi.fn(),
   nextAPI: vi.fn((handler) => handler),
-  replaceS3KeysToPreviewUrls: vi.fn(async (texts: string[]) => texts),
-  responseWriteController: vi.fn(),
+  replaceS3KeysToPreviewUrls: vi.fn(
+    async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+  ),
   query: {
     sort: vi.fn(),
     limit: vi.fn(),
@@ -44,26 +45,17 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/member', () => ({
   assertMemberRateLimit: mocks.assertMemberRateLimit,
   MemberRateLimitPolicy: { ExportDataset: 'export-dataset' }
 }));
-vi.mock('@fastgpt/service/common/response', () => ({
-  responseWriteController: mocks.responseWriteController
-}));
 vi.mock('@fastgpt/service/common/s3/utils/preview', () => ({
   replaceS3KeysToPreviewUrls: mocks.replaceS3KeysToPreviewUrls
 }));
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: vi.fn(() => ({ error: mocks.loggerError })),
-  LogCategories: { MODULE: { DATASET: { COLLECTION: 'collection' } } }
-}));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: mocks.addAuditLog }));
 
-class TestCursor extends EventEmitter {
-  close = vi.fn();
-  destroy = vi.fn();
-  pause = vi.fn();
-  resume = vi.fn();
-}
-
-const cursor = new TestCursor();
+const cursor = {
+  close: vi.fn(async () => undefined),
+  [Symbol.asyncIterator]: vi.fn(async function* () {
+    yield { q: 'question', a: 'answer' };
+  })
+};
 const query = mocks.query;
 
 import handler from '@/pages/api/core/dataset/collection/export';
@@ -85,16 +77,9 @@ const chatBody = {
   outLinkAuthData: { shareId: 'share-1', outLinkUid: 'visitor-1' }
 };
 
-const createResponse = () => ({
-  end: vi.fn(),
-  setHeader: vi.fn(),
-  status: vi.fn()
-});
-
 describe('POST /core/dataset/collection/export audit scope', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    cursor.removeAllListeners();
     query.sort.mockReturnValue(query);
     query.limit.mockReturnValue(query);
     query.cursor.mockReturnValue(cursor);
@@ -116,13 +101,10 @@ describe('POST /core/dataset/collection/export audit scope', () => {
     mocks.getCollectionWithDataset.mockResolvedValue(collection);
     mocks.assertMemberRateLimit.mockResolvedValue(undefined);
     mocks.addAuditLog.mockResolvedValue(undefined);
-    mocks.responseWriteController.mockReturnValue(vi.fn());
   });
 
   it('records chunk export from the collection detail page', async () => {
-    const res = createResponse();
-    await handler({ body: { collectionId: collection._id } } as any, res as any);
-    cursor.emit('end');
+    await StreamCall(handler, { body: { collectionId: collection._id } });
 
     expect(mocks.addAuditLog).toHaveBeenCalledWith({
       teamId: 'dataset-team',
@@ -142,9 +124,7 @@ describe('POST /core/dataset/collection/export audit scope', () => {
   });
 
   it('does not audit exports initiated from a chat quote, including external links', async () => {
-    const res = createResponse();
-    await handler({ body: chatBody } as any, res as any);
-    cursor.emit('end');
+    await StreamCall(handler, { body: chatBody });
 
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });
@@ -156,37 +136,40 @@ describe('POST /core/dataset/collection/export audit scope', () => {
       tmbId: 'api-key-member',
       authType: AuthUserTypeEnum.apikey
     });
-    const res = createResponse();
-    await handler({ body: { collectionId: collection._id } } as any, res as any);
-    cursor.emit('end');
+    await StreamCall(handler, { body: { collectionId: collection._id } });
 
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });
 
-  it('signs raw Markdown and HTML img S3 keys before CSV-escaping exported cells', async () => {
-    const writes: string[] = [];
-    mocks.responseWriteController.mockReturnValueOnce((chunk: string) => writes.push(chunk));
+  it('signs raw Markdown and HTML img S3 keys before writing exported XLSX cells', async () => {
     const key = `dataset/${collection.datasetId}/chunk-images/prefix1/file/img.png`;
-    mocks.replaceS3KeysToPreviewUrls.mockImplementationOnce(async (texts: string[]) =>
-      texts.map((text) => text.replaceAll(key, 'https://preview.test/signed.png'))
+    mocks.replaceS3KeysToPreviewUrls.mockImplementationOnce(
+      async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) =>
+        documentQuoteTexts.map((text) => text.replaceAll(key, 'https://preview.test/signed.png'))
     );
 
-    const res = createResponse();
-    await handler({ body: { collectionId: collection._id } } as any, res as any);
-    cursor.emit('data', {
-      q: `=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`,
-      a: `Answer with "quote"`
+    cursor[Symbol.asyncIterator].mockImplementationOnce(async function* () {
+      yield {
+        q: `=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`,
+        a: 'Answer with "quote"'
+      };
     });
-    await new Promise((resolve) => setImmediate(resolve));
-    cursor.emit('end');
+    const res = await StreamCall(handler, { body: { collectionId: collection._id } });
 
-    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      [`=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`, `Answer with "quote"`],
-      { ttlMs: expect.any(Number) },
-      expect.objectContaining({ filter: expect.any(Function) })
-    );
-    expect(writes[1]).toBe(
-      `\n"'=cmd ![Figure [1]](https://preview.test/signed.png) <img src=""https://preview.test/signed.png"" alt=""pic"" />","Answer with ""quote"""`
-    );
+    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: [
+        `=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`,
+        `Answer with "quote"`
+      ],
+      expiry: { ttlMs: expect.any(Number) },
+      options: expect.objectContaining({ filter: expect.any(Function) })
+    });
+    expect(readXlsxRows(res.buffer)).toEqual([
+      ['q', 'a'],
+      [
+        '=cmd ![Figure [1]](https://preview.test/signed.png) <img src="https://preview.test/signed.png" alt="pic" />',
+        'Answer with "quote"'
+      ]
+    ]);
   });
 });

@@ -35,6 +35,22 @@ const McpNameSchema = z.string().min(1).max(100).meta({
   description: 'MCP Server 名称'
 });
 
+/** 列表读取响应中的绑定应用 Schema：保持与写契约同构，同时容忍历史缺省描述或超长旧值。 */
+const McpListAppSchema = McpAppSchema.extend({
+  appName: z.string().optional().meta({
+    example: '我的应用',
+    description: '应用名称'
+  }),
+  toolName: z.string().meta({
+    example: 'my_tool',
+    description: '工具名称,在 MCP Server 中对外暴露的工具名'
+  }),
+  description: z.string().default('').meta({
+    example: '这是一个工具描述',
+    description: '工具描述'
+  })
+});
+
 /* ============================================================================
  * API: 获取 MCP Server 列表
  * Route: GET /api/support/mcp/list
@@ -47,7 +63,7 @@ export const McpListResponseItemSchema = z.object({
   teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
   tmbId: ObjectIdSchema.meta({ description: '团队成员 ID' }),
   authProxy: z.boolean().default(false).meta({ description: '是否允许调用方代理团队成员身份' }),
-  apps: z.array(McpAppSchema).meta({ description: '应用工具列表' })
+  apps: z.array(McpListAppSchema).meta({ description: '应用工具列表' })
 });
 export const McpListResponseSchema = z.array(McpListResponseItemSchema);
 export type McpListResponseType = z.infer<typeof McpListResponseSchema>;

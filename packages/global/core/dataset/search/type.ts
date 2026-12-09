@@ -266,7 +266,13 @@ export const DatasetSearchResultSchema = z.object({
       searchMode: z
         .enum(DatasetSearchModeEnum)
         .meta({ description: '本次检索模式', example: 'mixedRecall' }),
-      maxTokens: z.number().meta({ description: '本次结果 token 预算', example: 5000 }),
+      maxTokens: z
+        .number()
+        .optional()
+        .meta({
+          description: '本次结果 token 预算；topk 模式下无 token 预算时省略',
+          example: 5000
+        }),
       similarity: z.number().meta({ description: '本次相似度阈值', example: 0 }),
       usingSimilarityFilter: z
         .boolean()

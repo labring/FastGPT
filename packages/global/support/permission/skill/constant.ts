@@ -6,8 +6,7 @@ import {
   CommonRolePerMap,
   CommonPerList
 } from '../constant';
-import type { RolePerMapType } from '../type';
-import type { RoleListType } from '../type';
+import type { RolePerMapType, RoleListType } from '../type';
 
 export const SkillRoleList: RoleListType = {
   [CommonPerKeyEnum.read]: {

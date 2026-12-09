@@ -16,7 +16,7 @@ const target = vi.hoisted(() => {
 vi.unmock('@fastgpt/service/common/vectorDB/pg');
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
-  getS3DatasetSource: () => ({ deleteDatasetFilesByPrefix: vi.fn() })
+  getS3DatasetSource: () => ({})
 }));
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -342,6 +342,36 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
     );
   }, 240000);
 
+  it('hits local HNSW without B-tree Skip Scan for both single-large and multi-collection allowlists', async () => {
+    const pool = await connectPg();
+    const baseProps = {
+      teamId,
+      datasetIds: [datasetId, repairId],
+      vector,
+      limit: 100,
+      hnswEfSearch: 200,
+      forbidCollectionIdList: [],
+      datasetVectorData: [datasetId, repairId].map((id) => ({
+        datasetId: id,
+        rows: 10001,
+        pgIndex: 'ready' as const
+      }))
+    };
+
+    for (const filterCollectionIdList of [
+      ['allowed'],
+      ['allowed', ...Array.from({ length: 124 }, (_, i) => `extra_col_${i}`)]
+    ]) {
+      const query = buildPgVectorRecallQuery({ ...baseProps, filterCollectionIdList })!;
+      const plan = await pool.query(`EXPLAIN (FORMAT JSON) ${query.text}`, query.values);
+      const planJson = JSON.stringify(plan.rows);
+      for (const id of [datasetId, repairId]) {
+        expect(planJson).toContain(getPgDatasetIndexName(id));
+      }
+      expect(planJson).not.toContain('team_dataset_collection_index');
+    }
+  });
+
   it('retains at 5000..10000, removes below 5000, and rebuilds only above 10000', async () => {
     const pool = await connectPg();
     const scope = { teamId, datasetId };
@@ -549,7 +579,9 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
       return query;
     });
     try {
-      await datasetDeleteProcessor({ data: { teamId, datasetId: rootId } } as never);
+      await datasetDeleteProcessor({
+        data: { teamId, datasetId: rootId }
+      } as Parameters<typeof datasetDeleteProcessor>[0]);
       expect(
         (await pool.query('SELECT to_regclass($1) AS index', [`${target!.schema}.${name}`])).rows[0]
           .index

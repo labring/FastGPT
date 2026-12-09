@@ -34,6 +34,7 @@ export type S3UploadPolicy = S3UploadConstraints & {
   allowedMimeTypes?: string[];
   fallbackExtension?: string;
   allowMissingExtension?: boolean;
+  allowAnyFileType?: boolean;
   textFallbackExtension?: string;
 };
 
@@ -216,7 +217,10 @@ export type S3AccessLinkService = {
   markMultipartCompleting: (params: {
     token: string;
     completingAt?: Date;
+    /** 兼容旧绝对抢占截止点；同时传入 `leaseMs` 时由 `leaseMs` 优先接管。 */
     reclaimBefore?: Date;
+    /** 相对租期毫秒数；显式传入时优先于 `reclaimBefore`。 */
+    leaseMs?: number;
   }) => Promise<string | null>;
   markMultipartCompleted: (params: {
     token: string;

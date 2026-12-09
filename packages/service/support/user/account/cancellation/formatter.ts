@@ -1,14 +1,14 @@
+import type { AccountCancellationDTO } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { deriveAccountCancellationSchedule } from '@fastgpt/global/support/user/account/cancellation/utils';
 import type { TeamAccountCancellationSummary } from '@fastgpt/global/support/user/account/cancellation/type';
-import type { AccountCancellationSchemaType } from './schema';
 
 export const getAccountCancellationAuthKey = (userId: string) =>
   `accountCancellation:${String(userId)}`;
 
 /** 将内部 pending/finalizing 记录转换为公开注销状态。 */
 export const formatAccountCancellationPendingResponse = (
-  record: Pick<AccountCancellationSchemaType, 'status' | 'requestedAt'>,
+  record: Pick<AccountCancellationDTO, 'status' | 'requestedAt'>,
   now = new Date()
 ) => {
   if (
@@ -32,7 +32,7 @@ export const formatAccountCancellationPendingResponse = (
 };
 
 export const formatTeamAccountCancellationSummary = (
-  record: Pick<AccountCancellationSchemaType, 'status' | 'requestedAt'>
+  record: Pick<AccountCancellationDTO, 'status' | 'requestedAt'>
 ): TeamAccountCancellationSummary => {
   formatAccountCancellationPendingResponse(record);
 

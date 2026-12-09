@@ -1,14 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentSkillsVersionDTO,
+  AgentSkillsVersionRepository
+} from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const versionRepoOverrides = vi.hoisted(
+  (): Partial<Pick<AgentSkillsVersionRepository, 'create'>> => ({})
+);
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<Pick<SandboxInstanceRepository, 'updateRunningBySandboxId'>> => ({})
+);
 
 const mocks = vi.hoisted(() => ({
-  createVersion: vi.fn(),
   getRunningSkillEditSandbox: vi.fn(),
   mongoSessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) =>
     fn({ id: 'mock-session' })
   ),
   packageAndUploadSkillTarZstInSandbox: vi.fn(),
   removeSkillPackageTTL: vi.fn(),
-  updateSandboxInstanceRecordBySandboxId: vi.fn(),
+  updateRunningBySandboxId: vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
   updateCurrentVersion: vi.fn(),
   withSandboxLease: vi.fn()
 }));
@@ -17,9 +30,13 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mocks.mongoSessionRun
-}));
+vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/mongo/sessionRun')>();
+  return {
+    ...actual,
+    mongoSessionRun: mocks.mongoSessionRun
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/skill/manage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/core/ai/skill/manage')>();
@@ -53,25 +70,51 @@ vi.mock(
   }
 );
 
-vi.mock('@fastgpt/service/core/ai/skill/version', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/core/ai/skill/version')>();
-  return {
-    ...actual,
-    createVersion: mocks.createVersion
-  };
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const withVersionMock = createDalRepoContainerMock({
+    actual,
+    tokenName: 'AgentSkillsVersionRepository',
+    overrides: versionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withVersionMock,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
 });
-
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  updateSandboxInstanceRecordBySandboxId: mocks.updateSandboxInstanceRecordBySandboxId
-}));
 
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { saveDeploySkillFromSandbox } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/deploy';
 
+const createMockVersionResult = (
+  overrides: Partial<AgentSkillsVersionDTO> = {}
+): AgentSkillsVersionDTO => ({
+  _id: 'version-1',
+  skillId: 'skill-1',
+  tmbId: 'tmb-1',
+  versionName: 'v1',
+  storageKey: 'agent-skills/team-1/skill-1/version-1.tar.zst',
+  runtimeSkills: [],
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides
+});
+
 describe('saveDeploySkillFromSandbox', () => {
+  let createVersionMock: ReturnType<typeof vi.fn<AgentSkillsVersionRepository['create']>>;
+
   beforeEach(() => {
+    resetDalRepoOverrides(versionRepoOverrides);
     vi.clearAllMocks();
+
+    createVersionMock = vi
+      .fn<AgentSkillsVersionRepository['create']>()
+      .mockResolvedValue(createMockVersionResult());
+    versionRepoOverrides.create = createVersionMock;
 
     mocks.withSandboxLease.mockImplementation(async ({ fn }) =>
       fn({ signal: new AbortController().signal, assertValid: vi.fn() })
@@ -94,11 +137,19 @@ describe('saveDeploySkillFromSandbox', () => {
         }
       ]
     });
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateRunningBySandboxId;
     mocks.updateCurrentVersion.mockResolvedValue(true);
-    mocks.createVersion.mockResolvedValue('version-1');
     mocks.removeSkillPackageTTL.mockResolvedValue(undefined);
-    mocks.updateSandboxInstanceRecordBySandboxId.mockResolvedValue({
-      sandboxId: 'sandbox-1'
+    mocks.updateRunningBySandboxId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a01',
+      provider: 'opensandbox',
+      sandboxId: 'sandbox-1',
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: 'skill-1',
+      userId: 'skillEdit',
+      status: 'running',
+      lastActiveAt: new Date('2026-01-01T00:00:00.000Z')
     });
   });
 
@@ -118,7 +169,7 @@ describe('saveDeploySkillFromSandbox', () => {
       skillId: 'skill-1',
       teamId: 'team-1'
     });
-    expect(mocks.createVersion).not.toHaveBeenCalled();
+    expect(createVersionMock).not.toHaveBeenCalled();
     expect(mocks.removeSkillPackageTTL).not.toHaveBeenCalled();
   });
 
@@ -134,10 +185,10 @@ describe('saveDeploySkillFromSandbox', () => {
       storageKey: 'agent-skills/team-1/skill-1/version-1.tar.zst'
     });
 
-    expect(mocks.updateSandboxInstanceRecordBySandboxId).toHaveBeenCalledWith(
+    expect(mocks.updateRunningBySandboxId).toHaveBeenCalledWith(
       expect.objectContaining({
         sandboxId: 'sandbox-1',
-        sourceType: 'skillEdit',
+        sourceType: ChatSourceTypeEnum.skillEdit,
         sourceId: 'skill-1',
         userId: 'skillEdit',
         touchActive: true,
@@ -157,18 +208,26 @@ describe('saveDeploySkillFromSandbox', () => {
       updateTime: expect.any(Date),
       session: { id: 'mock-session' }
     });
-    expect(mocks.createVersion).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(createVersionMock).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id: expect.any(String),
+        skillId: 'skill-1',
+        tmbId: 'tmb-1',
+        storageKey: 'agent-skills/team-1/skill-1/version-1.tar.zst',
         runtimeSkills: [
           {
             name: 'runtime-skill',
             description: 'Runtime skill',
             path: 'skills/runtime-skill/SKILL.md'
           }
-        ]
+        ],
+        createdAt: expect.any(Date)
       }),
-      { id: 'mock-session' }
-    );
+      tx: expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'main'
+      })
+    });
   });
 
   it('rejects when no running edit sandbox exists for the deploying team', async () => {

@@ -1,38 +1,42 @@
 # 知识库文档级训练存量迁移
 
-在 App 的系统迁移中增加一次性任务。升级后由管理员启动，Runner 完成转换和校验后记录 `succeeded`。迁移逻辑全部收敛在迁移任务目录内（仅新增注册表项与展示文案），不修改现有训练业务、对账、队列和业务 Schema。脚本通过原生 Mongo 集合只读读取 `dataset_trainings` 和 `dataset_datas` 的历史状态，写入 `dataset_collections.training`、`dataset_qa_trainings`、`dataset_datas` 及续跑账单。迁移对旧 `dataset_trainings` 及其索引只读，旧表和迁移生成的无 TTL 临时快照集合待人工复核后由运维手动删除。已完成的正文、向量和全文索引直接沿用。本文是 PR #8498 的拟实施方案，源格式以 PR 基线 `1c5de9500` 为准，目标字段以 [Training Schema](../../../../packages/global/core/dataset/type.ts) 为准。续跑顺序见[文档级训练 Worker](../../../../projects/app/src/service/core/dataset/training/documentWorker.ts#L223)。
+升级后由管理员启动一次性迁移。任务在后台准备旧任务和分块，全量核对通过后将文档训练状态和续跑账单一并发布。新版队列和训练对账在迁移期间继续运行。对账只领取已有训练状态的文档，迁入文档从发布后开始续跑。[迁移入口](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/index.ts) · [训练对账](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts)
+
+脚本通过原生 Mongo 集合读取旧 `dataset_trainings` 和 `dataset_datas` 的历史状态。目标包括 `dataset_collections.training`、`dataset_qa_trainings`、`dataset_datas` 和续跑账单。现有正式索引继续使用。仍存在的旧任务会记录 `documentTrainingMigrationId`，原字段和 TTL 继续保留。旧表和迁移快照留待运维复核。[Training Schema](../../../../packages/global/core/dataset/type.ts)
 
 ## 注册与执行
 
-使用任务 ID `20261125_migrate_dataset_document_training`，按当前 4.18.0 迁移系列放在 `projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/`。在 `systemMigrations` 末尾登记 `version: '4.18.0'` 和 `manual: true`。管理员在「系统升级」确认旧训练已停止后启动任务。失败后的重试沿用同一次迁移的断点，`succeeded` 是终态。系统迁移入口只接受等待中的任务启动和失败任务重试。任务进入现有普通后台队列。系统配置已由 App 启动链准备，向量物理索引初始化与训练状态转换互不依赖。[手动任务先例](../../../../projects/app/src/migration/registry.ts#L260) · [手动启动与重试](../../../../projects/app/src/migration/service.ts#L146)
+任务 `20261125_migrate_dataset_document_training` 属于 4.18.0 迁移系列，在 `systemMigrations` 中登记为 `manual: true`。管理员在「版本升级」点击「执行迁移」后，任务进入普通后台队列。失败后重试沿用同一次迁移的断点，`succeeded` 是终态。系统配置由 App 启动链准备，向量物理索引初始化与训练状态转换各自执行。[注册表](../../../../projects/app/src/migration/registry.ts) · [手动启动与重试](../../../../projects/app/src/migration/service.ts#L146)
 
-`index.ts` 编排四个阶段，`service.ts` 负责只读扫描、转换和校验。进度、失败明细与一次性执行状态由 `SystemMigrationContext` 管理。测试在 `projects/app/test/migration/tasks/` 镜像任务目录，注册时同步 `system_migration` 展示文案。[现有断点任务](../../../../projects/app/src/migration/tasks/4180/20261022_initialize_dataset_vector_indexes/index.ts#L18) · [系统升级任务约定](../../../../projects/app/src/migration/tasks/README.md)
+`index.ts` 编排五个阶段，`service.ts` 准备训练数据、记录迁移回执、核对准备结果并发布文档训练状态。进度、失败明细与执行状态由 `SystemMigrationContext` 管理。任务按 App 进程语言生成错误正文，记录 ID 和字段名以原值展示。[任务错误文案](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/errors.ts) · [系统升级任务约定](../../../../projects/app/src/migration/tasks/README.md)
 
 ## 切换顺序
 
-首次执行时，旧 `dataset_trainings` 为空且 `dataset_datas` 无待迁旧状态，可免暂停和快照复制。已有新版轮次的 `rebuild*Pending / rebuild*Running` 属于正常新版训练。零存量时依次将四个阶段上报为 `running` 和 `succeeded`，返回零统计，由 Runner 记录任务成功。已有 checkpoint 或失败明细时优先恢复该次迁移进度，源表在此期间被 TTL 清空也继续使用原输入。[Runner 完成校验](../../../../projects/app/src/migration/runner.ts#L416)
-
-1. 冻结训练写入，包括同步、导入、追加、重建、重试、删除和充值触发的训练恢复。让旧版 App、Pro 尽量跑完可执行项，确认旧消费者及其唤醒入口全部退出。新版 App 的启动屏障管不到旧进程，旧进程退出由切换操作确认。[App 启动顺序](../../../../projects/app/src/instrumentation-node.ts#L231)
-2. 切换前由运维做常规一致性备份，覆盖 `dataset_trainings`、需回退的目标集合、账单和图片 TTL 记录。`preflight` 将旧任务和候选分块分别复制到无 TTL 的 `migration_20261125_dataset_training_tasks` 与 `migration_20261125_dataset_training_data`。快照行用原记录 `_id` 作主键。`source` 保存旧任务的完整原始字段，分块快照保存归属和训练状态，分块正文及索引在原记录读取。发生 TTL 缺口时，在快照封存前按相同结构从备份补入缺失记录。重试继续复用同一份冻结快照。旧表的 7 天 TTL 仍按原策略运行。[旧任务 TTL](../../../../packages/service/core/dataset/training/schema.ts#L139)
-3. 在新版 App 启动前通过 BullMQ 全局暂停 `datasetTraining` 队列。新版 App 和 Pro 可以上线，管理员仍可打开系统迁移页面。管理员启动迁移后，脚本通过 `datasetTrainingMQService.getQueue()` 检查队列已暂停且在途 Job 为零，并在整个有存量执行期间通过 `LeaseCache` 持有 `datasetTrainingReconcile` lease，与启动和定时对账互斥。lease 被占用时由管理员在对账结束后重试。两次尝试之间继续冻结训练写入并保持队列暂停。已建轮次由 `usageId` 识别。欠费 QA 按本次切换时刻起算 30 天。[训练队列](../../../../packages/dal/redis/bullmq/services/datasetTraining.ts) · [对账入口](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts#L13)
-4. 任务成功后，核对结果计数和代表性旧分块的召回，恢复 `datasetTraining` 队列，由现有启动或定时对账投递可执行文档，再放开训练写入。抽查一篇迁入文档续跑和一篇历史已索引文档检索后，由运维手动删除旧 `dataset_trainings` 和迁移生成的临时快照集合。
+1. 冻结待迁知识库的训练写入，包括同步、导入、追加、重建、重试、删除和充值触发的训练恢复。停止旧版 App 和 Pro，确认旧消费者及其唤醒入口退出。备份 `dataset_trainings`、受影响的目标集合、账单和图片 TTL 记录。
+2. 启动新版服务，在「版本升级」点击「执行迁移」。快照保存待迁旧任务和候选分块状态，解析状态暂存在迁移元数据。新版队列继续处理现有文档。
+3. 旧任务和候选分块准备完成后，任务先全量核对迁移数据，再按文档发布训练状态和账单并触发现有对账。管理员看到「已完成」后核对计数，抽查迁入文档续跑和历史分块检索，再恢复待迁知识库的训练写入。
 
 ## 批次与完成条件
 
 | 阶段 | 处理及出口 |
 | --- | --- |
-| `preflight` | 处理零存量或恢复已有进度。有存量时确认队列暂停且在途 Job 为零，取得 `datasetTrainingReconcile` lease，固定切换时间及两份输入的 `_id` 上界和预期总量。按 `_id` 复制并核验两份无 TTL 快照，校验租户归属、已有新版轮次冲突和源格式。按 `teamId` 重算并保存余额判定。 |
-| `legacyTasks` | 按临时快照的旧任务 `_id` 游标恢复解析、QA、首次索引及增强记录。重建任务的错误和欠费信息作为下一阶段的补充依据。 |
-| `remainingData` | 按临时快照的分块 `_id` 续扫，补齐没有旧任务的 `indexing / error` 及两类重建状态。上一阶段已转换的分块在本阶段校验并计为已迁入。确认每个保留下来的工作项都有对应文档轮次。 |
-| `validation` | 按冻结快照核对迁入、已完成、重复 `parse` 跳过和父级已删除的计数，检查每个有效工作项的目标状态、归属与唯一账单。在队列仍暂停时按团队刷新余额，同步本次迁入文档的执行状态。仍有无法归属或还原的有效记录时，带错误明细结束为 `failed`。校验通过后返回有限标量统计，由 Runner 记录成功。 |
+| `preflight` | 在同一个 Mongo 快照读中固定源的 `_id` 上界和预期总量。分批复制源记录，封存前核对源覆盖范围，校验旧记录格式与文档归属。首次执行时没有待迁旧任务或分块，则返回零统计。 |
+| `legacyTasks` | 按旧任务 `_id` 处理解析、QA、首次索引和增强任务。解析状态保存在待发布的文档记录。其他工作先写入目标集合。每条源的业务结果、旧表迁移标记和快照回执同事务提交。 |
+| `remainingData` | 按分块 `_id` 处理没有对应旧任务的 `indexing` 分块及两类重建状态。使用分块的当前状态确定处理方式，已完成的正式索引沿用。 |
+| `verifyPrepared` | 每次发布前分批扫完两份封存快照，核对回执和未发布文档的目标字段及跳过依据。轮次以封存回执为准，核对通过后保存统计和轮次集合摘要。 |
+| 发布文档训练状态 | 依照同一份封存回执按文档发布。事务内复核轮次和完整解析对象，根据团队余额创建续跑账单，并写入 `collection.training` 和发布标记。已发布的文档可以立即由 Worker 处理。 |
 
-采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存切换时间、快照封存状态、预检状态，以及每份输入的 `_id` 上界、复制游标、处理游标与计数。两份快照都与预期总量核对后才标记为可用。中途退出时按固定上界续拷，已复制的 `_id` 幂等保留。若旧表 TTL 在复制期间造成缺口，预检失败，从切换备份补进尚未封存的快照后再重试。[迁移运行约定](../../../../.agents/skills/system/system-migration-development/SKILL.md)
+采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存两份来源的上界、计数、复制和处理游标、封存状态、准备结果及校验结果。回执与目标写入原子提交，游标保存前断开时可重放已提交批次。旧表仍按原 TTL 过期。若未复制的源在快照封存前过期，任务会报告快照缺口，可从切换前的备份补入后重试。[迁移运行约定](../../../../.agents/skills/system/system-migration-development/SKILL.md)
 
-分块复制分别按 `indexStatus` 和 `rebuilding: true` 统计上界与总量，并使用各自的 `_id` 复制游标。同时命中的分块归入 `rebuilding: true` 一侧，两侧写入同一份分块快照。`indexStatus` 查询可使用现有状态索引，旧布尔标记由独立查询兼容。未保留旧标记索引的库仍可能在这条兼容查询中扫描分块集合。[分块输入查询](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts)
+旧任务快照保留原始字段，捕获到快照后仍存在的旧记录会随写入事务记录 `documentTrainingMigrationId`。新扫描排除已标记记录。分块按 `indexStatus` 和 `rebuilding: true` 分别统计上界和复制游标，同时命中的分块归入旧布尔标记一侧。[源读取](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts)
 
-转换从核验通过的快照恢复工作，目标状态改变后仍能在重放时找到源记录。扫描时分批读取，逐条验证任务 lease 和 `datasetTrainingReconcile` lease，在同一 Mongo 事务中提交该条的工作项、源记录回执和所需的账单与轮次。每批结束后保存失败快照、推进 checkpoint、更新进度。重试时先处理已记录的失败项，再继续扫描。错误明细保存定位 ID 和原因，正文和草稿仍从快照或业务源读取。
+同一分块已有旧任务提交 `data` 回执时，后续指向该分块的旧任务记为 `coveredData`，并在旧表写入迁移标记。分块沿用首次写入的状态和失败原因。重试按同一份快照回执继续处理。
 
-账单、文档轮次和首批工作共用事务。每篇文档的新账单在迁移脚本内按 `(migrationId, collectionId)` 派生确定性的 12 字节 `ObjectId` 作为 `usageId`，幂等写入 `MongoUsage` 和 `MongoUsageItem`（字段结构对齐 `createTrainingUsage`），并绑定到 `collection.training.usageId`。QA 和新建的历史分块用源任务 `_id` 作确定键，已有分块按完整归属和预期旧状态更新。大文档可分多批或跨阶段写入，训练暂停覆盖整个迁移期。后续批次和重放通过比对 `collection.training.usageId` 是否等于该确定性 ID 来区分本次迁移自建轮次与外部新版业务轮次：自建轮次直接复用并校验，外部轮次则报冲突。完成条件是每条有效源记录都可核对去向，旧表和临时快照仍可用于人工逐项复核。
+准备工作时，用写前预期值为写入和清除的字段生成摘要。更新已有分块时，摘要也覆盖原 `indexes` 引用。校验从主库读回应核对的字段，并按文档汇总回执，核对完整解析对象和可执行标记。每份快照的扫描数必须匹配封存总量。已索引分块须仍处于完成态，或由本次封存范围内同归属的分块回执承接。[发布前校验](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/service.ts)
+
+训练状态只在发布阶段写入，事务同时记录确定性的账单 ID 和快照发布标记。发布时以 `training: null` 为条件写入文档，避免覆盖已有轮次。重试根据已发布标记识别完成的文档，即使 Worker 已继续训练，也可以继续发布其他文档。[文档发布](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/service.ts)
+
+任务自有错误通过 `system_migration` 按 App 进程语言渲染。Runner 保存最终文案，记录 ID、阶段和字段名保留原值。
 
 ## 历史状态映射
 
@@ -50,9 +54,9 @@
 
 ### 欠费和账单
 
-- 旧 `BLOCKED_LOCK_TIME` 同时用于积分不足和知识库容量不足，按原错误原因区分。积分原因导致的失败（含旧版 `lockTrainingDataByTeamId` 改写成 `rebuild*Failed` 的重建分块）恢复为原阶段的可执行项。容量不足和其他最终失败保留业务错误。
-- 欠费状态按迁移时的团队余额重算。`preflight` 复用现有余额检查，将每团队的判定保存到迁移快照元数据，跨批和重试使用同一结果。团队欠费时，有可执行工作的文档设为 `paused_unpaid`，`pausedAt` 统一使用本次迁移固定的切换时刻，QA 从此起算保留 30 天。`validation` 在队列仍暂停时刷新余额，并按本次迁移的 `usageId` 更新仍属本次迁移的轮次。余额满足检查的文档设为 `active` 并清除 `pausedAt`；仍欠费的可执行文档保留本次切换时刻。[充值恢复逻辑](../../../../packages/service/core/dataset/training/runtime.ts#L80) · [暂停超期处理](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts#L21)
-- 每篇待续跑或待处理异常的文档新建一个确定性 `_id` 的训练账单，只绑定 `collection.training.usageId`。旧版可能多篇共用同一 `billId`，也可能同篇有多个 `billId`。已有用量留在历史账单，新账单从零开始，只承接新版 Worker 处理的剩余工作。账单和轮次使用同一个事务，跨批与断点恢复时按确定性 `usageId` 复用已验证的绑定。[新版账单绑定](../../../../packages/service/core/dataset/training/orchestration.ts#L151)
+- 旧 `BLOCKED_LOCK_TIME` 同时用于积分不足和知识库容量不足。按原错误原因区分，积分不足导致的失败恢复为相应待训练阶段，容量不足和其他最终失败保留原业务错误。
+- 发布时按团队读取当前余额。有可执行工作且余额不足时，文档发布为 `paused_unpaid`（待处理 QA 随集合/知识库清理，不单独按 30 天过期）。余额满足检查的文档发布为 `active`。[充值恢复](../../../../packages/service/core/dataset/training/runtime.ts#L211) · [暂停对账恢复](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts#L12)
+- 每篇待续跑或待处理异常的文档在发布时新建训练账单，按 `(migrationId, collectionId)` 派生确定性 `ObjectId` 并绑定到 `collection.training.usageId`。历史账单保留原用量，新账单从零开始承接后续工作。
 
 ## 已有索引如何处理
 
@@ -62,9 +66,11 @@
 
 ## 冲突与回退
 
-核对 `teamId / datasetId / collectionId` 和已知 `dataId`。已删除文档的任务单独计数。仍有效但归属、阶段或欠费原因无法判定的记录，保留源与现有索引，确认后再放行。遇到已有 `collection.training` 时，比对 `usageId` 是否匹配本次迁移的确定性 ID，不匹配则保留已有轮次等待核对。
+迁移以 `teamId / datasetId / collectionId` 和已知 `dataId` 确认归属。已删除文档的任务单独计数。遇到已有新版训练轮次时，保留该轮次并报告冲突。
 
-失败时保持训练暂停。源字段有误时，从管理页的错误明细读取 `sourceStage` 和 `id`，对照切换备份确认正确值。`legacyTasks` 对应任务快照，`remainingData` 对应分块快照。对尚无 `receipt` 的对应记录写入 `repair`，保留原始 `source` 供核对。以下示例补回分块的旧错误原因。
+准备阶段失败时，后续重试沿用已提交的快照回执。发布前核对失败时，按来源或文档 ID 复核并修正对应数据。首次发布前中断，重试会重新核对全部目标。部分发布后，重试核对轮次集合摘要及尚未发布的目标，已发布文档继续保留 Worker 进度。已写入但缺少摘要的试运行回执需要从切换前备份恢复后重新准备。
+
+源字段有误时，从管理页的错误明细读取 `sourceStage` 和 `id`，对照切换备份确认正确值。`legacyTasks` 对应任务快照，`remainingData` 对应分块快照。对尚无 `receipt` 的对应记录写入 `repair`，保留原始 `source` 供核对。以下示例补回分块的旧错误原因。
 
 ```js
 db.getCollection('migration_20261125_dataset_training_data').updateOne(
@@ -73,17 +79,16 @@ db.getCollection('migration_20261125_dataset_training_data').updateOne(
 )
 ```
 
-将示例中的 `_id` 和错误原因换成复核后的实际值，确认 `matchedCount` 为 `1` 后在管理页重试。任务快照可修正 `q`、`a`、`imageId`、`indexes`、`imageDescMap`、`dataMetadata`、`chunkIndex`、`indexSize` 和 `errorMsg`。分块快照只接受 `indexErrorMsg`。迁移用冻结值核对归属、关联 ID 和分块状态。同一个事务写入修正后的 `source`、工作项和回执，并移除 `repair`。若错误发生在已提交的目标或账单验收阶段，按失败明细核对并修复相应目标，再继续验证。[修复字段](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/records.ts)
+将示例中的 `_id` 和错误原因换成复核后的实际值，确认 `matchedCount` 为 `1` 后在管理页重试。任务快照可修正 `q`、`a`、`imageId`、`indexes`、`imageDescMap`、`dataMetadata`、`chunkIndex`、`indexSize` 和 `errorMsg`。分块快照只接受 `indexErrorMsg`。迁移用冻结值核对归属、关联 ID 和分块状态。同一个事务写入修正后的 `source`、工作项和回执，并移除 `repair`。发布阶段的错误按失败明细定位到对应文档，解决写入冲突后继续发布。[修复字段](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/records.ts)
 
-若中止切换，从切换前的同一备份恢复受影响的目标数据、图片 TTL 和迁移执行状态，删除临时快照集合，确认需要续跑的旧任务仍可读取后再启用旧链路。训练放行后按前向修复处理，保留旧表与临时快照供核对，人工确认后再手动删除。
+若发布前中止切换，从切换前的同一备份恢复旧任务及其迁移标记、受影响的目标数据、图片 TTL 和迁移执行状态，再清理本次快照。确认需要续跑的旧任务仍可读取后再启用旧链路。文档开始续跑后按前向修复处理，保留旧表与迁移快照供复核。
 
 ## 迁移验收
 
-- [ ] 用升级库副本只读盘点普通任务、增强中间结果、欠费（含欠费重建失败）、容量不足、历史 `chunk`、缺少任务的 `indexing / error`、两类重建（含非欠费旧重建失败）和已完成分块。确认跨批的重复 `parse` 只迁一条，并核对跳过计数。对零存量库确认免暂停且四个阶段均为 `succeeded`。
-- [ ] 在快照复制中途退出，验证重试续拷及核对完成后才开始转换。模拟未复制的旧记录被 TTL 清理，确认缺口能阻止成功，补回冻结输入后可继续。
-- [ ] 在已封存快照的未提交失败项中补回一项旧任务载荷和一项分块错误原因，确认同一断点续迁，并对照备份核对旧任务原记录。
-- [ ] 使用真实 Redis 验证队列暂停期间无训练领取，迁移持有 `datasetTrainingReconcile` lease 时对账被安全跳过，且管理员仍可启动和重试迁移。恢复队列后由现有对账唤醒文档。
-- [ ] 在业务批次提交后、游标推进前中断，以及大文档跨批/跨阶段写入时，验证确定性 `usageId` 正确复用、外部新版轮次正确报冲突，QA、分块、集合状态和账单绑定一致。确认同一旧账单下的多篇文档各自续跑。对照临时快照验证脚本对旧 `dataset_trainings` 表及其索引没有写入。
-- [ ] 抽查已完成分块的 `_id`、向量 ID、全文结果和升级前后一致的检索命中。对待重建分块确认旧向量在新引用提交前仍可用，被替换的向量随后回收；确认非欠费旧重建失败已转为 `rebuild*Pending + indexError: true`，欠费重建失败已还原为 `rebuild*Pending`。
-- [ ] 验证旧欠费时间统一按迁移切换时刻重算。模拟迁移中充值，确认该团队的迁入文档在放行前恢复 `active`，仍欠费的团队按新暂停时刻进入保留期。启动新版对账后，确认工作从已保存阶段继续，容量错误与非欠费重建失败保持可见，并用错误列表返回的 ID 完成编辑重试和删除。
-- [ ] 演练放行前恢复，确认旧消费者能继续读取切换前的记录；验收完成后演练手动清理旧表与临时快照集合。
+- [ ] 用升级库副本核对普通任务、重建阶段、欠费和已完成索引的迁移结果。确认重复的 `parse` 只发布最后一条，首次空库完成全部阶段。
+- [ ] 中断快照复制后验证可继续。模拟 TTL 清理尚未复制的旧记录，确认快照缺口可以从备份补齐。
+- [ ] 在写入业务数据和旧表标记后、保存游标前中断。重试应复用回执。清理已完成迁移的快照后再次扫描，确认按旧表标记跳过已迁任务。
+- [ ] 使用真实 Redis 运行训练 Worker 和对账。准备阶段确认待迁文档仍无训练状态，其他文档的训练与欠费清理继续运行。发布后确认迁入文档接续训练。
+- [ ] 在核对阶段模拟 QA 正文、分块正式索引引用或回执不一致，确认失败明细定位到相应记录，并且待迁文档的训练状态和续跑账单均未发布。
+- [ ] 在首次发布前和部分发布后分别中断。确认修改待发布内容或插入额外轮次会阻断重试，已发布轮次保留 Worker 已推进的状态和用量。
+- [ ] 抽查历史分块检索、失败与欠费状态，并在恢复待迁知识库写入前复核迁移计数。

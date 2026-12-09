@@ -1,17 +1,17 @@
-import { buildChatPublishSourceFilter } from '../../chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { Types } from '../../../common/mongo';
 import type { FilterQuery } from 'mongoose';
 import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';
 import type {
   AppLogsListItemType,
   AppChatLogSearchType,
-  getAppChatLogsBody
+  getAppChatLogsBody,
+  AppChatLogsSearchCursor
 } from '@fastgpt/global/openapi/core/app/log/api';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { isUnselectedLogUserFilter } from '@fastgpt/global/core/app/logs/utils';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { parseCursor } from '../../../common/api/pagination';
-import type { AppChatLogsSearchCursor } from '@fastgpt/global/openapi/core/app/log/api';
 
 /** 列表和流式导出共用筛选条件；各组 $or 使用 $and 连接，避免用户/反馈/搜索互相覆盖。 */
 export const buildAppChatLogFilter = ({

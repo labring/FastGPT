@@ -11,15 +11,14 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -71,7 +70,7 @@ const setAppCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: appId, type, teamId },
       resourceModel: MongoApp,
       resourceType: PerResourceTypeEnum.app,
@@ -478,7 +477,7 @@ describe('move app', () => {
     const member = members[0];
     const teamId = String(owner.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId,
       resourceId: null,

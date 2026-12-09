@@ -3,7 +3,23 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import {
+  countSystemInstanceConfigDocs,
+  findOneSystemInstanceConfigDoc,
+  findSystemInstanceConfigDocs,
+  seedSystemInstanceConfigDocs,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
 import { decryptDomainSecrets } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
@@ -95,7 +111,7 @@ describe('first instance configuration initialization', () => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.createIndexes();
+    await injectRepo(SystemInstanceConfigRepoToken).ensureDomainUniqueIndex();
   });
 
   it('encrypts file secrets in the atomic initial insert', async () => {
@@ -106,17 +122,31 @@ describe('first instance configuration initialization', () => {
       }
     });
 
-    const auth = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
-    const providers = await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean();
-    expect(auth?.overrides.loginProviders.github.secret).toEqual({ secret: expect.any(String) });
-    expect(providers?.overrides.documentParse.customPdf.key).toEqual({
+    const auth = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
+    const providers = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
+    const authOverrides = auth?.overrides as
+      | { loginProviders?: { github?: { secret?: unknown } } }
+      | undefined;
+    const providerOverrides = providers?.overrides as
+      | { documentParse?: { customPdf?: { key?: unknown } } }
+      | undefined;
+    expect(authOverrides?.loginProviders?.github?.secret).toEqual({ secret: expect.any(String) });
+    expect(providerOverrides?.documentParse?.customPdf?.key).toEqual({
       secret: expect.any(String)
     });
-    expect(decryptDomainSecrets('auth', auth?.overrides).loginProviders.github.secret).toBe(
-      'file-github-secret'
-    );
     expect(
-      decryptDomainSecrets('providers', providers?.overrides).documentParse.customPdf.key
+      (
+        decryptDomainSecrets('auth', authOverrides) as {
+          loginProviders?: { github?: { secret?: unknown } };
+        }
+      ).loginProviders?.github?.secret
+    ).toBe('file-github-secret');
+    expect(
+      (
+        decryptDomainSecrets('providers', providerOverrides) as {
+          documentParse?: { customPdf?: { key?: unknown } };
+        }
+      ).documentParse?.customPdf?.key
     ).toBe('file-pdf-secret');
   });
 
@@ -165,11 +195,9 @@ describe('first instance configuration initialization', () => {
       logger
     });
 
-    const security = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const security = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(security?.explicitDefaultPaths).toContain('checkExternalFile');
-    expect(await MongoSystemInstanceConfig.countDocuments()).toBe(
-      SYSTEM_INSTANCE_CONFIG_DOMAINS.length
-    );
+    expect(await countSystemInstanceConfigDocs()).toBe(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
     readFile.mockClear().mockRejectedValue(new Error('Must not read an initialized instance'));
     const next = await inspectInstanceConfigMigration();
     expect(next.initialization).toBeUndefined();
@@ -177,13 +205,13 @@ describe('first instance configuration initialization', () => {
   });
 
   it('skips the initial file import as soon as any existing domain is present', async () => {
-    await MongoSystemInstanceConfig.create({ domain: 'site', overrides: { name: 'Existing' } });
+    await seedSystemInstanceConfigDocs({ domain: 'site', overrides: { name: 'Existing' } });
     const created = await defaultConfig.initializeEmptyInstanceConfig({
       overrides: { site: { name: 'File title' }, feature: { enableTeamModel: true } }
     });
     expect(created).toEqual([]);
-    expect(await MongoSystemInstanceConfig.countDocuments()).toBe(1);
-    const site = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    expect(await countSystemInstanceConfigDocs()).toBe(1);
+    const site = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(site?.overrides).toEqual({ name: 'Existing' });
   });
 
@@ -198,18 +226,16 @@ describe('first instance configuration initialization', () => {
       defaultConfig.initializeEmptyInstanceConfig(plan)
     ]);
     expect(results.flat()).toHaveLength(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
-    expect(await MongoSystemInstanceConfig.countDocuments()).toBe(
-      SYSTEM_INSTANCE_CONFIG_DOMAINS.length
-    );
+    expect(await countSystemInstanceConfigDocs()).toBe(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
   });
 
   it('imports file defaults atomically when Pro creates its scope before App starts', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'proEnv',
       revision: 7,
       overrides: ProEnvConfigSchema.parse({ teamMode: 'multi' })
     });
-    const proBefore = await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean();
+    const proBefore = await findOneSystemInstanceConfigDoc({ domain: 'proEnv' });
     expect(proBefore).toMatchObject({
       domain: 'proEnv',
       revision: 7,
@@ -247,39 +273,43 @@ describe('first instance configuration initialization', () => {
     ]);
     expect(results.flat()).toHaveLength(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
     expect(results.flat()).toEqual(expect.arrayContaining([...SYSTEM_INSTANCE_CONFIG_DOMAINS]));
-    const docs = await MongoSystemInstanceConfig.find().lean();
+    const docs = await findSystemInstanceConfigDocs();
     expect(docs).toHaveLength(SYSTEM_INSTANCE_CONFIG_DOMAINS.length + 1);
     expect(docs.map((doc) => doc.domain)).toEqual(
       expect.arrayContaining([...SYSTEM_INSTANCE_CONFIG_DOMAINS, 'proEnv'])
     );
     expect(docs.find((doc) => doc.domain === 'site')?.overrides).toEqual(expectedSite);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toEqual(proBefore);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toEqual(proBefore);
   });
 
   it('rolls back a partial insert and succeeds on a fresh retry', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'proEnv',
       revision: 7,
       overrides: ProEnvConfigSchema.parse({ teamMode: 'multi' })
     });
-    const proBefore = await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean();
-    const insertMany = MongoSystemInstanceConfig.insertMany.bind(MongoSystemInstanceConfig);
-    vi.spyOn(MongoSystemInstanceConfig, 'insertMany').mockImplementationOnce(
-      async (docs, options) => {
-        await insertMany(docs.slice(0, 1), options);
-        throw new Error('Synthetic initialization failure');
-      }
-    );
+    const proBefore = await findOneSystemInstanceConfigDoc({ domain: 'proEnv' });
     const plan = { overrides: { site: { name: 'File title' } } };
-    await expect(defaultConfig.initializeEmptyInstanceConfig(plan)).rejects.toThrow(
-      'Synthetic initialization failure'
-    );
+    await withSystemInstanceConfigRepoOverride({
+      method: 'initializeAllDomainsIfEmpty',
+      override: async (params, original) => {
+        await original({
+          ...params,
+          documents: params.documents.slice(0, 1)
+        });
+        throw new Error('Synthetic initialization failure');
+      },
+      run: () =>
+        expect(defaultConfig.initializeEmptyInstanceConfig(plan)).rejects.toThrow(
+          'Synthetic initialization failure'
+        )
+    });
     // 初始化失败只回滚新增业务域，不影响事务前已有的 Pro 配置。
-    expect(await MongoSystemInstanceConfig.countDocuments()).toBe(1);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toEqual(proBefore);
+    expect(await countSystemInstanceConfigDocs()).toBe(1);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toEqual(proBefore);
     await expect(defaultConfig.initializeEmptyInstanceConfig(plan)).resolves.toHaveLength(
       SYSTEM_INSTANCE_CONFIG_DOMAINS.length
     );
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toEqual(proBefore);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toEqual(proBefore);
   });
 });

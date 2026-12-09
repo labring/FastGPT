@@ -471,4 +471,29 @@ describe('preflightXlsx', () => {
       'does not contain a worksheet'
     );
   });
+
+  it('continues scanning non-trailing-slash entries even when DOS directory bit is set', async () => {
+    const buffer = await createZip([
+      {
+        path: 'xl/worksheets/sheet1.xml',
+        content: worksheetXml({
+          dimension: 'A1',
+          rows: `<row r="1"><c r="A1"><v>${'x'.repeat(2048)}</v></c></row>`
+        })
+      }
+    ]);
+    const markedBuffer = Buffer.from(buffer);
+    const cdOffset = findZipRecord(markedBuffer, 0x02014b50, true);
+    markedBuffer.writeUInt32LE(0x0010, cdOffset + 38);
+
+    await expect(
+      preflightXlsx({
+        buffer: markedBuffer,
+        limits: {
+          ...defaultLimits,
+          maxUncompressedBytes: 1024
+        }
+      })
+    ).rejects.toThrow('maximum uncompressed data limit of 1024 bytes');
+  });
 });

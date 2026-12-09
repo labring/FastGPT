@@ -18,10 +18,10 @@ import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
 import MyIconButton from '@/pageComponents/account/team/OrgManage/IconButton';
 import { isMobile } from '@fastgpt/web/common/system/utils';
 
-export interface VoiceInputComponentRef {
+export type VoiceInputComponentRef = {
   onSpeak: () => void;
   getVoiceInputState: () => { isSpeaking: boolean; isTransCription: boolean };
-}
+};
 
 type VoiceInputProps = {
   handleSend: (val: string) => void;

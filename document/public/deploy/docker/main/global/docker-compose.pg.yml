@@ -1,22 +1,18 @@
 # 用于部署的 docker-compose 文件:
 # - FastGPT 端口映射为 3000:3000
 # - 建议修改账密后再运行
+# - 站点域名、Code Sandbox / Agent Sandbox、并发与文档解析等业务配置已迁入管理后台，
+#   首次空库启动会自动导入下方挂载的 /app/projects/app/defaultConfig.json（configs.fastgpt-default-config）
 
-# FastGPT 前端访问地址，必须填写用户实际访问 FastGPT 的地址
-x-fe-domain: &x-fe-domain ''
-# Sandbox Proxy WebSocket 地址，必须填写用户实际访问地址
-x-agent-sandbox-proxy-url: &x-agent-sandbox-proxy-url ''
-# Sandbox Proxy HTTP 预览地址，必须填写用户实际访问地址
-x-agent-sandbox-preview-proxy-url: &x-agent-sandbox-preview-proxy-url ''
 # 系统最高密钥凭证
 x-system-key: &x-system-key 'fastgpt-xxx'
 # plugin auth token
 x-plugin-auth-token: &x-plugin-auth-token 'fastgpt_plugin_auth_token_32char'
-# code sandbox token
+# code sandbox token，必须与下方 fastgpt-default-config 中的 subservice.codeSandbox.token 保持一致
 x-code-sandbox-token: &x-code-sandbox-token 'codesandbox'
-# agent sandbox proxy secret，必须与 FastGPT 主站环境变量保持一致，且至少 32 位
+# agent sandbox proxy secret，必须与下方 fastgpt-default-config 中的 subservice.agentSandbox.proxy.secret 保持一致，且至少 32 位
 x-agent-sandbox-proxy-secret: &x-agent-sandbox-proxy-secret 'default_fastgpt_agent_sandbox_proxy_secret'
-# volume manager token，必须与 FastGPT 主站环境变量保持一致
+# volume manager token，必须与下方 fastgpt-default-config 中的 subservice.agentSandbox.opensandbox.volumeManagerToken 保持一致
 x-volume-manager-auth-token: &x-volume-manager-auth-token 'vmtoken'
 # aiproxy token
 x-aiproxy-token: &x-aiproxy-token 'token'
@@ -34,7 +30,6 @@ x-share-db-config: &x-share-db-config
   STORAGE_SECRET_ACCESS_KEY: *x-rustfs-secret-key
   STORAGE_PUBLIC_BUCKET: fastgpt-public
   STORAGE_PRIVATE_BUCKET: fastgpt-private
-  STORAGE_DOWNLOAD_URL_MODE: short-proxy # short-proxy | short-redirect
   STORAGE_S3_ENDPOINT: http://fastgpt-rustfs:9000 # 协议://域名(IP):端口
   STORAGE_S3_FORCE_PATH_STYLE: true
   STORAGE_S3_MAX_RETRIES: 3
@@ -50,42 +45,6 @@ x-log-config: &x-log-config
 x-no-proxy-config: &x-no-proxy-config
   NO_PROXY: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-agent-sandbox-proxy,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-rustfs,fastgpt-mongo,fastgpt-redis,fastgpt-vector,host.docker.internal,*.orb.internal,*.orb.local
   no_proxy: localhost,127.0.0.1,::1,fastgpt-app,fastgpt-plugin,fastgpt-code-sandbox,fastgpt-agent-sandbox-proxy,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-aiproxy,fastgpt-aiproxy-pg,fastgpt-rustfs,fastgpt-mongo,fastgpt-redis,fastgpt-vector,host.docker.internal,*.orb.internal,*.orb.local
-
-# FastGPT 主服务的 Agent Sandbox 配置
-x-agent-sandbox-config: &x-agent-sandbox-config
-  AGENT_SANDBOX_PROVIDER: opensandbox
-  AGENT_SANDBOX_PROXY_SECRET: *x-agent-sandbox-proxy-secret
-  # 浏览器访问 agent-sandbox-proxy 的 WebSocket 地址。
-  AGENT_SANDBOX_PROXY_URL: *x-agent-sandbox-proxy-url
-  # 浏览器访问 Sandbox 文件预览的 HTTP(S) 地址。
-  AGENT_SANDBOX_PREVIEW_PROXY_URL: *x-agent-sandbox-preview-proxy-url
-  # 沙盒规模大小
-  AGENT_SANDBOX_CPU_COUNT: 1
-  AGENT_SANDBOX_MEMORY_MIB: 2048
-  AGENT_SANDBOX_STORAGE_SIZE_GI: 1
-  # 不活跃判断阈值
-  AGENT_SANDBOX_SUSPEND_MINUTES: 60
-  # 长期不活跃判断阈值
-  AGENT_SANDBOX_ARCHIVE_INACTIVE_DAYS: 7
-  AGENT_SANDBOX_WS_MAX_MESSAGE_BYTES: 67108864
-  AGENT_SANDBOX_WS_MAX_FRAME_BYTES: 16777216
-  # 自定义 npm/pip 源
-  AGENT_SANDBOX_NPM_REGISTRY:
-  AGENT_SANDBOX_PYPI_INDEX_URL:
-  # Opensandox 配置
-  AGENT_SANDBOX_OPENSANDBOX_BASEURL: http://fastgpt-opensandbox-server:8090
-  AGENT_SANDBOX_OPENSANDBOX_API_KEY: fastgpt-opensandbox-api-key
-  AGENT_SANDBOX_OPENSANDBOX_RUNTIME: docker
-  AGENT_SANDBOX_OPENSANDBOX_IMAGE: ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0
-  AGENT_SANDBOX_OPENSANDBOX_USE_SERVER_PROXY: true
-  AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL: http://fastgpt-volume-manager:3000
-  AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN: *x-volume-manager-auth-token
-  AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX: fastgpt-session
-  # Sealos devbox 配置
-  AGENT_SANDBOX_SEALOS_BASEURL:
-  AGENT_SANDBOX_SEALOS_TOKEN:
-  AGENT_SANDBOX_SEALOS_WORK_DIRECTORY: /home/devbox/workspace
-  AGENT_SANDBOX_SEALOS_IMAGE:
 
 # 向量库相关配置
 x-vec-config: &x-vec-config
@@ -231,7 +190,7 @@ services:
 
   fastgpt-app:
     container_name: fastgpt-app
-    image: ghcr.io/labring/fastgpt:v4.17.6
+    image: ghcr.io/labring/fastgpt:v4.18.0
     # 为在途 HTTP 请求和 Redis/数据库连接清理预留停机时间。
     stop_grace_period: 30s
     ports:
@@ -255,72 +214,46 @@ services:
       fastgpt-plugin:
         condition: service_healthy
     restart: always
+    configs:
+      # 仅在首次空库启动时导入实例默认配置；已有数据库配置不会被后续修改覆盖。
+      - source: fastgpt-default-config
+        target: /app/projects/app/defaultConfig.json
     environment:
       # 完整变量请参考: https://github.com/labring/FastGPT/blob/main/projects/app/.env.template
-      <<: [*x-share-db-config, *x-vec-config, *x-log-config, *x-no-proxy-config, *x-agent-sandbox-config]
+      # 站点、子服务（Code Sandbox / Agent Sandbox）、性能并发、文档解析等业务配置已迁入管理后台，
+      # 由上方挂载的 /app/projects/app/defaultConfig.json 在首次空库启动时初始化。
+      <<: [*x-share-db-config, *x-vec-config, *x-log-config, *x-no-proxy-config]
       HOSTNAME: 0.0.0.0
-      # ==================== 基础配置 ====================
-      # 必填。客户端访问 FastGPT 时使用的地址，由协议、主机和可选端口组成，用于补全文件资源路径。例如 https://fastgpt.cn；本地开发可使用 http://localhost:3000。
-      FE_DOMAIN: *x-fe-domain
+      # ==================== 基础与密钥 ====================
       # root key（最高权限）
       ROOT_KEY: *x-system-key
       # 数据库最大连接数
       DB_MAX_LINK: 20
-      # 系统变量替换等同步字符串处理的最大字符数，单位 M，范围 1~100
-      SYSTEM_MAX_STRING_LENGTH_M: 100
       # 文件阅读时的密钥
       FILE_TOKEN_KEY: filetokenkey
       # 密钥加密 key
       AES256_SECRET_KEY: fastgptsecret
       # Invoke 反向调用 JWT 密钥，至少 32 位
       INVOKE_TOKEN_SECRET: fastgpt_invoke_token_secret_32_chars_min
-      # 强制将图片转成 base64 传递给模型
-      MULTIPLE_DATA_TO_BASE64: false
 
       # ==================== 服务地址与集成 ====================
       # plugin 地址
       PLUGIN_BASE_URL: http://fastgpt-plugin:3000
       PLUGIN_TOKEN: *x-plugin-auth-token
-      # code-sandbox 地址
-      CODE_SANDBOX_URL: http://fastgpt-code-sandbox:3000
-      CODE_SANDBOX_TOKEN: *x-code-sandbox-token
       # AI Proxy 的地址，如果配了该地址，优先使用
       AIPROXY_API_ENDPOINT: http://fastgpt-aiproxy:3000
-      # AI Proxy 的 Admin Token，与 AI Proxy 中的环境变量 ADMIN_KEY
+      # AI Proxy 的 Admin Token，与 AI Proxy 中的环境变量 ADMIN_KEY 一致
       AIPROXY_API_TOKEN: *x-aiproxy-token
-      PASSWORD_LOGIN_MINUTE_LIMIT_COUNT:
-      # ==================== 日志与监控 ====================
+
+      # ==================== 安全与可观测 ====================
+      # 是否校验反向代理传入的客户端 IP（经由 Nginx/网关反代时按需开启并填写 TRUSTED_PROXY_IPS）
+      TRUSTED_PROXY_ENABLE: false
+      TRUSTED_PROXY_IPS:
       # 传递给 OTLP 收集器的服务名称
       LOG_OTEL_SERVICE_NAME: fastgpt-client
-
-       # ==================== 开源版特有配置，商业版这部分配置会在 admin 看板 ====================
-      # 知识库文件解析队列最大并发数
-      DATASET_PARSE_MAX_PROCESS: 10
-      # 向量训练队列最大并发数
-      VECTOR_MAX_PROCESS: 10
-      # 问答拆分队列最大并发数
-      QA_MAX_PROCESS: 10
-      # 图片理解模型处理队列最大并发数
-      VLM_MAX_PROCESS: 10
-
-      # 向量检索 hnsw ef_search 参数，仅对 PG / OB / OpenGauss 生效
-      HNSW_EF_SEARCH: 100
-      # 向量检索最大扫描数据量，仅对 PG 生效
-      HNSW_MAX_SCAN_TUPLES: 100000
-
-      # 自定义 PDF 解析服务配置
-      CUSTOM_PDF_PARSE_URL:
-      CUSTOM_PDF_PARSE_KEY:
-      # SoMark
-      SOMARK_API_KEY:
-      # Doc2x
-      DOC2X_KEY:
-      # 合合信息
-      TEXTIN_APP_ID:
-      TEXTIN_SECRET_CODE:
   fastgpt-code-sandbox:
     container_name: fastgpt-code-sandbox
-    image: ghcr.io/labring/fastgpt-code-sandbox:v5.0.0
+    image: ghcr.io/labring/fastgpt-code-sandbox:v5.0.2
     networks:
       - codesandbox
     restart: always
@@ -373,7 +306,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.io/labring/fastgpt-plugin:v1.2.0
+    image: ghcr.io/labring/fastgpt-plugin:v1.3.0
     container_name: fastgpt-plugin
     restart: always
     networks:
@@ -405,7 +338,7 @@ services:
 
   # OpenSandbox Server 和 Volume Manager 仅需在 app 内网中访问。
   fastgpt-opensandbox-server:
-    image: opensandbox/server:release-1.2.0
+    image: opensandbox/server:release-1.2.1
     container_name: fastgpt-opensandbox-server
     restart: always
     networks:
@@ -434,7 +367,7 @@ services:
       retries: 5
 
   fastgpt-volume-manager:
-    image: ghcr.io/labring/fastgpt-agent-volume-manager:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-volume-manager:v0.5.0
     container_name: fastgpt-volume-manager
     restart: always
     networks:
@@ -461,21 +394,21 @@ services:
 
   # 仅用于预拉取运行时镜像，不会随 docker compose up 启动。
   opensandbox-agent-sandbox-image:
-    image: ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-sandbox:v0.5.0
     profiles:
       - prepull
   opensandbox-execd-image:
-    image: opensandbox/execd:release-1.2.0
+    image: opensandbox/execd:release-1.2.1
     profiles:
       - prepull
   opensandbox-egress-image:
-    image: opensandbox/egress:release-1.2.0
+    image: opensandbox/egress:release-1.2.1
     profiles:
       - prepull
 
   # 浏览器访问 Agent Sandbox 的鉴权代理，生产环境应通过独立域名反向代理 3006 端口。
   fastgpt-agent-sandbox-proxy:
-    image: ghcr.io/labring/fastgpt-agent-sandbox-proxy:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-sandbox-proxy:v0.5.0
     container_name: fastgpt-agent-sandbox-proxy
     restart: always
     networks:
@@ -492,7 +425,7 @@ services:
 
   # AI Proxy
   fastgpt-aiproxy:
-    image: ghcr.io/labring/aiproxy:v0.7.7
+    image: ghcr.io/labring/aiproxy:v0.8.1
     container_name: fastgpt-aiproxy
     restart: unless-stopped
     depends_on:
@@ -553,7 +486,7 @@ volumes:
   fastgpt-mongo:
   fastgpt-redis:
   fastgpt-rustfs:
-  fastgpt-milvus-minio:
+  fastgpt-milvus-rustfs:
   fastgpt-milvus-etcd:
   fastgpt-milvus-data:
   fastgpt-ob-data:
@@ -562,6 +495,40 @@ volumes:
   fastgpt-aiproxy_pg:
 
 configs:
+  # FastGPT 首次空库启动默认配置（挂载为 /app/projects/app/defaultConfig.json）
+  # 仅在系统实例配置域全部为空时导入一次，后续请在管理后台修改。
+  fastgpt-default-config:
+    content: |
+      {
+        "site": {
+          "publicUrl": ""
+        },
+        "subservice": {
+          "codeSandbox": {
+            "enabled": true,
+            "url": "http://fastgpt-code-sandbox:3000",
+            "token": "codesandbox"
+          },
+          "agentSandbox": {
+            "enabled": true,
+            "proxy": {
+              "wsUrl": "ws://localhost:3006",
+              "previewUrl": "http://localhost:3006",
+              "secret": "default_fastgpt_agent_sandbox_proxy_secret"
+            },
+            "opensandbox": {
+              "baseUrl": "http://fastgpt-opensandbox-server:8090",
+              "apiKey": "fastgpt-opensandbox-api-key",
+              "runtime": "docker",
+              "image": "ghcr.io/labring/fastgpt-agent-sandbox:v0.5.0",
+              "useServerProxy": true,
+              "volumeManagerUrl": "http://fastgpt-volume-manager:3000",
+              "volumeManagerToken": "vmtoken",
+              "volumeNamePrefix": "fastgpt-session"
+            }
+          }
+        }
+      }
   opensandbox-config:
     content: |
       [server]
@@ -572,10 +539,10 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.0"
+      execd_image = "opensandbox/execd:release-1.2.1"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.0"
+      image = "opensandbox/egress:release-1.2.1"
 
       [docker]
       network_mode = "bridge"

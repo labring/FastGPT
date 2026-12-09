@@ -59,7 +59,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text).not.toContain('unselected');
   });
 
-  it('keeps every indexed group at the upstream limit and sorts once across all groups', () => {
+  it('keeps every indexed group at the upstream limit and sorts once across all groups in FP32 without pre-truncation', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetIds: ['a', 'b'],
@@ -69,14 +69,30 @@ describe('buildPgVectorRecallQuery', () => {
       ]
     })!;
     expect(query.maxScanTuples).toBe(150000);
+    // 每个已建索引的知识库都保留完整 limit 候选进入 FP32 比较，避免 FP16 同分截断丢弃更高 FP32 得分。
     expect(query.text.match(/AS MATERIALIZED/g)).toHaveLength(2);
     expect(query.text).not.toContain('ANY(');
     expect(query.text).not.toContain('team_id');
     expect(query.values).toHaveLength(2);
     expect(query.text).toMatch(/ORDER BY score, id LIMIT \$2$/);
-    // 每组候选已有 limit，只需要一次全局 FP32 重排，避免重复的组内排序与截断。
     expect(query.text.match(/ORDER BY score/g)).toHaveLength(1);
     expect(query.text.match(/LIMIT \$2/g)).toHaveLength(3);
+  });
+
+  it('wraps allowlist predicate in BooleanTest across multiple indexed datasets to prevent B-tree Skip Scan while keeping column selectivity', () => {
+    const query = buildPgVectorRecallQuery({
+      ...props,
+      datasetIds: ['a', 'b'],
+      datasetVectorData: [
+        { datasetId: 'a', rows: 40000, pgIndex: 'ready' },
+        { datasetId: 'b', rows: 50000, pgIndex: 'ready' }
+      ],
+      filterCollectionIdList: ['col-1', 'col-2']
+    })!;
+    expect(query.text.match(/\(collection_id = ANY\(\$3::varchar\[\]\)\) IS TRUE/g)).toHaveLength(
+      2
+    );
+    expect(query.values).toEqual(['[0.1,0.2]', 100, ['col-1', 'col-2']]);
   });
 
   it('caps the scan budget at the PostgreSQL integer parameter limit', () => {
@@ -98,7 +114,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text).toContain('dataset_id IN ($3::varchar, $4::varchar, $5::varchar)');
   });
 
-  it('applies allow minus deny before candidate selection and binds collection IDs', () => {
+  it('applies allow minus deny before candidate selection and prevents B-tree Skip Scan on HNSW branches', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetVectorData: [{ datasetId: 'large', rows: 10001, pgIndex: 'ready' }],
@@ -106,17 +122,17 @@ describe('buildPgVectorRecallQuery', () => {
       forbidCollectionIdList: ['hidden']
     })!;
     expect(query.values[2]).toEqual(['file']);
-    expect(query.text).toContain('collection_id = ANY($3::varchar[])');
-    expect(query.text.match(/collection_id = ANY/g)).toHaveLength(2);
+    // HNSW 分支用 (collection_id = ANY(...)) IS TRUE 防止 PG18 B-tree Skip Scan 同时保留列统计；精确分支保留原生等值过滤。
+    expect(query.text).toContain('(collection_id = ANY($3::varchar[])) IS TRUE');
+    expect(query.text).toContain('AND collection_id = ANY($3::varchar[])');
     expect(query.text).not.toContain('hidden');
     const denied = buildPgVectorRecallQuery({
       ...props,
       datasetVectorData: [{ datasetId: 'large', rows: 10001, pgIndex: 'ready' }],
       forbidCollectionIdList: ['hidden']
     })!;
-    expect(denied.text).toContain('NOT (collection_id = ANY($3::varchar[]))');
+    expect(denied.text.match(/NOT \(collection_id = ANY\(\$3::varchar\[\]\)\)/g)).toHaveLength(2);
     expect(denied.values[2]).toEqual(['hidden']);
-    expect(denied.text.match(/NOT \(collection_id = ANY/g)).toHaveLength(2);
   });
 
   it('escapes tenant/dataset literals and binds vector values', () => {

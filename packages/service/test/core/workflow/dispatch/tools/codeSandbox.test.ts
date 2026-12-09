@@ -40,6 +40,22 @@ describe('dispatchCodeSandbox', () => {
     expect(Object.hasOwn(result, 'rawError')).toBe(false);
   });
 
+  it('omits customOutputs when codeReturn is not a plain object', async () => {
+    vi.spyOn(codeSandbox, 'runCode').mockResolvedValueOnce({ codeReturn: false, log: '' });
+    const result = await dispatchCodeSandbox({
+      params: {
+        codeType: 'javascript',
+        code: 'return false',
+        [NodeInputKeyEnum.addInputParam]: {}
+      }
+    } as Parameters<typeof dispatchCodeSandbox>[0]);
+
+    expect(result.data).toEqual({ [NodeOutputKeyEnum.rawResponse]: false });
+    expect(result.toolResponse).toBe(false);
+    expect(result.responseData).toEqual({ customInputs: {}, codeLog: '' });
+    expect(result.responseData).not.toHaveProperty('customOutputs');
+  });
+
   it('keeps the sandbox exception and publishes legacy error outputs through data', async () => {
     const error = Object.assign(
       new Error('sandbox failed', { cause: new Error('private transport details') }),

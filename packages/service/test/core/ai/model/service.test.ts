@@ -5,7 +5,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
@@ -25,8 +25,12 @@ import {
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
-import { MongoModelStatusProbeRecord } from '@fastgpt/service/core/ai/modelStatus/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
+import {
+  clearResourcePermissionCollection,
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
@@ -58,8 +62,8 @@ beforeEach(async () => {
   await Promise.all([
     MongoAIModel.deleteMany({}),
     MongoAIModelCatalog.deleteMany({}),
-    MongoResourcePermission.deleteMany({}),
-    MongoModelStatusProbeRecord.deleteMany({})
+    clearResourcePermissionCollection(),
+    connectionMongo.connection.collection('model_status_probe_records').deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
   proxy.append.mockReset().mockResolvedValue(undefined);
@@ -290,7 +294,7 @@ describe('model lifecycle', () => {
       ...owner,
       modelData: { ...draft, model: 'removed' }
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.model,
       resourceId: removed.modelId,
       teamId: new Types.ObjectId(),
@@ -302,7 +306,7 @@ describe('model lifecycle', () => {
     });
     expect(await MongoAIModel.countDocuments({})).toBe(1);
     expect((await MongoAIModel.findById(retained.modelId).lean())?.model).toBe('imported-name');
-    expect(await MongoResourcePermission.countDocuments({ resourceId: removed.modelId })).toBe(0);
+    expect(await countResourcePermissionDocs({ resourceId: removed.modelId })).toBe(0);
     expect(proxy.rename).toHaveBeenCalledWith(
       expect.objectContaining({ oldModel: 'original', newModel: 'imported-name' })
     );
@@ -345,7 +349,7 @@ describe('model lifecycle', () => {
     });
     for (const modelId of [removed.modelId, retained.modelId]) {
       for (let team = 0; team < 2; team++) {
-        await MongoResourcePermission.create({
+        await insertResourcePermissionDoc({
           resourceType: PerResourceTypeEnum.model,
           resourceId: modelId,
           teamId: new Types.ObjectId(),
@@ -353,23 +357,33 @@ describe('model lifecycle', () => {
           permission: ReadPermissionVal
         });
       }
-      await MongoModelStatusProbeRecord.create({
-        modelId,
-        model: 'probe',
-        name: 'Probe',
-        provider: 'OpenAI',
-        type: 'llm',
-        status: 'green',
-        attempts: 1,
-        requestStartedAt: new Date(),
-        requestEndedAt: new Date()
+      await modelStatusProbeRecordService.createRecord({
+        data: {
+          modelId,
+          model: 'probe',
+          name: 'Probe',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'green',
+          attempts: 1,
+          requestStartedAt: new Date(),
+          requestEndedAt: new Date()
+        }
       });
     }
     await deleteModels({ ...owner, modelIds: [removed.modelId] });
-    expect(await MongoResourcePermission.countDocuments({ resourceId: removed.modelId })).toBe(0);
-    expect(await MongoModelStatusProbeRecord.countDocuments({ modelId: removed.modelId })).toBe(0);
-    expect(await MongoResourcePermission.countDocuments({ resourceId: retained.modelId })).toBe(2);
-    expect(await MongoModelStatusProbeRecord.countDocuments({ modelId: retained.modelId })).toBe(1);
+    expect(await countResourcePermissionDocs({ resourceId: removed.modelId })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: removed.modelId })
+    ).toBe(0);
+    expect(await countResourcePermissionDocs({ resourceId: retained.modelId })).toBe(2);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: retained.modelId })
+    ).toBe(1);
     expect(await MongoAIModel.exists({ _id: retained.modelId })).toBeTruthy();
     expect(
       getCachedSystemModelHandle()

@@ -13,6 +13,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
 import { getFileMaxSize } from '@fastgpt/service/common/file/utils';
 import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
 
@@ -906,6 +907,77 @@ describe('prepareWorkflowFileContext', () => {
     await expect(fileContext.getSource(ref)).resolves.toMatchObject({
       source: { kind: 's3', sizeBytes: 6 }
     });
+  });
+
+  it('reuses preview signer S3 metadata once for unnamed opaque images and skips metadata for non-opaque keys', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+    const opaqueImageKey = 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.png';
+    const fallbackImageKey =
+      'chat/app/app-1/user-1/chat-1/file/fedcba9876543210fedcba9876543210.png';
+    const legacyNamedKey = 'chat/app/app-1/user-1/chat-1/demo.zip';
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const getObjectMetadataSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockImplementation(async ({ key }) => {
+        if (key === opaqueImageKey) {
+          return {
+            bucket: S3Buckets.private,
+            key,
+            contentLength: 12,
+            contentType: 'image/png',
+            metadata: { originFilename: encodeURIComponent('设计稿 logo.png') }
+          };
+        }
+        throw new Error('metadata unavailable');
+      });
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    vi.spyOn(chatSource, 'createExternalUrl').mockImplementation(async ({ key }) => ({
+      bucket: S3Buckets.private,
+      key,
+      url: `https://files.example.com/signed/${key.split('/').pop()}`
+    }));
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    vi.spyOn(chatS3SourceModule, 'createChatFilePreviewUrlGetter').mockImplementation(
+      actualCreateChatFilePreviewUrlGetter
+    );
+
+    try {
+      const { query, fileContext } = await prepareWorkflowFileContext({
+        query: [
+          createFile({ type: ChatFileTypeEnum.image, name: '', key: opaqueImageKey }),
+          createFile({ type: ChatFileTypeEnum.image, name: '', key: fallbackImageKey }),
+          createFile({ type: ChatFileTypeEnum.unknown, name: 'demo.zip', key: legacyNamedKey })
+        ],
+        histories: [],
+        scope,
+        maxFileAmount: 20
+      });
+
+      expect(query[0]?.file?.name).toBe('设计稿 logo.png');
+      expect(
+        fileContext.resolve('https://files.example.com/signed/0123456789abcdef0123456789abcdef.png')
+          ?.name
+      ).toBe('设计稿 logo.png');
+      expect(query[1]?.file?.name).toBe('fedcba9876543210fedcba9876543210.png');
+      expect(query[2]?.file?.name).toBe('demo.zip');
+      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(2);
+      expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(1, { key: opaqueImageKey });
+      expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(2, { key: fallbackImageKey });
+    } finally {
+      global.chatBucket = originalChatBucket;
+    }
   });
 
   it.each([

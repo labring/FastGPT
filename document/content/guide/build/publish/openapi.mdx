@@ -12,7 +12,7 @@ import { Alert } from '@/components/docs/Alert';
 
 使用应用 Key 调用支持的对话与对话管理接口时无需传 `appId` 或 `sourceType`，服务端固定使用绑定应用与 `sourceType=app`（请求中的 `appId` 或 `apiKey-appId` 后缀均保持绑定应用不变）。使用个人密钥调用 `chat/completions` 时推荐传入 `body.appId`，也可使用 `apiKey-appId` 兼容格式。
 
-调用会话列表接口时，应用 Key 固定查询 API 来源会话；分页参数与请求示例见 [OpenAPI 介绍](/zh-CN/openapi/intro)。
+调用会话列表接口时，应用 Key 固定查询 API 来源会话；分页参数与请求示例见 [OpenAPI 介绍](/openapi/intro)。
 
 ![API 发布渠道中的 APIKey 列表与新建入口](/imgs/optimized/current/publish-api.png.webp)
 
@@ -44,7 +44,7 @@ APIKey 由接入方后端保管。后端完成用户认证后，可通过 `custo
 </Alert>
 
 <Alert icon="🍅" context="success">
-  额度与过期时间取决于商业能力配置，具体条件见 [API 入门](/zh-CN/openapi/intro)。将密钥保存在可信服务端，并在泄漏后及时撤销。
+  额度与过期时间取决于商业能力配置，具体条件见 [API 入门](/openapi/intro)。将密钥保存在可信服务端，并在泄漏后及时撤销。
 </Alert>
 
 ## 替换三方应用的变量

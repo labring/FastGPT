@@ -18,6 +18,8 @@ import {
 import { getInteractiveByHistories } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
+import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
@@ -30,6 +32,7 @@ import type {
   ChatSiteItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
+import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
@@ -110,13 +113,9 @@ describe('useChatGenerate.sendPrompt', () => {
   let records: ChatSiteItemType[];
   let setRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
   let setBoxData: React.Dispatch<
-    React.SetStateAction<{
-      appId: string;
-      sourceKey: string;
-      chatId: string;
-      chatGenerateStatus: ChatGenerateStatusEnum | undefined;
-      app: { name: string };
-    }>
+    React.SetStateAction<
+      React.ComponentProps<typeof ChatItemContext.Provider>['value']['chatBoxData']
+    >
   >;
 
   const Harness = ({
@@ -242,18 +241,14 @@ describe('useChatGenerate.sendPrompt', () => {
     );
     records = chatRecords;
     setRecords = setChatRecords;
-    const [chatBoxData, setChatBoxData] = useState<{
-      appId: string;
-      sourceKey: string;
-      chatId: string;
-      chatGenerateStatus: ChatGenerateStatusEnum | undefined;
-      app: { name: string };
-    }>({
+    const [chatBoxData, setChatBoxData] = useState<
+      React.ComponentProps<typeof ChatItemContext.Provider>['value']['chatBoxData']
+    >({
       appId: 'app',
       sourceKey,
       chatId,
       chatGenerateStatus: resume ? ChatGenerateStatusEnum.generating : undefined,
-      app: { name: 'App' }
+      app: { name: 'App', type: AppTypeEnum.simple, pluginInputs: [] }
     });
     setBoxData = setChatBoxData;
     const runtime: React.ComponentProps<typeof WorkflowRuntimeContext.Provider>['value'] = {
@@ -266,16 +261,38 @@ describe('useChatGenerate.sendPrompt', () => {
       setFileUploadingCount: () => {}
     };
     // 仅提供发送 hook 消费的 context 字段；表单校验、records 更新和草稿逻辑均使用真实实现。
-    const item = {
+    const item: React.ComponentProps<typeof ChatItemContext.Provider>['value'] = {
+      ChatBoxRef: null,
       variablesForm,
+      pluginRunTab: PluginRunBoxTabEnum.input,
+      setPluginRunTab: () => {},
       chatBoxData,
       setChatBoxData,
-      resetVariables: () => {}
-    } as unknown as React.ComponentProps<typeof ChatItemContext.Provider>['value'];
-    const record = {
+      isPlugin: false,
+      resetVariables: () => {},
+      clearChatRecords: () => {},
+      setCiteModalData: () => {},
+      isVariableVisible: true,
+      setIsVariableVisible: () => {},
+      resetUIState: () => {},
+      showRouteToDatasetDetail: false,
+      canDownloadSource: false,
+      isShowCite: false,
+      isShowFullText: false,
+      showRunningStatus: false,
+      showSkillReferences: false,
+      showWholeResponse: false
+    };
+    const record: React.ComponentProps<typeof ChatRecordContext.Provider>['value'] = {
+      isLoadingRecords: false,
+      isInitialLoadingRecords: false,
+      paginationLoading: { prev: false, next: false },
       chatRecords,
       setChatRecords,
       isChatRecordsLoaded: true,
+      totalRecordsCount: chatRecords.length,
+      ScrollData: () => React.createElement('div'),
+      itemRefs: { current: new Map() },
       refreshChatRecords: async () => {
         const history = await mocks.refreshRecords();
         setChatRecords(history);
@@ -286,18 +303,31 @@ describe('useChatGenerate.sendPrompt', () => {
         setChatRecords(history);
         return history;
       }
-    } as unknown as React.ComponentProps<typeof ChatRecordContext.Provider>['value'];
-    const chat = {
+    };
+    const chat: React.ComponentProps<typeof ChatBoxContext.Provider>['value'] = {
+      chatType: ChatTypeEnum.chat,
+      welcomeText: '',
+      welcomeQuestions: [],
+      questionGuide: { open: false },
+      ttsConfig: { type: 'none' },
+      autoTTSResponse: false,
       isChatting: false,
+      audioLoading: false,
+      audioPlaying: false,
+      hasAudio: false,
+      playAudioByText: async () => ({}),
+      cancelAudio: () => {},
+      audioPlayingChatId: undefined,
       variableList: [],
       startSegmentedAudio: mocks.startAudio,
       finishSegmentedAudio: mocks.finishAudio,
       setAudioPlayingChatId: () => {},
       splitText2Audio: mocks.splitAudio,
       fileSelectConfig: { canSelectFile: true, canSelectImg: true },
-      whisperConfig: { open: true, autoSend: true },
-      chatInputGuide: { open: false }
-    } as unknown as React.ComponentProps<typeof ChatBoxContext.Provider>['value'];
+      whisperConfig: { open: true, autoSend: true, autoTTSResponse: false },
+      chatInputGuide: { open: false, customUrl: '' },
+      getHistoryResponseData: async () => []
+    };
     /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，createElement 的第三参无法满足该类型约束。 */
     return React.createElement(WorkflowRuntimeContext.Provider, {
       value: runtime,
@@ -802,6 +832,37 @@ describe('useChatGenerate.sendPrompt', () => {
     await act(async () => request.resolve({ responseText: '' }));
   });
 
+  it('preserves displayOnly on streamed toolCall so sub-agent sandbox tools do not trigger useAgentSandbox', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+
+    await act(async () =>
+      generate.generatingMessage({
+        event: SseResponseEventEnum.toolCall,
+        responseValueId: 'tool-sub-1',
+        displayOnly: true,
+        tool: {
+          id: 'tool-sub-1',
+          toolName: 'Shell',
+          toolAvatar: '',
+          functionName: 'sandbox_shell',
+          params: '{}'
+        }
+      })
+    );
+
+    const response = records.at(-1);
+    expect(response?.obj).toBe(ChatRoleEnum.AI);
+    if (response?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI response');
+    expect(response.value).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'tool-sub-1', displayOnly: true })])
+    );
+    expect(addStatisticalDataToHistoryItem(response).useAgentSandbox).not.toBe(true);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
   it('ignores orphan tool deltas and merges later results by tool ID without touching other values', async () => {
     const request = Promise.withResolvers<{ responseText: string }>();
     mocks.start.mockReturnValueOnce(request.promise);
@@ -865,6 +926,89 @@ describe('useChatGenerate.sendPrompt', () => {
     expect(response.value).toEqual([
       { id: tool.id, tools: [{ ...tool, params: '{}', response: 'confirmed' }] },
       { id: 'answer-after-tool', text: { content: 'Keep this answer' } }
+    ]);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  const makePlan = (planId: string, status: 'in_progress' | 'done' = 'in_progress') => ({
+    planId,
+    name: `Plan ${planId}`,
+    steps: [{ id: `s_${planId}`, name: 'Step', status }]
+  });
+  const startAiStream = async (
+    value: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }>['value']
+  ) => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+    await act(async () =>
+      setRecords((s) => s.map((item) => (item.obj === ChatRoleEnum.AI ? { ...item, value } : item)))
+    );
+    return request;
+  };
+  const emitPlan = (plan: ReturnType<typeof makePlan>, responseValueId?: string) =>
+    generate.generatingMessage({ event: SseResponseEventEnum.plan, responseValueId, plan });
+  const emitAnswer = (
+    responseValueId: string,
+    payload: { reasoningText?: string; text?: string }
+  ) =>
+    generate.generatingMessage({ event: SseResponseEventEnum.answer, responseValueId, ...payload });
+  const getAiValue = () => {
+    const response = records.at(-1);
+    if (response?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI response');
+    return response.value;
+  };
+
+  it('isolates multiple plans by planId and updates legacy empty-planId plans by responseValueId', async () => {
+    const request = await startAiStream([]);
+    const [p1, p1Done, p2, legacyV1, legacyV2, legacyOther] = [
+      makePlan('plan_1'),
+      makePlan('plan_1', 'done'),
+      makePlan('plan_2'),
+      makePlan(''),
+      makePlan('', 'done'),
+      makePlan('')
+    ];
+
+    await act(async () => {
+      emitPlan(p1, 'plan_1');
+      emitPlan(p2, 'plan_2');
+      emitPlan(p1Done, 'plan_1');
+      emitPlan(legacyV1, 'legacy-stream-1');
+      emitPlan(legacyV2, 'legacy-stream-1');
+      emitPlan(legacyOther, 'legacy-stream-2');
+    });
+    expect(getAiValue()).toEqual([
+      { id: 'plan_1', plan: p1Done },
+      { id: 'plan_2', plan: p2 },
+      { id: 'legacy-stream-1', plan: legacyV2 },
+      { id: 'legacy-stream-2', plan: legacyOther }
+    ]);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  it('updates resumed plans in place by planId while skipping displayOnly plans and separating reasoning blocks', async () => {
+    const [existingPlan, updatedPlan] = [makePlan('plan_resume'), makePlan('plan_resume', 'done')];
+    const request = await startAiStream([
+      { id: 'plan-turn2', plan: existingPlan, displayOnly: true },
+      { id: 'plan-turn1', plan: existingPlan }
+    ]);
+
+    await act(async () => {
+      emitAnswer('answer-1', { reasoningText: 'First reasoning.' });
+      emitAnswer('answer-1', { text: 'Step 1.' });
+      emitPlan(updatedPlan, 'plan_resume');
+      emitAnswer('answer-2', { reasoningText: 'Second reasoning.' });
+      emitAnswer('answer-2', { text: 'Step 2.' });
+      await vi.advanceTimersByTimeAsync(150);
+    });
+
+    expect(getAiValue()).toEqual([
+      { id: 'plan-turn2', plan: existingPlan, displayOnly: true },
+      { id: 'plan_resume', plan: updatedPlan },
+      { id: 'answer-1', reasoning: { content: 'First reasoning.' }, text: { content: 'Step 1.' } },
+      { id: 'answer-2', reasoning: { content: 'Second reasoning.' }, text: { content: 'Step 2.' } }
     ]);
     await act(async () => request.resolve({ responseText: '' }));
   });

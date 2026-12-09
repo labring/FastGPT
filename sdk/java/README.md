@@ -13,7 +13,7 @@ Official **FastGPT System OpenAPI Java 17 SDK** (`io.github.fastgpt-apps:fastgpt
 
 ```kotlin
 dependencies {
-  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1")
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0")
 }
 ```
 
@@ -23,13 +23,17 @@ dependencies {
 <dependency>
   <groupId>io.github.fastgpt-apps</groupId>
   <artifactId>fastgpt-sdk</artifactId>
-  <version>0.1.0-beta.1</version>
+  <version>0.1.0</version>
 </dependency>
 ```
 
 ## Quick Start
 
 ### Synchronous Client & Chat Completions
+
+Pass the API key to the client builder. In the examples below, `apiKey` comes from
+your application's secret configuration and `appId` is the ID of the app you want to chat with.
+Unless you configure a different service URL, the SDK uses `https://cloud.fastgpt.cn`.
 
 ```java
 import cn.fastgpt.sdk.FastGPTClient;
@@ -38,9 +42,8 @@ import cn.fastgpt.sdk.generated.models.ChatMessage;
 import java.util.List;
 
 try (FastGPTClient client = FastGPTClient.builder()
-    .baseUrl("https://cloud.fastgpt.cn/api")
-    .apiKey(System.getenv("FASTGPT_API_KEY"))
-    .defaultAppId("your-app-id")
+    .apiKey(apiKey)
+    .defaultAppId(appId)
     .build()) {
   var res = client.chat().completionsV2(
       ChatCompletionsV2Params.builder()
@@ -57,11 +60,31 @@ try (FastGPTClient client = FastGPTClient.builder()
 import cn.fastgpt.sdk.FastGPTAsyncClient;
 
 try (FastGPTAsyncClient client = FastGPTAsyncClient.builder()
-    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .apiKey(apiKey)
     .build()) {
   client.models().list().thenAccept(res -> System.out.println(res.models().size())).join();
 }
 ```
+
+### Self-hosted Instance
+
+Set `.baseUrl(serviceUrl)` when creating a client for a self-hosted instance.
+Use an API key and app ID from that same instance. The SDK adds `/api` if needed.
+
+```java
+FastGPTClient.builder()
+    .baseUrl(serviceUrl)
+    .apiKey(apiKey)
+    .defaultAppId(appId)
+    .build();
+```
+
+The same `.baseUrl(serviceUrl)` and `.apiKey(apiKey)` options are available on the async builder.
+
+### Optional Environment Variable Fallbacks
+
+- `FASTGPT_BASE_URL` is used only if no nonblank `.baseUrl(...)` was supplied. If neither is set, the SDK uses `https://cloud.fastgpt.cn`.
+- `FASTGPT_API_KEY` is used only if no key is supplied by the request, an API key provider, or the client builder.
 
 ### SSE Streaming & Interactive Workflow Resumption
 

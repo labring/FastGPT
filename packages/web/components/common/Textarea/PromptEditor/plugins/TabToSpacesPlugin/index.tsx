@@ -4,9 +4,9 @@ import {
   COMMAND_PRIORITY_HIGH,
   $getSelection,
   $isRangeSelection,
-  $isTextNode
+  $isTextNode,
+  $createTextNode
 } from 'lexical';
-import { $createTextNode } from 'lexical';
 import { $isListNode, $isListItemNode } from '@lexical/list';
 import { useEffect } from 'react';
 
@@ -35,7 +35,7 @@ export default function TabToSpacesPlugin(): null {
                   if ($isListNode(currentNode) || $isListItemNode(currentNode)) {
                     return true;
                   }
-                  // @ts-ignore
+                  // @ts-expect-error -- LexicalNode.getParent() 返回 ElementNode | null，与初始节点变量类型不一致
                   currentNode = currentNode.getParent();
                 } catch (e) {
                   // If node is no longer valid, break the loop

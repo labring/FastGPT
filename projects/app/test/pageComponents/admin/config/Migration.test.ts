@@ -166,4 +166,99 @@ describe('migration stage progress', () => {
       dom.window.close();
     }
   });
+
+  it('renders migration cards in priority order: failed, waiting, running, pending, succeeded', () => {
+    const serverTime = new Date('2026-12-04T05:00:00.000Z');
+    const validLease = new Date('2026-12-04T05:05:00.000Z');
+    mocks.data = {
+      serverTime,
+      migrations: [
+        {
+          id: 'm-succeeded',
+          version: '4.18.0',
+          order: 1,
+          nameKey: 'system_migration:migrations.20261116_migrate_system_configs.name',
+          descriptionKey: 'system_migration:migrations.20261116_migrate_system_configs.description',
+          blockStartup: true,
+          independent: false,
+          status: SystemMigrationStatusEnum.succeeded,
+          failedRecordCount: 0,
+          progress: []
+        },
+        {
+          id: 'm-pending',
+          version: '4.18.0',
+          order: 2,
+          nameKey: 'system_migration:migrations.20261104_backfill_openapi_key_type.name',
+          descriptionKey:
+            'system_migration:migrations.20261104_backfill_openapi_key_type.description',
+          blockStartup: false,
+          independent: true,
+          status: SystemMigrationStatusEnum.pending,
+          failedRecordCount: 0,
+          progress: []
+        },
+        {
+          id: 'm-running',
+          version: '4.18.0',
+          order: 3,
+          nameKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.name',
+          descriptionKey:
+            'system_migration:migrations.20261104_backfill_chat_publish_source.description',
+          blockStartup: false,
+          independent: true,
+          status: SystemMigrationStatusEnum.running,
+          leaseExpireAt: validLease,
+          failedRecordCount: 0,
+          progress: []
+        },
+        {
+          id: 'm-waiting',
+          version: '4.18.0',
+          order: 4,
+          nameKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.name',
+          descriptionKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.description',
+          blockStartup: false,
+          independent: false,
+          status: SystemMigrationStatusEnum.waiting,
+          failedRecordCount: 0,
+          progress: []
+        },
+        {
+          id: 'm-failed',
+          version: '4.18.0',
+          order: 5,
+          nameKey: 'system_migration:migrations.20261022_initialize_dataset_vector_indexes.name',
+          descriptionKey:
+            'system_migration:migrations.20261022_initialize_dataset_vector_indexes.description',
+          blockStartup: false,
+          independent: false,
+          status: SystemMigrationStatusEnum.failed,
+          failedRecordCount: 0,
+          progress: []
+        }
+      ]
+    };
+
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      )
+    );
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      const orderedNames = [
+        zhMigration['migrations.20261022_initialize_dataset_vector_indexes.name'],
+        zhMigration['migrations.20261110_migrate_sql_fulltext.name'],
+        zhMigration['migrations.20261104_backfill_chat_publish_source.name'],
+        zhMigration['migrations.20261104_backfill_openapi_key_type.name'],
+        zhMigration['migrations.20261116_migrate_system_configs.name']
+      ];
+      const positions = orderedNames.map((name) => text.indexOf(name));
+      expect(positions.every((pos) => pos >= 0)).toBe(true);
+      expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    } finally {
+      dom.window.close();
+    }
+  });
 });

@@ -126,8 +126,10 @@ describe('POST /api/core/dataset/data/insertData', () => {
     mocks.getI18nDatasetType.mockReturnValue('Dataset');
   });
 
+  const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+
   it('creates the data in a Mongo transaction and forwards the same session', async () => {
-    const result = await handler({} as never);
+    const result = await invokeHandler();
 
     expect(result).toEqual({ dataIds: [insertId] });
     expect(mocks.addAuditLog).toHaveBeenCalledWith(
@@ -177,7 +179,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
       return embeddingModelData;
     });
 
-    await expect(handler({} as never)).rejects.toBe(error);
+    await expect(invokeHandler()).rejects.toBe(error);
 
     expect(mocks.getAuthorizedModelIds).toHaveBeenCalledWith({
       actor: { teamId: 'team-id', tmbId: 'tmb-id', isRoot: false },
@@ -190,7 +192,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
     const error = new Error('create failed');
     mocks.createDatasetData.mockRejectedValue(error);
 
-    await expect(handler({} as never)).rejects.toBe(error);
+    await expect(invokeHandler()).rejects.toBe(error);
 
     expect(mocks.mongoSessionRun).toHaveBeenCalledTimes(1);
     expect(mocks.pushGenerateVectorUsage).not.toHaveBeenCalled();

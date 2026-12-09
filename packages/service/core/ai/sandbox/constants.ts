@@ -1,72 +1,29 @@
-/** Sandbox 内部状态、运行策略与限制常量；时间策略默认使用毫秒，其他单位在名称中明确。 */
-import { MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
-
-// 生命周期状态与操作
-export const sandboxInstanceStatusList = [
-  'provisioning',
-  'running',
-  'stopping',
-  'stopped',
-  'archiving',
-  'archived',
-  'restoring',
-  'deleting'
-] as const;
-
-export const SandboxInstanceStatusEnum = {
-  provisioning: 'provisioning',
-  running: 'running',
-  stopping: 'stopping',
-  stopped: 'stopped',
-  archiving: 'archiving',
-  archived: 'archived',
-  restoring: 'restoring',
-  deleting: 'deleting'
-} as const satisfies Record<(typeof sandboxInstanceStatusList)[number], string>;
-
-export const sandboxStableStatusList = ['running', 'stopped', 'archived'] as const;
+/** Sandbox 内部运行策略与限制常量；时间策略默认使用毫秒，其他单位在名称中明确。 */
+import { MIB_BYTES, SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import type {
+  SandboxStableStatusType,
+  SandboxTransitionalStatusType
+} from '@fastgpt/global/core/ai/sandbox/type';
 
 /**
- * 计入沙箱 Quota 的实例状态：占用或正在激活/释放计算容器，不含 stopped/archived/deleting 以及正在冷归档回收的 archiving。
- * 系统总上限与团队配额共用同一个计数池（忽略 provider 与 sourceType）。
- * archiving 与 deleting 同样处于资源下线释放路径，不得被 Quota 阻塞。
+ * 可能存在尚未返回响应的 `POST /sandboxes` 在途创建请求的过渡态阶段集合：
+ * - `provisioning:claimed`、`restoring:volumeAssigned` 会触发新容器创建；
+ * - 从静态 `stopped` 启动的 `archiving:claimed` 也可能拉起临时容器打包。
+ * 由生命周期超时判定（`lifecycle/utils.ts`）与运维异常筛选（`ops.ts` -> DAL）共用，保持口径一致。
  */
-export const sandboxActiveStatusList = [
-  'provisioning',
-  'running',
-  'stopping',
-  'restoring'
-] as const satisfies readonly (typeof sandboxInstanceStatusList)[number][];
-
-export const sandboxOperationTypeList = [
-  'provision',
-  'stop',
-  'archive',
-  'restore',
-  'delete'
-] as const;
-
-export const SandboxOperationTypeEnum = {
-  provision: 'provision',
-  stop: 'stop',
-  archive: 'archive',
-  restore: 'restore',
-  delete: 'delete'
-} as const satisfies Record<(typeof sandboxOperationTypeList)[number], string>;
-
-export const expectedOperationByStatus = {
-  running: undefined,
-  stopped: undefined,
-  archived: undefined,
-  provisioning: 'provision',
-  stopping: 'stop',
-  archiving: 'archive',
-  restoring: 'restore',
-  deleting: 'delete'
-} as const satisfies Record<
-  (typeof sandboxInstanceStatusList)[number],
-  (typeof sandboxOperationTypeList)[number] | undefined
->;
+export const SANDBOX_IN_FLIGHT_CREATE_PHASES: ReadonlyArray<{
+  status: SandboxTransitionalStatusType;
+  phase: string;
+  previousStatus?: SandboxStableStatusType;
+}> = [
+  { status: SandboxInstanceStatusEnum.provisioning, phase: 'claimed' },
+  { status: SandboxInstanceStatusEnum.restoring, phase: 'volumeAssigned' },
+  {
+    status: SandboxInstanceStatusEnum.archiving,
+    phase: 'claimed',
+    previousStatus: SandboxInstanceStatusEnum.stopped
+  }
+];
 
 // OpenSandbox HTTP 响应头超时（秒）：常规控制面保持 SDK 默认 30s；POST /sandboxes 在 Docker/K8s
 // 端会同步阻塞到镜像拉取/Pod 就绪，单独放宽到 210s 以覆盖 Docker 默认 180s api_timeout。
@@ -107,11 +64,6 @@ export const SANDBOX_ARCHIVING_ROLLBACK_PHASES = [
   'rollbackClaimed',
   'rollbackProviderReleased'
 ] as const;
-
-// 归档与资源清理批量策略
-export const SANDBOX_ARCHIVE_CONCURRENCY = 2;
-export const SANDBOX_ARCHIVE_CURSOR_BATCH_SIZE = 100;
-export const SOURCE_DELETE_CONCURRENCY = 10;
 
 // 孤儿持久卷两阶段观察与优雅窗口
 export const ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS = 7_200;

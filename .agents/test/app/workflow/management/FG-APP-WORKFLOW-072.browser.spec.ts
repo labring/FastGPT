@@ -689,7 +689,7 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
           '--tsconfig',
           tsconfig,
           cli,
-          operation === 'diff' ? 'workflow' : 'app',
+          operation === 'diff' ? 'workflow' : 'agent',
           operation,
           appId,
           '--dir',

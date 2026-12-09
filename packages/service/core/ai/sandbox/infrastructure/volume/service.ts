@@ -24,7 +24,10 @@ import {
 import type { Volume } from '@alibaba-group/opensandbox';
 import { getInitialSandboxVolumeStorageSize } from '../../config';
 import { shouldForwardAllowLegacyUnlabeled } from '../../legacy';
-import type { SandboxStorageType } from '../../type';
+import type {
+  SandboxStorageReadDTO,
+  SandboxStorageType
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { withTimeoutSignal } from '../../utils';
 import { getVolumeManagerEnvConfig, type VolumeManagerConfig } from './config';
 
@@ -177,8 +180,9 @@ export const parseSandboxIdFromVolumeClaimName = ({
  *
  * stopped/running 只能复用这个名称；archived restore 会先生成并持久化下一代名称。
  */
-export const getSessionVolumeClaimName = (storage?: SandboxStorageType | null) =>
-  storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
+export const getSessionVolumeClaimName = (
+  storage?: Pick<SandboxStorageReadDTO, 'volumes'> | null
+) => storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
 
 /**
  * 为一次新的 workspace generation 生成唯一 claimName。
@@ -196,13 +200,10 @@ export const createSessionVolumeClaimName = (params: {
   );
 };
 
-/**
- * 读取指定持久卷的元数据与 Kubernetes PVC 扩容状态（只读，绝不触发新建卷）。
- */
-export const inspectSessionVolume = async (
+const requestInspectSessionVolume = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
-): Promise<SandboxVolumeInspectResponse> => {
+  options?: { allowLegacyUnlabeled?: boolean; allowNotFound?: boolean; signal?: AbortSignal }
+): Promise<SandboxVolumeInspectResponse | null> => {
   const vmConfig = getVolumeManagerEnvConfig();
   const allowLegacyUnlabeled = shouldForwardAllowLegacyUnlabeled({
     claimName,
@@ -215,13 +216,32 @@ export const inspectSessionVolume = async (
     method: 'GET',
     vmConfig,
     signal: options?.signal,
+    allowNotFound: options?.allowNotFound,
     errorPrefix: 'volume-manager inspect error'
   });
+  if (options?.allowNotFound && res.status === 404) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
   return parseVolumeResponse({
     res,
     schema: SandboxVolumeInspectResponseSchema,
     expectedClaimName: claimName
   });
+};
+
+/**
+ * 读取指定持久卷的元数据与 Kubernetes PVC 扩容状态（只读，绝不触发新建卷）。
+ */
+export const inspectSessionVolume = async (
+  claimName: string,
+  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+): Promise<SandboxVolumeInspectResponse> => {
+  const result = await requestInspectSessionVolume(claimName, options);
+  if (!result) {
+    throw new Error(`volume-manager inspect error: 404 ${claimName}`);
+  }
+  return result;
 };
 
 /**
@@ -235,6 +255,20 @@ export const assertSessionVolumeExists = async (
 ): Promise<string> => {
   const result = await inspectSessionVolume(claimName, options);
   return result.claimName;
+};
+
+/**
+ * 只读检查指定持久卷是否存在于当前 volume-manager（404 返回 false，不抛异常，绝不触发建卷）。
+ */
+export const checkSessionVolumeExists = async (
+  claimName: string,
+  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+): Promise<boolean> => {
+  const result = await requestInspectSessionVolume(claimName, {
+    ...options,
+    allowNotFound: true
+  });
+  return result !== null;
 };
 
 /**

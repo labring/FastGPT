@@ -9,23 +9,23 @@ import type {
 import type { OrgListItemType } from '@fastgpt/global/support/user/team/org/type';
 
 export const getOrgList = (params: ListOrgBodyType) =>
-  POST<OrgListItemType[]>(`/proApi/support/user/team/org/list`, params);
+  POST<OrgListItemType[]>({ url: `/proApi/support/user/team/org/list`, data: params });
 
 export const postCreateOrg = (data: CreateOrgBodyType) =>
-  POST('/proApi/support/user/team/org/create', data);
+  POST({ url: '/proApi/support/user/team/org/create', data });
 
 export const deleteOrg = (orgId: string) =>
-  DELETE('/proApi/support/user/team/org/delete', { orgId });
+  DELETE({ url: '/proApi/support/user/team/org/delete', data: { orgId } });
 
 export const putMoveOrg = (data: MoveOrgBodyType) =>
-  PUT('/proApi/support/user/team/org/move', data);
+  PUT({ url: '/proApi/support/user/team/org/move', data });
 
 export const putUpdateOrg = (data: UpdateOrgBodyType) =>
-  PUT('/proApi/support/user/team/org/update', data);
+  PUT({ url: '/proApi/support/user/team/org/update', data });
 
 // org members
 export const putUpdateOrgMembers = (data: UpdateOrgMembersBodyType) =>
-  PUT('/proApi/support/user/team/org/updateMembers', data);
+  PUT({ url: '/proApi/support/user/team/org/updateMembers', data });
 
 export const deleteOrgMember = (orgId: string, tmbId: string) =>
-  DELETE('/proApi/support/user/team/org/deleteMember', { orgId, tmbId });
+  DELETE({ url: '/proApi/support/user/team/org/deleteMember', data: { orgId, tmbId } });

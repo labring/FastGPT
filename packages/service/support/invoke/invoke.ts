@@ -5,13 +5,17 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { i18nT, parseLocale, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { getTeamPluginSource, splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
+import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import {
-  jsonSchema2NodeInput,
+  getTeamPluginSource,
+  isDebugToolSource,
+  splitCombineToolId
+} from '@fastgpt/global/core/app/tool/utils';
+import {
+  extractSystemToolResourceKeys,
   type JSONSchemaInputType
 } from '@fastgpt/global/core/app/jsonschema';
-import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import {
   PluginPermissionEnum,
   type PluginPermissionEnumType
@@ -23,8 +27,6 @@ import type {
   InvokeUserInfoResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
-import { removeS3TTL } from '../../common/s3/utils';
-import { getStorageFileUrlExpiredTime } from '../../common/s3/config/constants';
 import { SystemToolRepo } from '../../core/app/tool/systemTool/systemTool.repo';
 import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
@@ -117,77 +119,220 @@ export const resolveInvokeToolName = async ({
 };
 
 /**
- * 将工作流发布资源快照中的模型授权收窄到当前工具实际声明并绑定的模型参数：
- * 1. 未声明 `model:invoke` 权限，或不存在同团队工作流资源快照时，不签发任何发布模型授权；
- * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectLLMModel` 的字段提取本次运行显式传入的模型参数；
- * 3. 仅保留命中应用发布快照 `resourceMap` 的模型 ID，防止同一应用内其他节点的模型越权进入当前工具凭证。
- *    未命中的模型由反向调用路由按实际运行成员执行 `use` ACL 校验。
+ * 从请求头提取标准 Bearer Token；非 Bearer 方案或空凭证统一返回空字符串。
  */
-export const resolveAuthorizedInvokeModelIds = ({
-  permissions,
+export const extractBearerToken = (authorization?: string | string[]): string => {
+  const rawHeader = Array.isArray(authorization) ? authorization[0] : authorization;
+  if (!rawHeader) {
+    return '';
+  }
+
+  const match = rawHeader.trim().match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() ?? '';
+};
+
+/**
+ * 判断 session.toolId 是否来自本地调试通道（如 `debug:tmbId:...` 或 `debug-...`）。
+ * 无 usageId 的纯调试调用不创建兜底 Usage 账单。
+ */
+export const isDebugInvokeToolId = (toolId?: string): boolean => {
+  const trimmedToolId = toolId?.trim() ?? '';
+  if (trimmedToolId === '') {
+    return false;
+  }
+  return (
+    trimmedToolId.startsWith('debug:') ||
+    trimmedToolId.startsWith('debug-') ||
+    isDebugToolSource(trimmedToolId)
+  );
+};
+
+const extractExplicitModelIds = (rawValue: unknown): string[] => {
+  const rawModelId =
+    typeof rawValue === 'string'
+      ? rawValue.trim()
+      : typeof rawValue === 'object' &&
+          rawValue !== null &&
+          !Array.isArray(rawValue) &&
+          'modelId' in rawValue &&
+          typeof rawValue.modelId === 'string'
+        ? rawValue.modelId.trim()
+        : '';
+  return rawModelId ? [normalizeEntityId(rawModelId)] : [];
+};
+
+const extractExplicitDatasetIds = (rawValue: unknown): string[] =>
+  normalizeDatasetIdList(rawValue).map((id) => normalizeEntityId(id));
+
+const resolveAuthorizedInvokeResourceIds = ({
   resourceContext,
   teamId,
-  inputSchema,
-  toolInput
+  resourceType,
+  schemaKeys,
+  toolInput,
+  extractInputIds
 }: {
-  permissions?: PluginPermissionEnumType[];
   resourceContext?: {
     teamId?: string;
     resourceMap: Map<string, { type: string; id: string }>;
   };
   teamId: string;
-  inputSchema?: JSONSchemaInputType;
+  resourceType: 'model' | 'dataset';
+  schemaKeys: string[];
   toolInput?: Record<string, unknown>;
+  extractInputIds: (rawValue: unknown) => string[];
 }): string[] => {
-  if (!permissions?.includes(PluginPermissionEnum['model:invoke'])) {
-    return [];
-  }
   if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
     return [];
   }
 
-  const snapshotModelIds = new Set(
+  const snapshotIds = new Set(
     Array.from(resourceContext.resourceMap.values())
-      .filter((item) => item.type === 'model')
+      .filter((item) => item.type === resourceType)
       .map((item) => normalizeEntityId(item.id.trim()))
   );
-  if (snapshotModelIds.size === 0 || !inputSchema) {
+  if (snapshotIds.size === 0 || !toolInput || schemaKeys.length === 0) {
     return [];
   }
 
-  const schemaInputs = jsonSchema2NodeInput({
-    jsonSchema: inputSchema,
-    schemaType: 'systemTool'
-  });
   const authorizedIds = new Set<string>();
-
-  for (const schemaInput of schemaInputs) {
-    if (getSelectedInputRenderType(schemaInput) !== FlowNodeInputTypeEnum.selectLLMModel) {
+  for (const key of schemaKeys) {
+    // 仅授权当前调用显式传入的参数，不采信插件 Schema 静态默认值。
+    if (!Object.hasOwn(toolInput, key)) {
       continue;
     }
 
-    // 仅授权当前调用显式传入的模型参数，不采信插件 Schema 静态默认值。
-    if (!toolInput || !Object.hasOwn(toolInput, schemaInput.key)) {
-      continue;
-    }
-    const rawValue = toolInput[schemaInput.key];
-    const rawModelId =
-      typeof rawValue === 'string'
-        ? rawValue.trim()
-        : typeof rawValue === 'object' &&
-            rawValue !== null &&
-            !Array.isArray(rawValue) &&
-            typeof (rawValue as { modelId?: unknown }).modelId === 'string'
-          ? (rawValue as { modelId: string }).modelId.trim()
-          : '';
-    const modelId = rawModelId ? normalizeEntityId(rawModelId) : '';
-
-    if (modelId && snapshotModelIds.has(modelId)) {
-      authorizedIds.add(modelId);
+    for (const id of extractInputIds(toolInput[key])) {
+      if (snapshotIds.has(id)) {
+        authorizedIds.add(id);
+      }
     }
   }
 
   return Array.from(authorizedIds);
+};
+
+const normalizeInvokeToolDatasetInputsByKeys = (
+  datasetKeys: string[],
+  toolInput: Record<string, unknown>
+): Record<string, unknown> => {
+  if (datasetKeys.length === 0) return toolInput;
+
+  let normalized: Record<string, unknown> | undefined;
+  for (const key of datasetKeys) {
+    if (!Object.hasOwn(toolInput, key)) continue;
+    const rawValue = toolInput[key];
+    if (rawValue === undefined || rawValue === null) continue;
+    if (!normalized) {
+      normalized = { ...toolInput };
+    }
+    normalized[key] = normalizeDatasetIdList(rawValue);
+  }
+
+  return normalized ?? toolInput;
+};
+
+/**
+ * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
+ * 与反向调用 `invokeToken` 签发（按发布快照收敛本次调用的模型与知识库授权白名单）。
+ */
+export const prepareSystemToolInvoke = ({
+  appId,
+  chatId,
+  uId,
+  teamId,
+  tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
+  usageId,
+  toolId,
+  permissions,
+  resourceContext,
+  inputSchema,
+  rawToolInput,
+  boundToolInput
+}: {
+  appId?: string;
+  chatId: string;
+  uId: string;
+  teamId: string;
+  tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
+  usageId?: string;
+  toolId: string;
+  permissions?: PluginPermissionEnumType[];
+  resourceContext?: {
+    teamId?: string;
+    isRoot?: boolean;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  inputSchema?: JSONSchemaInputType;
+  rawToolInput: Record<string, unknown>;
+  /**
+   * 当前工具节点/Agent 工具持久化的静态手动绑定入参（排除工作流引用、模板插值、AI 生成和调试覆盖值）。
+   * 仅此处的资源 ID 允许与工作流发布快照取交集签发预授权白名单，缺省时 fail-closed 不签发预授权。
+   */
+  boundToolInput?: Record<string, unknown>;
+}): {
+  toolInput: Record<string, unknown>;
+  pluginInput: Record<string, unknown>;
+  invokeToken?: string;
+} => {
+  const { modelKeys, datasetKeys } = extractSystemToolResourceKeys(inputSchema);
+  const toolInput = normalizeInvokeToolDatasetInputsByKeys(datasetKeys, rawToolInput);
+  const pluginInput = stripUnsetOptionalToolInputs({
+    inputSchema,
+    input: toolInput
+  });
+  const authorizationInput = boundToolInput
+    ? normalizeInvokeToolDatasetInputsByKeys(datasetKeys, boundToolInput)
+    : undefined;
+  const authorizedModelIds =
+    permissions?.includes(PluginPermissionEnum['model:invoke']) ||
+    permissions?.includes(PluginPermissionEnum['dataset:read'])
+      ? resolveAuthorizedInvokeResourceIds({
+          resourceContext,
+          teamId,
+          resourceType: 'model',
+          schemaKeys: modelKeys,
+          toolInput: authorizationInput,
+          extractInputIds: extractExplicitModelIds
+        })
+      : [];
+  const authorizedDatasetIds = permissions?.includes(PluginPermissionEnum['dataset:read'])
+    ? resolveAuthorizedInvokeResourceIds({
+        resourceContext,
+        teamId,
+        resourceType: 'dataset',
+        schemaKeys: datasetKeys,
+        toolInput: authorizationInput,
+        extractInputIds: extractExplicitDatasetIds
+      })
+    : [];
+  const invokeToken = appId
+    ? new InvokeProcessor({
+        appId,
+        chatId,
+        uId,
+        permissions: permissions ?? [],
+        teamId,
+        tmbId,
+        usageId,
+        toolId,
+        ...(hasVerifiedMember && !isAnonymousVisitor ? { hasVerifiedMember: true } : {}),
+        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
+        ...(resourceContext?.isRoot ? { isRoot: true } : {}),
+        ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
+        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
+      }).generateToken()
+    : undefined;
+
+  return {
+    toolInput,
+    pluginInput,
+    invokeToken
+  };
 };
 
 /** 反向调用处理器 */
@@ -246,6 +391,10 @@ export class InvokeProcessor {
     return this.getSessionWithPermission(PluginPermissionEnum['model:invoke']);
   }
 
+  getDatasetReadSession(): InvokeSessionType {
+    return this.getSessionWithPermission(PluginPermissionEnum['dataset:read']);
+  }
+
   async resolveToolName(options?: string | { lang?: string }): Promise<string> {
     const lang = typeof options === 'string' ? options : options?.lang;
     const { toolId, teamId, tmbId } = InvokeSessionSchema.parse(this._session);
@@ -271,10 +420,9 @@ export class InvokeProcessor {
       filename,
       body,
       contentType,
-      expiredTime: getStorageFileUrlExpiredTime()
+      // 插件上传到当前 Chat 前缀目录，随 Chat/App 删除按前缀回收，无需临时 TTL。
+      expiredTime: null
     });
-
-    await removeS3TTL({ key: result.key, bucketName: 'private' });
 
     const type = (() => {
       if (contentType?.startsWith('image/')) return ChatFileTypeEnum.image;

@@ -70,4 +70,50 @@ describe('marketplace s3 key helpers', () => {
       })
     ).toBe('system/plugin/tools/tool-a/1.0.0/etag-1/README.md/assets/logo%201.svg');
   });
+
+  it('isolates package, manifest and asset keys by publishId and keeps revision assets disjoint from legacy prefix', () => {
+    const legacyAssetPrefix = getPluginAssetPrefix({
+      source: 'official',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'etag-1'
+    });
+    const revisionAssetPrefix = getPluginAssetPrefix({
+      source: 'official',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'etag-1',
+      publishId: 'pub-1'
+    });
+
+    expect(
+      getPkgObjectKey({
+        source: 'official',
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        etag: 'etag-1',
+        publishId: 'pub-1'
+      })
+    ).toBe('pkgs/official/pub-1/tool-a@1.0.0@etag-1.pkg');
+    expect(
+      getToolManifestObjectKey({
+        source: 'official',
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        publishId: 'pub-1'
+      })
+    ).toBe('marketplace/tools/official/tool-a/1.0.0/pub-1.json');
+    expect(revisionAssetPrefix).toBe('official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1');
+    expect(revisionAssetPrefix.startsWith(`${legacyAssetPrefix}/`)).toBe(false);
+    expect(
+      getPluginAssetObjectKey({
+        source: 'official',
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        etag: 'etag-1',
+        publishId: 'pub-1',
+        filePath: ['README.md']
+      })
+    ).toBe('official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1/README.md');
+  });
 });

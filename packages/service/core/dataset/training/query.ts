@@ -3,7 +3,10 @@ import {
   TrainingModeEnum,
   trainingModeRankMap
 } from '@fastgpt/global/core/dataset/constants';
-import type { CollectionTrainingStatusType } from '@fastgpt/global/core/dataset/type';
+import type {
+  CollectionTrainingStatusType,
+  DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
 import type { DatasetQaTrainingCounts } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import { documentIndexTrainingModes, type DatasetDataTrainingStatusCounts } from '../data/query';
 
@@ -99,19 +102,21 @@ export const getCollectionTrainingStatusByMode = ({
 
 /**
  * 合并文档训练和重建计数，供列表和详情共用。
- * 文档因欠费暂停时，待索引项在接口上计为异常。
+ * 文档因额度不足暂停时，待索引项在接口上计为阻塞异常，并在存在暂停待办时透出 pausedStatus。
  */
 export const getCollectionTrainingStatusFromCounts = ({
   dataCounts,
   qaCounts,
   parseStatus,
-  pausedUnpaid = false
+  pausedStatus
 }: {
   dataCounts?: DatasetDataTrainingStatusCounts;
   qaCounts?: DatasetQaTrainingCounts;
   parseStatus?: 'active' | 'error';
-  pausedUnpaid?: boolean;
+  pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }): CollectionTrainingStatusType => {
+  const paused = pausedStatus !== undefined;
+  let hasPausedPendingWork = false;
   const counts: Partial<Record<TrainingModeEnum, TrainingStatusCount>> = {};
   const addDocumentCounts = ({
     mode,
@@ -122,9 +127,10 @@ export const getCollectionTrainingStatusFromCounts = ({
     pending: number;
     failed: number;
   }) => {
+    if (paused && pending > 0) hasPausedPendingWork = true;
     counts[mode] = {
-      activeCount: pausedUnpaid ? 0 : pending,
-      finalErrorCount: failed + (pausedUnpaid ? pending : 0)
+      activeCount: paused ? 0 : pending,
+      finalErrorCount: failed + (paused ? pending : 0)
     };
   };
   for (const mode of documentIndexTrainingModes) {
@@ -145,12 +151,15 @@ export const getCollectionTrainingStatusFromCounts = ({
     failed: parseStatus === 'error' ? 1 : 0
   });
 
-  const rebuildCounts = (pending = 0, failed = 0) => ({
-    activeCount: pausedUnpaid ? 0 : pending,
-    finalErrorCount: failed + (pausedUnpaid ? pending : 0)
-  });
+  const rebuildCounts = (pending = 0, failed = 0) => {
+    if (paused && pending > 0) hasPausedPendingWork = true;
+    return {
+      activeCount: paused ? 0 : pending,
+      finalErrorCount: failed + (paused ? pending : 0)
+    };
+  };
 
-  return getCollectionTrainingStatusByMode({
+  const status = getCollectionTrainingStatusByMode({
     modeCounts: counts,
     rebuildIndexCounts: rebuildCounts(
       dataCounts?.rebuildIndexActiveCount,
@@ -161,4 +170,9 @@ export const getCollectionTrainingStatusFromCounts = ({
       dataCounts?.rebuildSynonymFailedCount
     )
   });
+
+  return {
+    ...status,
+    ...(pausedStatus && hasPausedPendingWork ? { pausedStatus } : {})
+  };
 };

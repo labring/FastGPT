@@ -1,6 +1,7 @@
 import {
   FlowNodeOutputTypeEnum,
-  FlowNodeTypeEnum
+  FlowNodeTypeEnum,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum, VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
 import { formatVariableValByType } from '@fastgpt/global/core/workflow/runtime/utils';
@@ -9,7 +10,6 @@ import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference'
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowVariableStateLike } from '../context/variables';
 import type { FlowNodeOutputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createRuntimeReferenceCheck, filterRuntimeReferenceInput } from '../utils/runtime';
 
 export type LoopRunHistoryItem = {

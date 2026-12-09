@@ -2,7 +2,7 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   class MockSandboxApiException extends Error {
@@ -149,11 +149,14 @@ import {
   CommandExecutionError,
   ConnectionError,
   isConfirmedSandboxUnavailableError,
+  isRecoverableSandboxError,
   isSandboxContainerNotFoundApiError,
   isTransientSandboxConnectError,
   isUncertainControlPlaneError,
   SandboxNotFoundError,
-  SandboxStateError
+  SandboxOutcomeUnknownError,
+  SandboxStateError,
+  toSafeSandboxErrorLog
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import {
   connectToOpenSandbox,
@@ -175,6 +178,13 @@ const createSdkSandbox = (id = 'remote-1', metadata?: Record<string, string>) =>
   })),
   close: vi.fn(async () => undefined),
   kill: vi.fn(async () => undefined),
+  getMetrics: vi.fn(async () => ({
+    cpuCount: 1,
+    cpuUsedPercentage: 5,
+    memoryTotalMiB: 2048,
+    memoryUsedMiB: 128,
+    timestamp: 1_764_441_600_000
+  })),
   patchMetadata: vi.fn(async (patch: Record<string, string | null>) => ({
     id,
     image: { uri: 'fastgpt/sandbox:latest' },
@@ -197,7 +207,9 @@ const createSdkSandbox = (id = 'remote-1', metadata?: Record<string, string>) =>
   files: {
     writeFiles: vi.fn(),
     deleteFiles: vi.fn(),
-    getFileInfo: vi.fn()
+    getFileInfo: vi.fn(),
+    createDirectories: vi.fn(async () => undefined),
+    replaceContentsDetailed: vi.fn()
   },
   getEndpoint: vi.fn()
 });
@@ -602,6 +614,37 @@ describe('opensandbox client and lifecycle helpers', () => {
         })
       )
     ).toBe(true);
+    // OpenSandbox 1.3.0 SDK 超时、SandboxOutcomeUnknownError、脱敏日志与 started 命令分类真值表
+    const flags = (e: unknown) => [
+      isConfirmedSandboxUnavailableError(e),
+      isTransientSandboxConnectError(e),
+      isRecoverableSandboxError(e)
+    ];
+    const sdkTimeout = new Error('[http] Request timed out (timeoutSeconds=30)');
+    for (const e of [new Error('Redirect chain timed out (overallTimeoutMs=30000)'), sdkTimeout]) {
+      expect(isUncertainControlPlaneError(new ConnectionError('c', { cause: e }))).toBe(true);
+      expect(flags(e)).toEqual([false, true, true]);
+    }
+    const unknown = new SandboxOutcomeUnknownError('unknown', { cause: sdkTimeout });
+    expect([unknown.reason, ...flags(unknown)]).toEqual([sdkTimeout.message, false, false, false]);
+    const cmdErr = (o: { started?: boolean; cause?: Error }) =>
+      new CommandExecutionError('Command execution failed: SECRET=1', {
+        command: 'SECRET=1',
+        ...o
+      });
+    expect(
+      new SandboxOutcomeUnknownError('fb', { cause: cmdErr({ cause: new ConnectionError('5s') }) })
+        .reason
+    ).toBe('5s');
+    expect(new SandboxOutcomeUnknownError('fb', { cause: cmdErr({}) }).reason).toBe('fb');
+    expect(
+      toSafeSandboxErrorLog(cmdErr({ started: true, cause: new TypeError('fetch failed') }))
+    ).toEqual({ code: 'COMMAND_FAILED', stage: 'post_init', reason: 'fetch failed' });
+    expect(isRecoverableSandboxError(new Error('Request timed out'))).toBe(false);
+    expect(flags(cmdErr({ cause: new TypeError('fetch failed') }))).toEqual([false, true, true]);
+    for (const cause of [new TypeError('fetch failed'), new SandboxNotFoundError('gone')]) {
+      expect(flags(cmdErr({ started: true, cause }))).toEqual([false, false, false]);
+    }
 
     // K8s POD_READY_TIMEOUT(504) 服务端已回滚 CR；已进入 waitUntilReady 轮询、4xx 拒绝或普通数据面异常均属于确定性状态
     expect(
@@ -1448,5 +1491,285 @@ describe('opensandbox client and lifecycle helpers', () => {
     expect(client.id).toBe('remote-rebind-fallback');
     expect(createdSdk.close).not.toHaveBeenCalled();
     await disconnectSandbox(client);
+  });
+  describe('execute phase watchdog and replaceContent replay safety', () => {
+    const gen = (events: Record<string, unknown>[], err?: Error) =>
+      async function* () {
+        for (const ev of events) yield ev;
+        if (err) throw err;
+      };
+    const mockHanging = (
+      sdk: ReturnType<typeof createSdkSandbox>,
+      opts: {
+        delayMs?: number;
+        gate?: Promise<void>;
+        events?: Record<string, unknown>[];
+        onSig?: (s?: AbortSignal) => void;
+      } = {}
+    ) =>
+      sdk.commands.runStream.mockImplementationOnce(async function* (_c, _o, s?: AbortSignal) {
+        opts.onSig?.(s);
+        if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+        if (opts.gate) await opts.gate;
+        for (const ev of opts.events ?? []) yield ev;
+        await new Promise<never>((_, rej) => {
+          const fail = () => rej(s?.reason ?? new DOMException('Aborted', 'AbortError'));
+          if (s?.aborted) return fail();
+          s?.addEventListener('abort', fail, { once: true });
+        });
+      });
+    const connectClient = async (sdk: ReturnType<typeof createSdkSandbox>) => {
+      mocks.sandboxConnect.mockResolvedValueOnce(sdk);
+      return connectToOpenSandbox({ sandboxId: `sb-${sdk.id}`, remoteSandboxId: sdk.id });
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it('cleans timers, bounds 5s pre-init watchdog with late-init interrupt, and classifies EOF/drop/404', async () => {
+      const sdk = createSdkSandbox('rw-1');
+      const client = await connectClient(sdk);
+      vi.useFakeTimers();
+
+      expect(await client.execute('echo ok', { timeoutMs: 20_000 })).toMatchObject({ exitCode: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const eof = 'OpenSandbox command stream ended without a terminal event';
+      const cases = [
+        [
+          [{ type: 'init', text: 'c1' }],
+          new TypeError('fetch failed'),
+          'make --sec=1',
+          'fetch failed',
+          true,
+          1
+        ],
+        [[{ type: 'init', text: 'c2' }], undefined, 'unzip sec.zip', eof, true, 1],
+        [[], undefined, 'zip_path=./sec.zip', eof, false, 0]
+      ] as const;
+      for (const [events, throwErr, cmd, reason, started, interrupts] of cases) {
+        sdk.commands.interrupt.mockClear();
+        sdk.commands.runStream.mockImplementationOnce(gen([...events], throwErr));
+        const err = await client.execute(cmd).catch((e) => e);
+        expect(err).toBeInstanceOf(SandboxOutcomeUnknownError);
+        expect([err.reason, err.cause.started, isRecoverableSandboxError(err)]).toEqual([
+          reason,
+          started,
+          false
+        ]);
+        expect(err.reason).not.toContain(cmd);
+        expect(sdk.commands.interrupt).toHaveBeenCalledTimes(interrupts);
+      }
+
+      sdk.commands.runStream
+        .mockImplementationOnce(gen([]))
+        .mockImplementationOnce(gen([{ type: 'init', text: 'c3' }], new TypeError('fetch failed')))
+        .mockImplementationOnce(gen([], new SandboxNotFoundError('gone')));
+      expect(await client.execute('rg', { idempotent: true }).catch((e) => e)).toMatchObject({
+        started: false
+      });
+      const idemDrop = await client.execute('rg', { idempotent: true }).catch((e) => e);
+      expect([idemDrop.started, isRecoverableSandboxError(idemDrop)]).toEqual([true, false]);
+      expect(isConfirmedSandboxUnavailableError(await client.execute('once').catch((e) => e))).toBe(
+        true
+      );
+
+      const sigs: Array<AbortSignal | undefined> = [];
+      const late = Promise.withResolvers<void>();
+      mockHanging(sdk, { onSig: (s) => sigs.push(s) });
+      mockHanging(sdk, { onSig: (s) => sigs.push(s) });
+      mockHanging(sdk, {
+        gate: late.promise,
+        events: [{ type: 'init', text: 'late' }],
+        onSig: (s) => sigs.push(s)
+      });
+
+      const shortP = client.execute('echo short', { timeoutMs: 1_000 }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(sigs[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const shortErr = await shortP;
+      expect(shortErr).toBeInstanceOf(SandboxOutcomeUnknownError);
+      expect([
+        isRecoverableSandboxError(shortErr),
+        isRecoverableSandboxError(shortErr.cause)
+      ]).toEqual([false, true]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sigs[0]?.aborted).toBe(true);
+
+      const idemP = client.execute('rg', { idempotent: true }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(isRecoverableSandboxError(await idemP)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const lateP = client.execute('echo late').catch((e) => e);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await lateP).toBeInstanceOf(SandboxOutcomeUnknownError);
+      await disconnectSandbox(client);
+      late.resolve();
+      await vi.waitFor(() =>
+        expect([sdk.commands.interrupt.mock.calls.at(-1)?.[0], sigs[2]?.aborted]).toEqual([
+          'late',
+          true
+        ])
+      );
+    });
+
+    it('arms post-init deadline (timeout + 1s), preserves output, and lets caller abort win in both phases', async () => {
+      const sdk = createSdkSandbox('rw-deadline');
+      let stalledSig: AbortSignal | undefined;
+      mockHanging(sdk, {
+        delayMs: 4_000,
+        events: [
+          { type: 'init', text: 's1' },
+          { type: 'stdout', text: 'out\n' },
+          { type: 'stderr', text: 'err' }
+        ],
+        onSig: (s) => (stalledSig = s)
+      });
+      mockHanging(sdk);
+      mockHanging(sdk, { events: [{ type: 'init', text: 'r1' }] });
+      const client = await connectClient(sdk);
+      vi.useFakeTimers();
+
+      let settled = false;
+      const stalled = client
+        .execute('sleep 60', { timeoutMs: 20_000 })
+        .finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await stalled).toEqual({
+        stdout: 'out\n',
+        stderr: 'err\nCommandTimeout: command timed out after 20s',
+        exitCode: -1,
+        truncated: false
+      });
+      expect(sdk.commands.interrupt).toHaveBeenCalledExactlyOnceWith('s1');
+      expect(stalledSig?.aborted).toBe(true);
+
+      for (const started of [false, true]) {
+        const ctrl = new AbortController();
+        const errP = client
+          .execute('sleep 30', { timeoutMs: 20_000, signal: ctrl.signal })
+          .catch((e) => e);
+        await vi.advanceTimersByTimeAsync(1_000);
+        ctrl.abort(new Error('stopped'));
+        const err = await errP;
+        expect(err).toMatchObject({
+          name: 'CommandExecutionError',
+          started,
+          cause: { message: 'stopped' }
+        });
+        expect(isRecoverableSandboxError(err)).toBe(false);
+      }
+      expect(sdk.commands.interrupt).toHaveBeenCalledWith('r1');
+      await disconnectSandbox(client);
+    });
+
+    it('guards replaceContent against batch-0 transient errors and post-commit 404s', async () => {
+      const sdk = createSdkSandbox('rw-replace');
+      const client = await connectClient(sdk);
+      const entry = { path: '/home/sandbox/workspace/a.txt', oldContent: 'a', newContent: 'b' };
+
+      for (const transient of [
+        new Error('[http] Request timed out (timeoutSeconds=30)'),
+        new Error('Redirect chain timed out (overallTimeoutMs=30000)'),
+        Object.assign(new Error('hang up'), { code: 'ECONNRESET' })
+      ]) {
+        sdk.files.replaceContentsDetailed.mockRejectedValueOnce(transient);
+        const err = await client.replaceContent([entry]).catch((e) => e);
+        expect(err).toBeInstanceOf(SandboxOutcomeUnknownError);
+        expect(err.partialResults).toEqual([{ path: entry.path, status: 'unknown' }]);
+        expect(isRecoverableSandboxError(err.cause)).toBe(true);
+      }
+
+      sdk.files.replaceContentsDetailed.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
+      await expect(client.replaceContent([entry])).rejects.toBeInstanceOf(SandboxNotFoundError);
+
+      sdk.files.replaceContentsDetailed
+        .mockResolvedValueOnce([{ path: entry.path, replacedCount: 1 }])
+        .mockRejectedValueOnce(
+          new mocks.MockSandboxApiException({
+            message: '404',
+            statusCode: 404,
+            error: { code: 'KUBERNETES::SANDBOX_NOT_FOUND' }
+          })
+        );
+      const mid = await client.replaceContent([entry, entry, entry]).catch((e) => e);
+      expect(mid).toBeInstanceOf(SandboxOutcomeUnknownError);
+      expect(mid.partialResults).toEqual([
+        { path: entry.path, status: 'replaced', replacedCount: 1 },
+        { path: entry.path, status: 'unknown' },
+        { path: entry.path, status: 'skipped' }
+      ]);
+      await disconnectSandbox(client);
+    });
+  });
+
+  it('aborts getInfo before session fallback, cancels getMetrics, and closes late-resolved connect handles without leaking', async () => {
+    // 1. getInfo: signal aborted while getSandboxInfo is pending -> rejects immediately and NEVER issues listSandboxInfos after a late 404.
+    let rejectDirectInfo!: (err: unknown) => void;
+    mocks.managerGetSandboxInfo.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDirectInfo = reject;
+        })
+    );
+    const infoController = new AbortController();
+    const infoClient = createRuntimeOpenSandboxClient({
+      sandboxId: 'sb-abort-info',
+      remoteSandboxId: 'remote-abort-1'
+    });
+    const infoPromise = infoClient.getInfo({ signal: infoController.signal });
+    await Promise.resolve();
+    infoController.abort(new Error('probe deadline exceeded'));
+    await expect(infoPromise).rejects.toThrow('probe deadline exceeded');
+
+    // Even when the late direct lookup settles with 404, listSandboxInfos must NOT be called.
+    rejectDirectInfo(new mocks.MockSandboxApiException({ message: 'not found', statusCode: 404 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.managerListSandboxInfos).not.toHaveBeenCalled();
+    await disconnectSandbox(infoClient);
+
+    // 2. connectToOpenSandbox: forwards signal to Sandbox.connect and closes SDK handle when signal aborts as connect resolves.
+    const lateSdk = createSdkSandbox('remote-late-connect');
+    const connectController = new AbortController();
+    mocks.sandboxConnect.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
+      expect(opts.signal).toBe(connectController.signal);
+      connectController.abort(new Error('connect deadline exceeded'));
+      return lateSdk;
+    });
+    await expect(
+      connectToOpenSandbox({
+        sandboxId: 'sb-abort-connect',
+        remoteSandboxId: 'remote-late-connect',
+        verifyHealth: false,
+        signal: connectController.signal
+      })
+    ).rejects.toThrow('connect deadline exceeded');
+    expect(lateSdk.close).toHaveBeenCalledTimes(1);
+
+    // 3. getMetrics: skips SDK call on pre-aborted signal and rejects promptly when signal aborts mid-flight.
+    const metricsSdk = createSdkSandbox('remote-abort-metrics');
+    mocks.sandboxConnect.mockResolvedValueOnce(metricsSdk);
+    const metricsClient = await connectToOpenSandbox({
+      sandboxId: 'sb-abort-metrics',
+      remoteSandboxId: 'remote-abort-metrics',
+      verifyHealth: false
+    });
+    const preAbortedMetrics = new AbortController();
+    preAbortedMetrics.abort(new Error('metrics pre-aborted'));
+    await expect(metricsClient.getMetrics({ signal: preAbortedMetrics.signal })).rejects.toThrow(
+      'metrics pre-aborted'
+    );
+    expect(metricsSdk.getMetrics).not.toHaveBeenCalled();
+
+    metricsSdk.getMetrics.mockReturnValueOnce(new Promise(() => {}));
+    const metricsController = new AbortController();
+    const metricsPromise = metricsClient.getMetrics({ signal: metricsController.signal });
+    metricsController.abort(new Error('metrics deadline exceeded'));
+    await expect(metricsPromise).rejects.toThrow('metrics deadline exceeded');
+    await disconnectSandbox(metricsClient);
   });
 });

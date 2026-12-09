@@ -6,14 +6,16 @@ import {
   TeamSkillCreateRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import {
   assertTargetMemberNotRoot,
   countEffectiveTeamMembers,
@@ -74,17 +76,20 @@ describe('createDefaultTeam', () => {
       })
     );
     const teamId = String(member?.teamId);
-    const [team, group, rootOrg] = await Promise.all([
+    const [team, defaultGroupId, rootOrg] = await Promise.all([
       MongoTeam.findById(teamId).lean(),
-      MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean(),
+      injectRepo(MemberGroupRepoToken).findIdByTeamAndName({ teamId, name: DefaultGroupName }),
       MongoOrgModel.findOne({ teamId, path: '' }).lean()
     ]);
-    const permission = await MongoResourcePermission.findOne({
+    const group = defaultGroupId
+      ? await injectRepo(MemberGroupRepoToken).findDisplayById({ id: defaultGroupId, teamId })
+      : null;
+    const permission = await findOneResourcePermissionDoc({
       teamId,
       groupId: group?._id,
       resourceType: 'team',
       resourceId: null
-    }).lean();
+    });
 
     expect(member).toMatchObject({ name: 'Owner', role: 'owner', status: 'active' });
     expect(team).toMatchObject({ name: 'Root team', avatar: '/root-team.svg' });
@@ -99,7 +104,7 @@ describe('createDefaultTeam', () => {
       username: 'root-team-rollback-owner',
       password: 'password'
     });
-    vi.spyOn(resourcePermissionRepo, 'updateCollaborator').mockRejectedValueOnce(
+    vi.spyOn(resourcePermissionService, 'updateTeamCollaborator').mockRejectedValueOnce(
       new Error('permission write failed')
     );
 
@@ -117,8 +122,10 @@ describe('createDefaultTeam', () => {
       Promise.all([
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
-        MongoMemberGroupModel.findOne({ teamId: { $ne: null } }).lean(),
-        MongoResourcePermission.findOne({ teamId: { $ne: null } }).lean(),
+        connectionMongo.connection
+          .collection('team_member_groups')
+          .findOne({ teamId: { $ne: null } }),
+        findOneResourcePermissionDoc({ teamId: { $ne: null } }),
         MongoOrgModel.findOne({ teamId: { $ne: null } }).lean()
       ])
     ).resolves.toEqual([null, null, null, null, null]);
@@ -142,15 +149,17 @@ describe('createUserLoginTeam', () => {
       );
       const ownerTmb = await MongoTeamMember.findById(ownerTmbId).orFail().lean();
       const teamId = String(ownerTmb.teamId);
-      const group = await MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName })
-        .orFail()
-        .lean();
-      const acl = await MongoResourcePermission.findOne({
+      const groupId = await injectRepo(MemberGroupRepoToken).findIdByTeamAndName({
         teamId,
-        groupId: group._id,
+        name: DefaultGroupName
+      });
+      expect(groupId).not.toBeNull();
+      const acl = await findOneResourcePermissionDoc({
+        teamId,
+        groupId: groupId!,
         resourceType: 'team',
         resourceId: null
-      }).lean();
+      });
       const member = await MongoTeamMember.create({
         teamId,
         userId: user._id,
@@ -185,8 +194,8 @@ describe('createUserLoginTeam', () => {
       Promise.all([
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
-        MongoMemberGroupModel.findOne({}).lean(),
-        MongoResourcePermission.findOne({}).lean(),
+        connectionMongo.connection.collection('team_member_groups').findOne({}),
+        findOneResourcePermissionDoc({}),
         MongoOrgModel.findOne({}).lean(),
         MongoTeamSub.findOne({}).lean()
       ])
@@ -305,6 +314,14 @@ describe('root cross-team member helpers', () => {
     const rootTmbInfo = await getTmbInfoByTmbId({ tmbId: String(tmb._id) });
     expect(rootTmbInfo.permission.isOwner).toBe(true);
     expect(rootTmbInfo.permission.hasManagePer).toBe(true);
+
+    // 真实事务内传入 session 读取 tmb 信息（经 runMongoSessionTasks 串行执行）结果一致
+    const txRootTmbInfo = await mongoSessionRun((session) =>
+      getTmbInfoByTmbId({ tmbId: String(tmb._id), session })
+    );
+    expect(txRootTmbInfo.permission.isOwner).toBe(true);
+    expect(txRootTmbInfo.permission.hasManagePer).toBe(true);
+    expect(txRootTmbInfo.teamId).toBe(String(tenantTeam._id));
   });
 
   it('reactivates non-active root member and preserves owner role on root own team', async () => {
@@ -375,12 +392,15 @@ describe('root cross-team member helpers', () => {
     expect(recovered.tmb.status).toBe(TeamMemberStatusEnum.active);
   });
 
-  it('excludes foreign root JIT member from seat counts and quota limits', async () => {
-    const [rootUser, tenantOwner, memberB] = await MongoUser.create([
-      { username: 'root', password: 'password' },
-      { username: 'quota-owner', password: 'password' },
-      { username: 'quota-member', password: 'password' }
-    ]);
+  it('excludes foreign root JIT, pendingLeave, and leave members from seat counts while counting active and forbidden', async () => {
+    const [rootUser, tenantOwner, forbiddenUser, pendingLeaveUser, leftUser] =
+      await MongoUser.create([
+        { username: 'root', password: 'password' },
+        { username: 'quota-owner', password: 'password' },
+        { username: 'quota-forbidden', password: 'password' },
+        { username: 'quota-pending-leave', password: 'password' },
+        { username: 'quota-left', password: 'password' }
+      ]);
     const tenantTeam = await MongoTeam.create({
       ownerId: tenantOwner._id,
       name: 'Quota Team'
@@ -395,13 +415,25 @@ describe('root cross-team member helpers', () => {
       },
       {
         teamId: tenantTeam._id,
-        userId: memberB._id,
+        userId: forbiddenUser._id,
         name: 'Bob',
-        status: TeamMemberStatusEnum.active
+        status: TeamMemberStatusEnum.forbidden
+      },
+      {
+        teamId: tenantTeam._id,
+        userId: pendingLeaveUser._id,
+        name: 'Pending',
+        status: TeamMemberStatusEnum.pendingLeave
+      },
+      {
+        teamId: tenantTeam._id,
+        userId: leftUser._id,
+        name: 'Left',
+        status: TeamMemberStatusEnum.leave
       }
     ]);
 
-    // 即使团队套餐上限为 2（已满员），root 仍可进入，且有效席位数仍为 2
+    // 即使团队套餐上限为 2（已满员），root 仍可进入，且有效席位数仅计 active + forbidden（共 2）
     vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
       standard: { maxTeamMember: 2 }
     } as any);

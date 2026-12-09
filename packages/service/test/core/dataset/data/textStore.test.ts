@@ -1,14 +1,30 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { ClientSession } from '@fastgpt/service/common/mongo';
 
-// 被测对象: textStore.ts(getFullTextStore / MongoFullTextStore)  等级: 3-High
-// getFullTextStore() 为模块级单例缓存(ISSUE-005),每个用例先 vi.resetModules() 重载模块、
-// 再设 TEXT_STORE_VECTOR_TYPE 后重新 import,保证分发行为可独立断言。
-// 全文后端跟随向量库 provider:milvus → BM25;其他(pg 等)→ Mongo $text。
+const createMockSession = (): ClientSession =>
+  ({
+    inTransaction: () => false
+  }) as ClientSession;
 
 const mockAggregate = vi.hoisted(() => vi.fn());
 const mockBulkWrite = vi.hoisted(() => vi.fn());
 const mockDeleteMany = vi.hoisted(() => vi.fn());
 const mockJiebaSplit = vi.hoisted(() => vi.fn());
+const fullTextConfig = vi.hoisted(() => ({
+  compatibility: true
+}));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...actual,
+    serviceEnv: {
+      ...actual.serviceEnv,
+      get TMP_MIGRATE_FULL_TEXT() {
+        return fullTextConfig.compatibility;
+      }
+    }
+  };
+});
 
 vi.mock('@fastgpt/service/core/dataset/data/dataTextSchema', () => ({
   MongoDatasetDataText: {
@@ -17,43 +33,37 @@ vi.mock('@fastgpt/service/core/dataset/data/dataTextSchema', () => ({
     deleteMany: mockDeleteMany
   }
 }));
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {}
-}));
-vi.mock('@fastgpt/service/common/vectorDB/milvus/fullText', () => ({
-  getMilvusFullTextStore: () => ({ isMilvus: true })
-}));
-// 分词只在 Mongo 全文实现内部发生:mock 掉 jiebaSplit,避免加载原生词典(慢/脆弱)
 vi.mock('@fastgpt/service/common/string/jieba/index', () => ({
   jiebaSplit: mockJiebaSplit
 }));
-// 覆盖 test/mocks/common/vector.ts 的全局 constants mock(其缺 getVectorType 导出),
-// 用真实模块 + TEXT_STORE_VECTOR_TYPE 控制 provider 分发(ISSUE-005)。
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('@fastgpt/service/common/vectorDB/constants')>();
   return {
     ...orig,
-    getVectorType: () => (process.env.TEXT_STORE_VECTOR_TYPE === 'milvus' ? 'milvus' : 'pg')
+    getVectorType: () =>
+      (process.env.TEXT_STORE_VECTOR_TYPE as
+        | 'milvus'
+        | 'pg'
+        | 'oceanbase'
+        | 'seekdb'
+        | 'opengauss') ?? 'pg'
   };
 });
 
 const originalVectorType = process.env.TEXT_STORE_VECTOR_TYPE;
 
-// 每次重新加载 textStore 模块(单例缓存随之重置),并设 provider 类型
-const loadTextStore = async (engine: 'mongo' | 'milvus') => {
+const loadTextStore = async (provider: 'milvus' | 'pg' | 'oceanbase' | 'seekdb' | 'opengauss') => {
   vi.resetModules();
-  process.env.TEXT_STORE_VECTOR_TYPE = engine === 'milvus' ? 'milvus' : 'pg';
-  const mod = await import('@fastgpt/service/core/dataset/data/textStore');
-  return mod;
+  process.env.TEXT_STORE_VECTOR_TYPE = provider;
+  return import('@fastgpt/service/core/dataset/data/textStore');
 };
 
 beforeEach(() => {
-  mockAggregate.mockReset();
-  mockAggregate.mockResolvedValue([
-    { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 2.5 }
-  ]);
+  fullTextConfig.compatibility = true;
+  mockAggregate
+    .mockReset()
+    .mockResolvedValue([{ dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 1.5 }]);
   mockBulkWrite.mockReset().mockResolvedValue({});
-  // deleteMany 返回 Query,链式 .maxTimeMS() 需可调用并返回 thenable
   mockDeleteMany
     .mockReset()
     .mockReturnValue({ maxTimeMS: vi.fn().mockResolvedValue({ deletedCount: 1 }) });
@@ -64,51 +74,49 @@ afterEach(() => {
 });
 
 describe('textStore', () => {
-  it('TC-7.1 FullTextStore interface exposes search + write/delete', async () => {
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const mongo: InstanceType<typeof MongoFullTextStore> = new MongoFullTextStore();
-    expect(typeof mongo.search).toBe('function');
-    expect(typeof mongo.write).toBe('function');
-    expect(typeof mongo.deleteByDataId).toBe('function');
-    expect(typeof mongo.deleteByDatasetIds).toBe('function');
-    expect(typeof mongo.deleteByCollectionIds).toBe('function');
-  });
-
-  it('TC-7.2 dispatches to milvus store when provider=milvus', async () => {
-    const { getFullTextStore } = await loadTextStore('milvus');
-    expect((getFullTextStore() as any).isMilvus).toBe(true);
-  });
-
-  it('TC-7.3 dispatches to mongo store when provider!=milvus', async () => {
-    const { getFullTextStore } = await loadTextStore('mongo');
+  it('TC-7.1 getFullTextStore exposes singleton MongoFullTextStore for legacy compatibility CRUD & search', async () => {
+    const { getFullTextStore, MongoFullTextStore } = await loadTextStore('pg');
     const store = getFullTextStore();
-    expect((store as any).isMilvus).toBeUndefined();
-  });
+    expect(store).toBeInstanceOf(MongoFullTextStore);
+    expect(getFullTextStore()).toBe(store);
 
-  it('TC-7.4 mongo search normalizes aggregate rows', async () => {
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const store = new MongoFullTextStore();
-    const items = await store.search({
+    const hits = await store.search({
       teamId: '68ad85a7463006c963799a05',
       datasetIds: ['68ad85a7463006c963799a05'],
       query: 'q',
       limit: 10,
       forbidCollectionIdList: []
     });
-    expect(items).toEqual([
+    expect(mockAggregate).toHaveBeenCalledOnce();
+    expect(hits).toEqual([
       {
         dataId: '68ad85a7463006c963799a05',
         collectionId: 'col1',
-        score: 2.5
+        score: 1.5
       }
     ]);
   });
 
-  it('TC-7.5 write tokenizes fullText internally and upserts by dataId with session', async () => {
+  it('TC-7.2 skips legacy Mongo writes and deletes for milvus', async () => {
+    const { getFullTextStore } = await loadTextStore('milvus');
+    const store = getFullTextStore();
+
+    await store.write([
+      { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
+    ]);
+    await store.deleteByDataId('d');
+    await store.deleteByDatasetIds({ teamId: 't', datasetIds: ['ds'] });
+    await store.deleteByCollectionIds({ teamId: 't', datasetIds: ['ds'], collectionIds: ['c'] });
+    expect(mockJiebaSplit).not.toHaveBeenCalled();
+    expect(mockBulkWrite).not.toHaveBeenCalled();
+    expect(mockDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it('TC-7.3 write tokenizes fullText internally and upserts by dataId with session in compat mode', async () => {
     mockJiebaSplit.mockResolvedValue('token d1');
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const store = new MongoFullTextStore();
-    const session = { sessionId: 's1' } as never;
+    const { getFullTextStore } = await loadTextStore('pg');
+    const store = getFullTextStore();
+    const session = createMockSession();
     await store.write(
       [
         { dataId: 'd1', teamId: 't1', datasetId: 'ds1', collectionId: 'c1', fullText: 'q a' },
@@ -116,7 +124,6 @@ describe('textStore', () => {
       ],
       session
     );
-    // 分词发生在 Mongo 全文实现内部,入参为原始文本,落库字段为 fullTextToken
     expect(mockJiebaSplit).toHaveBeenCalledTimes(2);
     expect(mockJiebaSplit).toHaveBeenCalledWith({ text: 'q a' });
     expect(mockBulkWrite).toHaveBeenCalledWith(
@@ -139,18 +146,14 @@ describe('textStore', () => {
     );
   });
 
-  it('TC-7.6 deleteByDataId forwards session', async () => {
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const store = new MongoFullTextStore();
-    const session = { sessionId: 's1' } as never;
+  it('TC-7.4 deleteByDataId, deleteByDatasetIds and deleteByCollectionIds forward session in compat mode', async () => {
+    const { getFullTextStore } = await loadTextStore('pg');
+    const store = getFullTextStore();
+    const session = createMockSession();
     await store.deleteByDataId('d1', session);
     expect(mockDeleteMany).toHaveBeenCalledWith({ dataId: 'd1' }, { session });
-  });
 
-  it('TC-7.7 deleteByDatasetIds deletes per datasetId with session and timeout', async () => {
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const store = new MongoFullTextStore();
-    const session = { sessionId: 's1' } as never;
+    mockDeleteMany.mockClear();
     await store.deleteByDatasetIds({ teamId: 't1', datasetIds: ['ds1', 'ds2'] }, session);
     expect(mockDeleteMany).toHaveBeenNthCalledWith(
       1,
@@ -163,12 +166,8 @@ describe('textStore', () => {
       { session }
     );
     expect(mockDeleteMany.mock.results[0].value.maxTimeMS).toHaveBeenCalledWith(300000);
-  });
 
-  it('TC-7.8 deleteByCollectionIds forwards session', async () => {
-    const { MongoFullTextStore } = await loadTextStore('mongo');
-    const store = new MongoFullTextStore();
-    const session = { sessionId: 's1' } as never;
+    mockDeleteMany.mockClear();
     await store.deleteByCollectionIds(
       { teamId: 't1', datasetIds: ['ds1'], collectionIds: ['c1'] },
       session
@@ -178,4 +177,22 @@ describe('textStore', () => {
       { session }
     );
   });
+
+  it.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
+    'TC-7.5 skips Mongo compatibility writes and deletes for %s when TMP_MIGRATE_FULL_TEXT is off',
+    async (provider) => {
+      const { getFullTextStore } = await loadTextStore(provider);
+      fullTextConfig.compatibility = false;
+      const store = getFullTextStore();
+      await store.write([
+        { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
+      ]);
+      await store.deleteByDataId('d');
+      await store.deleteByDatasetIds({ teamId: 't', datasetIds: ['ds'] });
+      await store.deleteByCollectionIds({ teamId: 't', datasetIds: ['ds'], collectionIds: ['c'] });
+      expect(mockJiebaSplit).not.toHaveBeenCalled();
+      expect(mockBulkWrite).not.toHaveBeenCalled();
+      expect(mockDeleteMany).not.toHaveBeenCalled();
+    }
+  );
 });

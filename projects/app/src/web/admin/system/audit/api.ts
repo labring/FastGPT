@@ -5,4 +5,4 @@ import type {
 } from '@fastgpt/global/openapi/admin/system/audit/api';
 
 export const getOperationLogs = (props: AdminAuditListBodyType) =>
-  POST<AdminAuditListResponseType>('/proApi/admin/system/audit/list', props);
+  POST<AdminAuditListResponseType>({ url: '/proApi/admin/system/audit/list', data: props });

@@ -4,9 +4,9 @@ import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/consta
 import InputRender from '@/components/core/app/formRender';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
-import type {
-  ReferenceValueType,
-  EditorVariablePickerType
+import {
+  ReferenceValueTypeSchema,
+  type EditorVariablePickerType
 } from '@fastgpt/global/core/workflow/type/io';
 import type { EditorVariableLabelPickerType } from '@fastgpt/web/components/common/Textarea/PromptEditor/type';
 import VariableSelector from './VariableSelector';
@@ -24,7 +24,7 @@ export type ValueRendererProps = {
   stringInputType: InputTypeEnum;
   stringFormParams?: Record<string, any>;
 
-  value?: ReferenceValueType;
+  value?: TUpdateListItem['value'];
   renderType: TUpdateListItem['renderType'];
   numberOperator?: TUpdateListItem['numberOperator'];
   booleanMode?: TUpdateListItem['booleanMode'];
@@ -54,10 +54,11 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
 
   // 1) Reference 分支：任意类型（含 array）都直接 VariableSelector
   if (renderType === FlowNodeInputTypeEnum.reference) {
+    const parsedRef = ReferenceValueTypeSchema.safeParse(value);
     return (
       <VariableSelector
         nodeId={nodeId}
-        variable={value}
+        variable={parsedRef.success ? parsedRef.data : undefined}
         valueType={valueType}
         onSelect={(v) => onChange({ value: v })}
       />
@@ -89,7 +90,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
         onChange={(patch) => {
           const next: Partial<TUpdateListItem> = {};
           if ('operator' in patch) next.numberOperator = patch.operator;
-          if ('value' in patch) next.value = ['', patch.value] as ReferenceValueType;
+          if ('value' in patch) next.value = ['', patch.value];
           onChange(next);
         }}
       />
@@ -100,9 +101,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
     return (
       <BooleanSelect
         mode={booleanMode}
-        onChange={(m) =>
-          onChange({ booleanMode: m, value: ['', m !== 'false'] as unknown as ReferenceValueType })
-        }
+        onChange={(m) => onChange({ booleanMode: m, value: ['', m !== 'false'] })}
       />
     );
   }
@@ -130,7 +129,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
       variables={variables}
       variableLabels={variableLabels}
       value={value?.[1]}
-      onChange={(v: unknown) => onChange({ value: ['', v] as ReferenceValueType })}
+      onChange={(v: unknown) => onChange({ value: ['', v] })}
     />
   );
 };

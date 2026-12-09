@@ -55,33 +55,19 @@ export const AdminTestActionButton = ({
   </Button>
 );
 
-/** 管理后台统一的右对齐测试操作栏（测试中提示/结果徽标 + 标准样式测试按钮）。 */
+/** 管理后台统一的右对齐测试操作栏（结果徽标 + 标准样式测试按钮）。 */
 const AdminTestActionBar = ({
-  loadingTip,
   result,
   mt,
-  wrapButton,
   ...buttonProps
 }: AdminTestActionButtonProps & {
-  loadingTip?: string;
   result?: AdminTestResult;
   mt?: FlexProps['mt'];
-  wrapButton?: (button: React.ReactNode) => React.ReactNode;
-}) => {
-  const button = <AdminTestActionButton {...buttonProps} />;
-
-  return (
-    <Flex justifyContent={'flex-end'} alignItems={'center'} flexWrap={'wrap'} gap={3} mt={mt}>
-      {buttonProps.isLoading && loadingTip ? (
-        <Text fontSize={'xs'} color={'myGray.500'}>
-          {loadingTip}
-        </Text>
-      ) : (
-        result && <AdminTestResultBadge {...result} />
-      )}
-      {wrapButton ? wrapButton(button) : button}
-    </Flex>
-  );
-};
+}) => (
+  <Flex justifyContent={'flex-end'} alignItems={'center'} flexWrap={'wrap'} gap={3} mt={mt}>
+    {result && <AdminTestResultBadge {...result} />}
+    <AdminTestActionButton {...buttonProps} />
+  </Flex>
+);
 
 export default React.memo(AdminTestActionBar);

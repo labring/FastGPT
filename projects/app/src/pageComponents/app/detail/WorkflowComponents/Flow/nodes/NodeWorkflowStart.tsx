@@ -8,10 +8,12 @@ import IOTitle from '../components/IOTitle';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { FlowNodeOutputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { useContextSelector } from 'use-context-selector';
-import { FlowNodeOutputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeOutputTypeEnum,
+  workflowSystemVariables
+} from '@fastgpt/global/core/workflow/node/constant';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppContext } from '@/pageComponents/app/detail/context';
-import { workflowSystemVariables } from '@fastgpt/global/core/workflow/node/constant';
 import { formatEditorVariablePickerIcon } from '@fastgpt/web/core/workflow/utils';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import MyDivider from '@fastgpt/web/components/common/MyDivider';
@@ -38,7 +40,7 @@ const NodeStart = ({ data, selected }: CanvasNodeProps) => {
         key: item.key,
         required: item.required,
         valueType: item.valueType || WorkflowIOValueTypeEnum.any,
-        label: t(item.label as any),
+        label: t(item.label),
         valueDesc: item.valueDesc
       };
     });
@@ -52,7 +54,7 @@ const NodeStart = ({ data, selected }: CanvasNodeProps) => {
         key: item.key,
         required: item.required,
         valueType: item.valueType || WorkflowIOValueTypeEnum.any,
-        label: t(item.label as any),
+        label: t(item.label),
         valueDesc: item.valueDesc
       })),
     [t]

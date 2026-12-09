@@ -56,6 +56,17 @@ export const isValidEntityId = (value: unknown): value is string =>
 export const normalizeEntityId = (value: string): string =>
   ENTITY_ID_REGEX.test(value) ? value.toLowerCase() : value;
 
+/** 过滤非法值并将合法 24 位十六进制实体 ID 规范为小写后去重，保持首次出现顺序。 */
+export const toUniqueEntityIds = (ids: ReadonlyArray<string | null | undefined>): string[] => {
+  const unique = new Set<string>();
+  for (const id of ids) {
+    if (isValidEntityId(id)) {
+      unique.add(normalizeEntityId(id));
+    }
+  }
+  return Array.from(unique);
+};
+
 /**
  * 构建支持自动归一化 BSON ObjectId 类对象与可选十六进制大小写的实体 ID Zod Schema。
  *

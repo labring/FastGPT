@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import {
   SANDBOX_EDIT_FILE_TOOL_NAME,
   SANDBOX_READ_FILE_TOOL_NAME,
@@ -280,13 +281,12 @@ describe('sandbox toolCall index', () => {
     ).rejects.toThrowError(new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded));
   });
 
-  it('validates Zod args before probing Docker disk quota', async () => {
-    const originalFetch = globalThis.fetch;
-    const fetchMock = vi.fn();
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  it('validates Zod args before entering runWithRecovery or reading Redis disk quota', async () => {
+    const redisGetSpy = vi.spyOn(redisCacheAdapter, 'get');
     try {
       getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
       const sandbox = createSandboxInstance();
+      sandbox.opensandbox.workspaceClaimName = 'claim-invalid-args';
 
       const res = await runSandboxTools({
         toolName: SANDBOX_WRITE_FILE_TOOL_NAME,
@@ -296,32 +296,26 @@ describe('sandbox toolCall index', () => {
 
       expect(res.success).toBe(false);
       expect(sandbox.runWithRecovery).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(redisGetSpy).not.toHaveBeenCalled();
     } finally {
-      globalThis.fetch = originalFetch;
+      redisGetSpy.mockRestore();
     }
   });
 
   it('blocks write_file and edit_file with cleanup guidance when docker disk quota is exceeded', async () => {
-    const originalFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const redKey = asRedisLogicalKey('agent-sandbox:docker-disk-exceeded:claim-tool-quota');
     try {
       getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
       getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
-      globalThis.fetch = vi.fn(
-        async () =>
-          new Response(JSON.stringify({ usedBytes: 2 * 1024 * 1024 * 1024 }), { status: 200 })
-      ) as unknown as typeof fetch;
 
       const sandbox = createSandboxInstance();
-      sandbox.opensandbox.id = 'sbx-tool-quota';
-      sandbox.opensandbox.getEndpoint = vi.fn(async () => ({
-        url: '127.0.0.1:1319',
-        protocol: 'http',
-        headers: {}
-      }));
-      sandbox.opensandbox.readFiles = vi.fn(async () => [
-        { content: Buffer.from('token'), error: null }
-      ]);
+      sandbox.opensandbox.workspaceClaimName = 'claim-tool-quota';
+      await redisCacheAdapter.set({
+        key: redKey,
+        value: '1',
+        ttlMs: 60_000
+      });
       sandbox.opensandbox.writeFiles = vi.fn();
       sandbox.opensandbox.replaceContent = vi.fn();
 
@@ -343,8 +337,10 @@ describe('sandbox toolCall index', () => {
       expect(editRes.success).toBe(false);
       expect(editRes.response).toContain('Sandbox disk quota exceeded');
       expect(sandbox.opensandbox.replaceContent).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
-      globalThis.fetch = originalFetch;
+      await redisCacheAdapter.delete(redKey);
+      fetchSpy.mockRestore();
     }
   });
 

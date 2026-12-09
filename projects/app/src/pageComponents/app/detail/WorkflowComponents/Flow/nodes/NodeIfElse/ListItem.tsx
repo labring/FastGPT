@@ -70,11 +70,11 @@ const ListItem = ({
 }) => {
   const { t } = useTranslation();
   const { getZoom } = useReactFlow();
-  const handleId = getHandleId(
+  const handleId = getHandleId({
     nodeId,
-    'source',
-    getIfElseBranchHandleKey(conditionItem, conditionIndex)
-  );
+    type: 'source',
+    key: getIfElseBranchHandleKey(conditionItem, conditionIndex)
+  });
 
   const Render = useMemo(() => {
     const conditions = getIfElseBranchConditions(conditionItem);
@@ -163,12 +163,7 @@ const ListItem = ({
           </Flex>
         </Container>
         {!snapshot.isDragging && (
-          <MySourceHandle
-            nodeId={nodeId}
-            handleId={handleId}
-            position={Position.Right}
-            translate={[9, 0]}
-          />
+          <MySourceHandle nodeId={nodeId} handleId={handleId} position={Position.Right} />
         )}
       </Flex>
     );

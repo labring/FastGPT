@@ -30,6 +30,7 @@ vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   removeModelsFromChannels: vi.fn().mockResolvedValue(undefined)
 }));
 
+import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import * as catalogEntity from '@fastgpt/service/core/ai/model/catalog/entity';
@@ -49,8 +50,28 @@ import {
   updateModel as updateSystemModel,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
-import { MongoModelStatusProbeRecord } from '@fastgpt/service/core/ai/modelStatus/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  clearResourcePermissionCollection,
+  countResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
+
+const resourcePermissionRepoOverrides = vi.hoisted(
+  (): Partial<ResourcePermissionRepository> => ({})
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ResourcePermissionRepository',
+    overrides: resourcePermissionRepoOverrides
+  });
+});
 
 /** 通过接口真实 schema 的推导类型构造完整草稿。 */
 const createDraft = (model: string) =>
@@ -75,15 +96,16 @@ describe('system model management integration: MongoDB transactions and runtime 
     external.listModels.mockReset().mockResolvedValue([]);
     await Promise.all([
       MongoAIModel.deleteMany({}),
-      MongoModelStatusProbeRecord.deleteMany({}),
+      connectionMongo.connection.collection('model_status_probe_records').deleteMany({}),
       MongoAIModelCatalog.deleteMany({}),
-      MongoResourcePermission.deleteMany({})
+      clearResourcePermissionCollection()
     ]);
     publishSystemModelHandle(undefined);
     await loadInstalledModels();
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(resourcePermissionRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -118,32 +140,80 @@ describe('system model management integration: MongoDB transactions and runtime 
     const { modelId } = await createSystemModel({
       modelData: createDraft('rollback-delete')
     });
-    await MongoModelStatusProbeRecord.create({
-      modelId,
-      name: 'rollback-delete',
-      model: 'rollback-delete',
-      provider: 'OpenAI',
-      type: ModelTypeEnum.llm,
-      status: 'green',
-      attempts: 1,
-      startedAt: new Date(),
-      requestStartedAt: new Date(),
-      requestEndedAt: new Date()
+    await modelStatusProbeRecordService.createRecord({
+      data: {
+        modelId,
+        name: 'rollback-delete',
+        model: 'rollback-delete',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'green',
+        attempts: 1,
+        startedAt: new Date(),
+        requestStartedAt: new Date(),
+        requestEndedAt: new Date()
+      }
     });
     // 在事务内模型删除之后注入下一条数据库操作失败，验证真实 MongoDB 回滚。
-    vi.spyOn(MongoResourcePermission, 'deleteMany').mockImplementationOnce(() => {
-      throw new Error('Injected permission delete failure');
-    });
+    resourcePermissionRepoOverrides.deleteByResourceIdsAcrossTeams = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Injected permission delete failure'));
 
     await expect(deleteSystemModels({ modelIds: [modelId] })).rejects.toThrow(
       'Injected permission delete failure'
     );
 
     expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
-    expect(await MongoModelStatusProbeRecord.countDocuments({ modelId })).toBe(1);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId })
+    ).toBe(1);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     expect(removeModelsFromChannels).not.toHaveBeenCalled();
+  });
+
+  it('rolls back bridged modelStatusProbeRecordService deletions when transaction aborts after deleteModelRecords', async () => {
+    const { modelId } = await createSystemModel({
+      modelData: createDraft('rollback-probe-after-delete')
+    });
+    await modelStatusProbeRecordService.createRecord({
+      data: {
+        modelId,
+        name: 'rollback-probe-after-delete',
+        model: 'rollback-probe-after-delete',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'green',
+        attempts: 1,
+        startedAt: new Date(),
+        requestStartedAt: new Date(),
+        requestEndedAt: new Date()
+      }
+    });
+
+    // deleteModelRecords 先完成模型/权限/探测记录删除，随后 bulkWrite 失败触发事务回滚。
+    vi.spyOn(MongoAIModel, 'bulkWrite').mockImplementationOnce(async (_ops, options) => {
+      const probeCountInTx = await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId }, { session: options?.session });
+      expect(probeCountInTx).toBe(0);
+      throw new Error('Injected bulkWrite failure after deleteModelRecords');
+    });
+
+    await expect(
+      importSystemModels({
+        config: [createDraft('replacement-fails')]
+      })
+    ).rejects.toThrow('Injected bulkWrite failure after deleteModelRecords');
+
+    expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId })
+    ).toBe(1);
   });
 
   it('returns committed creation after reload failure and repairs the snapshot at the next read barrier', async () => {
@@ -275,27 +345,31 @@ describe('system model management integration: MongoDB transactions and runtime 
       type: 'llm',
       name: 'Imported'
     });
-    await MongoResourcePermission.collection.insertOne({
+    await connectionMongo.connection.collection('resource_permissions').insertOne({
       resourceType: PerResourceTypeEnum.model,
       resourceId: new connectionMongo.Types.ObjectId(modelId)
     });
-    await MongoModelStatusProbeRecord.create({
-      modelId,
-      name: 'json-original',
-      model: 'json-original',
-      provider: 'OpenAI',
-      type: ModelTypeEnum.llm,
-      status: 'green',
-      attempts: 1,
-      startedAt: new Date(),
-      requestStartedAt: new Date(),
-      requestEndedAt: new Date()
+    await modelStatusProbeRecordService.createRecord({
+      data: {
+        modelId,
+        name: 'json-original',
+        model: 'json-original',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'green',
+        attempts: 1,
+        startedAt: new Date(),
+        requestStartedAt: new Date(),
+        requestEndedAt: new Date()
+      }
     });
     await importSystemModels({ config: [] });
     expect(await MongoAIModel.findById(modelId).lean()).toBeNull();
     expect(await MongoAIModel.countDocuments()).toBe(0);
-    expect(await MongoModelStatusProbeRecord.countDocuments()).toBe(0);
-    expect(await MongoResourcePermission.countDocuments()).toBe(0);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(0);
+    expect(await countResourcePermissionDocs()).toBe(0);
   });
 
   it('rolls back MongoDB when model insert fails and succeeds on retry', async () => {

@@ -1,5 +1,13 @@
-import { createWorkflowRuntimeSummary } from '../../../../utils/summary';
-import { getWorkflowContext, runWithContext } from '../../../../context';
+import {
+  createWorkflowRuntimeSummary,
+  getWorkflowRuntimeSummary,
+  runtimeSummaryToNodeSummary
+} from '../../../../utils/summary';
+import {
+  getWorkflowContext,
+  runWithContext,
+  runWithDerivedWorkflowFileContext
+} from '../../../../context';
 import type { DispatchSubAppResponse } from '../../type';
 import { createSystemToolResourceContext } from '../../../../context/resource';
 import { loadChildWorkflowWithResource } from '../../../../../resource/service';
@@ -29,10 +37,8 @@ import {
   getWorkflowFileVariableInputs,
   WorkflowVariableState
 } from '../../../../context/variables';
-import { getWorkflowRuntimeSummary, runtimeSummaryToNodeSummary } from '../../../../utils/summary';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { runChildAppWorkflow } from '../../../../child/runApp';
-import { runWithDerivedWorkflowFileContext } from '../../../../context';
 import {
   computedAppToolUsage,
   getAppToolOwnUsage,
@@ -207,10 +213,10 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
       node.flowNodeType === FlowNodeTypeEnum.pluginInput
         ? node.inputs.flatMap((input) =>
             input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect)
-              ? getWorkflowFileInputsFromValue(
-                  workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
-                  input.maxFiles
-                )
+              ? getWorkflowFileInputsFromValue({
+                  value: workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
+                  moduleMaxFileAmount: input.maxFiles
+                })
               : []
           )
         : []

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ipaddr from 'ipaddr.js';
 import {
   getClientIpFromRequest,
+  getTrustedClientIpFromRequest,
   isTrustedProxyIp,
   normalizeClientIp
 } from '@fastgpt/service/common/security/clientIp';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { serviceEnv } from '@fastgpt/service/env';
 
 const originalTrustedProxyIps = serviceEnv.TRUSTED_PROXY_IPS;
@@ -126,14 +128,19 @@ describe('clientIp', () => {
 
     it('should warn once when TRUSTED_PROXY_IPS contains invalid entries outside test env', () => {
       setNodeEnv('production');
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const warnSpy = vi
+        .spyOn(getLogger(LogCategories.SYSTEM), 'warn')
+        .mockImplementation(() => {});
       try {
         setTrustedProxyIps('not-an-ip, 10.0.0.10');
         // Trigger lazy compile of the trust function
         expect(isTrustedProxyIp('10.0.0.10')).toBe(true);
 
         expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(warnSpy.mock.calls[0]?.[0]).toContain('not-an-ip');
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Ignored invalid TRUSTED_PROXY_IPS entries',
+          expect.objectContaining({ invalidAddresses: ['not-an-ip'] })
+        );
       } finally {
         warnSpy.mockRestore();
       }
@@ -472,6 +479,51 @@ describe('clientIp', () => {
       );
 
       expect(ip).toBe('127.0.0.1');
+    });
+  });
+
+  describe('getTrustedClientIpFromRequest', () => {
+    it('默认未开启可信代理时忽略伪造的转发头，始终返回连接对端地址', () => {
+      setTrustedProxyEnable(false);
+
+      const ip = getTrustedClientIpFromRequest(
+        createReq({
+          remoteAddress: '198.51.100.42',
+          headers: {
+            'x-forwarded-for': '203.0.113.50',
+            'x-real-ip': '203.0.113.51'
+          }
+        })
+      );
+
+      expect(ip).toBe('198.51.100.42');
+    });
+
+    it('开启可信代理后仅接受可信代理链转发的客户端地址', () => {
+      setTrustedProxyEnable(true);
+      setTrustedProxyIps('10.0.0.0/8');
+
+      expect(
+        getTrustedClientIpFromRequest(
+          createReq({
+            remoteAddress: '10.0.0.2',
+            headers: {
+              'x-forwarded-for': '203.0.113.88, 10.0.0.1'
+            }
+          })
+        )
+      ).toBe('203.0.113.88');
+
+      expect(
+        getTrustedClientIpFromRequest(
+          createReq({
+            remoteAddress: '198.51.100.9',
+            headers: {
+              'x-forwarded-for': '203.0.113.88'
+            }
+          })
+        )
+      ).toBe('198.51.100.9');
     });
   });
 });

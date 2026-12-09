@@ -21,8 +21,6 @@ import { useIsToolNode } from './render/useWorkflowDocument';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 
-/** 分类源柄的平移量：模块级常量，避免每次渲染换数组身份打穿 MySourceHandle 的 React.memo。 */
-const sourceTranslate = [9, 0] as [number, number];
 const NodeCQNode = ({ data, selected }: CanvasNodeProps) => {
   const { t } = useTranslation();
   const { nodeId } = data;
@@ -118,9 +116,8 @@ const NodeCQNode = ({ data, selected }: CanvasNodeProps) => {
                   />
                   <MySourceHandle
                     nodeId={nodeId}
-                    handleId={getHandleId(nodeId, 'source', item.key)}
+                    handleId={getHandleId({ nodeId, type: 'source', key: item.key })}
                     position={Position.Right}
-                    translate={sourceTranslate}
                     nodeAnchored
                   />
                 </Box>

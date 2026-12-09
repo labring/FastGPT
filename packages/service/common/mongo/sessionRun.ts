@@ -1,25 +1,29 @@
-import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
+  isDbTransactionOutcomeUnknownError
+} from '@fastgpt/dal/db/errors';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../logger';
 import { connectionMongo, type ClientSession } from './index';
 import {
-  afterMongoCommit,
   clearPendingMongoAfterCommit,
   flushMongoAfterCommit,
   getBridgedMongoSession,
+  isBridgedWrapperSession,
   registerBridgedMongoSession,
-  registerManagedMongoSession
+  registerBridgedWrapperSession,
+  registerManagedMongoSession,
+  scheduleMongoAfterCommitSync
 } from './sessionCommitHook';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
 
 const timeout = 60000;
 const maxConflictRetries = 3;
-
-/** 标记由 `bridgeClientSessionToDbSession` 包装出的代理会话，防止反向解包时覆盖外层真实 `DbSession` 绑定。 */
-const bridgedWrapperSessions = new WeakSet<DbSession>();
 
 /**
  * 标记 ACL 增量写入等场景中的并发冲突，供事务入口重新开启事务后重试。
@@ -65,10 +69,10 @@ export const bridgeClientSessionToDbSession = (
     datasource: datasource ?? 'main',
     nativeTx: session,
     onAfterCommit: (callback) => {
-      void afterMongoCommit(session, callback);
+      scheduleMongoAfterCommitSync(session, callback);
     }
   }).session;
-  bridgedWrapperSessions.add(managedSession);
+  registerBridgedWrapperSession(managedSession);
   return managedSession;
 };
 
@@ -90,8 +94,8 @@ export const bridgeDbSessionToClientSession = (
   if (session === null || session === undefined) {
     return undefined;
   }
-  // 仅当 `tx` 来自真实的 `runInTransaction`（而非本模块的包装代理）时才绑定 afterCommit 委托，防止往返递归。
-  if (!bridgedWrapperSessions.has(tx)) {
+  // 仅当 `tx` 来自真实的 `runInTransaction`（而非正向桥接包装出的代理，跨 chunk 共享识别）时才绑定 afterCommit 委托，防止往返递归。
+  if (!isBridgedWrapperSession(tx)) {
     registerBridgedMongoSession(session, tx);
   }
   return session;
@@ -130,6 +134,16 @@ export const mongoSessionRun = async <T = unknown>(
       return result;
     } catch (error) {
       clearPendingMongoAfterCommit(session);
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        const outcomeError =
+          error instanceof DbTransactionOutcomeUnknownError
+            ? error
+            : new DbTransactionOutcomeUnknownError(error);
+        logger.error('MongoDB transaction outcome is unknown; refusing to retry', {
+          error: outcomeError
+        });
+        throw outcomeError;
+      }
       if (error instanceof DbTransactionConflictError && conflictRetries < maxConflictRetries) {
         conflictRetries += 1;
         logger.warn('MongoDB transaction conflict, retrying transaction', {

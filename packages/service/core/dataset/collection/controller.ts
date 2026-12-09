@@ -26,10 +26,10 @@ import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
-import { rawText2Chunks } from '../read';
+import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { datasetQaTrainingService } from '../training/qaService';
 import { MongoDatasetCollection } from './schema';
-import { createOrGetCollectionTags } from './utils';
+import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { retryFn } from '@fastgpt/global/common/system/utils';
@@ -43,9 +43,8 @@ import type {
   CreateCollectionWithResultResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
-import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
-import { getChunkImageCleanupJobs, parseChunkImageKey } from '../data/inlineImages/utils';
-import { S3Buckets } from '../../../common/s3/config/constants';
+import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
+import { getChunkImageCleanupPrefixes, parseChunkImageKey } from '../data/inlineImages/utils';
 import {
   createCollectionPermissionsBatch,
   deleteCollectionPermissions,
@@ -60,7 +59,6 @@ import {
 } from '../training/orchestration';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
-import { getTrainingModeByCollection } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -225,10 +223,14 @@ export const bulkUpdateCollectionsParent = async ({
             // 模型类型侧 parentId 是 string（global DatasetCollectionSchemaType.ParentIdSchema），mongoose schema 侧是 Schema.Types.ObjectId，传 hex 串由驱动转回 ObjectId
             $set: {
               parentId: item.parentId ? String(item.parentId) : null,
-              ...(item.apiFileParentId != null ? { apiFileParentId: item.apiFileParentId } : {})
+              ...(item.apiFileParentId !== null && item.apiFileParentId !== undefined
+                ? { apiFileParentId: item.apiFileParentId }
+                : {})
             },
             // 远端根节点没有父级；清除旧字段，避免存入接口 schema 不接受的 null。
-            ...(item.apiFileParentId == null ? { $unset: { apiFileParentId: 1 } } : {})
+            ...(item.apiFileParentId === null || item.apiFileParentId === undefined
+              ? { $unset: { apiFileParentId: 1 } }
+              : {})
           }
         }
       })),
@@ -489,6 +491,7 @@ export const formatCollectionParamsByDataset = async ({
 export const createCollectionAndInsertData = async ({
   dataset,
   rawText,
+  importedTable,
   imageIds,
   createCollectionParams,
   backupParse = false,
@@ -497,6 +500,7 @@ export const createCollectionAndInsertData = async ({
 }: {
   dataset: DatasetSchemaType;
   rawText?: string;
+  importedTable?: DatasetImportTable;
   imageIds?: string[];
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
@@ -532,13 +536,15 @@ export const createCollectionAndInsertData = async ({
     chunkSize?: number;
     indexSize?: number;
   } = await (async () => {
+    const { chunkSize, indexSize } = formatCreateCollectionParams;
+    if (importedTable) return { chunks: importedTable.chunks, chunkSize, indexSize };
     if (rawText) {
       // Process text chunks
       const chunks = await rawText2Chunks({
         rawText,
         chunkTriggerType: formatCreateCollectionParams.chunkTriggerType,
         chunkTriggerMinSize: formatCreateCollectionParams.chunkTriggerMinSize,
-        chunkSize: formatCreateCollectionParams.chunkSize,
+        chunkSize,
         paragraphChunkDeep: formatCreateCollectionParams.paragraphChunkDeep,
         paragraphChunkMinSize: formatCreateCollectionParams.paragraphChunkMinSize,
         maxSize: getLLMMaxChunkSize(agentModelData),
@@ -550,11 +556,7 @@ export const createCollectionAndInsertData = async ({
         trainingType,
         backupParse
       });
-      return {
-        chunks,
-        chunkSize: formatCreateCollectionParams.chunkSize,
-        indexSize: formatCreateCollectionParams.indexSize
-      };
+      return { chunks, chunkSize, indexSize };
     }
 
     if (imageIds) {
@@ -566,11 +568,7 @@ export const createCollectionAndInsertData = async ({
       return { chunks };
     }
 
-    return {
-      chunks: [],
-      chunkSize: formatCreateCollectionParams.chunkSize,
-      indexSize: formatCreateCollectionParams.indexSize
-    };
+    return { chunks: [], chunkSize, indexSize };
   })();
 
   // 2. auth limit
@@ -579,7 +577,7 @@ export const createCollectionAndInsertData = async ({
     insertLen: predictDataLimitLength(trainingMode, chunks)
   });
 
-  const needsParse = !rawText && !imageIds;
+  const needsParse = !rawText && !importedTable && !imageIds;
   const formattedData = chunks.map((item, chunkIndex) => ({
     ...item,
     indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
@@ -594,7 +592,7 @@ export const createCollectionAndInsertData = async ({
       chunkSize,
       indexSize,
       hashRawText: rawText ? hashStr(rawText) : undefined,
-      rawTextLength: rawText?.length,
+      rawTextLength: rawText?.length ?? importedTable?.rawTextLength,
       session
     });
 
@@ -1008,20 +1006,17 @@ export const delCollectionRelatedSource = async ({
     .map((item) => item?.metadata?.relatedImgId || '')
     .filter(Boolean);
 
-  // Delete files and images in parallel
-  await Promise.all([
-    // Delete images
-    delImgByRelatedId({
-      teamId,
-      relateIds: relatedImageIds,
-      session
-    })
-  ]);
+  // 删除关联旧解析图像（同一 session 串行执行）
+  await delImgByRelatedId({
+    teamId,
+    relateIds: relatedImageIds,
+    session
+  });
 };
 /**
  * 删除集合及关联数据：Mongo 分块、任务、全文和 ACL 必须随调用方事务一起提交或回滚。
  * 同一 session 的数据库操作顺序执行；事务内失败交给外层重试整段回调，不能在已中止事务中局部重试。
- * S3 任务范围随结果返回，由最外层事务提交后派发；向量删除沿用既有行为。
+ * S3 删除意图（prefix / keys）在同一事务内写入 0s Outbox 并在提交后经 `afterCommit` 冲刷；向量删除沿用既有行为。
  */
 export async function delCollection({
   collections,
@@ -1034,7 +1029,7 @@ export async function delCollection({
   delImg: boolean;
   delFile: boolean;
 }) {
-  if (collections.length === 0) return [];
+  if (collections.length === 0) return;
 
   const teamId = collections[0].teamId;
 
@@ -1091,11 +1086,9 @@ export async function delCollection({
           )
           .map((item) => item.fileId!)
       : [];
-    const cleanupJobs = [
-      ...getChunkImageCleanupJobs(imageScopes),
-      ...(fileKeys.length ? [{ bucketName: S3Buckets.private, keys: fileKeys }] : []),
-      ...(delImg && imageIds.length ? [{ bucketName: S3Buckets.private, keys: imageIds }] : [])
-    ];
+    const chunkImagePrefixes = getChunkImageCleanupPrefixes(imageScopes);
+    const keysToDelete = [...new Set([...fileKeys, ...(delImg ? imageIds : [])])];
+    const tx = bridgeClientSessionToDbSession(session);
     // 同一 session 不并行发起 Mongo 写入；重建失败时旧分块和旧任务必须随集合一起恢复。
     // 先写集合记录，使删除与文档 Worker 的 runId 提交互斥。
     await MongoDatasetCollection.deleteMany({ teamId, _id: { $in: collectionIds } }, { session });
@@ -1103,7 +1096,7 @@ export async function delCollection({
       teamId: String(teamId),
       datasetIds: datasetIds.map(String),
       collectionIds: collectionIds.map(String),
-      tx: bridgeClientSessionToDbSession(session)
+      tx
     });
     await getFullTextStore().deleteByCollectionIds({ teamId, datasetIds, collectionIds }, session);
     await MongoDatasetData.deleteMany(
@@ -1130,7 +1123,23 @@ export async function delCollection({
     // delete collection permission snapshots (same transaction)
     await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-    return cleanupJobs;
+    // 同事务批量登记 S3 立即删除 Outbox，事务提交后经 afterCommit 精准冲刷。
+    if (chunkImagePrefixes.length > 0) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefixes: chunkImagePrefixes,
+        delayMs: 0,
+        tx
+      });
+    }
+    if (keysToDelete.length > 0) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        keys: keysToDelete,
+        delayMs: 0,
+        tx
+      });
+    }
   };
 
   if (session?.inTransaction()) return remove();

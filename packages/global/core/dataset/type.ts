@@ -219,9 +219,23 @@ export const DatasetSchema = z
 export type DatasetSchemaType = z.infer<typeof DatasetSchema>;
 
 /* ===== Collection ===== */
+export const DatasetCollectionTrainingPausedStatusSchema = z.enum([
+  'paused_unpaid',
+  'paused_capacity'
+]);
+export type DatasetCollectionTrainingPausedStatus = z.infer<
+  typeof DatasetCollectionTrainingPausedStatusSchema
+>;
+export const datasetTrainingPausedStatuses = DatasetCollectionTrainingPausedStatusSchema.options;
+export const DatasetCollectionTrainingStatusSchema = z.enum([
+  'active',
+  ...datasetTrainingPausedStatuses
+]);
+export type DatasetCollectionTrainingStatus = z.infer<typeof DatasetCollectionTrainingStatusSchema>;
+
 /** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
-  status: z.enum(['active', 'paused_unpaid']),
+  status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
   parse: z
     .object({ status: z.enum(['active', 'error']), errorMsg: z.string().optional() })
@@ -440,7 +454,10 @@ export const CollectionTrainingStatusSchema = z.object({
     .enum(CollectionTrainingStatusEnum)
     .optional()
     .default(CollectionTrainingStatusEnum.ready)
-    .meta({ description: '最慢训练阶段状态' })
+    .meta({ description: '最慢训练阶段状态' }),
+  pausedStatus: DatasetCollectionTrainingPausedStatusSchema.optional()
+    .catch(undefined)
+    .meta({ description: '集合因团队额度不足暂停的原因（积分不足或知识库容量不足）' })
 });
 export type CollectionTrainingStatusType = z.infer<typeof CollectionTrainingStatusSchema>;
 
@@ -648,6 +665,12 @@ export const DatasetFileSchema = z.object({
 export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
 /* ============= search =============== */
+const SearchScoreItemSchema = z.object({
+  type: z.enum(SearchScoreTypeEnum).meta({ description: '评分类型' }),
+  value: z.number().meta({ description: '评分值' }),
+  index: z.number().meta({ description: '索引' })
+});
+
 export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   teamId: true,
   indexes: true,
@@ -655,15 +678,7 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   metadata: true
 })
   .extend({
-    score: z
-      .array(
-        z.object({
-          type: z.enum(SearchScoreTypeEnum).meta({ description: '评分类型' }),
-          value: z.number().meta({ description: '评分值' }),
-          index: z.number().meta({ description: '索引' })
-        })
-      )
-      .meta({ description: '评分列表' }),
+    score: z.array(SearchScoreItemSchema).meta({ description: '评分列表' }),
     metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' }),
     // 重排前的召回序列位置（0 起步），供调用方对比召回与重排；未参与文本召回的条目不写入。
     retrievalRank: z.number().optional().meta({ description: '检索排名' }),
@@ -675,6 +690,12 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
 
+/** 引用快照评分契约：兼容现行结构化评分数组与历史标量数值评分。 */
+export const SearchDataResponseQuoteScoreSchema = z
+  .union([z.array(SearchScoreItemSchema), z.number()])
+  .meta({ description: '评分列表（兼容历史数值评分）' });
+export type SearchDataResponseQuoteScoreType = z.infer<typeof SearchDataResponseQuoteScoreSchema>;
+
 export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pick({
   id: true,
   chunkIndex: true,
@@ -682,9 +703,12 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   collectionId: true,
   sourceId: true,
   sourceName: true,
-  score: true,
   retrievalRank: true
-}).meta({ description: '搜索数据引用响应项（精简）' });
+})
+  .extend({
+    score: SearchDataResponseQuoteScoreSchema
+  })
+  .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
 
 export const SearchDataResponseQuoteListItemSchema = z.union([

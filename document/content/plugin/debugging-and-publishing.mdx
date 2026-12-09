@@ -3,9 +3,11 @@ title: 调试、打包与发布
 description: 在本地验证工具插件，接入 FastGPT 联调，并构建可分发的插件包
 ---
 
-本文适用于通过 `@fastgpt-plugin/cli` 与 `@fastgpt-plugin/sdk-factory` 开发的工具插件。开始前请先完成[单工具或工具集实现](/zh-CN/plugin/system-tool-development)。模型预设按各自的[验证流程](/zh-CN/plugin/model-presets#校验)提交变更。
+import { Alert } from '@/components/docs/Alert';
 
-远程联调需要 FastGPT 商业版授权，并且服务已部署 Connection Gateway 组件。开源部署环境可使用本地模拟调试。管理员按[远程调试功能套件配置](/zh-CN/self-host/config/remote-debug-suite)部署所需网关与通道服务。CLI 版本应与目标插件服务兼容。
+本文适用于通过 `@fastgpt-plugin/cli` 与 `@fastgpt-plugin/sdk-factory` 开发的工具插件。开始前请先完成[单工具或工具集实现](/plugin/system-tool-development)。模型预设按各自的[验证流程](/plugin/model-presets#校验)提交变更。
+
+远程联调需要 FastGPT 商业版授权，并且服务已部署 Connection Gateway 组件。开源部署环境可使用本地模拟调试。管理员按[远程调试功能套件配置](/self-host/config/remote-debug-suite)部署所需网关与通道服务。CLI 版本应与目标插件服务兼容。
 
 ## 1. 本地模拟调试
 
@@ -47,9 +49,17 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
+- `ctx.invoke.createModelClient()` 等依赖真实平台鉴权与计费的宿主能力不在本地模拟环境提供虚拟实现（直接调用会提示不支持），需使用下方的 **FastGPT 远程联调**验证。
 - 本地 debug 用于快速验证插件逻辑和 schema。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。
+
+<Alert context="info">
+
+- 如果插件使用了模型反向调用（`model:invoke`），**构建、检查、打包及各类远程联调命令（交互式、非交互式与复用连接）**当前均需使用 `@fastgpt-plugin/cli@0.2.2-beta.1`（搭配 `@fastgpt-plugin/sdk-factory@1.2.0-beta.4`），并连接包含 `model:invoke` 能力的 FastGPT 测试环境；默认的 `@fastgpt-plugin/cli@0.2.1` 会拒绝 `permission: ['model:invoke']` 且不支持远程 `chatCompletion`。
+- 无 `usageId` 的纯调试调用可返回模型结果但不会产生账单；如需验证计费入账，请通过带用量记录的工作流/对话路径触发，或打包安装 `.pkg` 后测试。
+
+</Alert>
 
 ## 2. FastGPT 远程联调
 
@@ -81,12 +91,18 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 pnpx @fastgpt-plugin/cli dev
 ```
 
+如果插件使用了模型反向调用（`model:invoke`），当前请将下方所有 `dev`（含非交互 `--no-interactive` 与后续复用连接）及 `--watch` 命令中的 `@fastgpt-plugin/cli` 替换为 `@fastgpt-plugin/cli@0.2.2-beta.1`，并确认测试环境的 FastGPT 主服务与 Plugin 服务已包含该能力：
+
+```bash
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev
+```
+
 启动后，将 FastGPT 页面复制的调试链接粘贴到 TUI 中。CLI 会用链接中的 connection key 换取短期 WSS connect token，并把本地插件挂载到 FastGPT 的调试通道。
 
 脚本或 Agent 场景可以使用非交互模式：
 
 ```bash
-pnpx @fastgpt-plugin/cli dev --no-interactive \
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive \
   --connect "https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange?connectionKey=fpg_dbg_..."
 ```
 
@@ -94,10 +110,10 @@ pnpx @fastgpt-plugin/cli dev --no-interactive \
 
 ```bash
 FASTGPT_PLUGIN_DEBUG_CONNECT_URL=https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange \
-  pnpx @fastgpt-plugin/cli dev --no-interactive --connect "fpg_dbg_..."
+  pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive --connect "fpg_dbg_..."
 ```
 
-`--connect` 成功连接后会保存 connection key，后续可直接运行 `pnpx @fastgpt-plugin/cli dev` 复用本地配置。TUI 中按 `c` 可重新输入并保存新的调试链接或 connection key。
+`--connect` 成功连接后会保存 connection key，后续可直接运行 `pnpx @fastgpt-plugin/cli dev`（`model:invoke` 插件请运行 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）复用本地配置。TUI 中按 `c` 可重新输入并保存新的调试链接或 connection key。
 
 ### 指定插件目录和监听变化
 
@@ -124,12 +140,13 @@ CLI 显示远程调试已就绪后，回到 FastGPT 测试环境：
 
 ### 常见联调异常排查
 
-| 异常现象 | 定位点 | 处理措施 |
-| --- | --- | --- |
-| WSS 连接建立失败或超时 | Connection Key 或网络路由 | 在 FastGPT 界面点击“刷新链接”，检查开发机到 Gateway 端口连通性与防火墙配置 |
-| FastGPT 页面看不到调试工具 | 调试账号与通道绑定 | 调试工具仅对生成调试链接的当前成员可见，核对登录账号与 CLI 连接所用 Key 是否同属一人 |
-| 输入参数验证报错 `Input validation error` | Zod Schema 约束 | 对照 `inputSchema` 检查字段必填项、类型、最小值及字符串约束，调整测试参数 |
-| 密钥读取结果为空 | `ctx.secrets` 传递状态 | 确认已在应用、工作流或 Agent 的工具配置中填写对应密钥，或在本地 CLI 使用 `--secrets` / `--secrets-file` 传入 |
+| 异常现象                                  | 定位点                           | 处理措施                                                                                                                                              |
+| ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WSS 连接建立失败或超时                    | Connection Key 或网络路由        | 在 FastGPT 界面点击“刷新链接”，检查开发机到 Gateway 端口连通性与防火墙配置                                                                            |
+| FastGPT 页面看不到调试工具                | 调试账号与通道绑定               | 调试工具仅对生成调试链接的当前成员可见，核对登录账号与 CLI 连接所用 Key 是否同属一人                                                                  |
+| 输入参数验证报错 `Input validation error` | Zod Schema 约束                  | 对照 `inputSchema` 检查字段必填项、类型、最小值及字符串约束，调整测试参数                                                                             |
+| 密钥读取结果为空                          | `ctx.secrets` 传递状态           | 确认已在应用、工作流或 Agent 的工具配置中填写对应密钥，或在本地 CLI 使用 `--secrets` / `--secrets-file` 传入                                          |
+| 模型反向调用被拒绝或报 `model_not_found`  | `manifest.permission` 或模型入参 | 确认已声明 `permission: ['model:invoke']`，输入字段使用 `Model`（`format: 'modelId'`），且传入的是当前团队可用的 FastGPT `modelId` 而非上游原始模型名 |
 
 ### 2.4 结束联调会话
 
@@ -141,24 +158,24 @@ FastGPT 页面中的「结束调试」会撤销当前成员的 debug channel，�
 
 <span id="构建检查和打包" />
 
-插件目录中通常可以直接运行：
+插件目录中通常可以直接运行（若插件使用了 `model:invoke`，请确保项目 `package.json` 的 `devDependencies` 中使用 `@fastgpt-plugin/cli@0.2.2-beta.1`，并使用带版本的 `check` 命令）：
 
 ```bash
 pnpm run test
 pnpm run build
-pnpx @fastgpt-plugin/cli check --entry . --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry . --output ./dist
 pnpm run pack
 ```
 
-也可以显式传入目录：
+也可以显式传入目录（`build --output` 以当前目录为基准，`check --output` 与 `pack --dist` 以 `--entry` 为基准）：
 
 ```bash
-pnpx @fastgpt-plugin/cli build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
-pnpx @fastgpt-plugin/cli check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
-pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist ./dist --output packages/tools/my-tool/out
 ```
 
-打包后生成用于安装与分发的 `.pkg` 文件，按[插件包与 SDK 参考](/zh-CN/plugin/package-reference#构建产物)检查产物。
+打包后生成用于安装与分发的 `.pkg` 文件，按[插件包与 SDK 参考](/plugin/package-reference#构建产物)检查产物。
 
 ## 4. 提交前验证清单
 
@@ -172,6 +189,7 @@ pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist packages/too
 - `inputSchema` 覆盖所有用户输入，并有必要的类型和范围约束。
 - `outputSchema` 与 handler 返回值一致。
 - `secretSchema` 覆盖全部密钥配置，敏感字段设置 `isSecret: true`。
+- `manifest.permission` 按最小权限原则声明；使用文件上传时声明 `file-upload:allow`，使用模型反向调用时声明 `model:invoke` 并通过 `Model`（`format: 'modelId'`）声明模型入参。
 - 外部 API 的成功、失败、空响应、超时和鉴权失败都有处理。
 - 错误信息可定位问题，并且不会泄露密钥或敏感响应。
 - `pnpm run test` 通过，或明确说明无法测试的原因。
@@ -218,4 +236,4 @@ gh repo create --public --source=. --remote=origin --push
 
 商业插件发布到私有仓库，按客户交付流程管理版本、密钥、安装包和验收记录。对外部 API、客户私有地址和账号密钥的处理需要单独记录安全边界。
 
-私有交付可以通过[团队安装](/zh-CN/plugin/team-installation)完成，也可以交给 root 管理员[安装系统工具](/zh-CN/guide/build/tools/system-plugins/upload_system_tool)。
+私有交付可以通过[团队安装](/plugin/team-installation)完成，也可以交给 root 管理员[安装系统工具](/guide/build/tools/system-plugins/upload_system_tool)。

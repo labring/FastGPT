@@ -1,5 +1,16 @@
 export type RedisOperationRole = 'command';
 
+export type RedisErrorCode =
+  | 'REDIS_CONFIGURATION_ERROR'
+  | 'REDIS_INVALID_ARGUMENT'
+  | 'REDIS_INVALID_RESPONSE'
+  | 'REDIS_OPERATION_FAILED'
+  | 'REDIS_OPERATION_TIMEOUT'
+  | 'REDIS_LEASE_UNAVAILABLE'
+  | 'REDIS_LEASE_LOST'
+  | 'REDIS_LEASE_ACQUIRE_FAILED'
+  | 'REDIS_LEASE_WAIT_TIMEOUT';
+
 export type RedisOperationErrorCode =
   | 'REDIS_INVALID_ARGUMENT'
   | 'REDIS_INVALID_RESPONSE'
@@ -8,16 +19,37 @@ export type RedisOperationErrorCode =
 
 export type RedisOperationOutcome = 'not-started' | 'failed' | 'unknown';
 
-/** Redis adapter 对外暴露的稳定 operation 错误基类，不包含完整 key 或业务数据。 */
-export class RedisOperationError extends Error {
-  readonly code: RedisOperationErrorCode;
-  readonly operation: string;
-  readonly role: RedisOperationRole;
-  readonly outcome: RedisOperationOutcome;
+/** Redis DAL 统一错误根基类（与 `DbError` 对齐：统一 `code` 与标准 Error `{ cause }`）。 */
+export class RedisError extends Error {
+  readonly code: RedisErrorCode;
   override readonly cause?: unknown;
 
   constructor({
-    // name,
+    message,
+    code,
+    cause
+  }: {
+    message: string;
+    code: RedisErrorCode;
+    cause?: unknown;
+  }) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = new.target.name;
+    this.code = code;
+    this.cause = cause;
+  }
+}
+
+export const isRedisError = (error: unknown): error is RedisError => error instanceof RedisError;
+
+/** Redis adapter 对外暴露的稳定 operation 错误基类，不包含完整 key 或业务数据。 */
+export class RedisOperationError extends RedisError {
+  override readonly code: RedisOperationErrorCode;
+  readonly operation: string;
+  readonly role: RedisOperationRole;
+  readonly outcome: RedisOperationOutcome;
+
+  constructor({
     message,
     code,
     operation,
@@ -32,13 +64,11 @@ export class RedisOperationError extends Error {
     outcome: RedisOperationOutcome;
     cause?: unknown;
   }) {
-    super(message);
-    this.name = new.target.name;
+    super({ message, code, cause });
     this.code = code;
     this.operation = operation;
     this.role = role;
     this.outcome = outcome;
-    this.cause = cause;
   }
 }
 

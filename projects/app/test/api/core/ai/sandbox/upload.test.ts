@@ -6,10 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 
 const mocks = vi.hoisted(() => ({
-  assertSandboxWorkspaceWritable: vi.fn(),
+  assertDockerSandboxWorkspaceWritable: vi.fn(),
   authSandboxRuntimeSession: vi.fn(),
   buildSandboxClientQueryFromChatSource: vi.fn(),
   createDirectories: vi.fn(),
+  enqueueSandboxDiskCheck: vi.fn(),
   getAgentSandboxDiskBytes: vi.fn(),
   getSandboxClient: vi.fn(),
   writeFiles: vi.fn()
@@ -33,9 +34,13 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/quota', async () => {
   >('@fastgpt/service/core/ai/sandbox/application/quota');
   return {
     ...actual,
-    assertSandboxWorkspaceWritable: mocks.assertSandboxWorkspaceWritable
+    assertDockerSandboxWorkspaceWritable: mocks.assertDockerSandboxWorkspaceWritable
   };
 });
+
+vi.mock('@fastgpt/service/core/ai/sandbox/application/diskCheck', () => ({
+  enqueueSandboxDiskCheck: mocks.enqueueSandboxDiskCheck
+}));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/interface/runtime', () => ({
   buildSandboxClientQueryFromChatSource: mocks.buildSandboxClientQueryFromChatSource
@@ -80,7 +85,7 @@ describe('sandbox upload API', () => {
     vi.clearAllMocks();
     uploadedContent = Buffer.alloc(0);
     mocks.getAgentSandboxDiskBytes.mockReturnValue(10 * 1024 * 1024);
-    mocks.assertSandboxWorkspaceWritable.mockResolvedValue(undefined);
+    mocks.assertDockerSandboxWorkspaceWritable.mockResolvedValue(undefined);
     mocks.authSandboxRuntimeSession.mockResolvedValue({
       uid: 'user-1',
       sourceType: ChatSourceTypeEnum.app,
@@ -93,6 +98,9 @@ describe('sandbox upload API', () => {
     });
     mocks.getSandboxClient.mockResolvedValue({
       opensandbox: {
+        sandboxId: 'sandbox-1',
+        workspaceClaimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app,
         createDirectories: mocks.createDirectories,
         writeFiles: mocks.writeFiles
       },
@@ -124,10 +132,7 @@ describe('sandbox upload API', () => {
       userId: 'user-1',
       chatId: 'chat-1'
     });
-    expect(mocks.assertSandboxWorkspaceWritable).toHaveBeenCalledWith(expect.anything(), {
-      rethrowRecoverable: true,
-      incomingBytes: 4
-    });
+    expect(mocks.assertDockerSandboxWorkspaceWritable).toHaveBeenCalledWith(expect.anything());
     expect(mocks.createDirectories).toHaveBeenCalledWith(['/workspace/sessions/chat-1/uploads']);
     expect(mocks.writeFiles).toHaveBeenCalledWith([
       {
@@ -141,6 +146,13 @@ describe('sandbox upload API', () => {
     );
     expect(mocks.createDirectories.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.writeFiles.mock.invocationCallOrder[0]
+    );
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'sandbox-1',
+        workspaceClaimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app
+      })
     );
   });
 
@@ -156,16 +168,20 @@ describe('sandbox upload API', () => {
     expect(mocks.authSandboxRuntimeSession).toHaveBeenCalledTimes(1);
     expect(mocks.getSandboxClient).not.toHaveBeenCalled();
     expect(mocks.writeFiles).not.toHaveBeenCalled();
+    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 
-  it('rejects upload before writing when sandbox disk quota is exceeded', async () => {
-    mocks.assertSandboxWorkspaceWritable.mockRejectedValueOnce(new Error('disk quota exceeded'));
+  it('rejects upload before writing when Docker disk quota is exceeded', async () => {
+    mocks.assertDockerSandboxWorkspaceWritable.mockRejectedValueOnce(
+      new Error('disk quota exceeded')
+    );
     const req = createReq();
 
     await expect(handler(req)).rejects.toThrow('disk quota exceeded');
 
     expect(mocks.createDirectories).not.toHaveBeenCalled();
     expect(mocks.writeFiles).not.toHaveBeenCalled();
+    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 
   it('maps ENOSPC write failure to agentSandboxDiskQuotaExceeded', async () => {
@@ -179,6 +195,13 @@ describe('sandbox upload API', () => {
 
     await expect(handler(createReq())).rejects.toThrowError(
       new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+    );
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'sandbox-1',
+        workspaceClaimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app
+      })
     );
   });
 });

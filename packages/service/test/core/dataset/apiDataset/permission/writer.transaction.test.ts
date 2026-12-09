@@ -16,7 +16,8 @@ const { applyCollectionPermissionStates } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/writer');
 const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
 const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 const apiDatasetServer = {
   apiServer: { baseUrl: 'https://example.com' },
@@ -76,7 +77,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     ).rejects.toMatchObject({ name: 'PermissionSyncCancelledError' });
 
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId
@@ -114,7 +115,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
       { _id: datasetId },
       { $set: { apiDatasetServer: { ...apiDatasetServer, permissionSync: false } } }
     );
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: collectionId,
@@ -144,7 +145,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
 
     // 人工新增的成员 ACL 必须保留，旧轮次不能报告成功
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId,
@@ -228,7 +229,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     expect(result).toEqual({ updated: 1 });
     expect((await MongoDatasetCollection.findById(folderId).lean())?.inheritPermission).toBe(false);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: inheritingChildId,
@@ -237,7 +238,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
       })
     ).toBe(1);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: preservedChildId,
@@ -312,7 +313,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
       false
     );
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId,

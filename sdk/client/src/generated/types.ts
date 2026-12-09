@@ -285,7 +285,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     } | null;
     /** 按 tmbId 解析的鉴权成员信息，仅用于展示 */
     authMember?: {
@@ -294,7 +294,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     } | null;
     /** 版本名称 */
     versionName?: string | null;
@@ -7296,6 +7296,8 @@ export type DatasetsCollectionsDetailRes = {
     | 'imageParse';
   /** 最慢训练阶段状态 */
   slowestTrainingStatus: 'running' | 'error' | 'ready';
+  /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
+  pausedStatus?: 'paused_unpaid' | 'paused_capacity';
 };
 
 /** 申请知识库集合批量下载凭证 请求参数（POST /core/dataset/collection/getDownloadTicket） */
@@ -7430,6 +7432,8 @@ export type DatasetsCollectionsListRes = {
       | 'imageParse';
     /** 最慢训练阶段状态 */
     slowestTrainingStatus: 'running' | 'error' | 'ready';
+    /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
+    pausedStatus?: 'paused_unpaid' | 'paused_capacity';
   }>;
 };
 
@@ -8006,7 +8010,7 @@ export type DatasetsDetailRes = {
   vectorModel?: {
     /** 每固定计价单位的积分单价；缺省免费 */
     pricing?: {
-      /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+      /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
       unitPrice?: number;
     };
     provider: string;
@@ -8277,7 +8281,7 @@ export type DatasetsListRes = {
     vectorModel?: {
       /** 每固定计价单位的积分单价；缺省免费 */
       pricing?: {
-        /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+        /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
         unitPrice?: number;
       };
       provider: string;
@@ -8323,7 +8327,7 @@ export type DatasetsListRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     };
   }>;
 };
@@ -8729,7 +8733,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8798,7 +8802,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8810,7 +8814,7 @@ export type ModelsCatalogRes = {
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
           pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+            /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
             unitPrice?: number;
           };
           type: 'embedding';
@@ -8846,7 +8850,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8858,7 +8862,7 @@ export type ModelsCatalogRes = {
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
           pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+            /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
             unitPrice?: number;
           };
           type: 'rerank';
@@ -8888,7 +8892,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8898,11 +8902,20 @@ export type ModelsCatalogRes = {
           isUpcomingDeprecation?: boolean;
           /** 是否为测试模式 */
           testMode?: boolean;
-          /** 每固定计价单位的积分单价；缺省免费 */
-          pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
-            unitPrice?: number;
-          };
+          /** TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费 */
+          pricing?:
+            | {
+                type: 'characters';
+                /** 每百万字符的积分单价 */
+                unitPrice?: number;
+              }
+            | {
+                type: 'tokens';
+                /** 每百万输入 Tokens 的积分单价 */
+                inputPrice?: number;
+                /** 每百万输出 Tokens 的积分单价 */
+                outputPrice?: number;
+              };
           type: 'tts';
           config: {
             voices: Array<{
@@ -8933,7 +8946,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -9032,7 +9045,7 @@ export type ModelsListRes = {
         type: 'embedding';
         /** 每固定计价单位的积分单价；缺省免费 */
         pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+          /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
           unitPrice?: number;
         };
         config: {
@@ -9050,7 +9063,7 @@ export type ModelsListRes = {
         type: 'rerank';
         /** 每固定计价单位的积分单价；缺省免费 */
         pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+          /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
           unitPrice?: number;
         };
         config: {
@@ -9066,11 +9079,20 @@ export type ModelsListRes = {
         testMode?: boolean;
         /** 模型类型 */
         type: 'tts';
-        /** 每固定计价单位的积分单价；缺省免费 */
-        pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
-          unitPrice?: number;
-        };
+        /** TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费 */
+        pricing?:
+          | {
+              type: 'characters';
+              /** 每百万字符的积分单价 */
+              unitPrice?: number;
+            }
+          | {
+              type: 'tokens';
+              /** 每百万输入 Tokens 的积分单价 */
+              inputPrice?: number;
+              /** 每百万输出 Tokens 的积分单价 */
+              outputPrice?: number;
+            };
       }
     | {
         /** 模型展示名称 */

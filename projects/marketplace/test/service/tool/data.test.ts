@@ -27,6 +27,7 @@ const compareVersions = (a: string, b: string) => {
 
 vi.mock('../../../src/service/plugin/repo', () => ({
   compareVersions,
+  MARKETPLACE_TOOL_LIST_CACHE_TTL_MS: 10 * 60 * 1000,
   pluginRepo: repoMocks
 }));
 
@@ -187,6 +188,19 @@ describe('marketplace tool data service', () => {
       toolId: 'tool-a',
       version: '2.0.0',
       latestOnly: false
+    });
+  });
+
+  it('keeps latestOnly enabled when filtering by toolId without version', async () => {
+    repoMocks.listToolManifests.mockResolvedValue([createManifest({ version: '2.0.0' })]);
+    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
+
+    const { getToolList } = await import('../../../src/service/tool/data');
+    await getToolList({ toolId: 'tool-a' });
+
+    expect(repoMocks.listToolManifests).toHaveBeenCalledWith({
+      toolId: 'tool-a',
+      latestOnly: true
     });
   });
 

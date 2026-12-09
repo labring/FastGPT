@@ -56,7 +56,14 @@ describe('whoami OpenAPI contract', () => {
       },
       isRoot: false,
       session: {
+        sessionId: `${objectId}:device`,
+        serverTime: 1762752000000,
         createdAt: 1762752000000,
+        accessExpiresAt: 1762752900000,
+        refreshExpiresAt: 1763356800000,
+        absoluteExpiresAt: 1765344000000,
+        generation: 1,
+        contextVersion: 1,
         expiresAt: 1763356800000
       }
     });

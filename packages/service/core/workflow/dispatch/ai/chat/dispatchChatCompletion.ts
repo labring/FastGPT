@@ -39,7 +39,6 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     usageId,
     params: {
       modelId,
-      model,
       temperature,
       maxToken,
       history = 6,
@@ -74,8 +73,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
   const modelConstantsData = await loadWorkflowModelResource({
     appTeamId: runningAppInfo.teamId,
     userInfo: runningUserInfo,
-    modelId,
-    model
+    modelId
   });
 
   try {
@@ -250,7 +248,11 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
           query: `${userChatInput}`,
           maxToken: max_tokens,
           reasoningText,
-          historyPreview: getHistoryPreview(chatCompleteMessages, 10000, aiChatVision),
+          historyPreview: getHistoryPreview({
+            completeMessages: chatCompleteMessages,
+            size: 10000,
+            useVision: aiChatVision
+          }),
           contextTotalLen: completeMessages.length,
           finishReason: finish_reason,
           llmRequestIds: [requestId], // 记录 LLM 请求追踪 ID
@@ -278,7 +280,11 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
         query: `${userChatInput}`,
         maxToken: max_tokens,
         reasoningText,
-        historyPreview: getHistoryPreview(chatCompleteMessages, 10000, aiChatVision),
+        historyPreview: getHistoryPreview({
+          completeMessages: chatCompleteMessages,
+          size: 10000,
+          useVision: aiChatVision
+        }),
         contextTotalLen: completeMessages.length,
         finishReason: finish_reason,
         llmRequestIds: [requestId], // 记录 LLM 请求追踪 ID

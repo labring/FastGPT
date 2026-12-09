@@ -1,121 +1,63 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMongoTestHarness, createOceanBaseTestHarness } from '@fastgpt/dal/db/testing';
+import {
+  inspectDalRegistryCompleteness,
+  verifyMongoCollectionsIndexSync,
+  verifyOceanBaseDdlsIdempotent
+} from '@fastgpt/dal/testing/schemaGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
+const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
 
-const collectSchemaFiles = (rootDir: string): string[] => {
-  const results: string[] = [];
-  if (!fs.existsSync(rootDir)) {
-    return results;
-  }
-  const stack = [rootDir];
-  while (stack.length > 0) {
-    const dir = stack.pop()!;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (
-        entry.name === 'node_modules' ||
-        entry.name === 'test' ||
-        entry.name === 'dist' ||
-        entry.name === '.git'
-      ) {
-        continue;
-      }
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      } else if (
-        entry.isFile() &&
-        /(?:schema|Schema)[A-Za-z0-9_]*\.ts$|^ttl\.ts$/.test(entry.name)
-      ) {
-        results.push(fullPath);
-      }
-    }
-  }
-  return results.sort();
-};
+/**
+ * 严格冻结的过渡期窄视图部分仓储白名单（禁止新增，只能随完整集合迁移逐个缩减）。
+ * 新集合必须以完整域仓储形式接入 `coreMongoCollections`；只读跨集合聚合必须进入 CQRS 只读视图白名单。
+ */
+const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set([
+  'dataset',
+  'datasetCollection',
+  'org',
+  'teamMember',
+  'user'
+]);
 
-describe('CI schema & index guardrails', () => {
+/** 独立跨集合只读 CQRS 视图仓储白名单（不拥有物理集合写契约与索引定义）。 */
+const CQRS_READ_VIEW_REPOS = new Set(['datasetTrainingError']);
+
+describe('CI schema & registry guardrails (Main OSS)', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
   it('syncs coreMongoCollections additively with zero missing indexes or drift', async () => {
-    const harness = await createMongoTestHarness({ collections: [] });
-    try {
-      const syncReport = await syncMongoCollectionIndexes({
-        client: harness.client,
-        collections: coreMongoCollections
-      });
-      expect(syncReport.errors).toEqual([]);
-
-      const inspect = await inspectMongoIndexes({
-        client: harness.client,
-        collections: coreMongoCollections
-      });
-      expect(inspect.missingIndexes).toEqual([]);
-      expect(inspect.optionMismatches).toEqual([]);
-      expect(inspect.extraManagedIndexes).toEqual([]);
-    } finally {
-      await harness.close();
-    }
+    const { syncReport, inspectReport } =
+      await verifyMongoCollectionsIndexSync(coreMongoCollections);
+    expect(syncReport.errors).toEqual([]);
+    expect(inspectReport.missingIndexes).toEqual([]);
+    expect(inspectReport.optionMismatches).toEqual([]);
+    expect(inspectReport.extraManagedIndexes).toEqual([]);
   });
 
   it('executes coreOceanBaseDdls idempotently against real OceanBase/SeekDB when FASTGPT_TEST_OCEANBASE_URI is provided', async () => {
-    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
-    const required = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
-
-    if (required) {
-      expect(
-        obUri.length > 0,
-        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI'
-      ).toBe(true);
-    }
-
-    if (obUri.length === 0) {
-      return;
-    }
-
-    const harness = await createOceanBaseTestHarness({
-      uri: obUri,
-      tables: [],
-      ddls: coreOceanBaseDdls
+    await verifyOceanBaseDdlsIdempotent({
+      ddls: coreOceanBaseDdls,
+      uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
+      required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-    await harness.close();
   });
 
-  it('enforces zero deprecated: true index tombstones across production Mongo schemas (and Pro when required)', () => {
-    const scanRoots = [
-      path.join(REPO_ROOT, 'packages/dal/db/repos'),
-      path.join(REPO_ROOT, 'packages/service')
-    ];
+  it('enforces whole-repo registration, repo.type.ts presence, frozen partial-repo allowlist, and OceanBase DDL completeness', () => {
+    const violations = inspectDalRegistryCompleteness({
+      reposRoot: DAL_REPOS_ROOT,
+      registryFilePath: path.join(DAL_REPOS_ROOT, 'registry.ts'),
+      registeredMongoCount: coreMongoCollections.length,
+      registeredOceanBaseCount: coreOceanBaseDdls.length,
+      frozenPartialRepos: FROZEN_TRANSITIONAL_PARTIAL_REPOS,
+      cqrsReadViewRepos: CQRS_READ_VIEW_REPOS
+    });
 
-    const proAdminSrc = path.join(REPO_ROOT, 'pro/admin/src');
-    const requirePro = process.env.FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD === '1';
-    if (requirePro) {
-      expect(
-        fs.existsSync(proAdminSrc),
-        `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1 requires ${proAdminSrc}`
-      ).toBe(true);
-    }
-    if (fs.existsSync(proAdminSrc)) {
-      scanRoots.push(proAdminSrc);
-    }
-
-    const offenders: string[] = [];
-    for (const root of scanRoots) {
-      for (const file of collectSchemaFiles(root)) {
-        const content = fs.readFileSync(file, 'utf8');
-        if (/\bdeprecated\s*:\s*true\b/.test(content)) {
-          offenders.push(path.relative(REPO_ROOT, file));
-        }
-      }
-    }
-
-    expect(offenders).toEqual([]);
+    expect(violations).toEqual([]);
   });
 });

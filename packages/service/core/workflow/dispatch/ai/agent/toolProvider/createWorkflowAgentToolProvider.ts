@@ -81,7 +81,7 @@ export const createWorkflowAgentToolProvider = ({
   const readFileMaxFileAmount = workflowContext.fileContext.limits.maxFileAmount;
   const readFileExecutor = createAgentLoopCoreReadFileExecutor({
     enabled: true,
-    execute: async ({ files }) =>
+    execute: async ({ files, attachedMediaUrls }) =>
       dispatchWorkflowReadFiles({
         files,
         teamId: context.runningUserInfo.teamId,
@@ -89,6 +89,7 @@ export const createWorkflowAgentToolProvider = ({
         customPdfParse: context.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: context.usageId,
         maxFileAmount: readFileMaxFileAmount,
+        attachedMediaUrls,
         signal: workflowContext.stopSignal
       })
   });

@@ -1,9 +1,18 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { SystemPluginToolRepository } from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
 
 const mocks = vi.hoisted(() => ({
   listTools: vi.fn(),
   listModerationPlugins: vi.fn()
 }));
+
+const { systemToolOverrides } = vi.hoisted(
+  (): {
+    systemToolOverrides: Partial<Pick<SystemPluginToolRepository, 'listAll'>>;
+  } => ({ systemToolOverrides: {} })
+);
 
 vi.mock('../../../../thirdProvider/fastgptPlugin/index', () => ({
   pluginClient: { listTools: mocks.listTools },
@@ -14,9 +23,17 @@ vi.mock('../../../../thirdProvider/fastgptPlugin/moderation', () => ({
   listModerationPlugins: mocks.listModerationPlugins
 }));
 
-vi.mock('../../../../plugin/tool/systemToolSchema', () => ({
-  MongoSystemTool: { find: () => ({ lean: () => Promise.resolve([]) }) }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SystemPluginToolRepository',
+    overrides: systemToolOverrides
+  });
+});
 
 import { SystemToolRepo } from '../../../../core/app/tool/systemTool/systemTool.repo';
 import { listModerationPlugins } from '../../../../thirdProvider/fastgptPlugin/moderation';
@@ -35,6 +52,11 @@ describe('tool list and moderation list are isolated', () => {
     vi.clearAllMocks();
     mocks.listTools.mockResolvedValue([]);
     mocks.listModerationPlugins.mockResolvedValue([]);
+    systemToolOverrides.listAll = vi.fn<SystemPluginToolRepository['listAll']>(async () => []);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(systemToolOverrides);
   });
 
   it('does not pass a types filter for the tool list, inheriting the tool-only default', async () => {

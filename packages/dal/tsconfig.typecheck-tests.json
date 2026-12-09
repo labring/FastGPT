@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["test/**/*.typecheck.ts"],
+  "exclude": ["node_modules", "dist", "coverage", ".tsc-out"]
+}

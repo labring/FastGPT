@@ -161,55 +161,75 @@ async function request(url: string, data: any, config: ConfigType, method: strin
 
 /**
  * GET 请求
- * @param {String} url - 请求路径
- * @param {Object} params - 查询参数
- * @param {Object} config - 请求配置
- * @returns {Promise<T>}
  */
-export function GET<T = undefined>(url: string, params = {}, config: ConfigType = {}): Promise<T> {
+export function GET<T = undefined>({
+  url,
+  params = {},
+  config = {}
+}: {
+  url: string;
+  params?: any;
+  config?: ConfigType;
+}): Promise<T> {
   return request(url, params, config, 'GET');
 }
 
 /**
  * POST 请求
- * @param {String} url - 请求路径
- * @param {Object} data - 请求体数据
- * @param {Object} config - 请求配置
- * @returns {Promise<T>}
  */
-export function POST<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
+export function POST<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
   return request(url, data, config, 'POST');
 }
 
 /**
  * PUT 请求
- * @param {String} url - 请求路径
- * @param {Object} data - 请求体数据
- * @param {Object} config - 请求配置
- * @returns {Promise<T>}
  */
-export function PUT<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
+export function PUT<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
   return request(url, data, config, 'PUT');
 }
 
 /**
  * DELETE 请求
- * @param {String} url - 请求路径
- * @param {Object} data - 请求体数据
- * @param {Object} config - 请求配置
- * @returns {Promise<T>}
  */
-export function DELETE<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
+export function DELETE<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
   return request(url, data, config, 'DELETE');
 }
 
 /**
  * PATCH 请求
- * @param {String} url - 请求路径
- * @param {Object} data - 请求体数据
- * @param {Object} config - 请求配置
- * @returns {Promise<T>}
  */
-export function PATCH<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
+export function PATCH<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
   return request(url, data, config, 'PATCH');
 }

@@ -125,11 +125,15 @@ const stepExecutions = meter.createCounter(`${prefix}.step.count`, {
   description: 'Workflow step execution count'
 });
 
-export async function observeWorkflowRun<T>(
-  attributes: WorkflowRunMetricAttributes,
-  fn: () => Promise<T> | T,
-  options?: ObserveWorkflowRunOptions<T>
-): Promise<T> {
+export async function observeWorkflowRun<T>({
+  attributes,
+  fn,
+  options
+}: {
+  attributes: WorkflowRunMetricAttributes;
+  fn: () => Promise<T> | T;
+  options?: ObserveWorkflowRunOptions<T>;
+}): Promise<T> {
   const baseAttributes = toRunMetricAttributes(attributes);
 
   return observeOperation({
@@ -154,11 +158,15 @@ export async function observeWorkflowRun<T>(
   });
 }
 
-export async function observeWorkflowStep<T>(
-  attributes: WorkflowStepMetricAttributes,
-  fn: () => Promise<T> | T,
-  options?: ObserveMetricOptions<T>
-): Promise<T> {
+export async function observeWorkflowStep<T>({
+  attributes,
+  fn,
+  options
+}: {
+  attributes: WorkflowStepMetricAttributes;
+  fn: () => Promise<T> | T;
+  options?: ObserveMetricOptions<T>;
+}): Promise<T> {
   return observeOperation({
     fn,
     options,

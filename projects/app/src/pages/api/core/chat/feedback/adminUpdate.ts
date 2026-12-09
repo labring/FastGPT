@@ -20,6 +20,7 @@ async function handler(req: ApiRequestProps): Promise<AdminUpdateFeedbackRespons
     chatId,
     dataId,
     datasetId,
+    collectionId,
     feedbackDataId,
     q,
     a,
@@ -53,7 +54,8 @@ async function handler(req: ApiRequestProps): Promise<AdminUpdateFeedbackRespons
     {
       adminFeedback: {
         datasetId,
-        dataId: feedbackDataId,
+        collectionId: collectionId ?? '',
+        feedbackDataId,
         q,
         a
       }

@@ -2,6 +2,7 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, vi } from 'vitest';
 import {
   createSkillFolder,
+  findSkillAndAllChildren,
   getSkillFolderPath
 } from '@fastgpt/service/core/ai/skill/manage/folder';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -34,9 +35,24 @@ describe('createSkillFolder', () => {
     >('@fastgpt/service/common/mongo/sessionRun');
     const child = await mongoSessionRun(async (session) => {
       const parent = await createSkillFolder({ ...scope, name: 'parent' }, session);
-      return createSkillFolder({ ...scope, name: 'child', parentId: String(parent._id) }, session);
+      const createdChild = await createSkillFolder(
+        { ...scope, name: 'child', parentId: String(parent._id) },
+        session
+      );
+      const inTxSubtree = await findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(parent._id),
+        session
+      });
+      expect(inTxSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
+      return createdChild;
     });
     expect(await MongoAgentSkills.countDocuments({ _id: child._id })).toBe(1);
+    const committedSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(child.parentId)
+    });
+    expect(committedSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
   });
 
   it('persists inheritPermission and defaults it to true', async () => {
@@ -84,14 +100,22 @@ describe('getSkillFolderPath', () => {
     const scope = fixture();
     const root = await createSkillFolder({ ...scope, name: 'root' });
     const child = await createSkillFolder({ ...scope, name: 'child', parentId: String(root._id) });
-    await expect(getSkillFolderPath(null, 'current', scope.teamId)).resolves.toEqual([]);
     await expect(
-      getSkillFolderPath(new Types.ObjectId().toHexString(), 'current', scope.teamId)
+      getSkillFolderPath({ skillId: null, type: 'current', teamId: scope.teamId })
     ).resolves.toEqual([]);
-    await expect(getSkillFolderPath(String(child._id), 'parent', scope.teamId)).resolves.toEqual([
-      { parentId: String(root._id), parentName: 'root' }
-    ]);
-    await expect(getSkillFolderPath(String(child._id), 'current', scope.teamId)).resolves.toEqual([
+    await expect(
+      getSkillFolderPath({
+        skillId: new Types.ObjectId().toHexString(),
+        type: 'current',
+        teamId: scope.teamId
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      getSkillFolderPath({ skillId: String(child._id), type: 'parent', teamId: scope.teamId })
+    ).resolves.toEqual([{ parentId: String(root._id), parentName: 'root' }]);
+    await expect(
+      getSkillFolderPath({ skillId: String(child._id), type: 'current', teamId: scope.teamId })
+    ).resolves.toEqual([
       { parentId: String(root._id), parentName: 'root' },
       { parentId: String(child._id), parentName: 'child' }
     ]);
@@ -105,7 +129,11 @@ describe('getSkillFolderPath', () => {
         ? a
         : await createSkillFolder({ ...scope, name: 'B', parentId: String(a._id) });
     await MongoAgentSkills.updateOne({ _id: a._id }, { parentId: b._id });
-    const paths = await getSkillFolderPath(String(a._id), 'current', scope.teamId);
+    const paths = await getSkillFolderPath({
+      skillId: String(a._id),
+      type: 'current',
+      teamId: scope.teamId
+    });
     expect(paths.map(({ parentId }) => parentId)).toEqual(
       cycle === 'self' ? [String(a._id)] : [String(b._id), String(a._id)]
     );
@@ -124,7 +152,11 @@ describe('getSkillFolderPath', () => {
       });
       ids.push(String(folder._id));
     }
-    const paths = await getSkillFolderPath(ids.at(-1)!, 'current', scope.teamId);
+    const paths = await getSkillFolderPath({
+      skillId: ids.at(-1)!,
+      type: 'current',
+      teamId: scope.teamId
+    });
     expect(paths.map(({ parentId }) => parentId)).toEqual(ids.slice(1));
   });
 });

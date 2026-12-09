@@ -1,4 +1,7 @@
-import { FlowValueTypeMap } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowValueTypeMap,
+  FlowNodeInputTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   Box,
   Button,
@@ -11,7 +14,6 @@ import {
   Switch
 } from '@chakra-ui/react';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   type CustomFieldConfigType,
   type FlowNodeInputItemType
@@ -21,7 +23,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import React, { useCallback, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useMount } from 'ahooks';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -39,7 +41,7 @@ const PluginOutputEditModal = ({
   onClose: () => void;
   onSubmit: (e: { data: FlowNodeInputItemType; isChangeKey: boolean }) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const isEdit = !!defaultOutput.key;
 
@@ -63,7 +65,7 @@ const PluginOutputEditModal = ({
     if (!customOutputConfig.selectValueTypeList) return [];
 
     const dataTypeSelectList = Object.values(FlowValueTypeMap).map((item) => ({
-      label: t(item.label as any),
+      label: t(item.label),
       value: item.value
     }));
 
@@ -111,7 +113,7 @@ const PluginOutputEditModal = ({
     [defaultOutput.key, isEdit, keys, onClose, onSubmit, toast, t]
   );
   const onSubmitError = useCallback(
-    (e: Object) => {
+    (e: object) => {
       for (const item of Object.values(e)) {
         if (item.message) {
           toast({

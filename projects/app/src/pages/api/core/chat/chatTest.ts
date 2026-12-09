@@ -220,6 +220,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       value: workflowQuery
     };
 
+    const appSandboxEnabled = isAppSandboxEnabledInNodes(nodes);
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -234,6 +235,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       responseChatItemId: roundState.responseChatItemId,
       interactive,
       fixedTitle: pluginFixedTitle,
+      appSandboxEnabled,
       locale: getLocale(req)
     });
 
@@ -296,7 +298,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         teamId: app.teamId,
         tmbId: app.tmbId
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(tmbId)),
+        hasVerifiedMember: true
+      },
 
       chatId: runningChatId,
       responseChatItemId,
@@ -341,8 +346,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       durationSeconds,
       systemMetadata: {
         originIp,
-        // 本轮根节点配置与会话累计启用事实分开保存，子流程成功状态由 summary 承担。
-        [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: isAppSandboxEnabledInNodes(nodes)
+        [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: appSandboxEnabled
       },
       workflowRuntimeSummary
     };

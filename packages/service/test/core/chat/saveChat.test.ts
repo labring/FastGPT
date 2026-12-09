@@ -14,9 +14,18 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import {
+  findAppChatLogDocs,
+  findOneAppChatLogDoc,
+  updateOneAppChatLogDoc
+} from '@test/utils/appChatLogFixture';
+import {
+  countChatItemResponseDocs,
+  findChatItemResponseDocs,
+  insertChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   ChatSourceEnum,
@@ -219,12 +228,12 @@ describe('pushChatRecords', () => {
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '第二渠道'
       });
-      let buckets = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId }).lean();
+      let buckets = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(buckets).toHaveLength(1);
       expect(String(buckets[0].publishSource?.id)).toBe(testTmbId);
       expect(buckets[0].sourceName).toBe('首条渠道');
       expect(buckets[0].chatItemCount).toBe(2);
-      await MongoAppChatLog.updateOne(
+      await updateOneAppChatLogDoc(
         { _id: buckets[0]._id },
         { $set: { updateTime: new Date(Date.now() - 16 * 60 * 1000) } }
       );
@@ -233,9 +242,10 @@ describe('pushChatRecords', () => {
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '新桶渠道'
       });
-      buckets = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId })
-        .sort({ _id: 1 })
-        .lean();
+      buckets = await findAppChatLogDocs(
+        { appId: testAppId, chatId: props.chatId },
+        { sort: { _id: 1 } }
+      );
       expect(buckets).toHaveLength(2);
       expect(String(buckets[1].publishSource?.id)).toBe(testAppId);
       expect(buckets[1].sourceName).toBe('新桶渠道');
@@ -489,8 +499,8 @@ describe('pushChatRecords', () => {
 
       const [aiItem, responseCount, log] = await Promise.all([
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
-        MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId }),
-        MongoAppChatLog.findOne({ appId: testAppId, chatId: props.chatId })
+        countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId }),
+        findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId })
       ]);
       expect(aiItem?.responseData).toBeUndefined();
       expect(responseCount).toBe(0);
@@ -522,7 +532,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const logs = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId });
+      const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
       expect(logs[0].errorCount).toBe(0);
     });
@@ -547,7 +557,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const logs = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId });
+      const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
       expect(logs[0].totalPoints).toBe(15);
     });
@@ -575,8 +585,8 @@ describe('pushChatRecords', () => {
       const [chat, aiItem, log, responseCount] = await Promise.all([
         MongoChat.findOne({ appId: testAppId, chatId: props.chatId }),
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
-        MongoAppChatLog.findOne({ appId: testAppId, chatId: props.chatId }),
-        MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId })
+        findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId }),
+        countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId })
       ]);
 
       expect(chat?.errorCount).toBe(1);
@@ -628,9 +638,11 @@ describe('pushChatRecords', () => {
       serviceEnv.CHAT_LOG_INTERVAL = 50;
       serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = 'test-';
 
+      const aiDataId = 'log-push-ai-data-id';
       const props = createMockProps(
         {
           aiContent: {
+            dataId: aiDataId,
             obj: ChatRoleEnum.AI,
             value: [
               {
@@ -642,27 +654,25 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
-      const aiItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      }).lean();
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: props.chatId,
-        chatItemDataId: aiItem?.dataId,
-        data: {
-          nodeId: 'log-node',
-          id: 'log-response',
-          moduleType: FlowNodeTypeEnum.chatNode,
-          moduleName: 'Log Chat',
-          runningTime: 1.25,
-          totalPoints: 4
+      // 预设 aiContent.dataId 并在 pushChatRecords 启动日志推送定时器之前先落库响应明细，消除 50ms 竞态。
+      await insertChatItemResponseDocs([
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: props.chatId,
+          chatItemDataId: aiDataId,
+          data: {
+            nodeId: 'log-node',
+            id: 'log-response',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moduleName: 'Log Chat',
+            runningTime: 1.25,
+            totalPoints: 4
+          }
         }
-      });
+      ]);
+      await pushChatRecords(props);
 
       await vi.waitFor(() => expect(axiosPostMock).toHaveBeenCalledTimes(1));
 
@@ -702,7 +712,7 @@ describe('pushChatRecords', () => {
       });
     });
 
-    it('should strip client appSandboxEnabled metadata on non-test chats and persist runtime hasAgentSandbox in summary', async () => {
+    it('should strip client appSandboxEnabled metadata on non-test chats while persisting token summary', async () => {
       const props = createMockProps(
         {
           chatId: 'sandbox-security-chat',
@@ -716,8 +726,7 @@ describe('pushChatRecords', () => {
             errorCount: 0,
             totalPoints: 0,
             llmInputTokens: 3,
-            llmOutputTokens: 5,
-            hasAgentSandbox: true
+            llmOutputTokens: 5
           }
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
@@ -729,8 +738,7 @@ describe('pushChatRecords', () => {
       expect(chat?.metadata).toEqual({ source: 'api' });
       expect(chat?.summary).toEqual({
         llmInputTokens: 3,
-        llmOutputTokens: 5,
-        hasAgentSandbox: true
+        llmOutputTokens: 5
       });
     });
 
@@ -925,13 +933,23 @@ describe('pushChatRecords', () => {
       expect(aiItem?.dataId).toBe(responseChatItemId);
       expect(aiItem?.value[0].text?.content).toBe('Final answer');
 
-      const responses = await MongoChatItemResponse.find({
+      const responses = await findChatItemResponseDocs({
         appId: testAppId,
         chatId: props.chatId,
         chatItemDataId: responseChatItemId
       });
       expect(responses).toHaveLength(0);
       expect(aiItem?.responseData).toBeUndefined();
+
+      const finalizedLog = await findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId });
+      expect(finalizedLog).toMatchObject({
+        chatItemCount: 1,
+        errorCount: 0,
+        totalPoints: 0,
+        totalInputTokens: 13,
+        totalOutputTokens: 17,
+        isFirstChat: true
+      });
     });
 
     it('should persist skill edit uploaded files by removing S3 TTL after finalization', async () => {
@@ -971,7 +989,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         bucketName: S3Buckets.private,
         minioKey: fileKey,
         expiredTime: new Date(Date.now() + 60 * 60 * 1000)
@@ -1010,11 +1028,12 @@ describe('pushChatRecords', () => {
 
       await finalizeChatRound(props);
 
-      const ttl = await MongoS3TTL.findOne({
-        bucketName: S3Buckets.private,
-        minioKey: fileKey
-      }).lean();
-      expect(ttl).toBeNull();
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [fileKey]
+        })
+      ).toEqual([]);
 
       const humanItem = await MongoChatItem.findOne({
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -1142,6 +1161,89 @@ describe('pushChatRecords', () => {
         [rootKey]: rootMemory,
         [recursiveKey]: { city: 'recursive-city' },
         [scopedChildKey]: { updated: true }
+      });
+    });
+
+    it('increments active app_chat_logs bucket metrics on interactive continuation without creating a new bucket', async () => {
+      const chatId = 'interactive-log-merge-chat';
+      const baseProps = createMockProps(
+        {
+          chatId,
+          workflowRuntimeSummary: {
+            citeCollectionIds: [],
+            responseIds: [],
+            finishedNodeIds: [],
+            hasLoopRunBreak: false,
+            hasToolStop: false,
+            hasNestedEnd: false,
+            errorCount: 0,
+            totalPoints: 2,
+            llmInputTokens: 10,
+            llmOutputTokens: 20
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await pushChatRecords(baseProps);
+
+      await MongoChatItem.create({
+        chatId,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        obj: ChatRoleEnum.AI,
+        dataId: 'interactive-log-submit',
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              params: { userSelectedVal: undefined, options: ['Continue'] }
+            }
+          }
+        ]
+      });
+
+      await updateInteractiveChat({
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Continue' } }] },
+            aiContent: { obj: ChatRoleEnum.AI, value: [] },
+            durationSeconds: 1.5,
+            workflowRuntimeSummary: {
+              citeCollectionIds: [],
+              responseIds: [],
+              finishedNodeIds: [],
+              hasLoopRunBreak: false,
+              hasToolStop: false,
+              hasNestedEnd: false,
+              errorCount: 1,
+              totalPoints: 3,
+              llmInputTokens: 5,
+              llmOutputTokens: 8
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        ),
+        interactive: {
+          type: 'userSelect',
+          entryNodeIds: [],
+          memoryEdges: [],
+          nodeOutputs: [],
+          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
+        }
+      });
+
+      const buckets = await findAppChatLogDocs({ appId: testAppId, chatId });
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]).toMatchObject({
+        chatItemCount: 2,
+        errorCount: 1,
+        totalPoints: 5,
+        totalInputTokens: 15,
+        totalOutputTokens: 28,
+        totalResponseTime: 4
       });
     });
 
@@ -1800,129 +1902,40 @@ describe('pushChatRecords', () => {
       }
     );
 
-    it('should merge child interactive tool response and plan snapshot into existing values', async () => {
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
+    const mkPlan = (planId: string, status: 'pending' | 'in_progress' | 'done') => ({
+      planId,
+      name: `Plan ${planId}`,
+      description: null,
+      steps: [{ id: `s_${planId}`, name: 'Step', status }]
+    });
+    const mkTool = (id: string, response: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      toolName: id,
+      toolAvatar: '',
+      functionName: id,
+      params: '{}',
+      response,
+      ...extra
+    });
+    const createAiChatItem = (chatId: string, dataId: string, value: any[]) =>
+      MongoChatItem.create({
+        chatId,
+        dataId,
         teamId: testTeamId,
         tmbId: testTmbId,
         sourceType: ChatSourceTypeEnum.app,
         appId: testAppId,
         obj: ChatRoleEnum.AI,
-        dataId: 'tool-child-data-id',
-        value: [
-          {
-            id: 'call_select_1',
-            tools: [
-              {
-                id: 'call_select_1',
-                toolName: '收集问题',
-                toolAvatar: 'core/workflow/template/userSelect',
-                functionName: 'select_tool',
-                params: '{"reason":"need selection"}',
-                response: 'none'
-              }
-            ]
-          },
-          {
-            plan: {
-              planId: 'plan_1',
-              name: 'Interactive plan',
-              description: null,
-              steps: [
-                {
-                  id: 'step_1',
-                  name: 'Wait for selection',
-                  status: 'in_progress'
-                }
-              ]
-            }
-          },
-          {
-            interactive: {
-              type: 'toolChildrenInteractive',
-              params: {
-                childrenResponse: {
-                  type: 'userSelect',
-                  params: {
-                    description: '请选择',
-                    userSelectOptions: [
-                      { key: 'A', value: 'Option A' },
-                      { key: 'B', value: 'Option B' }
-                    ]
-                  },
-                  entryNodeIds: [],
-                  memoryEdges: [],
-                  nodeOutputs: []
-                },
-                toolCallId: 'call_select_1'
-              }
-            }
-          }
-        ]
+        value
       });
 
-      const props = createMockProps(
-        {
-          userContent: {
-            obj: ChatRoleEnum.Human,
-            value: [
-              {
-                text: { content: 'A' }
-              }
-            ]
-          },
-          aiContent: {
-            obj: ChatRoleEnum.AI,
-            value: [
-              {
-                id: 'call_select_1',
-                tools: [
-                  {
-                    id: 'call_select_1',
-                    toolName: '',
-                    toolAvatar: '',
-                    functionName: '',
-                    params: '',
-                    response: 'A'
-                  }
-                ]
-              },
-              {
-                plan: null
-              },
-              {
-                id: 'call_plan_done',
-                agentPlanUpdate: {
-                  id: 'call_plan_done',
-                  functionName: 'update_plan',
-                  params: '{"action":"update_steps"}',
-                  response: 'completed'
-                }
-              },
-              {
-                text: {
-                  content: '已继续执行'
-                }
-              }
-            ],
-            responseData: []
-          }
-        },
-        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-      );
-
+    it('should merge child interactive tool response and co-located plan:null into existing values', async () => {
       const interactive = {
         type: 'toolChildrenInteractive' as const,
         params: {
           childrenResponse: {
             type: 'userSelect' as const,
-            params: {
-              description: '请选择',
-              userSelectOptions: [
-                { key: 'A', value: 'Option A' },
-                { key: 'B', value: 'Option B' }
-              ]
-            },
+            params: { description: '请选择', userSelectOptions: [{ key: 'A', value: 'Option A' }] },
             entryNodeIds: [],
             memoryEdges: [],
             nodeOutputs: []
@@ -1933,53 +1946,142 @@ describe('pushChatRecords', () => {
         memoryEdges: [],
         nodeOutputs: []
       };
+      await createAiChatItem('test-chat-id', 'tool-child-data-id', [
+        {
+          id: 'call_select_1',
+          tools: [
+            mkTool('call_select_1', 'none', { toolName: '收集问题', functionName: 'select_tool' })
+          ]
+        },
+        { plan: mkPlan('plan_1', 'in_progress') },
+        { interactive }
+      ]);
 
-      await updateInteractiveChat({ interactive, ...props });
+      await updateInteractiveChat({
+        interactive,
+        ...createMockProps(
+          {
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'A' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  id: 'call_select_1',
+                  tools: [
+                    mkTool('call_select_1', 'A', { toolName: '', functionName: '', params: '' })
+                  ],
+                  plan: null
+                },
+                { text: { content: '已继续执行' } }
+              ],
+              responseData: []
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
 
       const chatItem = await MongoChatItem.findOne({
         appId: testAppId,
-        chatId: props.chatId,
+        chatId: 'test-chat-id',
         obj: ChatRoleEnum.AI,
         dataId: 'tool-child-data-id'
       });
+      if (chatItem?.obj !== ChatRoleEnum.AI) throw new Error('chatItem does not have AI value');
 
-      if (chatItem?.obj !== ChatRoleEnum.AI) {
-        throw new Error('chatItem does not have AI value');
-      }
-
-      expect(chatItem.value[0].tools?.[0]).toEqual(
-        expect.objectContaining({
-          id: 'call_select_1',
-          toolName: '收集问题',
-          functionName: 'select_tool',
-          response: 'A'
-        })
-      );
       expect(chatItem.value).toHaveLength(5);
-      expect(chatItem.value.filter((item) => item.tools?.[0]?.id === 'call_select_1')).toHaveLength(
-        1
-      );
+      expect(chatItem.value[0].tools?.[0]).toMatchObject({
+        id: 'call_select_1',
+        toolName: '收集问题',
+        functionName: 'select_tool',
+        response: 'A'
+      });
+      expect(chatItem.value[1].plan).toMatchObject({ planId: 'plan_1' });
+      expect(chatItem.value[3]).toEqual({ id: 'call_select_1', plan: null });
+      expect(chatItem.value[4].text?.content).toBe('已继续执行');
+    });
+
+    it('should compact resumed plans by planId while preserving displayOnly, dropping empty-text shells, and hiding hidden tools', async () => {
+      const chatId = 'plan-compact-interactive-chat';
+      const [displayOnlyPlan, plan1Done, plan2] = [
+        mkPlan('plan_1', 'pending'),
+        mkPlan('plan_1', 'done'),
+        mkPlan('plan_2', 'in_progress')
+      ];
+      const interactive = {
+        type: 'userSelect' as const,
+        params: { description: 'Confirm?', userSelectOptions: [{ key: 'yes', value: 'Yes' }] },
+        entryNodeIds: [],
+        memoryEdges: [],
+        nodeOutputs: []
+      };
+      await createAiChatItem(chatId, 'plan-compact-data-id', [
+        { plan: displayOnlyPlan, displayOnly: true },
+        { id: 'call_empty', tools: [mkTool('call_empty', 'pending')] },
+        { id: 'call_mixed', tools: [mkTool('call_mixed', 'pending')] },
+        { plan: mkPlan('plan_1', 'in_progress') },
+        { interactive }
+      ]);
+
+      await updateInteractiveChat({
+        interactive,
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'yes' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  id: 'call_empty',
+                  modelResponseId: 'r_empty_text',
+                  text: { content: '' },
+                  tools: [mkTool('call_empty', 'merged-empty')]
+                },
+                {
+                  tools: [
+                    mkTool('call_mixed', 'merged-mixed'),
+                    mkTool('call_hidden_after_merge', 'hidden', { hideInUI: true })
+                  ]
+                },
+                { plan: plan1Done, text: { content: '' }, modelResponseId: 'meta_only' },
+                { plan: plan1Done, tools: [mkTool('call_plan_done', 'done', { hideInUI: true })] },
+                { plan: plan2 }
+              ],
+              responseData: []
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
+
+      const updated = await MongoChatItem.findOne({
+        appId: testAppId,
+        chatId,
+        dataId: 'plan-compact-data-id'
+      });
+      if (updated?.obj !== ChatRoleEnum.AI) throw new Error('chatItem does not have AI value');
+
+      expect(updated.value).toHaveLength(8);
+      expect(updated.value[0]).toMatchObject({ plan: displayOnlyPlan, displayOnly: true });
+      expect(updated.value[1].tools?.[0].response).toBe('merged-empty');
+      expect(updated.value[2].tools?.[0].response).toBe('merged-mixed');
+      expect(updated.value[3].plan).toEqual(plan1Done);
+      expect(updated.value[3].hideInUI).not.toBe(true);
       expect(
-        chatItem.value.some(
-          (item) =>
-            item.id === 'call_select_1' &&
-            !item.tools?.length &&
-            !item.text &&
-            !item.plan &&
-            !item.interactive
+        updated.value.some(
+          (v) => v.modelResponseId === 'r_empty_text' || v.modelResponseId === 'meta_only'
         )
       ).toBe(false);
-      expect(chatItem.value.find((item) => 'plan' in item)?.plan).toBeNull();
-      const completedPlanUpdate = chatItem.value.find(
-        (item) => item.agentPlanUpdate?.id === 'call_plan_done'
-      )?.agentPlanUpdate;
-      expect(completedPlanUpdate).toEqual(
-        expect.objectContaining({
-          id: 'call_plan_done',
-          response: 'completed'
-        })
-      );
-      expect(chatItem.value[4].text?.content).toBe('已继续执行');
+      expect(updated.value[5]).toMatchObject({
+        hideInUI: true,
+        tools: [{ id: 'call_hidden_after_merge', response: 'hidden', hideInUI: true }]
+      });
+      expect(updated.value[6]).toMatchObject({
+        hideInUI: true,
+        tools: [{ id: 'call_plan_done', response: 'done', hideInUI: true }]
+      });
+      expect(updated.value[7].plan).toEqual(plan2);
     });
 
     it('should remove paymentPause interactive value', async () => {
@@ -2183,36 +2285,38 @@ describe('pushChatRecords', () => {
       });
 
       // Create an existing response
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: 'test-chat-id',
-        chatItemDataId: 'data-id-1',
-        data: {
-          id: 'existing-root',
-          nodeId: 'existing-root',
-          moduleType: FlowNodeTypeEnum.chatNode,
-          moduleName: 'Chat',
-          runningTime: 1.0,
-          totalPoints: 10
+      await insertChatItemResponseDocs([
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: 'test-chat-id',
+          chatItemDataId: 'data-id-1',
+          data: {
+            id: 'existing-root',
+            nodeId: 'existing-root',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moduleName: 'Chat',
+            runningTime: 1.0,
+            totalPoints: 10
+          }
+        },
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: 'test-chat-id',
+          chatItemDataId: 'data-id-1',
+          data: {
+            id: 'new-root',
+            nodeId: 'new-root',
+            moduleType: FlowNodeTypeEnum.agent,
+            moduleName: 'New Agent',
+            runningTime: 0.5,
+            totalPoints: 5
+          }
         }
-      });
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: 'test-chat-id',
-        chatItemDataId: 'data-id-1',
-        data: {
-          id: 'new-root',
-          nodeId: 'new-root',
-          moduleType: FlowNodeTypeEnum.agent,
-          moduleName: 'New Agent',
-          runningTime: 0.5,
-          totalPoints: 5
-        }
-      });
+      ]);
 
       const props = createMockProps(
         {
@@ -2261,16 +2365,19 @@ describe('pushChatRecords', () => {
 
       await updateInteractiveChat({ interactive, ...props });
 
-      const responses = await MongoChatItemResponse.find({
-        appId: testAppId,
-        chatId: props.chatId
-      }).sort({ _id: 1 });
+      const responses = await findChatItemResponseDocs(
+        {
+          appId: testAppId,
+          chatId: props.chatId
+        },
+        { sort: { _id: 1 } }
+      );
 
       expect(responses).toHaveLength(2);
-      const existingResponse = responses.find((item) => item.data.id === 'existing-root');
-      expect(existingResponse?.data.moduleType).toBe(FlowNodeTypeEnum.chatNode);
+      const existingResponse = responses.find((item) => item.data?.id === 'existing-root');
+      expect(existingResponse?.data?.moduleType).toBe(FlowNodeTypeEnum.chatNode);
       expect(responses.map((item) => item.chatItemDataId)).toEqual(['data-id-1', 'data-id-1']);
-      expect(responses.map((item) => item.data.id)).toEqual(['existing-root', 'new-root']);
+      expect(responses.map((item) => item.data?.id)).toEqual(['existing-root', 'new-root']);
 
       const records = await getChatItems({
         sourceType: ChatSourceTypeEnum.app,

@@ -37,13 +37,18 @@ import {
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '../utils/interactive';
-import { shouldAppendResumeInteractive } from '../utils/resume';
+import { shouldAppendResumeInteractive, getLastAiDataId } from '../utils/resume';
 import { formatChatRequestVariables } from '../utils/requestVariables';
 import {
   createStreamRenderScheduler,
   shouldScheduleStreamRender
 } from '../utils/streamRenderScheduler';
-import type { ChatSiteItemType, ChatBoxInputType, SendPromptFnType } from '../type';
+import type {
+  ChatSiteItemType,
+  ChatBoxInputType,
+  SendPromptFnType,
+  ChatGeneratingConflictRecovery
+} from '../type';
 import type { StartChatFnProps, generatingMessageProps } from '../../type';
 import { cloneDeep } from 'lodash-es';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
@@ -55,8 +60,6 @@ import {
   safeAbortController,
   shouldRestoreSubmittedChatInput
 } from '../utils/generate';
-import { getLastAiDataId } from '../utils/resume';
-import type { ChatGeneratingConflictRecovery } from '../type';
 
 import type { ChatInputSubmission } from '@/web/core/chat/inputDraft/useChatInputDraft';
 
@@ -204,9 +207,9 @@ export const useChatGenerate = ({
         status,
         name,
         tool,
+        displayOnly,
         interactive,
         plan,
-        planStatus,
         sandboxStatus,
         skill,
         workflowBuilderVersion,
@@ -341,7 +344,6 @@ export const useChatGenerate = ({
               !latestValue.skills?.length &&
               !latestValue.interactive &&
               !latestValue.plan &&
-              !latestValue.planStatus &&
               !latestValue.agentPlanUpdate &&
               !latestValue.agentAsk &&
               !latestValue.contextCheckpoint
@@ -413,7 +415,8 @@ export const useChatGenerate = ({
         if (event === SseResponseEventEnum.toolCall && tool) {
           const val: AIChatItemValueItemType = {
             id: responseValueId || tool.id,
-            tools: [tool]
+            tools: [tool],
+            ...(displayOnly ? { displayOnly: true } : {})
           };
           return {
             ...item,
@@ -447,58 +450,31 @@ export const useChatGenerate = ({
           };
         }
 
-        if (event === SseResponseEventEnum.planStatus && planStatus) {
-          const planStatusIndex = item.value.findIndex(
-            (value) => !!value.planStatus || (!!responseValueId && value.id === responseValueId)
-          );
-          const nextPlanStatusValue: AIChatItemValueItemType = {
-            id: responseValueId,
-            planStatus
-          };
-
-          if (planStatusIndex >= 0) {
-            return {
-              ...item,
-              value: [
-                ...item.value.slice(0, planStatusIndex),
-                {
-                  ...item.value[planStatusIndex],
-                  ...nextPlanStatusValue
-                },
-                ...item.value.slice(planStatusIndex + 1)
-              ]
-            };
-          }
-
-          return {
-            ...item,
-            value: [...item.value, nextPlanStatusValue]
-          };
-        }
         if (event === SseResponseEventEnum.plan && plan) {
           const planIndex = item.value.findIndex(
             (value) =>
-              (!!responseValueId && value.id === responseValueId) ||
-              !!value.planStatus ||
-              (value.plan?.planId && value.plan.planId === plan.planId)
+              !value.displayOnly &&
+              (plan.planId
+                ? value.plan?.planId === plan.planId
+                : Boolean(responseValueId) && value.id === responseValueId && !value.plan?.planId)
           );
-          const nextPlanValue = {
+          const nextPlanValue: AIChatItemValueItemType = {
             id: responseValueId || plan.planId,
-            plan,
-            planStatus: undefined
+            plan
           };
 
           if (planIndex >= 0) {
             return {
               ...item,
-              value: [
-                ...item.value.slice(0, planIndex),
-                {
-                  ...item.value[planIndex],
-                  ...nextPlanValue
-                },
-                ...item.value.slice(planIndex + 1)
-              ]
+              value: item.value.map((value, index) =>
+                index === planIndex
+                  ? {
+                      ...value,
+                      ...nextPlanValue,
+                      id: responseValueId || value.id || plan.planId
+                    }
+                  : value
+              )
             };
           }
 

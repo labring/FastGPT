@@ -10,12 +10,72 @@ const getEnvFilePath = (): URL | undefined => {
     .find((filePath) => fs.existsSync(filePath));
 };
 
-/** 在 Vitest worker 启动前加载 DAL integration 所需的环境变量。 */
-export const setup = () => {
+/**
+ * 识别纯 Redis 测试定向运行参数，避免在 Redis 专属测试或无 mongod 环境中无谓拉起 MongoMemoryReplSet。
+ */
+const isRedisOnlyTestRun = (): boolean => {
+  const filterArgs = process.argv
+    .slice(2)
+    .filter((arg) => !arg.startsWith('-') && (arg.includes('test/') || arg.endsWith('.test.ts')));
+  if (filterArgs.length === 0) {
+    return false;
+  }
+  return filterArgs.every(
+    (arg) =>
+      /(?:^|\/)test\/(?:integrations\/)?redis(?:\/|$)/.test(arg) || /(?:^|\/)redis\//.test(arg)
+  );
+};
+
+const startSharedMongoReplSet = async (maxAttempts = 3) => {
+  const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/already in use/i.test(msg) || attempt === maxAttempts) {
+        throw error;
+      }
+    }
+  }
+
+  throw lastError;
+};
+
+let sharedReplSet: { stop: () => Promise<boolean> } | undefined;
+
+/**
+ * 在 Vitest worker 启动前加载环境变量；若未显式提供 `FASTGPT_TEST_MONGODB_URI` 且非纯 Redis 测试，
+ * 则在整个 `@fastgpt/dal` 测试进程内共享单实例 `MongoMemoryReplSet`（各 worker 通过随机库名隔离），
+ * 消除每个契约测试文件各自重复启停 `mongod` 造成的端口争用与耗时膨胀。
+ */
+export const setup = async () => {
   const envFilePath = getEnvFilePath();
   if (envFilePath) {
     process.loadEnvFile(envFilePath);
   }
+
+  const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+  if (
+    externalUri.length > 0 ||
+    process.env.FASTGPT_TEST_NO_SHARED_MONGO === '1' ||
+    isRedisOnlyTestRun()
+  ) {
+    return;
+  }
+
+  const started = await startSharedMongoReplSet();
+  sharedReplSet = started;
+  process.env.FASTGPT_TEST_MONGODB_URI = started.getUri();
 };
 
-export const teardown = () => undefined;
+export const teardown = async () => {
+  if (sharedReplSet !== undefined) {
+    const target = sharedReplSet;
+    sharedReplSet = undefined;
+    await target.stop();
+  }
+};

@@ -1,5 +1,5 @@
 import type { AgentLoopPause } from '../../../domain/result';
-import type { AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
@@ -16,6 +16,7 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { CreateLLMResponseProps } from '../../../../request';
 import { createLLMResponse } from '../../../../request';
+import type { LLMAttachedMediaMap } from '../../../../request/types';
 import { compressRequestMessages, compressToolResponse } from '../../../../compress';
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
@@ -33,7 +34,6 @@ import type {
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { normalizeToolResponseContent } from '@fastgpt/global/core/ai/llm/utils';
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   isModerationBlockErrorMessage,
@@ -93,6 +93,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     call: ChatCompletionMessageToolCall;
     messages: ChatCompletionMessageParam[];
     assistantMessage?: ChatCompletionMessageParam;
+    attachedMediaUrls?: LLMAttachedMediaMap;
   }) => Promise<AgentLoopToolExecutionResult<TChildrenResponse | AgentAskInteractive>>;
   // 返回 false 的工具会按 toolCalls 顺序串行执行，用于 plan/ask_user 这类有状态内部工具。
   canBatchTool?: (call: ChatCompletionMessageToolCall) => boolean;
@@ -655,6 +656,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         usage,
         responseEmptyTip,
         assistantMessage: llmAssistantMessage,
+        attachedMediaUrls,
         finish_reason: finishReason,
         error
       } = llmRace.value;
@@ -809,7 +811,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               onRunTool({
                 call: tool,
                 messages: cloneRequestMessages,
-                assistantMessage: llmAssistantMessage
+                assistantMessage: llmAssistantMessage,
+                ...(attachedMediaUrls ? { attachedMediaUrls } : {})
               }),
             { skipResponseCompressOnFallback: true }
           );
@@ -952,14 +955,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             toolIndex++;
           }
 
-          const toolRunResults = await batchRun(
-            batchTools,
-            async (tool) =>
+          const toolRunResults = await batchRun({
+            arr: batchTools,
+            fn: async (tool) =>
               runTool({
                 tool
               }),
-            safeBatchToolSize
-          );
+            batchSize: safeBatchToolSize
+          });
           await appendToolRunResults(toolRunResults);
 
           // 同一并发批次已经启动的工具无法撤回，但后续批次不应在暂停信号后继续调度。

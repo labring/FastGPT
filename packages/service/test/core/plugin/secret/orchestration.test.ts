@@ -21,7 +21,6 @@ const mocks = vi.hoisted(() => ({
   replaceResource: vi.fn(),
   deleteByResource: vi.fn(),
   runInTransaction: vi.fn(),
-  bridgeDbSessionToClientSession: vi.fn(),
   assertTeamPluginSourceAccess: vi.fn()
 }));
 
@@ -46,17 +45,25 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
   getResourceOwnedClbsByResourceIds: mocks.getResourceOwnedClbsByResourceIds,
   getClbsInfo: mocks.getClbsInfo
 }));
-vi.mock('@fastgpt/service/support/permission/repository/resourcePermissionRepo', () => ({
-  resourcePermissionRepo: {
-    replaceResource: mocks.replaceResource,
-    deleteByResource: mocks.deleteByResource
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { ResourcePermissionRepoToken } =
+    await import('@fastgpt/dal/db/repos/resourcePermission/repo');
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token === ResourcePermissionRepoToken) {
+        return {
+          replaceResource: mocks.replaceResource,
+          deleteByResource: mocks.deleteByResource
+        };
+      }
+      return actual.injectRepo(token);
+    }
+  };
+});
 vi.mock('@fastgpt/dal/db/transaction', () => ({
   runInTransaction: mocks.runInTransaction
-}));
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  bridgeDbSessionToClientSession: mocks.bridgeDbSessionToClientSession
 }));
 vi.mock('@fastgpt/service/core/plugin/teamPluginPolicy', async () => {
   const actual = await vi.importActual<
@@ -120,11 +127,10 @@ describe('PluginToolSecret orchestration', () => {
     mocks.getResourceOwnedClbsByResourceIds.mockResolvedValue([]);
     mocks.getClbsInfo.mockResolvedValue([]);
     mocks.replaceResource.mockResolvedValue(undefined);
-    mocks.deleteByResource.mockResolvedValue({ deletedCount: 1 });
+    mocks.deleteByResource.mockResolvedValue(1);
     mocks.runInTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({ dialect: 'mongo' })
     );
-    mocks.bridgeDbSessionToClientSession.mockReturnValue({ id: 'mock-session' });
   });
 
   it('creates encrypted secret with deduped read-only collaborators, rejects missing required fields and name conflicts', async () => {

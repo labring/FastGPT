@@ -22,7 +22,9 @@ describe('setCron', () => {
     const task = { stop: vi.fn() };
     mocks.schedule.mockReturnValue(task);
 
-    expect(setCron('0 10 * * *', callback, { timezone: 'Asia/Shanghai' })).toBe(task);
+    expect(
+      setCron({ time: '0 10 * * *', cb: callback, options: { timezone: 'Asia/Shanghai' } })
+    ).toBe(task);
     expect(mocks.schedule).toHaveBeenCalledWith('0 10 * * *', callback, {
       timezone: 'Asia/Shanghai'
     });

@@ -3,7 +3,11 @@ import { openApiDocumentOptions } from '../generation';
 import { setRequiredRequestExamples } from '../requiredExamples';
 import { SystemOpenApiTagMap } from '../tag';
 import { openAPIPaths } from '../path';
-import type { OpenAPIPath } from '../type';
+import {
+  HTTP_METHOD_KEYS,
+  type DefinedOpenAPIPath,
+  type DefinedOpenAPIPathItem
+} from './constants';
 
 const ApiKeyTagNameMap: Record<string, string> = {
   [SystemOpenApiTagMap.appLog]: '应用日志',
@@ -52,30 +56,29 @@ export const tagGroups = [
   }
 ];
 
-type DefinedOpenAPIPath = NonNullable<OpenAPIPath>;
-
 /**
  * System OpenAPI 只展示显式打了 SystemOpenApiTagMap 标签的 operation。
  *
  * 主文档继续保留原有业务标签；这里在生成 System OpenAPI 文档时过滤并重写 tags，
  * 避免没有开放的同模块接口被带入 /apidoc/systemopenapi。
  */
-const pickApiKeyPathsByTags = (paths: DefinedOpenAPIPath) => {
+const pickApiKeyPathsByTags = (paths: DefinedOpenAPIPath): DefinedOpenAPIPath => {
   const apiKeyTags = new Set<string>(Object.values(SystemOpenApiTagMap));
   const pickedPaths: DefinedOpenAPIPath = {};
 
   for (const [path, pathItem] of Object.entries(paths)) {
-    const pickedPathItem: NonNullable<DefinedOpenAPIPath[string]> = {};
+    const pickedPathItem: DefinedOpenAPIPathItem = {};
 
-    for (const [method, operation] of Object.entries(pathItem ?? {})) {
-      const tags = (operation as { tags?: string[] } | undefined)?.tags ?? [];
+    for (const method of HTTP_METHOD_KEYS) {
+      const operation = pathItem?.[method];
+      const tags = operation?.tags ?? [];
       const pickedTags = tags.filter((tag) => apiKeyTags.has(tag));
 
-      if (pickedTags.length > 0) {
-        pickedPathItem[method as keyof typeof pickedPathItem] = {
-          ...(operation as object),
+      if (operation && pickedTags.length > 0) {
+        pickedPathItem[method] = {
+          ...operation,
           tags: [...new Set(pickedTags.map((tag) => ApiKeyTagNameMap[tag]))]
-        } as never;
+        };
       }
     }
 

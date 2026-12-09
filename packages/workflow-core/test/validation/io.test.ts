@@ -385,6 +385,31 @@ describe('validateNodeIO', () => {
     }
   );
 
+  it('projects SelectedDatasetType objects to datasetId strings when validating tool selectDataset customJsonSchema', () => {
+    const node = makeNode({
+      flowNodeType: FlowNodeTypeEnum.tool,
+      inputs: [
+        makeInput({
+          key: 'datasetIds',
+          renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+          selectedType: FlowNodeInputTypeEnum.selectDataset,
+          valueType: WorkflowIOValueTypeEnum.selectDataset,
+          customJsonSchema: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            minItems: 1,
+            format: 'datasetIds'
+          },
+          value: [
+            { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+            '507f1f77bcf86cd799439012'
+          ]
+        })
+      ]
+    });
+    expect(check(node)).toEqual([]);
+  });
+
   it.each([LoopRunModeEnum.array, LoopRunModeEnum.conditional])(
     'requires the loop array only when its mode consumes it: %s',
     (mode) => {

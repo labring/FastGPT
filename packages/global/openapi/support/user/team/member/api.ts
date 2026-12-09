@@ -1,4 +1,5 @@
 import z from 'zod';
+import { createEntityIdSchema } from '../../../../../common/string/entityId';
 import { BoolSchema } from '../../../../../common/zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
@@ -9,6 +10,12 @@ import { TeamTmbItemSchema } from '../../../../../support/user/team/type';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../../api';
 
 const TeamMemberIdSchema = ObjectIdSchema.meta({
+  example: '68ad85a7463006c963799a06',
+  description: '团队成员 ID'
+});
+
+/** 离开/移出接口使用的规范化成员 ID（统一归一化为小写 24 位 hex，确保与数据库等值比较一致）。 */
+const NormalizedTeamMemberIdSchema = createEntityIdSchema({
   example: '68ad85a7463006c963799a06',
   description: '团队成员 ID'
 });
@@ -50,25 +57,51 @@ export type GetTeamMemberCountResponseType = z.infer<typeof GetTeamMemberCountRe
  * API: 删除团队成员
  * Route: DELETE /api/proApi/support/user/team/member/delete
  * Method: DELETE
- * Description: 将指定团队成员移出当前团队。
+ * Description: 将指定团队成员移出当前团队或确认待交接离职成员离开，必须指定成员接收其资源与权限。
  * Tags: ['成员管理', '团队管理', 'Delete']
  * ============================================================================ */
 
+export const DeleteTeamMemberActionEnum = z.enum(['remove', 'confirmLeave']).meta({
+  description: '界面确认的操作类型：remove 移出团队、confirmLeave 确认待离开成员离职交接'
+});
+export type DeleteTeamMemberActionType = z.infer<typeof DeleteTeamMemberActionEnum>;
+
 export const DeleteTeamMemberQuerySchema = z.object({
-  tmbId: TeamMemberIdSchema
+  tmbId: NormalizedTeamMemberIdSchema,
+  transferTmbId: NormalizedTeamMemberIdSchema.meta({
+    description: '接收离职成员资源与权限的活跃团队成员 ID（必填）'
+  }),
+  action: DeleteTeamMemberActionEnum.optional().meta({
+    description:
+      '显式操作类型；确认 pendingLeave 成员离开时必传 confirmLeave，缺省在非同步模式下按 remove 处理，若目标已变为 pendingLeave 则返回 409 提示刷新'
+  })
 });
 export type DeleteTeamMemberQueryType = z.infer<typeof DeleteTeamMemberQuerySchema>;
+
+/* ============================================================================
+ * API: 停用团队成员
+ * Route: POST /api/proApi/support/user/team/member/forbid
+ * Method: POST
+ * Description: 在外部成员同步模式下停用指定活跃团队成员（保留原有资源、权限与凭证）。
+ * Tags: ['成员管理', '团队管理', 'Write']
+ * ============================================================================ */
+
+export const ForbidTeamMemberBodySchema = z.object({
+  tmbId: NormalizedTeamMemberIdSchema.meta({ description: '需要停用的团队成员 ID' })
+});
+export type ForbidTeamMemberBodyType = z.infer<typeof ForbidTeamMemberBodySchema>;
 
 /* ============================================================================
  * API: 导出团队成员
  * Route: GET /api/proApi/support/user/team/member/export
  * Method: GET
- * Description: 将当前团队成员信息导出为 CSV 文件。
+ * Description: 将当前团队成员信息导出为 XLSX 文件。
  * Tags: ['成员管理', '团队管理', 'Read']
  * ============================================================================ */
 
 export const ExportTeamMembersResponseSchema = z.string().meta({
-  description: '导出的团队成员 CSV 文件内容'
+  description: '导出的团队成员 XLSX 文件',
+  format: 'binary'
 });
 export type ExportTeamMembersResponseType = z.infer<typeof ExportTeamMembersResponseSchema>;
 
@@ -76,9 +109,16 @@ export type ExportTeamMembersResponseType = z.infer<typeof ExportTeamMembersResp
  * API: 离开团队
  * Route: DELETE /api/proApi/support/user/team/member/leave
  * Method: DELETE
- * Description: 当前用户主动离开当前团队，团队所有者不能执行此操作。
+ * Description: 当前用户主动离开当前团队，必须指定成员接收其资源与权限；团队所有者不能执行此操作。
  * Tags: ['成员管理', '团队管理', 'Delete']
  * ============================================================================ */
+
+export const LeaveTeamQuerySchema = z.object({
+  transferTmbId: NormalizedTeamMemberIdSchema.meta({
+    description: '接收离职成员资源与权限的活跃团队成员 ID（必填）'
+  })
+});
+export type LeaveTeamQueryType = z.infer<typeof LeaveTeamQuerySchema>;
 
 /* ============================================================================
  * API: 获取团队成员列表
@@ -111,6 +151,13 @@ export const ListTeamMembersBodySchema = createPaginationSchema({
       description: '按组织 ID 筛选；空字符串表示根组织'
     }),
   status: TeamMemberStatusSchema.optional(),
+  statuses: z
+    .array(TeamMemberStatusSchema)
+    .optional()
+    .meta({
+      example: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave],
+      description: '按多个成员状态筛选；与 status 同时传入时优先使用 statuses，空数组返回空列表'
+    }),
   tmbIds: z.array(TeamMemberIdSchema).optional().meta({
     description: '按成员 ID 精确筛选；空数组返回空列表，可与组织和成员组筛选求交'
   }),

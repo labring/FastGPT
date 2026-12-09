@@ -1,5 +1,5 @@
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
-import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -12,6 +12,7 @@ import {
   MongoTransactionConflictError,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
+import { runMongoSessionTasks } from '@fastgpt/service/common/mongo/sessionTasks';
 import { afterMongoCommit } from '@fastgpt/service/common/mongo/sessionCommitHook';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,12 +27,14 @@ const isErrorWithLabels = (error: unknown): error is { errorLabels: readonly unk
 const hasErrorLabel = (error: unknown, label: string): boolean =>
   isErrorWithLabels(error) && error.errorLabels.includes(label);
 
-const createSession = () =>
-  ({
+const createSession = (): ClientSession => {
+  const partial: Partial<ClientSession> = {
     withTransaction: vi.fn(),
-    endSession: vi.fn(async () => undefined),
-    commitTransaction: vi.fn()
-  }) as unknown as ClientSession;
+    endSession: vi.fn<ClientSession['endSession']>(async () => undefined),
+    commitTransaction: vi.fn<ClientSession['commitTransaction']>()
+  };
+  return partial as ClientSession;
+};
 
 describe('mongoSessionRun', () => {
   afterEach(async () => {
@@ -403,13 +406,15 @@ describe('mongoSessionRun', () => {
     expect(bridgeDbSessionToClientSession(mongoLogManaged.session, 'log')).toBeDefined();
 
     // 未注册伪造对象必须 fail-closed。
-    const fakeSession = {
+    const fakeSession: Partial<DbSession> = {
       id: 'fake',
       dialect: 'mongo',
       datasource: 'main',
       afterCommit: vi.fn()
-    } as unknown as DbSession;
-    expect(() => bridgeDbSessionToClientSession(fakeSession)).toThrow(DbConfigurationError);
+    };
+    expect(() => bridgeDbSessionToClientSession(fakeSession as DbSession)).toThrow(
+      DbConfigurationError
+    );
 
     // 测试空壳 runner 传入 nativeTx: undefined / null 时安全返回 undefined，不触碰 WeakMap。
     const undefinedNativeTx = createManagedDbSession({
@@ -524,5 +529,195 @@ describe('mongoSessionRun', () => {
       { datasource: 'log' }
     );
     expect(logRoundTripEvents).toEqual(['log-roundtrip-tx', 'log-roundtrip-legacy']);
+  });
+
+  it('throws synchronously and rolls back writes when bridged tx.afterCommit is used on an unmanaged active ClientSession', async () => {
+    const colName = `fg_unmanaged_tx_hook_${Date.now()}`;
+    const col = connectionMongo.connection.db!.collection(colName);
+    await col.deleteMany({});
+    // 预建集合避免在事务内隐式建集合触发测试副本集写入冲突
+    await col.insertOne({ seed: true });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    const unmanagedSession = await connectionMongo.startSession();
+    const callback = vi.fn();
+    try {
+      await expect(
+        unmanagedSession.withTransaction(async () => {
+          await col.insertOne({ tag: 'unmanaged-should-rollback' }, { session: unmanagedSession });
+          const bridgedTx = bridgeClientSessionToDbSession(unmanagedSession);
+          // 必须在事务回调返回前同步抛出 DbConfigurationError，触发回滚而不是提交后静默丢回调
+          bridgedTx!.afterCommit(callback);
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      // 等待一轮微任务确认不会泄露 unhandledRejection
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandledRejections).toEqual([]);
+      expect(callback).not.toHaveBeenCalled();
+      expect(await col.countDocuments({ tag: 'unmanaged-should-rollback' })).toBe(0);
+
+      // 对照：经 mongoSessionRun 托管的会话可正常提交并在提交后执行一次回调
+      await mongoSessionRun(async (managedSession) => {
+        await col.insertOne({ tag: 'managed-committed' }, { session: managedSession });
+        const bridgedTx = bridgeClientSessionToDbSession(managedSession);
+        bridgedTx!.afterCommit(callback);
+        expect(callback).not.toHaveBeenCalled();
+      });
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(await col.countDocuments({ tag: 'managed-committed' })).toBe(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      await unmanagedSession.endSession();
+      await col.drop().catch(() => undefined);
+    }
+  });
+
+  it('runMongoSessionTasks runs serially when session is provided and concurrently when absent', async () => {
+    const session = createSession();
+    const serialOrder: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const serialPromise = runMongoSessionTasks(session, [
+      async () => {
+        serialOrder.push('start-1');
+        await firstGate;
+        serialOrder.push('end-1');
+        return 42 as const;
+      },
+      async () => {
+        serialOrder.push('start-2');
+        return 'ok';
+      },
+      () => true
+    ]);
+
+    await Promise.resolve();
+    expect(serialOrder).toEqual(['start-1']);
+    releaseFirst();
+    const [num, str, flag] = await serialPromise;
+    expect([num, str, flag]).toEqual([42, 'ok', true]);
+    expect(serialOrder).toEqual(['start-1', 'end-1', 'start-2']);
+
+    // 串行模式下前置任务失败时，不启动后续任务
+    const skippedTask = vi.fn(async () => 'never');
+    await expect(
+      runMongoSessionTasks(session, [
+        async () => {
+          throw new Error('first-failed');
+        },
+        skippedTask
+      ])
+    ).rejects.toThrow('first-failed');
+    expect(skippedTask).not.toHaveBeenCalled();
+
+    // 无 session（undefined / null）时并发启动全部任务
+    for (const emptySession of [undefined, null]) {
+      const parallelOrder: string[] = [];
+      let releaseParallel!: () => void;
+      const parallelGate = new Promise<void>((resolve) => {
+        releaseParallel = resolve;
+      });
+      const parallelPromise = runMongoSessionTasks(emptySession, [
+        async () => {
+          parallelOrder.push('p-start-1');
+          await parallelGate;
+          parallelOrder.push('p-end-1');
+          return 'a';
+        },
+        async () => {
+          parallelOrder.push('p-start-2');
+          return 2;
+        }
+      ]);
+      await Promise.resolve();
+      expect(parallelOrder).toEqual(['p-start-1', 'p-start-2']);
+      releaseParallel();
+      await expect(parallelPromise).resolves.toEqual(['a', 2]);
+    }
+
+    // 无 session 并发分支中前一个任务异步 reject、后一个任务同步 throw 时，不得遗留 unhandledRejection
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(
+        runMongoSessionTasks(undefined, [
+          () =>
+            new Promise<string>((_, reject) => {
+              setTimeout(() => reject(new Error('async-first-failed')), 5);
+            }),
+          () => {
+            throw new Error('sync-second-failed');
+          }
+        ])
+      ).rejects.toThrow('sync-second-failed');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    // 真实 MongoDB 8 事务内通过 runMongoSessionTasks 顺序读己之写，无 NoSuchTransaction 竞态
+    const colName = `fg_session_tasks_live_${Date.now()}`;
+    const col = connectionMongo.connection.db!.collection(colName);
+    await col.insertOne({ seed: true });
+    try {
+      const [found, count] = await mongoSessionRun(async (liveSession) => {
+        await col.insertOne({ tag: 'in-tx-item' }, { session: liveSession });
+        return runMongoSessionTasks(liveSession, [
+          () => col.findOne({ tag: 'in-tx-item' }, { session: liveSession }),
+          () => col.countDocuments({ tag: 'in-tx-item' }, { session: liveSession })
+        ]);
+      });
+      expect(found?.tag).toBe('in-tx-item');
+      expect(count).toBe(1);
+    } finally {
+      await col.drop().catch(() => undefined);
+    }
+  });
+
+  it('prevents self-reentrant afterCommit on cross-chunk round-trip bridging of unmanaged sessions', async () => {
+    vi.resetModules();
+    const chunkA = await import('@fastgpt/service/common/mongo/sessionRun');
+    const chunkAErrors = await import('@fastgpt/dal/db/errors');
+    vi.resetModules();
+    const chunkB = await import('@fastgpt/service/common/mongo/sessionRun');
+    expect(chunkA).not.toBe(chunkB);
+
+    // 1) 未托管非事务会话：chunk A 正向包装、chunk B 反向解包后，afterCommit 只执行一次且不重入自身
+    const idleSession = await connectionMongo.startSession();
+    const activeUnmanagedSession = await connectionMongo.startSession();
+    try {
+      const idleWrapper = chunkA.bridgeClientSessionToDbSession(idleSession, 'main')!;
+      expect(chunkB.bridgeDbSessionToClientSession(idleWrapper, 'main')).toBe(idleSession);
+      const idleCb = vi.fn();
+      idleWrapper.afterCommit(idleCb);
+      expect(idleCb).toHaveBeenCalledTimes(1);
+
+      // 2) 未托管活跃事务会话：chunk A 正向包装、chunk B 反向解包后，afterCommit 同步抛 DbConfigurationError 且不重入自身
+      activeUnmanagedSession.startTransaction();
+      const activeWrapper = chunkA.bridgeClientSessionToDbSession(activeUnmanagedSession, 'main')!;
+      expect(chunkB.bridgeDbSessionToClientSession(activeWrapper, 'main')).toBe(
+        activeUnmanagedSession
+      );
+      expect(() => activeWrapper.afterCommit(() => undefined)).toThrow(
+        chunkAErrors.DbConfigurationError
+      );
+      await activeUnmanagedSession.abortTransaction();
+    } finally {
+      await idleSession.endSession();
+      await activeUnmanagedSession.endSession();
+    }
   });
 });

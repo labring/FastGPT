@@ -3,6 +3,7 @@ import {
   getOrInitModuleInputValue,
   getWorkflowSecretInputKind,
   normalizeDatasetSelectValue,
+  parseSelectedDatasetSnapshots,
   projectExternalVariableInput
 } from '@fastgpt/global/common/workflow/input';
 import { isToolParamInput } from '@fastgpt/global/common/workflow/editor/utils';
@@ -74,6 +75,40 @@ describe('normalizeDatasetSelectValue', () => {
 
     expect(normalizeDatasetSelectValue(value)).toEqual([first, second]);
     expect(value).toHaveLength(13);
+  });
+});
+
+describe('parseSelectedDatasetSnapshots', () => {
+  it('兼容字符串 ID、展示快照对象与单值，保留 error 标记并过滤空白和非法项', () => {
+    expect(parseSelectedDatasetSnapshots(undefined)).toEqual([]);
+    expect(parseSelectedDatasetSnapshots(null)).toEqual([]);
+    expect(parseSelectedDatasetSnapshots('  ds-single  ')).toEqual([{ datasetId: 'ds-single' }]);
+
+    expect(
+      parseSelectedDatasetSnapshots([
+        '  ds-1  ',
+        '   ',
+        {
+          datasetId: ' ds-2 ',
+          name: 'KB 2',
+          avatar: '/kb.png',
+          vectorModel: { modelId: 'm-1', model: 'text-embedding-v3' },
+          error: 'resource_missing'
+        },
+        { datasetId: '' },
+        null,
+        { foo: 'bar' }
+      ])
+    ).toEqual([
+      { datasetId: 'ds-1' },
+      {
+        datasetId: 'ds-2',
+        name: 'KB 2',
+        avatar: '/kb.png',
+        vectorModel: { modelId: 'm-1', model: 'text-embedding-v3' },
+        error: 'resource_missing'
+      }
+    ]);
   });
 });
 

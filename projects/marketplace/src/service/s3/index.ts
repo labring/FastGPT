@@ -69,9 +69,7 @@ const getStorageConfig = (endpoint = marketplaceStorageEnv.endpoint): IStorageOp
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var marketplacePublicStorage: ReturnType<typeof createStorage> | undefined;
-  // eslint-disable-next-line no-var
   var marketplaceExternalPublicStorage: ReturnType<typeof createStorage> | undefined;
 }
 
@@ -123,16 +121,36 @@ export const getPkgObjectKey = ({
   pluginId,
   version,
   etag,
-  filename
+  filename,
+  publishId
 }: {
   source?: string;
   pluginId: string;
   version: string;
   etag?: string;
   filename?: string;
+  publishId?: string;
 }) => {
-  const pkgFilename =
-    filename || (etag ? getPkgFilename({ pluginId, version, etag }) : undefined);
+  const pkgFilename = filename || (etag ? getPkgFilename({ pluginId, version, etag }) : undefined);
+
+  if (publishId) {
+    const resolvedFilename = pkgFilename || `${version}.pkg`;
+    if (source) {
+      return [
+        'pkgs',
+        encodeObjectKeyPart(source),
+        encodeObjectKeyPart(publishId),
+        encodePkgFilename(resolvedFilename)
+      ].join('/');
+    }
+
+    return [
+      'pkgs',
+      encodeObjectKeyPart(pluginId),
+      encodeObjectKeyPart(publishId),
+      encodePkgFilename(resolvedFilename)
+    ].join('/');
+  }
 
   if (source && pkgFilename) {
     return ['pkgs', encodeObjectKeyPart(source), encodePkgFilename(pkgFilename)].join('/');
@@ -156,11 +174,13 @@ export const getPkgFilename = ({
 export const getToolManifestObjectKey = ({
   source,
   pluginId,
-  version
+  version,
+  publishId
 }: {
   source?: string;
   pluginId: string;
   version: string;
+  publishId?: string;
 }) => {
   if (source) {
     const manifestPath = [
@@ -168,26 +188,51 @@ export const getToolManifestObjectKey = ({
       'tools',
       encodeObjectKeyPart(source),
       encodeObjectKeyPart(pluginId),
-      encodeObjectKeyPart(version)
+      encodeObjectKeyPart(version),
+      ...(publishId ? [encodeObjectKeyPart(publishId)] : [])
     ].join('/');
 
     return `${manifestPath}.json`;
   }
 
-  return `marketplace/tools/${encodeObjectKeyPart(pluginId)}/${encodeObjectKeyPart(version)}.json`;
+  const manifestPath = [
+    'marketplace',
+    'tools',
+    encodeObjectKeyPart(pluginId),
+    encodeObjectKeyPart(version),
+    ...(publishId ? [encodeObjectKeyPart(publishId)] : [])
+  ].join('/');
+
+  return `${manifestPath}.json`;
 };
 
 export const getPluginAssetPrefix = ({
   source,
   pluginId,
   version,
-  etag
+  etag,
+  publishId
 }: {
   source?: string;
   pluginId: string;
   version: string;
   etag: string;
+  publishId?: string;
 }) => {
+  // 带 publishId 的资源使用与历史 tools 前缀完全不相交的 revisions 目录，
+  // 防止清理旧记录前缀时误删同 ETag 新发布的对象。
+  if (publishId) {
+    return [
+      source ? encodeObjectKeyPart(source) : 'system',
+      'plugin',
+      'revisions',
+      encodeObjectKeyPart(publishId),
+      encodeObjectKeyPart(pluginId),
+      encodeObjectKeyPart(version),
+      encodeObjectKeyPart(etag)
+    ].join('/');
+  }
+
   return [
     source ? encodeObjectKeyPart(source) : 'system',
     'plugin',
@@ -203,12 +248,14 @@ export const getPluginAssetObjectKey = ({
   pluginId,
   version,
   etag,
+  publishId,
   filePath
 }: {
   source?: string;
   pluginId: string;
   version: string;
   etag: string;
+  publishId?: string;
   filePath: string[];
 }) => {
   const safeFilePath = filePath
@@ -219,7 +266,8 @@ export const getPluginAssetObjectKey = ({
       source,
       pluginId,
       version,
-      etag
+      etag,
+      publishId
     }),
     ...safeFilePath.map(encodeObjectKeyPart)
   ].join('/');
@@ -270,13 +318,7 @@ export const downloadBufferFromS3 = async (objectKey: string) => {
   return streamToBuffer(result.body);
 };
 
-export const uploadJsonToS3 = async ({
-  objectKey,
-  data
-}: {
-  objectKey: string;
-  data: unknown;
-}) => {
+export const uploadJsonToS3 = async ({ objectKey, data }: { objectKey: string; data: unknown }) => {
   const content = JSON.stringify(data);
   await getPublicStorage().uploadObject({
     key: objectKey,

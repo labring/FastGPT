@@ -19,7 +19,7 @@ const normalizeGuideTextList = (textList: string[]) =>
 
 /**
  * 封装输入引导词库弹窗的数据加载和写操作。
- * 列表增删改采用本地乐观更新，批量导入统一在这里去空白，避免弹窗组件关心 CSV 或 API 细节。
+ * 列表增删改采用本地乐观更新，批量导入读取 CSV 第一列并去空白。
  */
 export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
   const { t } = useTranslation();
@@ -159,17 +159,17 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
     });
   }, []);
 
-  const onSelectFile = useCallback(
+  const { run: onSelectFile } = useRequest(
     async (files: File[]) => {
-      const file = files?.[0];
-      if (file) {
-        const list = await readCsvRawText({ file });
-        // CSV 只取第一列作为引导词，后续列按模板说明忽略。
-        const textList = list.map((item) => item[0] || '');
-        createNewData(textList);
+      const [file] = files;
+      if (!file) return;
+      if (!/\.csv$/i.test(file.name)) {
+        throw new Error(t('app:csv_input_lexicon_tip'));
       }
+      const rows = await readCsvRawText({ file });
+      createNewData(rows.map(([value]) => value ?? ''));
     },
-    [createNewData]
+    { errorToast: t('common:import_failed') }
   );
 
   return {

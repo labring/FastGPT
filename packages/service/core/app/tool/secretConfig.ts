@@ -92,7 +92,7 @@ export const resolveToolInputValues = ({
           ? resolvedValue === 'true'
           : resolvedValue;
 
-      return [[key, valueTypeFormat(valueForFormatting, valueType)]];
+      return [[key, valueTypeFormat({ value: valueForFormatting, valueType })]];
     })
   );
 };

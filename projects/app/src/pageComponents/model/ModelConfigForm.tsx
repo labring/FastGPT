@@ -18,15 +18,16 @@ import type {
   ReasoningEffortLevel
 } from '@fastgpt/global/core/ai/model/schema';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
-import { MAX_MODEL_PRICE_TIERS } from '@fastgpt/global/core/ai/model/pricing';
-import type { ModelProviderItemType } from '@fastgpt/global/core/ai/model/provider';
 import {
+  MAX_MODEL_PRICE_TIERS,
   getRuntimeResolvedPriceTiers,
   resolveSTTPricing,
+  resolveTTSPricing,
   roundModelPrice,
   normalizeModelPricingForRead,
   normalizeModelPricingForSave
 } from '@fastgpt/global/core/ai/model/pricing';
+import type { ModelProviderItemType } from '@fastgpt/global/core/ai/model/provider';
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
@@ -479,6 +480,8 @@ const ModelConfigForm = ({
     defaultValues: (() => {
       if (initialModelData.type === ModelTypeEnum.stt)
         return { ...initialModelData, pricing: resolveSTTPricing(initialModelData.pricing) };
+      if (initialModelData.type === ModelTypeEnum.tts)
+        return { ...initialModelData, pricing: resolveTTSPricing(initialModelData.pricing) };
       if (initialModelData.type !== ModelTypeEnum.llm) return initialModelData;
       const tiers: Partial<ModelPriceTierType>[] = (initialModelData.pricing?.tiers ?? []).slice(
         0,
@@ -518,7 +521,9 @@ const ModelConfigForm = ({
   const reasoningEffortEnabled = useWatch({ control, name: 'config.reasoningEffort' });
   const prevReasoningEffortRef = useRef<boolean | undefined>(reasoningEffortEnabled);
   const model = useWatch({ control, name: 'model' });
-  const sttPriceType = useWatch({ control, name: 'pricing.type' }) ?? 'duration';
+  const watchedPriceType = useWatch({ control, name: 'pricing.type' });
+  const sttPriceType = watchedPriceType === 'tokens' ? 'tokens' : 'duration';
+  const ttsPriceType = watchedPriceType === 'tokens' ? 'tokens' : 'characters';
 
   useEffect(() => {
     onModelChange?.(model);
@@ -556,6 +561,7 @@ const ModelConfigForm = ({
   const isTTSModel = modelData?.type === ModelTypeEnum.tts;
   const isSTTModel = modelData?.type === ModelTypeEnum.stt;
   const isRerankModel = modelData?.type === ModelTypeEnum.rerank;
+  const isTokenSplitAudioModel = (isSTTModel || isTTSModel) && watchedPriceType === 'tokens';
 
   const providerList = useMemo(
     () =>
@@ -573,20 +579,34 @@ const ModelConfigForm = ({
 
   const priceUnit = useMemo(() => {
     if (isLLMModel || isEmbeddingModel || isRerankModel) return '/ M Tokens';
-    if (isTTSModel) return `/ 1M ${t('common:unit.character')}`;
+    if (isTTSModel)
+      return ttsPriceType === 'tokens' ? '/ 1M Tokens' : `/ 1M ${t('common:unit.character')}`;
     if (isSTTModel)
       return sttPriceType === 'tokens'
         ? '/ 1M Tokens'
         : `/ ${STT_PRICE_UNITS.duration} ${t('common:unit.seconds')}`;
     return '';
-  }, [isLLMModel, isEmbeddingModel, isTTSModel, t, isSTTModel, isRerankModel, sttPriceType]);
+  }, [
+    isLLMModel,
+    isEmbeddingModel,
+    isTTSModel,
+    t,
+    isSTTModel,
+    isRerankModel,
+    sttPriceType,
+    ttsPriceType
+  ]);
 
   const { runAsync: submitModelRequest, loading: submittingModel } = useRequest(
     async (data: AIModelDocumentDataType) => {
       data.name = data.name?.trim() || data.model;
       if (data.type === ModelTypeEnum.llm) {
         // 数字输入留空会产生 NaN；仅未填写时按上下文计算，保留显式填写的 0。
-        if (data.config.quoteMaxToken == null || Number.isNaN(data.config.quoteMaxToken)) {
+        if (
+          data.config.quoteMaxToken === null ||
+          data.config.quoteMaxToken === undefined ||
+          Number.isNaN(data.config.quoteMaxToken)
+        ) {
           data.config.quoteMaxToken = Math.floor(data.config.maxContext * 0.8);
         }
 
@@ -908,25 +928,48 @@ const ModelConfigForm = ({
             />
           ) : (
             <Grid templateColumns={['1fr', 'repeat(2, minmax(0, 1fr))']} gap={4}>
-              {isSTTModel && (
-                <GridItem colSpan={sttPriceType === 'tokens' ? [1, 2] : 1}>
+              {(isSTTModel || isTTSModel) && (
+                <GridItem colSpan={isTokenSplitAudioModel ? [1, 2] : 1}>
                   <Field label={t('config_model:model.stt_billing_type')}>
                     <MySelect
-                      value={sttPriceType}
-                      list={[
-                        { label: t('config_model:model.stt_billing_duration'), value: 'duration' },
-                        { label: t('config_model:model.stt_billing_tokens'), value: 'tokens' }
-                      ]}
+                      value={isSTTModel ? sttPriceType : ttsPriceType}
+                      list={
+                        isSTTModel
+                          ? [
+                              {
+                                label: t('config_model:model.stt_billing_duration'),
+                                value: 'duration'
+                              },
+                              {
+                                label: t('config_model:model.stt_billing_tokens'),
+                                value: 'tokens'
+                              }
+                            ]
+                          : [
+                              {
+                                label: t('config_model:model.tts_billing_characters'),
+                                value: 'characters'
+                              },
+                              {
+                                label: t('config_model:model.stt_billing_tokens'),
+                                value: 'tokens'
+                              }
+                            ]
+                      }
                       onChange={(value) => {
-                        setValue('pricing.type', value === 'tokens' ? 'tokens' : 'duration', {
-                          shouldDirty: true
-                        });
+                        setValue(
+                          'pricing.type',
+                          value === 'tokens' ? 'tokens' : isSTTModel ? 'duration' : 'characters',
+                          {
+                            shouldDirty: true
+                          }
+                        );
                       }}
                     />
                   </Field>
                 </GridItem>
               )}
-              {(isSTTModel && sttPriceType === 'tokens'
+              {(isTokenSplitAudioModel
                 ? [
                     {
                       priceKey: 'pricing.inputPrice' as const,

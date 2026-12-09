@@ -16,10 +16,17 @@ import {
   type MigrationPriceTier
 } from './utils';
 
-// 冻结 STT 迁移的最小价格契约，避免未来业务 Schema 改动影响断点重放。
+// 冻结 STT / TTS 迁移的最小价格契约，避免未来业务 Schema 改动影响断点重放。
 const STTPricingSchema = z.object({
   type: z.enum(['duration', 'tokens']),
   unitPrice: z.number().nonnegative().optional()
+});
+
+const TTSPricingSchema = z.object({
+  type: z.enum(['characters', 'tokens']),
+  unitPrice: z.number().nonnegative().optional(),
+  inputPrice: z.number().nonnegative().optional(),
+  outputPrice: z.number().nonnegative().optional()
 });
 
 const llmTierScopeFilter = {
@@ -28,23 +35,39 @@ const llmTierScopeFilter = {
   'pricing.tiers': { $exists: true }
 };
 
-/**
- * 旧 STT 单价固定按分钟，仅补缺失的价格类型，不改金额或已配置的 Tokens 类型。
- * 事务重读保护并发编辑，模型与目录修订号原子提交；重放不会覆盖新配置。
- */
-export const backfillSTTPricingTypeRecord = async (id: string) => {
+/** 音频模型（STT/TTS）共享的单条价格类型事务回填：仅补缺失的 type，不改金额或已配置类型。 */
+const backfillAudioPricingTypeRecord = async ({
+  id,
+  modelType,
+  defaultType,
+  schema
+}: {
+  id: string;
+  modelType: ModelTypeEnum.stt | ModelTypeEnum.tts;
+  defaultType: 'duration' | 'characters';
+  schema: z.ZodType;
+}) => {
+  const label = modelType.toUpperCase();
   const collection = MongoAIModel.collection;
-  const filter = { _id: new Types.ObjectId(id), type: ModelTypeEnum.stt };
+  const filter = { _id: new Types.ObjectId(id), type: modelType };
 
   /** 迁移专用读取允许旧价格缺少 type；当前业务 Schema 仍要求明确类型。 */
   const needsBackfill = (pricing: unknown) => {
     if (pricing === undefined || pricing === null) return true;
     if (typeof pricing !== 'object' || Array.isArray(pricing))
-      throw new Error('Invalid STT pricing object');
+      throw new Error(`Invalid ${label} pricing object`);
     const value = pricing as Record<string, unknown>;
-    STTPricingSchema.parse({
+    if (
+      value.type === undefined &&
+      (value.inputPrice !== undefined ||
+        value.outputPrice !== undefined ||
+        value.tiers !== undefined)
+    ) {
+      throw new Error(`Invalid ${label} pricing object`);
+    }
+    schema.parse({
       ...value,
-      type: value.type === undefined ? 'duration' : value.type
+      type: value.type === undefined ? defaultType : value.type
     });
     return value.type === undefined;
   };
@@ -56,29 +79,53 @@ export const backfillSTTPricingTypeRecord = async (id: string) => {
     if (raw.scope === ModelScopeEnum.system) return { scope: ModelScopeEnum.system };
     if (raw.scope === ModelScopeEnum.team && Types.ObjectId.isValid(String(raw.teamId)))
       return { scope: ModelScopeEnum.team, teamId: String(raw.teamId) };
-    throw new Error('Invalid STT model scope');
+    throw new Error(`Invalid ${label} model scope`);
   })();
 
   await runModelTransaction(scope, async (session) => {
     const current = await collection.findOne(filter, { session });
     if (!current || !needsBackfill(current.pricing)) return;
     if (current.scope !== raw.scope || String(current.teamId) !== String(raw.teamId))
-      throw new Error('STT model scope changed during migration');
+      throw new Error(`${label} model scope changed during migration`);
     const updated = await collection.updateOne(
       { ...filter, pricing: current.pricing === undefined ? { $exists: false } : current.pricing },
       {
         $set:
           current.pricing === undefined || current.pricing === null
-            ? { pricing: { type: 'duration' } }
-            : { 'pricing.type': 'duration' }
+            ? { pricing: { type: defaultType } }
+            : { 'pricing.type': defaultType }
       },
       { session }
     );
-    if (updated.matchedCount !== 1) throw new Error('STT pricing changed during migration');
+    if (updated.matchedCount !== 1) throw new Error(`${label} pricing changed during migration`);
     const after = await collection.findOne(filter, { session, projection: { pricing: 1 } });
-    STTPricingSchema.parse(after?.pricing);
+    schema.parse(after?.pricing);
   });
 };
+
+/**
+ * 旧 STT 单价固定按分钟，仅补缺失的价格类型，不改金额或已配置的 Tokens 类型。
+ * 事务重读保护并发编辑，模型与目录修订号原子提交；重放不会覆盖新配置。
+ */
+export const backfillSTTPricingTypeRecord = (id: string) =>
+  backfillAudioPricingTypeRecord({
+    id,
+    modelType: ModelTypeEnum.stt,
+    defaultType: 'duration',
+    schema: STTPricingSchema
+  });
+
+/**
+ * 旧 TTS 单价固定按字符，仅补缺失的价格类型，不改金额或已配置的 Tokens 类型。
+ * 事务重读保护并发编辑，模型与目录修订号原子提交；重放不会覆盖新配置。
+ */
+export const backfillTTSPricingTypeRecord = (id: string) =>
+  backfillAudioPricingTypeRecord({
+    id,
+    modelType: ModelTypeEnum.tts,
+    defaultType: 'characters',
+    schema: TTSPricingSchema
+  });
 
 /**
  * 在单个快照事务内回填系统 LLM 的 K Tokens 阶梯上限并递增目录修订号，
@@ -171,25 +218,35 @@ export const migrateTierMaxInputTokensInTransaction = async ({
   return { scannedCount, migratedCount, failures };
 };
 
-/** 校验全集合 STT 价格均具备明确计价类型，覆盖扫描上界之后的新写入或篡改。 */
-export const validateBackfilledSTTPricingTypes = async (): Promise<
-  SystemMigrationFailedRecord[]
-> => {
+/** 校验全集合指定音频模型类型均具备明确计价类型，覆盖扫描上界之后的新写入或篡改。 */
+const validateAudioPricingTypes = async ({
+  modelType,
+  validTypes
+}: {
+  modelType: ModelTypeEnum.stt | ModelTypeEnum.tts;
+  validTypes: readonly string[];
+}): Promise<SystemMigrationFailedRecord[]> => {
   const invalid = await MongoAIModel.collection
-    .find(
-      { type: ModelTypeEnum.stt, 'pricing.type': { $nin: ['duration', 'tokens'] } },
-      { projection: { _id: 1 } }
-    )
+    .find({ type: modelType, 'pricing.type': { $nin: validTypes } }, { projection: { _id: 1 } })
     .sort({ _id: 1 })
     .limit(systemMigrationBatchSize)
     .toArray();
 
+  const label = modelType.toUpperCase();
   return invalid.map(({ _id }) => ({
     stageKey: 'validation',
-    data: { id: String(_id), modelType: ModelTypeEnum.stt },
-    reason: { message: 'STT pricing type is missing or invalid; repair before retrying' }
+    data: { id: String(_id), modelType },
+    reason: { message: `${label} pricing type is missing or invalid; repair before retrying` }
   }));
 };
+
+/** 校验全集合 STT 价格均具备明确计价类型，覆盖扫描上界之后的新写入或篡改。 */
+export const validateBackfilledSTTPricingTypes = () =>
+  validateAudioPricingTypes({ modelType: ModelTypeEnum.stt, validTypes: ['duration', 'tokens'] });
+
+/** 校验全集合 TTS 价格均具备明确计价类型，覆盖扫描上界之后的新写入或篡改。 */
+export const validateBackfilledTTSPricingTypes = () =>
+  validateAudioPricingTypes({ modelType: ModelTypeEnum.tts, validTypes: ['characters', 'tokens'] });
 
 /** 校验系统 LLM 的有限旧上限均已回填 K Tokens 字段。 */
 export const validateMigratedTierMaxInputTokens = async (): Promise<

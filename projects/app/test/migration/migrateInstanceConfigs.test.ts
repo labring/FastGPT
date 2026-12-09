@@ -543,7 +543,9 @@ describe('migration collectEnvRehomedWarnings', () => {
 
 describe('migration env wiring', () => {
   const pick = (target: unknown, path: string): unknown =>
-    path.split('.').reduce<any>((acc, key) => (acc == null ? acc : acc[key]), target);
+    path
+      .split('.')
+      .reduce<any>((acc, key) => (acc === null || acc === undefined ? acc : acc[key]), target);
 
   it('prefers the legacy systemEnv agent sandbox limit over the env fallback', () => {
     const overrides = buildLegacyDomainOverrides({

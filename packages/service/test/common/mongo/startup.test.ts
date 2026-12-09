@@ -82,13 +82,28 @@ describe.each(['getMongoModel', 'getMongoLogModel'] as const)('%s index startup'
     expect(mocks.sync).toHaveBeenCalledExactlyOnceWith({ model, logger: mocks.logger });
   });
 
-  it.each(['test', 'build', 'missing database'])('skips maintenance during %s', async (reason) => {
-    if (reason === 'test') vi.stubEnv('NODE_ENV', 'test');
-    if (reason === 'build') vi.stubEnv('NEXT_PHASE', 'phase-production-build');
-    if (reason === 'missing database') mocks.env.MONGODB_URI = '';
+  it.each(['test', 'build', 'missing database', 'pure oceanbase'])(
+    'skips maintenance during %s',
+    async (reason) => {
+      if (reason === 'test') vi.stubEnv('NODE_ENV', 'test');
+      if (reason === 'build') vi.stubEnv('NEXT_PHASE', 'phase-production-build');
+      if (reason === 'missing database') mocks.env.MONGODB_URI = '';
+      if (reason === 'pure oceanbase') {
+        mocks.env.DB_DIALECT = 'oceanbase';
+        vi.stubEnv('MONGODB_URI', '');
+      }
 
-    await loadModel();
-    expect(mocks.sync).not.toHaveBeenCalled();
+      await loadModel();
+      expect(mocks.sync).not.toHaveBeenCalled();
+    }
+  );
+
+  it('maintains companion indexes in OceanBase mode when MONGODB_URI is explicitly configured', async () => {
+    mocks.env.DB_DIALECT = 'oceanbase';
+    vi.stubEnv('MONGODB_URI', 'mongodb://127.0.0.1:27017/companion');
+
+    const model = await loadModel();
+    expect(mocks.sync).toHaveBeenCalledExactlyOnceWith({ model, logger: mocks.logger });
   });
 
   it('reports maintenance failures with the affected collection', async () => {
@@ -310,15 +325,26 @@ describe('Mongo shared vs separate pool topology and DAL startup DDL index sync'
 
       await vi.waitFor(
         async () => {
-          const indexes = await mongoMod1.connectionMongo.connection
+          const mainIndexes = await mongoMod1.connectionMongo.connection
             .db!.collection('app_registrations')
             .indexes();
-          expect(indexes.map((idx) => idx.name)).toContain('teamId_1');
+          expect(mainIndexes.map((idx) => idx.name)).toContain('teamId_1');
+
+          const logIndexes = await mongoMod1.connectionLogMongo.connection
+            .db!.collection('llm_request_records')
+            .indexes();
+          expect(logIndexes.map((idx) => idx.name)).toEqual(
+            expect.arrayContaining(['teamId_1_requestId_1', 'fg_llm_req_expired_time'])
+          );
         },
         { timeout: 10_000 }
       );
 
       await new Promise((resolve) => setTimeout(resolve, 200));
+      const mainLogCollections = await mongoMod1.connectionMongo.connection
+        .db!.listCollections({ name: 'llm_request_records' })
+        .toArray();
+      expect(mainLogCollections).toEqual([]);
       const logCollections = await mongoMod1.connectionLogMongo.connection
         .db!.listCollections({ name: 'app_registrations' })
         .toArray();
@@ -364,10 +390,17 @@ describe('Mongo shared vs separate pool topology and DAL startup DDL index sync'
       await initMod2.connectMongo({ db: mongoMod2.connectionMongo, url: sharedMainUri });
       await vi.waitFor(
         async () => {
-          const indexes = await mongoMod2.connectionMongo.connection
+          const mainIndexes = await mongoMod2.connectionMongo.connection
             .db!.collection('app_registrations')
             .indexes();
-          expect(indexes.map((idx) => idx.name)).toContain('teamId_1');
+          expect(mainIndexes.map((idx) => idx.name)).toContain('teamId_1');
+
+          const logIndexes = await mongoMod2.connectionMongo.connection
+            .db!.collection('llm_request_records')
+            .indexes();
+          expect(logIndexes.map((idx) => idx.name)).toEqual(
+            expect.arrayContaining(['teamId_1_requestId_1', 'fg_llm_req_expired_time'])
+          );
         },
         { timeout: 10_000 }
       );

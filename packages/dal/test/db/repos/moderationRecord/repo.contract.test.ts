@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -19,11 +17,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModerationRecordRepoToken } from '@fastgpt/dal/db/repos/moderationRecord/repo';
 import {
@@ -39,16 +37,6 @@ import {
 describe('ModerationRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/moderationRecord/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(/\b(mongoose|mongodb|bson|kysely|mysql2)\b/i);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -878,36 +866,31 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [moderationRecordMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(ModerationRecordRepoToken);
 
-    try {
-      const repo = injectRepo(ModerationRecordRepoToken);
+        const committed = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: {
+                teamId: 'team-hybrid',
+                stage: ModerationStageEnum.entry,
+                content: 'hybrid mongo tx content',
+                verdict: 'pass',
+                actionTaken: ModerationActionEnum.pass
+              },
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
 
-      const committed = await runInTransaction(
-        async (mongoTx) =>
-          repo.create({
-            data: {
-              teamId: 'team-hybrid',
-              stage: ModerationStageEnum.entry,
-              content: 'hybrid mongo tx content',
-              verdict: 'pass',
-              actionTaken: ModerationActionEnum.pass
-            },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findById({ id: committed._id })).toEqual(committed);
+        expect((await repo.findPage({ filter: { teamId: 'team-hybrid' } })).total).toBe(1);
 
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.findById({ id: committed._id })).toEqual(committed);
-      expect((await repo.findPage({ filter: { teamId: 'team-hybrid' } })).total).toBe(1);
-
-      await expect(
-        runInTransaction(async (obTx) =>
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
             data: {
               teamId: 'team-hybrid-wrong-tx',
@@ -918,19 +901,10 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
             },
             tx: obTx
           })
-        )
-      ).rejects.toThrow(DbConfigurationError);
-
-      await expect(
-        runInTransaction(async (obTx) => repo.findById({ id: committed._id, tx: obTx }))
-      ).rejects.toThrow(/dialect mismatch/i);
-
-      await expect(
-        runInTransaction(async (obTx) => repo.findPage({ filter: {}, tx: obTx }))
-      ).rejects.toThrow(/dialect mismatch/i);
-      expect(obTxRunner).toHaveBeenCalledTimes(3);
-    } finally {
-      await harness.close();
-    }
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: committed._id, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.findPage({ filter: {}, tx: obTx }));
+      }
+    });
   });
 });

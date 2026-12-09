@@ -1,6 +1,7 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { extractMongoBsonBinary, MongoRepositoryBase } from '../../../mongo/base';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { normalizeMongoBinaryField } from '../../../mongo/query';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -14,17 +15,6 @@ import {
   type TTSBufferRepository
 } from '../repo.type';
 import { ttsBufferMongoCollection, type TTSBufferMongoDoc } from './schema';
-
-const normalizeMongoDoc = (doc: unknown): unknown => {
-  if (doc === null || doc === undefined || typeof doc !== 'object' || !('buffer' in doc)) {
-    return doc;
-  }
-  const normalizedBuffer = extractMongoBsonBinary(doc.buffer);
-  if (normalizedBuffer === doc.buffer) {
-    return doc;
-  }
-  return { ...doc, buffer: normalizedBuffer };
-};
 
 const TTS_BUFFER_DOMAIN_PROJECTION = {
   _id: 1,
@@ -53,45 +43,61 @@ export class MongoTTSBufferRepository
     });
   }
 
-  async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<TTSBufferDomainDTO | null> {
-    if (!isValidEntityId(id)) {
+  async findById({
+    id,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<TTSBufferDomainDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
       return null;
     }
 
     const doc = await this.model
-      .findOne({ _id: this.oid(id) }, TTS_BUFFER_DOMAIN_PROJECTION, this.txOpts(tx))
+      .findOne({ _id: idOid }, TTS_BUFFER_DOMAIN_PROJECTION, readOpts)
       .lean();
 
-    return this.parseNullable(normalizeMongoDoc(doc));
+    return this.parseNullable(normalizeMongoBinaryField(doc, 'buffer'));
   }
 
   async findAudioByKey({
     bufferId,
     text,
     minCreateTime,
-    tx
+    tx,
+    useReadReplica
   }: {
     bufferId: string;
     text: string;
     minCreateTime?: Date;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }): Promise<TTSBufferAudioDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const validMinCreateTime =
+      minCreateTime !== undefined ? PersistedDateSchema.parse(minCreateTime) : undefined;
+
     const doc = await this.model
       .findOne(
         {
           bufferId,
           text,
-          ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {})
+          ...(validMinCreateTime !== undefined ? { createTime: { $gt: validMinCreateTime } } : {})
         },
         TTS_BUFFER_AUDIO_PROJECTION,
         {
-          ...this.txOpts(tx),
+          ...readOpts,
           sort: { createTime: -1, _id: -1 }
         }
       )
       .lean();
 
-    return this.parseNullable(normalizeMongoDoc(doc), TTSBufferAudioReadSchema);
+    return this.parseNullable(normalizeMongoBinaryField(doc, 'buffer'), TTSBufferAudioReadSchema);
   }
 
   async create({
@@ -101,31 +107,22 @@ export class MongoTTSBufferRepository
     data: CreateTTSBufferWriteInput;
     tx?: DbSession;
   }): Promise<TTSBufferDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = CreateTTSBufferWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
 
-    try {
-      const [created] = await this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            bufferId: parsed.bufferId,
-            text: parsed.text,
-            buffer: parsed.buffer,
-            createTime
-          }
-        ],
-        this.txOpts(tx)
-      );
-
-      return this.parseRow(normalizeMongoDoc(created.toObject()));
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        bufferId: parsed.bufferId,
+        text: parsed.text,
+        buffer: parsed.buffer,
+        createTime
+      },
+      transformRaw: (raw) => normalizeMongoBinaryField(raw, 'buffer'),
+      txOpts
+    });
   }
 
   async deleteExpiredBefore({
@@ -137,30 +134,13 @@ export class MongoTTSBufferRepository
     limit?: number;
     tx?: DbSession;
   }): Promise<number> {
-    if (!Number.isInteger(limit) || limit <= 0) {
-      return 0;
-    }
-
-    // 统一走有界分批删除：仅投影 _id 并沿 createTime_1 索引排序取批，避免全表扫描与音频大字段载入内存。
-    const expiredDocs = await this.model
-      .find(
-        { createTime: { $lte: before } },
-        { _id: 1 },
-        {
-          ...this.txOpts(tx),
-          sort: { createTime: 1 },
-          limit
-        }
-      )
-      .lean();
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    const res = await this.model.deleteMany(
-      { _id: { $in: expiredDocs.map((doc) => doc._id) } },
-      this.txOpts(tx)
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteExpiredBatch({
+      dateField: 'createTime',
+      before,
+      limit,
+      defaultLimit: DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
+      recheckDateOnDelete: false,
+      txOpts: this.txOpts(tx)
+    });
   }
 }

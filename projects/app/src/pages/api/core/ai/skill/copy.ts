@@ -4,10 +4,15 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import {
   createSkill,
   updateCurrentVersion,
@@ -17,13 +22,14 @@ import {
   copySkillPackage,
   removeSkillPackageTTL
 } from '@fastgpt/service/core/ai/skill/package/storage';
-import { createVersion } from '@fastgpt/service/core/ai/skill/version';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
-import { createResourcePermissions } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
+import {
+  copyLegacyMongoAvatar,
+  prepareS3AvatarCopy
+} from '@fastgpt/service/common/file/image/controller';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -70,32 +76,35 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     return Promise.reject(SkillErrEnum.noStorage);
   }
 
-  const sourceVersion = await MongoAgentSkillsVersion.findOne({
-    _id: skill.currentVersionId,
+  const sourceVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+    id: String(skill.currentVersionId),
     skillId
-  }).lean();
+  });
   if (!sourceVersion?.storageKey) {
     return Promise.reject(SkillErrEnum.noStorage);
   }
 
-  const preassignedSkillId = new Types.ObjectId().toString();
-  const versionId = new Types.ObjectId().toString();
+  const preassignedSkillId = createEntityId();
+  const versionId = createEntityId();
 
-  // Copy the ZIP package before opening the Mongo transaction. If the transaction fails, the
-  // temporary S3 TTL remains and the shared S3 cleanup flow removes the orphan package.
+  // Copy the ZIP package and S3 avatar before opening the Mongo transaction. If the transaction fails,
+  // temporary S3 TTLs remain and the shared S3 cleanup flow removes the orphan objects.
+  // Legacy Mongo binary avatars are copied inside the transaction so aborts roll them back cleanly.
   const storageInfo = await copySkillPackage(sourceVersion.storageKey, {
     teamId,
     skillId: preassignedSkillId,
     packageObjectId: versionId
   });
+  const preparedAvatar = await prepareS3AvatarCopy({
+    teamId,
+    imageUrl: skill.avatar
+  });
 
-  // 4. Transaction: copy avatar → create skill record → create version → write owner record
+  // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs
   const newSkillId = await mongoSessionRun(async (session) => {
-    // Copy avatar (handles S3 file / MongoDB image record / emoji safely)
-    const avatar = await copyAvatarImage({
+    const avatar = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl: skill.avatar ?? '',
-      temporary: true,
+      imageUrl: preparedAvatar,
       session
     });
 
@@ -114,7 +123,11 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
       session
     );
 
-    const runtimeSkills = sourceVersion.runtimeSkills ?? skill.currentRuntimeSkills ?? [];
+    // `AgentSkillsVersionReadSchema` 将历史缺省 `runtimeSkills` 归一为空数组，历史版本需回退到 skill 上的快照。
+    const runtimeSkills =
+      sourceVersion.runtimeSkills.length > 0
+        ? sourceVersion.runtimeSkills
+        : (skill.currentRuntimeSkills ?? []);
 
     // Point the copied skill to the copied package version.
     await updateCurrentVersion({
@@ -125,20 +138,20 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     });
 
     // Create the initial v0 version record
-    await createVersion(
-      {
-        versionId,
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: versionId,
         skillId: newId,
         tmbId,
         versionName: 'Copied from ' + skill.name,
         storageKey: storageInfo.key,
         runtimeSkills
       },
-      session
-    );
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
     await removeSkillPackageTTL(storageInfo.key, session);
 
-    await createResourcePermissions({
+    await resourcePermissionService.createResourcePermissions({
       resource: {
         _id: newId,
         type: skill.type,

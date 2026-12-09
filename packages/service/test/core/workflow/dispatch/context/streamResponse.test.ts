@@ -1,12 +1,11 @@
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import { responseWrite } from '@fastgpt/service/common/response';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import * as streamResume from '@fastgpt/service/core/chat/resume';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import {
   createWorkflowStreamResponseContext,
   isWorkflowSseResponseInitialized,
@@ -24,7 +23,6 @@ import type { NodeHttpResponse } from '@fastgpt/service/types/http';
 
 const { getStreamResumeRedisKeys, STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS } = streamResume;
 
-const clearCookieMock = vi.hoisted(() => vi.fn());
 const responseWriteMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/service/common/response', async (importOriginal) => {
@@ -33,16 +31,6 @@ vi.mock('@fastgpt/service/common/response', async (importOriginal) => {
   return {
     ...actual,
     responseWrite: responseWriteMock
-  };
-});
-
-vi.mock('@fastgpt/service/support/permission/auth/common', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/service/support/permission/auth/common')>();
-
-  return {
-    ...actual,
-    clearCookie: clearCookieMock
   };
 });
 
@@ -365,30 +353,29 @@ describe('createWorkflowStreamResponseContext', () => {
     {
       name: 'expired authentication',
       stream: true,
-      error: ERROR_ENUM.unAuthorization,
-      clearsCookie: true
+      error: ERROR_ENUM.unAuthorization
     },
     {
       name: 'ordinary stream error',
       stream: true,
-      error: new Error('stream failed'),
-      clearsCookie: false
+      error: new Error('stream failed')
     },
     {
       name: 'non-stream error',
       stream: false,
-      error: new Error('json response path'),
-      clearsCookie: false
+      error: new Error('json response path')
     }
-  ])('routes $name without clearing unrelated cookies', async ({ stream, error, clearsCookie }) => {
+  ])('routes $name without clearing session cookies', async ({ stream, error }) => {
+    const res = createRes();
     const context = await createContext({
       req: createReq(stream ? {} : { [STREAM_RESUME_REQUEST_HEADER]: 'true' }),
+      res,
       stream
     });
 
     context.writeStreamError(error);
 
-    expect(clearCookieMock).toHaveBeenCalledTimes(clearsCookie ? 1 : 0);
+    expect(res.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything());
     expect(vi.mocked(responseWrite).mock.calls).toEqual(
       stream
         ? [

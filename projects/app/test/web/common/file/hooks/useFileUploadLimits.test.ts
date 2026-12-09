@@ -23,10 +23,10 @@ vi.mock('@/web/support/user/useUserStore', () => ({
 }));
 
 /** 运行真实 Hook 与套餐继承规则，只替换 Store 数据来源。 */
-const readLimits = () => {
+const readLimits = (overrideLimits?: Parameters<typeof useFileUploadLimits>[0]) => {
   let result!: ReturnType<typeof useFileUploadLimits>;
   const Harness = () => {
-    result = useFileUploadLimits();
+    result = useFileUploadLimits(overrideLimits);
     return null;
   };
   renderToStaticMarkup(React.createElement(Harness));
@@ -64,4 +64,12 @@ describe('useFileUploadLimits', () => {
       expect(readLimits()).toEqual({ maxUploadFileSize: 100, maxUploadFileCount: 20 });
     }
   );
+
+  it('prefers explicit override limits over visitor team plan and system config', () => {
+    mocks.teamPlan = { ...mocks.teamPlan, maxUploadFileSize: 200, maxUploadFileCount: 50 };
+    expect(readLimits({ maxUploadFileSize: 15, maxUploadFileCount: 3 })).toEqual({
+      maxUploadFileSize: 15,
+      maxUploadFileCount: 3
+    });
+  });
 });

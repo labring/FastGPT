@@ -12,7 +12,10 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { buildApiFileRecords, toApiFileDirId } from '@fastgpt/service/core/dataset/apiDataset/tree';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -167,10 +170,13 @@ describe('delete collection permission', () => {
       expect(response.code, JSON.stringify(response)).toBe(200);
       if (managed) expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
       else
-        expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith({
-          bucketName: S3Buckets.private,
-          keys: [ownFileId]
-        });
+        expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            bucketName: S3Buckets.private,
+            keys: [ownFileId],
+            dedupeId: expect.any(String)
+          })
+        );
     }
   );
 
@@ -223,10 +229,13 @@ describe('delete collection permission', () => {
 
     expect(response.code, JSON.stringify(response)).toBe(200);
     // 仅删除自有 dataset 的 imageId，排除外库 key
-    expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith({
-      bucketName: S3Buckets.private,
-      keys: [ownImageId]
-    });
+    expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: S3Buckets.private,
+        keys: [ownImageId],
+        dedupeId: expect.any(String)
+      })
+    );
   });
 
   it('deletes the collection when the caller is the collection owner (permission enabled)', async () => {
@@ -238,7 +247,7 @@ describe('delete collection permission', () => {
       collectionTmbId: member.tmbId,
       collectionPermissionEnabled: true
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: String(collection._id),
@@ -267,7 +276,7 @@ describe('delete collection permission', () => {
       collectionTmbId: collectionOwner.tmbId
     });
     // 关闭态无 collection ACL 行：owner 由 collection.tmbId 命中产生，仅需 dataset read 门槛
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.owner.teamId,
       resourceId: String(collection.datasetId),
@@ -294,7 +303,7 @@ describe('delete collection permission', () => {
       collectionTmbId: collectionOwner.tmbId,
       collectionPermissionEnabled: true
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       // 协作者必须先通过 dataset read 门槛，才能进入 collection 级权限校验
       {
         resourceType: PerResourceTypeEnum.dataset,
@@ -765,7 +774,7 @@ describe('delete collection by apiFileId', () => {
       childId: 'child'
     });
     // 正文 owner 需要 dataset read 才能走到集合级 owner 校验
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.owner.teamId,
       resourceId: String(dataset._id),

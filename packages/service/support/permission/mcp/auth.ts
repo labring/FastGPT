@@ -2,7 +2,8 @@ import { type PermissionValueType } from '@fastgpt/global/support/permission/typ
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type McpKeyType } from '@fastgpt/global/support/mcp/type';
 import { authUserPer } from '../user/auth';
-import { MongoMcpKey } from '../../mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 
@@ -20,7 +21,7 @@ export const authMcp = async ({
 > => {
   const { userId, teamId, tmbId, permission, isRoot } = await authUserPer(props);
 
-  const mcp = await MongoMcpKey.findOne({ _id: mcpId }).lean();
+  const mcp = await injectRepo(McpKeyRepoToken).findById({ id: mcpId });
 
   if (!mcp) {
     return Promise.reject(CommonErrEnum.invalidResource);

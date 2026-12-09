@@ -13,12 +13,12 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
 import {
@@ -91,40 +91,37 @@ describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract bac
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase DbSession', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [s3DownloadAliasMongoCollection],
-      oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(S3DownloadAliasRepoToken);
+        const now = new Date();
+        const purgeAt = new Date(now.getTime() + 60 * 60 * 1000);
 
-    try {
-      const repo = injectRepo(S3DownloadAliasRepoToken);
-      const now = new Date();
-      const purgeAt = new Date(now.getTime() + 60 * 60 * 1000);
+        // 混合模式下通过显式 { dialect: 'mongo' } 事务写入伴生 Mongo 成功。
+        const [created] = await runInTransaction(
+          (tx) =>
+            repo.createMany({
+              items: [
+                {
+                  aliasId: 'hybrid-alias-1',
+                  aliasKey: makeAliasKey('hybrid1'),
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/hybrid-1.txt',
+                  lastIssuedAt: now,
+                  purgeAt
+                }
+              ],
+              tx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(created?.aliasId).toBe('hybrid-alias-1');
+        expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-1' })).toEqual(created);
 
-      // 混合模式下通过显式 { dialect: 'mongo' } 事务写入伴生 Mongo 成功。
-      const [created] = await runInTransaction(
-        (tx) =>
-          repo.createMany({
-            items: [
-              {
-                aliasId: 'hybrid-alias-1',
-                aliasKey: makeAliasKey('hybrid1'),
-                bucketName: 'fastgpt-private',
-                objectKey: 'chat/hybrid-1.txt',
-                lastIssuedAt: now,
-                purgeAt
-              }
-            ],
-            tx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(created?.aliasId).toBe('hybrid-alias-1');
-      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-1' })).toEqual(created);
-
-      // 默认主方言 OceanBase DbSession 传入 Mongo-only 仓储时必须在事务边界显式拒绝。
-      await expect(
-        runInTransaction((tx) =>
+        // 默认主方言 OceanBase DbSession 传入 Mongo-only 仓储时必须在事务边界显式拒绝。
+        await assertRejectsOceanBaseTx((tx) =>
           repo.createMany({
             items: [
               {
@@ -138,13 +135,11 @@ describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract bac
             ],
             tx
           })
-        )
-      ).rejects.toThrow(DbConfigurationError);
+        );
 
-      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-bad-tx' })).toBeNull();
-    } finally {
-      await harness.close();
-    }
+        expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-bad-tx' })).toBeNull();
+      }
+    });
   });
 });
 
@@ -1221,6 +1216,37 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
       expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.nReturned).toBe(0);
+
+      // 5. deleteExpiredBefore 沿 purgeAt_1 索引有界分批清理过期别名且保留活跃记录
+      const repo = injectRepo(S3DownloadAliasRepoToken);
+      const cleanupCutoff = new Date(now.getTime() + 5_000);
+      await collection.insertMany([
+        {
+          _id: new Types.ObjectId(),
+          aliasId: 'cleanup-exp-1',
+          aliasKey: makeAliasKey('cleanup-exp-1-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/cleanup-1',
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(cleanupCutoff.getTime() - 1_000)
+        },
+        {
+          _id: new Types.ObjectId(),
+          aliasId: 'cleanup-exp-2',
+          aliasKey: makeAliasKey('cleanup-exp-2-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/cleanup-2',
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: cleanupCutoff
+        }
+      ]);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff, limit: 1 })).toBe(1);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff })).toBe(1);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff })).toBe(0);
     } finally {
       await harness.close();
     }

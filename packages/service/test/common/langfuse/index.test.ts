@@ -1,5 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { trace } from '@opentelemetry/api';
+import { trace, type Span } from '@opentelemetry/api';
+
+const createMockSpan = (spanId: string, attributes: Record<string, unknown>) => {
+  const span: Span & { attributes: Record<string, unknown> } = {
+    attributes,
+    spanContext: () => ({
+      traceId: '00000000000000000000000000000001',
+      spanId,
+      traceFlags: 1
+    }),
+    setAttribute: () => span,
+    setAttributes: () => span,
+    addEvent: () => span,
+    addLink: () => span,
+    addLinks: () => span,
+    setStatus: () => span,
+    updateName: () => span,
+    end: () => {},
+    isRecording: () => true,
+    recordException: () => {}
+  };
+  return span;
+};
 
 const mocks = vi.hoisted(() => ({
   processors: [] as unknown[],
@@ -79,17 +101,14 @@ describe('initLangfuseTracing', () => {
       forceFlush: () => Promise<void>;
       shutdown: () => Promise<void>;
     };
-    const originalSpan = {
-      attributes: { 'fastgpt.workflow.mode': 'chat' },
-      spanContext: () => ({ spanId: 'span-1' })
-    };
+    const originalSpan = createMockSpan('span-1', { 'fastgpt.workflow.mode': 'chat' });
     facade.onStart(originalSpan, 'context');
     expect(mocks.onStart).not.toHaveBeenCalled();
 
     prepareLangfuseSpan({ 'langfuse.trace.name': 'message' }, 'trace');
     facade.onStart(originalSpan, 'context');
-    facade.onStart({ ...originalSpan, spanContext: () => ({ spanId: 'span-2' }) }, 'context');
-    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(originalSpan as never);
+    facade.onStart(createMockSpan('span-2', originalSpan.attributes), 'context');
+    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(originalSpan);
     // 节点级属性写到 trace span 上必须被忽略，避免未建 span 的节点污染父 span。
     setActiveLangfuseAttributes({ 'langfuse.observation.input': 'should be ignored' });
     setActiveLangfuseTraceAttributes({ 'langfuse.trace.output': 'private output' });
@@ -170,10 +189,7 @@ describe('initLangfuseTracing', () => {
         onStart: (span: unknown, context: unknown) => void;
         onEnd: (span: unknown) => void;
       };
-      const span = {
-        attributes: { 'fastgpt.workflow.mode': 'chat' },
-        spanContext: () => ({ spanId: 'shared-span' })
-      };
+      const span = createMockSpan('shared-span', { 'fastgpt.workflow.mode': 'chat' });
 
       vi.resetModules();
       const second = await import('@fastgpt/service/common/langfuse');
@@ -184,7 +200,7 @@ describe('initLangfuseTracing', () => {
         (mocks.onStart.mock.calls[0]?.[0] as { attributes: Record<string, unknown> }).attributes
       ).toMatchObject({ 'langfuse.trace.name': 'shared' });
 
-      vi.spyOn(trace, 'getActiveSpan').mockReturnValue(span as never);
+      vi.spyOn(trace, 'getActiveSpan').mockReturnValue(span);
       second.setActiveLangfuseTraceAttributes({ 'langfuse.trace.output': 'shared output' });
       facade.onEnd(span);
       expect(mocks.onEnd).toHaveBeenCalledTimes(1);

@@ -3,96 +3,61 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
+import { discoverDalRepoDomains } from '../../testing/schemaGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
+const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
+
+const DISCOVERED_DAL_REPO_DOMAINS = discoverDalRepoDomains(DAL_REPOS_ROOT);
 
 const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/registry',
-  '@fastgpt/dal/db/repos/appRecord/repo',
-  '@fastgpt/dal/db/repos/appRecord/repo.type',
-  '@fastgpt/dal/db/repos/appRegistration/repo',
-  '@fastgpt/dal/db/repos/appRegistration/repo.type',
-  '@fastgpt/dal/db/repos/countLimit/repo',
-  '@fastgpt/dal/db/repos/countLimit/repo.type',
-  '@fastgpt/dal/db/repos/dataset/repo',
-  '@fastgpt/dal/db/repos/dataset/repo.type',
-  '@fastgpt/dal/db/repos/datasetCollection/repo',
-  '@fastgpt/dal/db/repos/datasetCollection/repo.type',
-  '@fastgpt/dal/db/repos/datasetQaTraining/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/repo.type',
-  '@fastgpt/dal/db/repos/user/repo',
-  '@fastgpt/dal/db/repos/user/repo.type',
-  '@fastgpt/dal/db/repos/teamMember/repo',
-  '@fastgpt/dal/db/repos/teamMember/repo.type',
-  '@fastgpt/dal/db/repos/memberGroup/repo',
-  '@fastgpt/dal/db/repos/memberGroup/repo.type',
-  '@fastgpt/dal/db/repos/org/repo',
-  '@fastgpt/dal/db/repos/org/repo.type',
-  '@fastgpt/dal/db/repos/moderationRecord/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/repo.type',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type',
-  '@fastgpt/dal/db/repos/timerLock/repo',
-  '@fastgpt/dal/db/repos/timerLock/repo.type',
-  '@fastgpt/dal/db/repos/ttsBuffer/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/repo.type',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type',
-  '@fastgpt/dal/db/repos/pluginToolSecret/repo',
-  '@fastgpt/dal/db/repos/pluginToolSecret/repo.type',
-  '@fastgpt/dal/db/repos/image/repo',
-  '@fastgpt/dal/db/repos/image/repo.type'
-] as const;
+  ...DISCOVERED_DAL_REPO_DOMAINS.flatMap((domain) => [
+    `@fastgpt/dal/db/repos/${domain}/repo`,
+    `@fastgpt/dal/db/repos/${domain}/repo.type`
+  ])
+];
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
-  '@fastgpt/dal/db/repos/appRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/appRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/appRecord/oceanbase/repo',
-  '@fastgpt/dal/db/repos/appRegistration/mongo/repo',
+  '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames',
+  '@fastgpt/dal/db/repos/_shared/opsPerf',
   '@fastgpt/dal/db/repos/appRegistration/mongo/repo.ts',
-  '@fastgpt/dal/db/repos/appRegistration/mongo/schema',
   '@fastgpt/dal/db/repos/appRegistration/mongo',
-  '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo.ts',
-  '@fastgpt/dal/db/repos/appRegistration/oceanbase/table',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase',
-  '@fastgpt/dal/db/repos/countLimit/mongo/repo',
-  '@fastgpt/dal/db/repos/countLimit/mongo/schema',
-  '@fastgpt/dal/db/repos/countLimit/oceanbase/repo',
-  '@fastgpt/dal/db/repos/dataset/mongo/repo',
-  '@fastgpt/dal/db/repos/dataset/mongo/schema',
-  '@fastgpt/dal/db/repos/datasetCollection/mongo/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/schema',
-  '@fastgpt/dal/db/repos/user/mongo/repo',
-  '@fastgpt/dal/db/repos/teamMember/mongo/repo',
-  '@fastgpt/dal/db/repos/memberGroup/mongo/repo',
-  '@fastgpt/dal/db/repos/org/mongo/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/moderationRecord/oceanbase/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/mongo/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/mongo/schema',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/oceanbase/repo',
-  '@fastgpt/dal/db/repos/timerLock/mongo/repo',
-  '@fastgpt/dal/db/repos/timerLock/mongo/schema',
-  '@fastgpt/dal/db/repos/timerLock/oceanbase/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/mongo/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/mongo/schema',
-  '@fastgpt/dal/db/repos/ttsBuffer/oceanbase/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/mongo/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/mongo/schema',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/oceanbase/repo',
-  '@fastgpt/dal/db/repos/pluginToolSecret/mongo/repo',
-  '@fastgpt/dal/db/repos/pluginToolSecret/mongo/schema',
-  '@fastgpt/dal/db/repos/pluginToolSecret/oceanbase/repo',
-  '@fastgpt/dal/db/repos/image/mongo/repo',
-  '@fastgpt/dal/db/repos/image/mongo/schema',
-  '@fastgpt/dal/db/repos/image/oceanbase/repo'
+  ...DISCOVERED_DAL_REPO_DOMAINS.flatMap((domain) => {
+    const specs: string[] = [
+      `@fastgpt/dal/db/repos/${domain}/mongo/repo`,
+      `@fastgpt/dal/db/repos/${domain}/mongo/schema`,
+      `@fastgpt/dal/db/repos/${domain}/oceanbase/repo`
+    ];
+    if (fs.existsSync(path.join(DAL_REPOS_ROOT, domain, 'oceanbase/table.ts'))) {
+      specs.push(`@fastgpt/dal/db/repos/${domain}/oceanbase/table`);
+    }
+    return specs;
+  })
+];
+
+const PUBLIC_DAL_CORE_SPECIFIERS = [
+  '@fastgpt/dal/db/base',
+  '@fastgpt/dal/db/types',
+  '@fastgpt/dal/db/errors',
+  '@fastgpt/dal/db/runtime',
+  '@fastgpt/dal/db/parse',
+  '@fastgpt/dal/db/transaction',
+  '@fastgpt/dal/db/container',
+  '@fastgpt/dal/redis',
+  '@fastgpt/dal/redis/runtime',
+  '@fastgpt/dal/redis/bullmq',
+  '@fastgpt/dal/redis/caches/lease',
+  '@fastgpt/dal/redis/session/account/schema',
+  '@fastgpt/dal/redis/session/account/sessionToken'
 ] as const;
 
 const PRIVATE_PRO_DAL_REPO_SPECIFIERS = [
+  '@/dal/db/repos/_shared/helpers',
   '@/dal/db/repos/teamInvoiceTitle/mongo/repo',
   '@/dal/db/repos/teamInvoiceTitle/mongo',
   '@/dal/db/repos/teamInvoiceTitle/oceanbase/table',
@@ -119,6 +84,7 @@ const collectTsFiles = (rootDir: string): string[] => {
       if (
         entry.name === 'node_modules' ||
         entry.name === '.next' ||
+        entry.name === '.tsc-out' ||
         entry.name === 'dist' ||
         entry.name === 'coverage'
       ) {
@@ -158,19 +124,20 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
   it('enforces package.json exports in Node resolution for both self-references and workspace consumers', () => {
     const dalPkgPath = path.join(REPO_ROOT, 'packages/dal/package.json');
     const servicePkgPath = path.join(REPO_ROOT, 'packages/service/package.json');
-    const dalPkg = JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as {
-      exports: Record<string, string | null>;
-    };
+    const dalPkg = z
+      .object({ exports: z.record(z.string(), z.string().nullable()) })
+      .parse(JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as unknown);
 
+    expect(DISCOVERED_DAL_REPO_DOMAINS.length).toBeGreaterThanOrEqual(20);
     expect(dalPkg.exports['./db/repos/*/repo']).toBeUndefined();
     expect(dalPkg.exports['./db/repos/*/repo.type']).toBeUndefined();
-    expect(dalPkg.exports['./db/repos/*/mongo/*']).toBeNull();
-    expect(dalPkg.exports['./db/repos/*/oceanbase/*']).toBeNull();
+    expect(dalPkg.exports['./db/repos/*/mongo/*']).toBeUndefined();
+    expect(dalPkg.exports['./db/repos/*/oceanbase/*']).toBeUndefined();
 
     for (const pkgPath of [dalPkgPath, servicePkgPath]) {
       const nodeRequire = createRequire(pkgPath);
 
-      for (const specifier of PUBLIC_DAL_REPO_SPECIFIERS) {
+      for (const specifier of [...PUBLIC_DAL_CORE_SPECIFIERS, ...PUBLIC_DAL_REPO_SPECIFIERS]) {
         const resolved = nodeRequire.resolve(specifier);
         expect(resolved.endsWith('.ts')).toBe(true);
       }
@@ -503,6 +470,21 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'parent repo importing child private mongo schema',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/app/repo.ts'),
         code: "import { x } from './version/mongo/schema';\nexport { x };\n"
+      },
+      {
+        name: 'service business file importing @fastgpt/dal/db/mongo/base',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/apiDataset/service.ts'),
+        code: "import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';\nexport { unwrapMongoSession };\n"
+      },
+      {
+        name: 'app API route importing @fastgpt/dal/db/oceanbase/base',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/pages/api/core/app/list.ts'),
+        code: "import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';\nexport { OceanBaseRepositoryBase };\n"
+      },
+      {
+        name: 'service importing private DAL _catalog',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
+        code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
       }
     ];
 
@@ -540,6 +522,29 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
           'pro/admin/test/dal/db/repos/teamInvoiceTitle/repo.contract.test.ts'
         ),
         code: "import { x } from '../../../../../src/dal/db/repos/teamInvoiceTitle/mongo/schema';\nexport { x };\n"
+      },
+      {
+        name: 'DAL repo importing shared _catalog collection names',
+        filePath: path.join(
+          REPO_ROOT,
+          'packages/dal/db/repos/datasetTrainingError/mongo/schema.ts'
+        ),
+        code: "import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
+      },
+      {
+        name: 'service common/db infra importing @fastgpt/dal/db/mongo/runtime',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/db/dalRuntime.ts'),
+        code: "import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';\nexport { createMongoRuntimeDeps };\n"
+      },
+      {
+        name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/migration/mongoIndexCleanup.ts'),
+        code: "import { dropManagedMongoIndexIfExists } from '@fastgpt/dal/db/mongo/indexSync';\nexport { dropManagedMongoIndexIfExists };\n"
+      },
+      {
+        name: 'service vectorDB mongo layer importing @fastgpt/dal/db/mongo/collection and indexSync',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/vectorDB/mongo/controller.ts'),
+        code: "import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';\nimport { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';\nexport { defineMongoCollection, syncMongoCollectionIndexes };\n"
       }
     ];
 
@@ -556,6 +561,461 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         (message) => message.ruleId === 'fastgpt/no-private-dal-repo-imports'
       );
       expect(ruleMessages, `ESLint false positive: ${testCase.name}`).toEqual([]);
+    }
+  }, 30_000);
+
+  it('enforces DAL purity, syntax redlines, and testing guardrails via root ESLint config', async () => {
+    const rootRequire = createRequire(path.join(REPO_ROOT, 'package.json'));
+    const { ESLint } = rootRequire('eslint') as typeof import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+
+    const forbiddenCases = [
+      {
+        name: 'DAL importing @fastgpt-sdk/otel',
+        filePath: path.join(REPO_ROOT, 'packages/dal/redis/caches/demo.ts'),
+        code: "import { getLogger } from '@fastgpt-sdk/otel/logger';\nexport const fn = () => getLogger();\n",
+        ruleId: 'no-restricted-imports'
+      },
+      {
+        name: 'DAL calling console.log',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export const fn = () => {\n  console.log('bad');\n};\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'DAL importing i18nT',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { i18nT } from '@fastgpt/global/common/i18n/utils';\nexport const fn = () => i18nT('common:ok');\n",
+        ruleId: 'no-restricted-imports'
+      },
+      {
+        name: 'repo.type.ts importing mongoose',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts importing pg driver',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking ObjectId identifier',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export type DemoRow = { id: ObjectId };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking Mongo $set operator key',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export const patch = { $set: { name: "x" } };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo _shared helper importing mongoose',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg driver',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg subpath',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { ClientConfig } from 'pg/lib/client';\nexport type C = ClientConfig;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract leaking Mongo $set operator literal',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const op = '$set';\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts using z.coerce.date() reports single no-restricted-syntax diagnostic',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
+      },
+      {
+        name: 'Pro _shared contract using z.coerce.date() reports single no-restricted-syntax diagnostic',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
+      },
+      {
+        name: 'service production file importing @fastgpt/dal/testing',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "import { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport { createDalTestRuntime };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'service production file traversing alias to @fastgpt/dal/db/../testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "import { discoverDalRepoDomains } from '@fastgpt/dal/db/../testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL production repo importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '@fastgpt/dal/testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db module importing relative ../../testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '../../../testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL production repo importing relative testing directory',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { createDalTestRuntime } from '../../../../testing';\nexport { createDalTestRuntime };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'repo re-exporting from another module',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.ts'),
+        code: "export { Foo } from './repo.type';\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts calling schema.index()',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: 'declare const schema: { index: (k: object) => void };\nschema.index({ teamId: 1 });\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ teamId: { type: String, index: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: { unique: true }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, index: { unique: true } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: { type: "hashed" }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ field: { type: String, index: { type: 'hashed' } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: { partialFilterExpression: { type: "a" } }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ field: { type: String, index: { partialFilterExpression: { type: 'a' } } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field unique: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, unique: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field sparse: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, sparse: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field text: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ body: { type: String, text: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field expires TTL',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ createTime: { type: Date, expires: 3600 } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'legacy service schema.ts declaring inline unique: true',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, unique: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring deprecated: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: 'export const idx = { key: { a: 1 }, options: { deprecated: true } };\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts using findOneAndUpdate with { new: true }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'declare const model: { findOneAndUpdate: (f: object, u: object, o: object) => unknown };\nexport const run = () => model.findOneAndUpdate({}, {}, { new: true });\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts using string projection on this.model.find',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export class Demo {\n  model!: { find: (f: object, p: string) => unknown };\n  run() { return this.model.find({}, '_id name'); }\n}\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts widening unknown via as Record<string, unknown>',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export const fn = (x: unknown) => (x as Record<string, unknown>).a;\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts running Promise.all with local readOpts({ tx }) alias',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(tx?: unknown) {\n    const readOpts = this.readOpts({ tx });\n    return Promise.all([this.model.find({}, {}, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all writes with local executor = this.db(tx)',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'export class Demo {\n  db!: (tx?: unknown) => { insertInto: (t: string) => Promise<void>; updateTable: (t: string) => Promise<void> };\n  run(tx?: unknown) {\n    const executor = this.db(tx);\n    return Promise.all([executor.insertInto("a"), executor.updateTable("b")]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service running Promise.all with ctx wrapping session',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const op: (ctx: { teamId: string; session?: unknown }) => Promise<unknown>;\nexport const run = (teamId: string, session?: unknown) => {\n  const ctx = { teamId, session };\n  return Promise.all([op(ctx), op(ctx)]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping un-awaited tx reads/writes (start two before awaiting)',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const readB: (o: { session?: unknown }) => Promise<number>;\nexport const run = async (session?: unknown) => {\n  const p1 = writeA({ session });\n  const p2 = readB({ session });\n  await p1;\n  return await p2;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service running batchRun / map / closure inside mongoSessionRun(async (s) => ...)',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const mongoSessionRun: <T>(fn: (s: unknown) => Promise<T>) => Promise<T>;\ndeclare const batchRun: <T>(items: T[], fn: (item: T) => Promise<void>) => Promise<void>;\ndeclare const updateOne: (id: string, s: unknown) => Promise<void>;\nexport const run = (ids: string[]) => mongoSessionRun(async (s) => {\n  await batchRun(ids, async (id) => { await updateOne(id, s); });\n});\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'app service running Promise.all with deferred query.session(session) and tx closure',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/service/core/demo/move.ts'),
+        code: 'declare const model: { findOne: () => { session: (s: unknown) => void; lean: () => Promise<unknown> } };\nexport const run = async (session?: unknown) => {\n  const findChild = async () => {\n    const q = model.findOne();\n    if (session) q.session(session);\n    return q.lean();\n  };\n  const rootQuery = model.findOne();\n  if (session) rootQuery.session(session);\n  return Promise.all([rootQuery.lean(), findChild()]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping un-awaited tx writes across conditional branch',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\nexport const run = async (flag: boolean, session?: unknown) => {\n  const p = writeA({ session });\n  if (flag) {\n    await writeB({ session });\n  }\n  await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping native Collection.findOne Promise with updateOne on same session',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const col: { findOne: (f: object, o: { session?: unknown }) => Promise<unknown>; updateOne: (f: object, u: object, o: { session?: unknown }) => Promise<unknown> };\nexport const run = async (session?: unknown) => {\n  const p = col.findOne({}, { session });\n  await col.updateOne({}, {}, { session });\n  return await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named tx closure identifier to batchRun and map',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const batchRun: <T>(items: T[], fn: (item: T) => Promise<void>) => Promise<void>;\ndeclare const write: (o: { id: string; session?: unknown }) => Promise<void>;\nexport const run = async (ids: string[], session?: unknown) => {\n  const update = async (id: string) => write({ id, session });\n  await batchRun(ids, update);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service typed ClientSession alias sharing origin in Promise.all',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'type ClientSession = object;\ndeclare const write: (o: { session?: ClientSession }) => Promise<void>;\nexport const run = async (session: ClientSession) => {\n  const alias: ClientSession = session;\n  await Promise.all([write({ session }), write({ session: alias })]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping un-awaited Promise.all([txWrite, external]) with subsequent txWrite',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (session?: unknown) => {\n  const p = Promise.all([writeA({ session }), fetchMetadata()]);\n  await writeB({ session });\n  await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping subsequent txWrite after Promise.race with losing tx branch',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\ndeclare const delay: (ms: number) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  await Promise.race([writeA({ session }), delay(100)]);\n  await writeB({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named eager tx closure to array.map',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const write: (o: { id: string; session?: unknown }) => Promise<void>;\nexport const run = async (ids: string[], session?: unknown) => {\n  const update = async (id: string) => write({ id, session });\n  return Promise.all(ids.map(update));\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named async callback returning Mongoose Query.session(session) to batchRun',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const batchRun: <T>(items: T[], fn: (item: T) => Promise<unknown>) => Promise<unknown>;\ndeclare const Model: { findById: (id: string) => { session: (s: unknown) => Promise<unknown> } };\nexport const run = async (ids: string[], session?: unknown) => {\n  const act = async (id: string) => Model.findById(id).session(session);\n  await batchRun(ids, act);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named async callback returning conditional Mongoose Query.session(session) to batchRun',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const batchRun: <T>(items: T[], fn: (item: T) => Promise<unknown>) => Promise<unknown>;\ndeclare const Model: { findById: (id: string) => { session: (s: unknown) => Promise<unknown> } };\nexport const run = async (ids: string[], session?: unknown) => {\n  const act = async (id: string) => (id ? Model.findById(id).session(session) : null);\n  await batchRun(ids, act);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overwriting op with Promise.race([op, delay]) losing original awaitable handle',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const write: (o: { session?: unknown }) => Promise<void>;\ndeclare const delay: (ms: number) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  let op: Promise<unknown> = write({ session });\n  op = Promise.race([op, delay(10)]);\n  await op;\n  await write({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service skipping await op after Promise.race([op, delay]) before next tx write',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const write: (o: { session?: unknown }) => Promise<void>;\ndeclare const delay: (ms: number) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  const op = write({ session });\n  await Promise.race([op, delay(10)]);\n  await write({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service fire-and-forget un-awaited tx write statement',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const updateOne: (o: { session?: unknown }) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  updateOne({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'test swallowing createIndexes() error',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'test faking {} as ClientSession',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: 'type ClientSession = object;\nexport const fake = {} as ClientSession;\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'app instrumentation statically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'app instrumentation dynamically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "export const run = async () => import('@fastgpt/dal/testing/schemaGuard');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'service dynamically requiring @fastgpt/dal/db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "export const run = () => require('@fastgpt/dal/db/testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ../testing/schemaGuard via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "import { discoverDalRepoDomains } from '../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ./testing via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "export const run = async () => import('./testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL repo implementation importing ../../../../testing/schemaGuard via deep relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '../../../../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
+      const hits = lintResult.messages.filter((message) => message.ruleId === testCase.ruleId);
+      expect(hits.length, `ESLint missed DAL redline: ${testCase.name}`).toBeGreaterThan(0);
+      if ('exactErrorRuleIds' in testCase && testCase.exactErrorRuleIds !== undefined) {
+        const errorRuleIds = lintResult.messages
+          .filter((message) => message.severity === 2)
+          .map((message) => message.ruleId);
+        expect(errorRuleIds, `Unexpected ESLint diagnostics for ${testCase.name}`).toEqual(
+          testCase.exactErrorRuleIds
+        );
+      }
+    }
+
+    const allowedCases = [
+      {
+        name: 'repo.type.ts importing L0 parse & types cleanly',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import { z } from 'zod';\nimport { PersistedDateSchema } from '../../parse';\nimport type { DbReadOptions, DbWriteOptions } from '../../types';\nexport const DemoSchema = z.object({ at: PersistedDateSchema });\nexport type DemoReadOpts = DbReadOptions;\nexport type DemoWriteOpts = DbWriteOptions;\n"
+      },
+      {
+        name: 'DAL testing helper importing sibling testing index cleanly',
+        filePath: path.join(REPO_ROOT, 'packages/dal/testing/schemaGuard.ts'),
+        code: "import { createMongoTestHarness } from './index';\nexport const run = () => createMongoTestHarness;\n"
+      },
+      {
+        name: 'test file importing @fastgpt/dal/testing helpers',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: "import { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport const run = () => createDalTestRuntime;\n"
+      },
+      {
+        name: 'mongo/repo.ts using object projection and returnDocument: after',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export class Demo {\n  model!: { find: (f: object, p: object) => unknown; findOneAndUpdate: (f: object, u: object, o: object) => unknown };\n  run() {\n    this.model.find({}, { _id: 1, name: 1 });\n    return this.model.findOneAndUpdate({}, {}, { returnDocument: 'after' });\n  }\n}\n"
+      },
+      {
+        name: 'mongo/schema.ts with fields named type/text/index and explicit defineMongoCollection indexes unique/sparse',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nimport { defineMongoCollection } from '../../../mongo/collection';\nconst DemoSchema = new Schema({ type: String, text: { type: String, required: true }, index: { type: Number }, expires: { type: Date } }, { versionKey: false });\nexport const demoCol = defineMongoCollection({ name: 'demo', schema: DemoSchema, indexes: [{ key: { text: 1 }, options: { name: 'fg_demo_text', unique: true, sparse: true } }] });\n"
+      },
+      {
+        name: 'service using runMongoSessionTasks, sequential query.session, non-tx readOpts, and independent parallel mongoSessionRun',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const runMongoSessionTasks: <T>(s: unknown, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const mongoSessionRun: <T>(fn: (s: unknown) => Promise<T>) => Promise<T>;\ndeclare const model: { findOne: () => { session: (s: unknown) => void; lean: () => Promise<number> } };\ndeclare const query: (o: { session?: unknown }) => Promise<number>;\ndeclare const fetchExternal: () => Promise<string>;\nexport const run = async (session?: unknown) => {\n  const q = model.findOne();\n  if (session) q.session(session);\n  await q.lean();\n  await runMongoSessionTasks(session, [() => query({ session }), () => query({ session })]);\n  await Promise.all([mongoSessionRun((s1) => query({ session: s1 })), mongoSessionRun((s2) => query({ session: s2 }))]);\n  return Promise.all([fetchExternal(), fetchExternal()]);\n};\n'
+      },
+      {
+        name: 'mongo/repo.ts running Promise.all with non-tx this.readOpts({ useReadReplica })',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(useReadReplica?: boolean) {\n    const readOpts = this.readOpts({ useReadReplica });\n    return Promise.all([this.model.find({}, { _id: 1 }, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n'
+      },
+      {
+        name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, lazy Mongoose Query, named thunk factory in map, distinct typed sessions, and race followed by explicit await op',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const delay: (ms: number) => Promise<void>;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async ({ flag, ids, session }: { flag: boolean; ids: string[]; session?: ClientSession }) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const racedOp = write({ session });\n  const racedSeparate = Promise.race([racedOp, delay(10)]);\n  await racedSeparate;\n  await racedOp;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => (id ? () => write({ id, session }) : () => Promise.resolve());\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
+      },
+      {
+        name: 'DAL testing helper importing ../db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/dal/testing/schemaGuard.ts'),
+        code: "import { createMongoTestHarness } from '../db/testing';\nexport const run = () => createMongoTestHarness;\n"
+      },
+      {
+        name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
+      },
+      {
+        name: 'clean Pro _shared contract with Zod and PersistedDateSchema',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nimport { PersistedDateSchema } from '@fastgpt/dal/db/parse';\nexport const DemoSchema = z.object({ at: PersistedDateSchema });\n"
+      }
+    ];
+
+    for (const testCase of allowedCases) {
+      const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
+      const errors = lintResult.messages.filter((message) => message.severity === 2);
+      expect(errors, `ESLint false positive: ${testCase.name}`).toEqual([]);
     }
   }, 30_000);
 });

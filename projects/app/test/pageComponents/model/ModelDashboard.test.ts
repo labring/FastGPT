@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { PriceType } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { theme } from '@fastgpt/web/styles/theme';
@@ -204,7 +205,9 @@ describe('model dashboard cache pricing', () => {
       const costChart = chart.window.document.querySelector(
         '[data-chart="config_model:aipoint_usage"]'
       )!;
-      const points = JSON.parse(costChart.textContent!) as { totalCost: number }[];
+      const points = z
+        .array(z.object({ totalCost: z.number() }))
+        .parse(JSON.parse(costChart.textContent!) as unknown);
       expect(points.map(({ totalCost }) => totalCost)).toEqual([expected, expected]);
       expect(Number(costChart.getAttribute('data-displayed-total'))).toBe(displayedTotal);
       chart.window.close();
@@ -217,6 +220,94 @@ describe('model dashboard cache pricing', () => {
             channelList: [{ label: 'Channel', value: '12' }],
             modelPriceMap: new Map(mocks.models.map((model) => [model.model, model])),
             isLLMModel: () => true,
+            onViewDetail: vi.fn()
+          })
+        );
+        const cells = table.window.document.querySelectorAll('tbody tr td');
+        expect(Number(cells[byChannel ? 4 : 3].textContent)).toBe(displayedTotal);
+        table.window.close();
+      }
+    }
+  );
+
+  it.each([
+    {
+      name: 'character-priced system TTS',
+      scope: ModelScopeEnum.system,
+      pricing: { pricing: { type: 'characters', unitPrice: 15000 } } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 0 },
+      expected: 15,
+      displayedTotal: 30
+    },
+    {
+      name: 'token-priced system TTS with split input/output rates',
+      scope: ModelScopeEnum.system,
+      pricing: {
+        pricing: { type: 'tokens', inputPrice: 600, outputPrice: 12000 }
+      } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 2000 },
+      expected: 24.6,
+      displayedTotal: 49.2
+    },
+    {
+      name: 'team TTS remains free',
+      scope: ModelScopeEnum.team,
+      pricing: {
+        pricing: { type: 'tokens', inputPrice: 600, outputPrice: 12000 }
+      } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 2000 },
+      expected: 0,
+      displayedTotal: 0
+    }
+  ])(
+    'keeps chart, model and channel totals consistent for $name',
+    ({ scope, pricing, usage, expected, displayedTotal }) => {
+      mocks.models = [
+        {
+          ...pricing,
+          model: 'tts-model',
+          provider: 'openai',
+          scope,
+          type: ModelTypeEnum.tts
+        }
+      ];
+      mocks.data = GetChannelDashboardResponseSchema.parse(
+        [1000, 4600].map((timestamp) => ({
+          timestamp,
+          summary: [
+            {
+              model: 'tts-model',
+              channel_id: 12,
+              request_count: 1,
+              ...usage
+            }
+          ]
+        }))
+      );
+
+      const render = (element: React.ReactElement) =>
+        new JSDOM(renderToStaticMarkup(React.createElement(ChakraProvider, { theme }, element)));
+      const chart = render(
+        React.createElement(ModelDashboard, { Tab: null, channelType: 'system' })
+      );
+      const costChart = chart.window.document.querySelector(
+        '[data-chart="config_model:aipoint_usage"]'
+      )!;
+      const points = z
+        .array(z.object({ totalCost: z.number() }))
+        .parse(JSON.parse(costChart.textContent!) as unknown);
+      expect(points.map(({ totalCost }) => totalCost)).toEqual([expected, expected]);
+      expect(Number(costChart.getAttribute('data-displayed-total'))).toBe(displayedTotal);
+      chart.window.close();
+
+      for (const byChannel of [false, true]) {
+        const table = render(
+          React.createElement(DataTableComponent, {
+            data: mocks.data,
+            filterProps: byChannel ? { model: 'tts-model' } : {},
+            channelList: [{ label: 'Channel', value: '12' }],
+            modelPriceMap: new Map(mocks.models.map((model) => [model.model, model])),
+            isLLMModel: () => false,
             onViewDetail: vi.fn()
           })
         );
@@ -375,6 +466,9 @@ describe('model dashboard LLM TPS', () => {
     const dom = new JSDOM('<!doctype html><html><body></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('Node', dom.window.Node);
+    vi.stubGlobal('Element', dom.window.Element);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
     vi.stubGlobal('Image', dom.window.Image);
     vi.stubGlobal(
@@ -385,10 +479,15 @@ describe('model dashboard LLM TPS', () => {
         disconnect() {}
       }
     );
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    const raf = (cb: FrameRequestCallback) => {
       cb(0);
       return 0;
-    });
+    };
+    const cancelRaf = () => {};
+    dom.window.requestAnimationFrame = raf;
+    dom.window.cancelAnimationFrame = cancelRaf;
+    vi.stubGlobal('requestAnimationFrame', raf);
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     // 在 jsdom 全局就绪后重载模块，使 Chakra/Emotion 以浏览器模式正确转发 FixedTableLayout 的 ref。
     vi.resetModules();

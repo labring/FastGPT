@@ -6,7 +6,7 @@ import {
   type CreateOpenApiTagResponseType
 } from '@fastgpt/global/openapi/support/openapi/tag';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { createOpenApiTag } from '@fastgpt/service/support/openapi/tag/service';
+import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 
@@ -23,7 +23,7 @@ async function handler(
     authToken: true
   });
 
-  const tag = await createOpenApiTag({
+  const tag = await openApiTagService.createTag({
     teamId,
     tmbId,
     name

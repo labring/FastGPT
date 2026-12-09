@@ -8,11 +8,11 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { buildLegacyApiFileDirSourceMap } from '../utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MemberGroupLookupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { pickCollaboratorIdFields } from '../../../../support/permission/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { Types } from '../../../../common/mongo';
@@ -28,7 +28,7 @@ const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
 const userRepo = injectRepo(UserLookupRepoToken);
 const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
-const memberGroupRepo = injectRepo(MemberGroupLookupRepoToken);
+const memberGroupRepo = injectRepo(MemberGroupRepoToken);
 const orgRepo = injectRepo(OrgLookupRepoToken);
 
 type PermissionSyncCollectionRow = {
@@ -239,7 +239,7 @@ export const syncCollectionPermissions = async ({
     teamId,
     itemsByFileId: okPermissionsByFileId,
     deps: {
-      findUsernamesByUserIds: (params) => userRepo.findUsernamesByUserIds(params),
+      findUserIdMapByUsernames: (params) => userRepo.findUserIdMapByUsernames(params),
       findActiveTeamMemberIdsByUserIds: (params) =>
         teamMemberRepo.findActiveTeamMemberIdsByUserIds(params),
       findActiveTeamMemberIds: (params) => teamMemberRepo.findActiveTeamMemberIds(params),
@@ -249,8 +249,8 @@ export const syncCollectionPermissions = async ({
   });
 
   assertPermissionSyncActive({ deadlineAt, lease });
-  const currentRows = await resourcePermissionRepo.findByResourceIds({
-    teamId,
+  const currentRows = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
+    teamId: String(teamId),
     resourceType: PerResourceTypeEnum.collection,
     resourceIds: collections.map((collection) => String(collection._id))
   });

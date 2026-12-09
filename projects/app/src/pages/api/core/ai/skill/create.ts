@@ -24,7 +24,7 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { createResourcePermissions } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -101,7 +101,7 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
       session
     );
 
-    await createResourcePermissions({
+    await resourcePermissionService.createResourcePermissions({
       resource: {
         _id: newSkillId,
         type: AgentSkillTypeEnum.skill,

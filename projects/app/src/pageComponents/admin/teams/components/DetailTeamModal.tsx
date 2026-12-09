@@ -1,6 +1,7 @@
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { getTeamMembers } from '@/web/admin/team/api';
+import type { GetTeamMembersResponseType } from '@fastgpt/global/openapi/admin/team/api';
 import { Box, Button, Center, Spinner, useDisclosure } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -9,14 +10,9 @@ import {
   getCoreRowModel,
   useReactTable
 } from '@tanstack/react-table';
-import React from 'react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 
-type TMember = {
-  userName: string;
-  role: number;
-  status: number;
-};
+type TMember = GetTeamMembersResponseType['members'][number];
 
 const columnHelper = createColumnHelper<TMember>();
 
@@ -27,7 +23,7 @@ const columns = [
   }),
   columnHelper.accessor('role', {
     header: () => '权限',
-    cell: (info) => info.renderValue()
+    cell: (info) => info.getValue() || '-'
   }),
   columnHelper.accessor('status', {
     header: () => '状态',
@@ -39,13 +35,13 @@ export default function DetailTeamModal(props: { teamId: string }) {
   const { t } = useSafeTranslation();
   const { isOpen, onOpen, onClose } = useDisclosure();
   const { teamId } = props;
-  const [data, setData] = useState([]);
+  const [data, setData] = useState<TMember[]>([]);
 
   const table = useReactTable({
     data,
     columns,
     getCoreRowModel: getCoreRowModel()
-  } as any);
+  });
 
   const { isLoading } = useQuery(
     ['getTeams', teamId],
@@ -53,7 +49,7 @@ export default function DetailTeamModal(props: { teamId: string }) {
       return getTeamMembers(teamId);
     },
     {
-      onSuccess: (res: any) => {
+      onSuccess: (res) => {
         setData(res.members);
       },
       enabled: isOpen

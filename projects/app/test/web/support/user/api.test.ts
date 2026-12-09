@@ -1,3 +1,4 @@
+import { browserSession } from '@fastgpt/web/common/auth/session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/web/support/user/api';
 import { GET, POST } from '@/web/common/api/request';
@@ -27,7 +28,30 @@ describe('user api', () => {
       lang: 'zh-CN'
     };
     await api.sendAuthCode(data);
-    expect(POST).toHaveBeenCalledWith('/proApi/support/user/inform/sendAuthCode', data);
+    expect(POST).toHaveBeenCalledWith({
+      url: '/proApi/support/user/inform/sendAuthCode',
+      data
+    });
+  });
+
+  it('waits for in-flight refresh before calling session logout', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const waiting = vi.spyOn(browserSession, 'waitForRefresh').mockReturnValue(pending);
+    try {
+      const logout = api.loginOut();
+      expect(POST).not.toHaveBeenCalled();
+      release();
+      await logout;
+      expect(POST).toHaveBeenCalledWith({
+        url: '/support/user/account/session/logout',
+        data: {}
+      });
+    } finally {
+      waiting.mockRestore();
+    }
   });
 
   it('should get token login', async () => {
@@ -92,7 +116,10 @@ describe('user api', () => {
       code: '123456'
     };
     await api.postLoginByCode(data);
-    expect(POST).toHaveBeenCalledWith('/proApi/support/user/account/login/code', data);
+    expect(POST).toHaveBeenCalledWith({
+      url: '/proApi/support/user/account/session/login/code',
+      data
+    });
   });
 
   it('should logout', async () => {
@@ -116,18 +143,20 @@ describe('user api', () => {
       code: 'code123'
     };
     await api.getWXLoginResult(params);
-    expect(POST).toHaveBeenCalledWith('/proApi/support/user/account/login/wx/getResult', params, {
-      maxQuantity: 1
+    expect(POST).toHaveBeenCalledWith({
+      url: '/proApi/support/user/account/session/login/wx/getResult',
+      data: params,
+      config: { maxQuantity: 1 }
     });
   });
 
   it('gets the rotation captcha from the shared endpoint', async () => {
     await api.getCaptchaPic('test@test.com', 'register');
-    expect(GET).toHaveBeenCalledWith(
-      '/support/user/account/captcha/getImgCaptcha',
-      { username: 'test@test.com', purpose: 'register' },
-      { timeout: 90_000 }
-    );
+    expect(GET).toHaveBeenCalledWith({
+      url: '/support/user/account/captcha/getImgCaptcha',
+      params: { username: 'test@test.com', purpose: 'register' },
+      config: { timeout: 90_000 }
+    });
   });
 
   it('should get pre login info', async () => {
@@ -136,7 +165,7 @@ describe('user api', () => {
 
   it('should sync members', async () => {
     await api.postSyncMembers();
-    expect(POST).toHaveBeenCalledWith('/proApi/support/user/team/sync');
+    expect(POST).toHaveBeenCalledWith({ url: '/proApi/support/user/team/sync' });
   });
 
   it('should aggregate search members, orgs and groups', async () => {
@@ -145,14 +174,10 @@ describe('user api', () => {
       orgs: true,
       groups: true
     });
-    expect(GET).toHaveBeenCalledWith(
-      '/proApi/support/user/team/searchMembersOrgsGroups',
-      { searchKey: 'test', members: true, orgs: true, groups: true },
-      { maxQuantity: 1 }
-    );
-  });
-
-  it('should export members', async () => {
-    await api.ExportMembers();
+    expect(GET).toHaveBeenCalledWith({
+      url: '/proApi/support/user/team/searchMembersOrgsGroups',
+      params: { searchKey: 'test', members: true, orgs: true, groups: true },
+      config: { maxQuantity: 1 }
+    });
   });
 });

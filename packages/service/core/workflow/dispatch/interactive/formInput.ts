@@ -3,8 +3,14 @@ import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
-import type { UserInputFormItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { isReferenceOptionFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import {
+  UserInputFormItemSchema,
+  type UserInputFormItemType
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import {
+  isReferenceOptionFormItem,
+  normalizeUserInputFormItem
+} from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { anyValueDecrypt } from '../../../../common/secret/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -89,9 +95,11 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
     const resolveOptions = createDynamicOptionResolver(props);
 
     const resolvedInputForms: UserInputFormItemType[] = [];
-    for (const item of userInputForms) {
+    for (const rawItem of userInputForms) {
+      const item: UserInputFormItemType = normalizeUserInputFormItem(rawItem);
       if (!isReferenceOptionFormItem(item)) {
-        resolvedInputForms.push(item);
+        // 运行期写入交互记录前校验单项契约，防止缺失或非法 valueType 等脏数据落库。
+        resolvedInputForms.push(UserInputFormItemSchema.parse(item));
         continue;
       }
 
@@ -109,12 +117,14 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
         };
       }
 
-      resolvedInputForms.push({
-        ...item,
-        defaultValue: undefined,
-        listReference: getWorkflowReferenceItems(item.listReference),
-        list
-      });
+      resolvedInputForms.push(
+        UserInputFormItemSchema.parse({
+          ...item,
+          defaultValue: undefined,
+          listReference: getWorkflowReferenceItems(item.listReference),
+          list
+        })
+      );
     }
     // 锚点 3：输出检查 - 动态表单说明与选项/默认值审查
     const workflowContext = getWorkflowContext();

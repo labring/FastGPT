@@ -9,7 +9,7 @@ description: '分页获取应用、Skill 调试或外链场景下的历史会话
 - **HTTP 方法**：`POST`
 - **请求路径**：`/api/core/chat/history/getHistories`
 - **所属模块**：对话 / 会话管理
-- **鉴权方式**：`Authorization: Bearer <apiKey>`—支持 **应用 API Key**（无需 `appId`）与 **个人密钥**（需传 `appId`）；另支持 `authProxy` 团队成员代理与 `outLinkAuthData` 外链分享（详见 [API 入门：完成首次请求](/zh-CN/openapi/intro)）
+- **鉴权方式**：`Authorization: Bearer <apiKey>`—支持 **应用 API Key**（无需 `appId`）与 **个人密钥**（需传 `appId`）；另支持 `authProxy` 团队成员代理与 `outLinkAuthData` 外链分享（详见 [API 入门：完成首次请求](/openapi/intro)）
 - **在线调试**：[在云服务 Scalar 调试台打开](https://cloud.fastgpt.cn/apidoc/systemopenapi#tag/%E4%BC%9A%E8%AF%9D%E7%AE%A1%E7%90%86/POST/core/chat/history/getHistories)（自部署实例请将域名替换为 `<instance>/apidoc/systemopenapi#tag/%E4%BC%9A%E8%AF%9D%E7%AE%A1%E7%90%86/POST/core/chat/history/getHistories`）
 
 ## 接口说明与注意事项
@@ -192,14 +192,14 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.cn/api/core/chat/history/ge
 
 **Content-Type** : `application/json`
 
-| 字段                        | 类型            | 必填 | 默认值 | 约束与说明                                                                                 |
-| --------------------------- | --------------- | ---- | ------ | ------------------------------------------------------------------------------------------ |
-| `total`                     | `number`        | 是   | `0`    | -                                                                                          |
-| `list`                      | `object[]`      | 是   | `[]`   | -                                                                                          |
-| `list[].chatId`             | `string`        | 是   | -      | 最大长度：1024                                                                             |
-| `list[].updateTime`         | `string`        | 是   | -      | -                                                                                          |
-| `list[].customTitle`        | `string`        | 否   | -      | -                                                                                          |
-| `list[].title`              | `string`        | 是   | -      | -                                                                                          |
-| `list[].top`                | `boolean`       | 否   | -      | -                                                                                          |
-| `list[].chatGenerateStatus` | `number` (enum) | 否   | -      | 由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）。可选值：`0` , `1` |
-| `list[].hasBeenRead`        | `boolean`       | 否   | -      | -                                                                                          |
+| 字段    | 类型       | 必填 | 默认值 | 约束与说明 |
+| ------- | ---------- | ---- | ------ | ---------- |
+| `total` | `number`   | 是   | `0`    | -          |
+| `list`  | `object[]` | 是   | `[]`   | -          |
+
+#### 多态字段明细：`list`
+
+- **变体 1** ( `sourceType="workflowBuilder"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **变体 2** ( `sourceType="chatAgentHelper"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **变体 3** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`
+- **变体 4** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`

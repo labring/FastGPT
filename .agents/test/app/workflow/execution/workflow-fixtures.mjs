@@ -9,6 +9,10 @@ const tsx = require('tsx/cjs/api');
 const load = (file) => tsx.require(repo + file, fileURLToPath(import.meta.url));
 const { StoreNodeItemTypeSchema } = load('packages/global/core/workflow/type/node.ts');
 const { StoreEdgeItemTypeSchema } = load('packages/global/core/workflow/type/edge.ts');
+const { getWorkflowEntryNodeIds, storeEdges2RuntimeEdges } = load(
+  'packages/global/core/workflow/runtime/utils.ts'
+);
+const { storeNodes2RuntimeNodes } = load('packages/global/common/workflow/runtime.ts');
 const { CanonicalSelectedToolsValueSchema } = load(
   'packages/global/core/workflow/migration/schema.ts'
 );
@@ -82,6 +86,14 @@ export const fixtureEdge = ({ source, target, handle = 'right' }) => ({
   sourceHandle: handle === O.selectedTools ? O.selectedTools : `${source}-source-${handle}`,
   targetHandle: handle === O.selectedTools ? O.selectedTools : `${target}-target-left`
 });
+
+/** 将持久化工作流图转换为调试 API 所需的运行时节点与边。 */
+export function toDebugRuntimeGraph(graph) {
+  return {
+    nodes: storeNodes2RuntimeNodes(graph.nodes, getWorkflowEntryNodeIds(graph.nodes)),
+    edges: storeEdges2RuntimeEdges(graph.edges)
+  };
+}
 const ref = (node, key) => `{{$${node}.${key}$}}`;
 const valueConfig = ({ key, valueType, defaultValue }) => ({
   key,

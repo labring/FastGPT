@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import type { OpenApiDomainDTO } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
-import { type OpenApiSchema } from '@fastgpt/global/support/openapi/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoOpenApi } from '../../openapi/schema';
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { parseHeaderCert } from './common';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -23,7 +24,7 @@ export async function authOpenApiKeyCrud({
   id: string;
 }): Promise<
   AuthResponseType & {
-    openapi: OpenApiSchema;
+    openapi: OpenApiDomainDTO;
     app?: AppSchemaType;
   }
 > {
@@ -32,7 +33,7 @@ export async function authOpenApiKeyCrud({
   const { permission: tmbPer } = await getTmbInfoByTmbId({ tmbId });
 
   const { openapi, permission, app } = await (async () => {
-    const openapi = await MongoOpenApi.findOne({ _id: id, teamId });
+    const openapi = await injectRepo(OpenApiRepoToken).findByIdInTeam({ id, teamId });
     if (!openapi) {
       return Promise.reject(OpenApiErrEnum.unExist);
     }

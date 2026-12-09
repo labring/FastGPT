@@ -6,7 +6,8 @@
  *   `credentialProxy: { enabled: true }` 以对接 OpenSandbox 服务端 `[egress.upstream_proxy]`。
  */
 import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
-import type { OpenSandboxRuntime, SandboxCreateSpec } from './type';
+import type { OpenSandboxRuntime } from '@fastgpt/global/core/ai/sandbox/type';
+import type { SandboxCreateSpec } from './type';
 
 const OPEN_SANDBOX_DEFAULT_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1'] as const;
 

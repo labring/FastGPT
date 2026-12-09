@@ -17,13 +17,6 @@ export const AppLogKeysSchema = z.object({
 });
 export type AppLogKeysType = z.infer<typeof AppLogKeysSchema>;
 
-export const AppLogKeysSchemaType = z.object({
-  teamId: z.string(),
-  appId: z.string(),
-  logKeys: z.array(AppLogKeysSchema)
-});
-export type AppLogKeysSchemaType = z.infer<typeof AppLogKeysSchemaType>;
-
 export const AppChatLogSchema = z.object({
   _id: ObjectIdSchema,
   appId: ObjectIdSchema,

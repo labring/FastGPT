@@ -85,6 +85,106 @@ describe('admin system model API schemas', () => {
     expect(pricing).toContain('unitPrice');
   });
 
+  it.each([
+    { path: '/core/ai/model/create', method: 'post' as const },
+    { path: '/core/ai/model/update', method: 'put' as const }
+  ])('documents both TTS price modes in $path', ({ path, method }) => {
+    const body = openAPIDocument.paths?.[path]?.[method]?.requestBody as any;
+    const models = body?.content['application/json'].schema.properties.modelData.oneOf as any[];
+    const tts = models.find(
+      (model) =>
+        model.properties.type.const === 'tts' || model.properties.type.enum?.includes('tts')
+    );
+    const pricing = JSON.stringify(tts?.properties.pricing);
+    expect(pricing).toContain('characters');
+    expect(pricing).toContain('tokens');
+    expect(pricing).toContain('unitPrice');
+    expect(pricing).toContain('inputPrice');
+    expect(pricing).toContain('outputPrice');
+  });
+
+  it('requires explicit TTS pricing type on create/update/import APIs while accepting legacy unitPrice on historical JSON import', () => {
+    const modelId = '68ad85a7463006c963799a05';
+    const baseModel = {
+      scope: 'system' as const,
+      type: 'tts' as const,
+      provider: 'OpenAI',
+      model: 'tts-1',
+      name: 'TTS-1',
+      config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
+    };
+
+    // 常规创建/更新/渠道导入接口与 STT 一致，要求显式声明计价类型。
+    expect(() =>
+      CreateModelBodySchema.parse({
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+      })
+    ).toThrow();
+    expect(() =>
+      UpdateModelBodySchema.parse({
+        modelId,
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+      })
+    ).toThrow();
+    expect(() =>
+      ImportFromChannelBodySchema.parse({
+        channelId: 1,
+        channelType: 'system',
+        models: [{ ...baseModel, pricing: { unitPrice: 15 } }]
+      })
+    ).toThrow();
+
+    expect(
+      CreateModelBodySchema.parse({
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { type: 'characters', unitPrice: 15 } }
+      }).modelData.pricing
+    ).toEqual({ type: 'characters', unitPrice: 15 });
+
+    // 历史系统模型 JSON 导入兼容 4.17.6 未带 type 的纯 unitPrice 配置，剥离无关扩展字段并归一化为 characters。
+    for (const legacyPricing of [{ unitPrice: 15 }, { unitPrice: 15, extraLegacyField: 'drop' }]) {
+      expect(
+        ImportedSystemModelSchema.parse({
+          ...baseModel,
+          modelId,
+          pricing: legacyPricing
+        }).pricing
+      ).toEqual({ type: 'characters', unitPrice: 15 });
+    }
+    expect(
+      ImportedSystemModelSchema.parse({
+        ...baseModel,
+        modelId,
+        pricing: {}
+      }).pricing
+    ).toEqual({ type: 'characters' });
+    expect(
+      ImportedSystemModelSchema.parse({
+        ...baseModel,
+        modelId,
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12, extraField: 'drop' }
+      }).pricing
+    ).toEqual({ type: 'tokens', inputPrice: 1.5, outputPrice: 12 });
+
+    for (const invalidPricing of [
+      { inputPrice: 10 },
+      { outputPrice: 20 },
+      { unitPrice: 15, inputPrice: 10 },
+      { tiers: [{ inputPrice: 1, outputPrice: 2 }] },
+      { type: 'duration', unitPrice: 15 }
+    ]) {
+      expect(() =>
+        ImportedSystemModelSchema.parse({
+          ...baseModel,
+          modelId,
+          pricing: invalidPricing
+        })
+      ).toThrow();
+    }
+  });
+
   it('validates unique model IDs for batch status and delete operations', () => {
     const modelIds = ['68ad85a7463006c963799a05', '68ad85a7463006c963799a06'];
 

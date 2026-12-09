@@ -5,11 +5,15 @@ import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
+  clearSystemInstanceConfigCollection,
+  countSystemInstanceConfigDocs,
+  getSystemInstanceConfigCollection
+} from '@test/utils/systemInstanceConfigFixture';
+import {
+  getSystemMigrationFailedRecordCollection,
+  getSystemMigrationStateCollection
+} from '@test/utils/systemMigrationFixture';
 import {
   systemMigrations,
   type SystemMigration,
@@ -55,7 +59,7 @@ const seedRawInstanceConfigDoc = async (doc: {
   updatedAt?: Date;
 }) => {
   const now = doc.updatedAt ?? new Date('2026-11-01T00:00:00.000Z');
-  await MongoSystemInstanceConfig.collection.insertOne({
+  await getSystemInstanceConfigCollection().insertOne({
     ...(doc._id !== undefined ? { _id: doc._id } : {}),
     ...(doc.domain !== undefined ? { domain: doc.domain } : {}),
     schemaVersion: 1,
@@ -67,14 +71,14 @@ const seedRawInstanceConfigDoc = async (doc: {
     updatedBy: { actor: 'admin' },
     createdAt: now,
     updatedAt: now
-  } as any);
+  });
 };
 
 describe('20261127_cleanup_agent_engine_config', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
-    await MongoSystemMigrationState.deleteMany({ _id: MIGRATION_ID });
-    await MongoSystemMigrationFailedRecord.deleteMany({ migrationId: MIGRATION_ID });
+    await clearSystemInstanceConfigCollection();
+    await getSystemMigrationStateCollection().deleteMany({ _id: MIGRATION_ID });
+    await getSystemMigrationFailedRecordCollection().deleteMany({ migrationId: MIGRATION_ID });
   });
 
   afterEach(() => {
@@ -110,7 +114,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
       removedFieldCount: 2
     });
 
-    const featureDoc = await MongoSystemInstanceConfig.collection.findOne({ domain: 'feature' });
+    const featureDoc = await getSystemInstanceConfigCollection().findOne({ domain: 'feature' });
     expect(featureDoc).toMatchObject({
       domain: 'feature',
       revision: 3,
@@ -124,7 +128,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     expect((featureDoc?.updatedAt as Date).getTime()).toBeGreaterThan(initialTime.getTime());
 
     // 其他配置域不得被误修改或递增 revision
-    const securityDoc = await MongoSystemInstanceConfig.collection.findOne({ domain: 'security' });
+    const securityDoc = await getSystemInstanceConfigCollection().findOne({ domain: 'security' });
     expect(securityDoc).toMatchObject({
       domain: 'security',
       revision: 5,
@@ -148,7 +152,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     const firstRun = await cleanupAgentEngineConfig(createTestContext().context);
     expect(firstRun).toEqual({ cleanedDocumentCount: 1, removedFieldCount: 1 });
 
-    const afterOverrideOnly = await MongoSystemInstanceConfig.collection.findOne({
+    const afterOverrideOnly = await getSystemInstanceConfigCollection().findOne({
       domain: 'feature'
     });
     expect(afterOverrideOnly?.revision).toBe(1);
@@ -156,7 +160,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     expect(afterOverrideOnly).not.toHaveProperty('explicitDefaultPaths');
 
     // 2. 仅存在 explicitDefaultPaths: ['agentEngine', ...]
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
     await seedRawInstanceConfigDoc({
       domain: 'feature',
       revision: 4,
@@ -167,7 +171,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     const secondRun = await cleanupAgentEngineConfig(createTestContext().context);
     expect(secondRun).toEqual({ cleanedDocumentCount: 1, removedFieldCount: 1 });
 
-    const afterMarkerOnly = await MongoSystemInstanceConfig.collection.findOne({
+    const afterMarkerOnly = await getSystemInstanceConfigCollection().findOne({
       domain: 'feature'
     });
     expect(afterMarkerOnly?.revision).toBe(5);
@@ -175,7 +179,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     expect(afterMarkerOnly?.explicitDefaultPaths).toEqual(['multipleDataToBase64']);
 
     // 3. 兼容早期以字符串 'feature' 作为 _id 且无 domain 字段的文档
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
     await seedRawInstanceConfigDoc({
       _id: 'feature',
       revision: 1,
@@ -185,9 +189,9 @@ describe('20261127_cleanup_agent_engine_config', () => {
 
     const legacyIdRun = await cleanupAgentEngineConfig(createTestContext().context);
     expect(legacyIdRun).toEqual({ cleanedDocumentCount: 1, removedFieldCount: 2 });
-    const legacyDoc = await MongoSystemInstanceConfig.collection.findOne({
+    const legacyDoc = await getSystemInstanceConfigCollection().findOne({
       _id: 'feature'
-    } as any);
+    });
     expect(legacyDoc?.revision).toBe(2);
     expect(legacyDoc?.overrides).toEqual({ showPublishWechat: true });
     expect(legacyDoc?.explicitDefaultPaths).toEqual([]);
@@ -204,7 +208,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     const firstResult = await cleanupAgentEngineConfig(createTestContext().context);
     expect(firstResult).toEqual({ cleanedDocumentCount: 1, removedFieldCount: 2 });
 
-    const snapshotAfterFirst = await MongoSystemInstanceConfig.collection.findOne({
+    const snapshotAfterFirst = await getSystemInstanceConfigCollection().findOne({
       domain: 'feature'
     });
     expect(snapshotAfterFirst?.revision).toBe(4);
@@ -213,7 +217,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     const secondResult = await cleanupAgentEngineConfig(secondContext);
     expect(secondResult).toEqual({ cleanedDocumentCount: 0, removedFieldCount: 0 });
 
-    const snapshotAfterSecond = await MongoSystemInstanceConfig.collection.findOne({
+    const snapshotAfterSecond = await getSystemInstanceConfigCollection().findOne({
       domain: 'feature'
     });
     expect(snapshotAfterSecond).toEqual(snapshotAfterFirst);
@@ -223,7 +227,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     // 空集合直接跳过
     const emptyResult = await cleanupAgentEngineConfig(createTestContext().context);
     expect(emptyResult).toEqual({ cleanedDocumentCount: 0, removedFieldCount: 0 });
-    expect(await MongoSystemInstanceConfig.countDocuments({})).toBe(0);
+    expect(await countSystemInstanceConfigDocs({})).toBe(0);
 
     // 已干净的 feature 文档绝不写库或递增 revision
     const fixedTime = new Date('2026-11-10T08:00:00.000Z');
@@ -235,13 +239,16 @@ describe('20261127_cleanup_agent_engine_config', () => {
       updatedAt: fixedTime
     });
 
-    const updateSpy = vi.spyOn(MongoSystemInstanceConfig.collection, 'updateOne');
+    const updateSpy = vi.spyOn(
+      Object.getPrototypeOf(getSystemInstanceConfigCollection()),
+      'updateOne'
+    );
     const cleanResult = await cleanupAgentEngineConfig(createTestContext().context);
 
     expect(cleanResult).toEqual({ cleanedDocumentCount: 0, removedFieldCount: 0 });
     expect(updateSpy).not.toHaveBeenCalled();
 
-    const doc = await MongoSystemInstanceConfig.collection.findOne({ domain: 'feature' });
+    const doc = await getSystemInstanceConfigCollection().findOne({ domain: 'feature' });
     expect(doc?.revision).toBe(7);
     expect(doc?.updatedAt).toEqual(fixedTime);
   });
@@ -273,7 +280,7 @@ describe('20261127_cleanup_agent_engine_config', () => {
     ]);
 
     // 验证通过真实 Runner 执行与列表组装结果模板
-    await MongoSystemInstanceConfig.collection.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'feature' },
       { $set: { 'overrides.agentEngine': 'piAgent' } }
     );
@@ -321,7 +328,10 @@ describe('20261127_cleanup_agent_engine_config', () => {
     });
 
     // 模拟写操作未生效或校验前被旧进程并发写回残留字段
-    vi.spyOn(MongoSystemInstanceConfig.collection, 'updateOne').mockResolvedValueOnce({
+    vi.spyOn(
+      Object.getPrototypeOf(getSystemInstanceConfigCollection()),
+      'updateOne'
+    ).mockResolvedValueOnce({
       acknowledged: true,
       matchedCount: 0,
       modifiedCount: 0,

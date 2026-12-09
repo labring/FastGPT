@@ -301,8 +301,10 @@ const CodeLight = ({
       my={3}
       position={'relative'}
       bg={'white'}
+      border={'1px solid'}
+      borderColor={'myGray.200'}
       borderRadius={'md'}
-      boxShadow={'1.5'}
+      boxShadow={'0px 1px 2px 0px rgba(19, 51, 107, 0.08)'}
     >
       {/* 吸顶头部：滚动时若代码块仍在可视区内，自动吸附在视口顶部 */}
       <Flex

@@ -106,7 +106,7 @@ describe('system utils', () => {
     it('should resolve when promise settles before timeout', async () => {
       vi.useFakeTimers();
 
-      const resultPromise = withTimeout(Promise.resolve('success'), 1000);
+      const resultPromise = withTimeout({ promise: Promise.resolve('success'), timeoutMs: 1000 });
 
       await expect(resultPromise).resolves.toBe('success');
     });
@@ -114,7 +114,11 @@ describe('system utils', () => {
     it('should reject when promise times out', async () => {
       vi.useFakeTimers();
 
-      const resultPromise = withTimeout(new Promise(() => {}), 1000, 'custom timeout');
+      const resultPromise = withTimeout({
+        promise: new Promise(() => {}),
+        timeoutMs: 1000,
+        timeoutMessage: 'custom timeout'
+      });
       const assertion = expect(resultPromise).rejects.toThrow('custom timeout');
 
       await vi.advanceTimersByTimeAsync(1000);
@@ -125,7 +129,10 @@ describe('system utils', () => {
     it('should reject with source error when promise rejects before timeout', async () => {
       vi.useFakeTimers();
 
-      const resultPromise = withTimeout(Promise.reject(new Error('source failure')), 1000);
+      const resultPromise = withTimeout({
+        promise: Promise.reject(new Error('source failure')),
+        timeoutMs: 1000
+      });
 
       await expect(resultPromise).rejects.toThrow('source failure');
     });
@@ -136,7 +143,7 @@ describe('system utils', () => {
       const arr = [1, 2, 3, 4, 5];
       const fn = vi.fn((x: number) => x * 2);
 
-      const result = await batchRun(arr, fn, 2);
+      const result = await batchRun({ arr, fn, batchSize: 2 });
 
       expect(result).toEqual([2, 4, 6, 8, 10]);
       expect(fn).toHaveBeenCalledTimes(5);
@@ -146,7 +153,7 @@ describe('system utils', () => {
       const arr = Array.from({ length: 15 }, (_, i) => i + 1);
       const fn = vi.fn((x: number) => x);
 
-      const result = await batchRun(arr, fn);
+      const result = await batchRun({ arr, fn });
 
       expect(result).toHaveLength(15);
       expect(fn).toHaveBeenCalledTimes(15);
@@ -157,7 +164,7 @@ describe('system utils', () => {
       const arr: number[] = [];
       const fn = vi.fn();
 
-      const result = await batchRun(arr, fn, 5);
+      const result = await batchRun({ arr, fn, batchSize: 5 });
 
       expect(result).toEqual([]);
       expect(fn).not.toHaveBeenCalled();
@@ -167,7 +174,7 @@ describe('system utils', () => {
       const arr = [1, 2, 3, 4, 5, 6, 7, 8];
       const fn = vi.fn((x: number) => Promise.resolve(x * 3));
 
-      const result = await batchRun(arr, fn, 3);
+      const result = await batchRun({ arr, fn, batchSize: 3 });
 
       expect(result).toEqual([3, 6, 9, 12, 15, 18, 21, 24]);
       expect(fn).toHaveBeenCalledTimes(8);
@@ -180,7 +187,7 @@ describe('system utils', () => {
         return x.toUpperCase();
       };
 
-      const result = await batchRun(arr, fn, 2);
+      const result = await batchRun({ arr, fn, batchSize: 2 });
 
       expect(result).toEqual(['A', 'B', 'C']);
     });
@@ -189,7 +196,7 @@ describe('system utils', () => {
       const arr = [1, 2, 3];
       const fn = vi.fn((x: number) => x + 1);
 
-      const result = await batchRun(arr, fn, 10);
+      const result = await batchRun({ arr, fn, batchSize: 10 });
 
       expect(result).toEqual([2, 3, 4]);
       expect(fn).toHaveBeenCalledTimes(3);
@@ -199,7 +206,7 @@ describe('system utils', () => {
       const arr = [10, 20, 30];
       const fn = vi.fn((x: number) => x / 10);
 
-      const result = await batchRun(arr, fn, 1);
+      const result = await batchRun({ arr, fn, batchSize: 1 });
 
       expect(result).toEqual([1, 2, 3]);
       expect(fn).toHaveBeenCalledTimes(3);
@@ -216,7 +223,7 @@ describe('system utils', () => {
         processed: true
       });
 
-      const result = await batchRun(arr, fn, 2);
+      const result = await batchRun({ arr, fn, batchSize: 2 });
 
       expect(result).toEqual([
         { id: 1, name: 'Alice', processed: true },
@@ -233,7 +240,7 @@ describe('system utils', () => {
         return x * 10;
       };
 
-      const result = await batchRun(arr, fn, 3);
+      const result = await batchRun({ arr, fn, batchSize: 3 });
 
       // Result order must match original array order, not completion order
       expect(result).toEqual([50, 40, 30, 20, 10]);
@@ -243,14 +250,14 @@ describe('system utils', () => {
       const arr = ['a', 'b', 'c', 'd', 'e'];
       const receivedIndices: number[] = [];
 
-      await batchRun(
+      await batchRun({
         arr,
-        async (item, index) => {
+        fn: async (item, index) => {
           receivedIndices.push(index);
           return item;
         },
-        3
-      );
+        batchSize: 3
+      });
 
       // Every index from 0 to arr.length-1 should be received exactly once
       expect(receivedIndices.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
@@ -260,14 +267,14 @@ describe('system utils', () => {
       const arr = ['x', 'y', 'z'];
       const indexItemPairs: Array<[number, string]> = [];
 
-      await batchRun(
+      await batchRun({
         arr,
-        async (item, index) => {
+        fn: async (item, index) => {
           indexItemPairs.push([index, item]);
           return item;
         },
-        2
-      );
+        batchSize: 2
+      });
 
       // Each index should correspond to the correct item in the original array
       for (const [index, item] of indexItemPairs) {
@@ -283,7 +290,7 @@ describe('system utils', () => {
         return { index, value: item };
       };
 
-      const result = await batchRun(arr, fn, 5);
+      const result = await batchRun({ arr, fn, batchSize: 5 });
 
       // Despite different completion times, result[i] must correspond to arr[i]
       expect(result).toEqual([
@@ -300,11 +307,13 @@ describe('system utils', () => {
       const indices: number[] = [];
 
       await batchRun(
-        arr,
-        async (_item, index) => {
-          indices.push(index);
-        },
-        1 // batchSize=1 ensures sequential execution
+        {
+          arr,
+          fn: async (_item, index) => {
+            indices.push(index);
+          },
+          batchSize: 1
+        } // batchSize=1 ensures sequential execution
       );
 
       expect(indices).toEqual([0, 1, 2]);
@@ -314,7 +323,7 @@ describe('system utils', () => {
       const arr = [1, 2, 3, 4, 5];
       const arrCopy = [...arr];
 
-      await batchRun(arr, async (x) => x * 2, 3);
+      await batchRun({ arr, fn: async (x) => x * 2, batchSize: 3 });
 
       expect(arr).toEqual(arrCopy);
     });
@@ -325,7 +334,7 @@ describe('system utils', () => {
         return item;
       });
 
-      await expect(batchRun([1, 2, 3], fn, 1)).rejects.toThrow('first failed');
+      await expect(batchRun({ arr: [1, 2, 3], fn, batchSize: 1 })).rejects.toThrow('first failed');
 
       expect(fn).toHaveBeenCalledTimes(1);
     });
@@ -339,7 +348,9 @@ describe('system utils', () => {
         return item;
       });
 
-      await expect(batchRun([1, 2, 3, 4, 5, 6], fn, 2)).rejects.toThrow('first failed');
+      await expect(batchRun({ arr: [1, 2, 3, 4, 5, 6], fn, batchSize: 2 })).rejects.toThrow(
+        'first failed'
+      );
       await delay(150);
 
       expect(fn.mock.calls.map(([item]) => item)).toEqual([1, 2]);
@@ -355,7 +366,7 @@ describe('system utils', () => {
         return item * 10;
       });
 
-      const results = await batchRunSettled([1, 2, 3, 4], fn, 2);
+      const results = await batchRunSettled({ arr: [1, 2, 3, 4], fn, batchSize: 2 });
 
       expect(fn).toHaveBeenCalledTimes(4);
       expect(results).toEqual([

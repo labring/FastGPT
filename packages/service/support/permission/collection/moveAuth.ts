@@ -7,6 +7,7 @@ import type {
   DatasetCollectionSchemaType
 } from '@fastgpt/global/core/dataset/type';
 import {
+  AuthUserTypeEnum,
   ManagePermissionVal,
   ManageRoleVal,
   OwnerRoleVal,
@@ -93,7 +94,10 @@ export const authDatasetCollectionMoves = async ({
 
   const [dataset, tmbInfo] = await Promise.all([
     MongoDataset.findOne({ _id: datasetId, deleteTime: null }).lean(),
-    getTmbInfoByTmbId({ tmbId })
+    getTmbInfoByTmbId({
+      tmbId,
+      allowPendingLeave: identity.authType === AuthUserTypeEnum.apikey
+    })
   ]);
   if (!dataset) throw DatasetErrEnum.unExist;
   // API 文件库在全局开关要求超管也遵守文件 ACL 时，root 与团队 owner 的旁路同时关闭。

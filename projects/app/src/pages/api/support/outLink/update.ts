@@ -6,10 +6,9 @@ import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
+import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   OutLinkUpdateBodySchema,
@@ -99,6 +98,6 @@ export async function handler(
       }
     });
   })();
-  return OutLinkUpdateResponseSchema.parse(doc?.shareId!);
+  return OutLinkUpdateResponseSchema.parse(doc?.shareId);
 }
 export default NextAPI(handler);

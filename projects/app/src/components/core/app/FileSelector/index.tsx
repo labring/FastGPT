@@ -31,7 +31,8 @@ import z from 'zod';
 import {
   getPresignedChatFileGetUrl,
   getUploadChatFilePresignedUrl,
-  getUploadDraftChatFilePresignedUrl
+  getUploadDraftChatFilePresignedUrl,
+  inferUrlFileType
 } from '@/web/common/file/api';
 import { useContextSelector } from 'use-context-selector';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -40,14 +41,18 @@ import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/con
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { S3FileUploader } from '@fastgpt/web/common/file/uploader';
 import {
+  appendFileSelectorSelectedFiles,
+  applyFileSelectorLinkInference,
   getFileSelectorDisplayIcon,
   hasFileSelectorError,
+  inferFileSelectorLinkFilename,
   inferFileSelectorType,
   isFileSelectorCleanValueEcho,
   isFileSelectorPreviewUrlMissing,
   isFileSelectorUploading,
   markFileSelectorUploadError,
   markFileSelectorUploading,
+  markFileSelectorUploadProgress,
   markFileSelectorUploadSuccess,
   mergeFileSelectorExternalValue,
   sanitizeFileSelectValue
@@ -124,10 +129,9 @@ const formatFileSelectorInternalValue = (
       if (!valueFile && !rawFile) return;
 
       const existingFile = findExistingRenderFile(valueFile, existingFiles);
-      const inputUrl = inputFile?.url;
-      const previewUrl =
-        (inputUrl && !inputUrl.startsWith('data:') ? inputUrl : valueFile?.url) ||
-        existingFile?.url;
+      // 带 key 的文件忽略外部表单直接传入的 url（可能来自未校验的分享预设值），
+      // 仅复用组件内部上传或站内预签名接口取得的 existingFile.url。
+      const previewUrl = valueFile?.key ? existingFile?.url : valueFile?.url || existingFile?.url;
       const fileName =
         valueFile?.name ||
         inputFile?.name ||
@@ -137,7 +141,8 @@ const formatFileSelectorInternalValue = (
         previewUrl ||
         '';
       const renderType = valueFile?.type || inputFile?.type || inferFileSelectorType(fileName);
-      const fileIcon = inputFile?.icon || existingFile?.icon;
+      // 外部表单传入的 icon 不可信，仅复用组件内部已生成的本地缩略图或内置图标。
+      const fileIcon = existingFile?.icon;
 
       return {
         ...valueFile,
@@ -188,7 +193,8 @@ const FileSelector = ({
   isDisabled?: boolean;
   isInvalid?: boolean;
 }) => {
-  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits();
+  const fileUploadLimits = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploadLimits);
+  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits(fileUploadLimits);
   const { toast } = useToast();
   const { t } = useSafeTranslation();
 
@@ -211,10 +217,24 @@ const FileSelector = ({
   const onChangeRef = useRef(onChange);
   const onFileErrorChangeRef = useRef(onFileErrorChange);
   const fetchingPreviewUrlKeys = useRef(new Set<string>());
+  const inferControllersRef = useRef(new Map<string, AbortController>());
   const [fileList, setFileList] = useState<FileSelectorRenderItemType[]>(() =>
     formatFileSelectorInternalValue(value)
   );
+  const fileListRef = useRef(fileList);
   const linkIcons = useFileSelectorLinkIcons(fileList);
+
+  useEffect(() => {
+    fileListRef.current = fileList;
+  }, [fileList]);
+
+  useEffect(() => {
+    const controllers = inferControllersRef.current;
+    return () => {
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -263,10 +283,12 @@ const FileSelector = ({
 
   const handleChangeFiles = useCallback(
     (files: FileSelectorRenderItemType[], emitChange = true) => {
-      setFileList([...files]);
+      const nextFiles = [...files];
+      fileListRef.current = nextFiles;
+      setFileList(nextFiles);
 
       if (emitChange) {
-        const cleanedFiles = sanitizeFileSelectValue(files, retainPreviewUrl);
+        const cleanedFiles = sanitizeFileSelectValue(nextFiles, retainPreviewUrl);
         lastEmittedValue.current = cleanedFiles;
         skipNextCleanEcho.current = true;
         onChangeRef.current?.(cleanedFiles);
@@ -278,7 +300,7 @@ const FileSelector = ({
   // 后端存储值只保留 key；组件渲染时再为 key-only 文件补临时预览 URL。
   // 这里不会触发 onChange，避免把预览 URL 写回全局变量或表单存储值。
   useEffect(() => {
-    if (!hasChatTargetInput(chatTarget)) return;
+    if (!hasChatTargetInput(chatTarget) || !chatId) return;
 
     const filesNeedPreviewUrl = fileList.filter(
       (file): file is FileSelectorRenderItemType & { key: string; url?: undefined } =>
@@ -312,19 +334,21 @@ const FileSelector = ({
 
         const previewUrlMap = new Map<string, string>();
         results.forEach((result) => {
-          if (result.status === 'fulfilled') {
+          if (result.status === 'fulfilled' && result.value.url) {
             previewUrlMap.set(result.value.key, result.value.url);
           }
         });
         if (previewUrlMap.size === 0) return;
 
-        setFileList((currentFiles) =>
-          currentFiles.map((file) => {
+        setFileList((currentFiles) => {
+          let changed = false;
+          const nextFiles = currentFiles.map((file) => {
             if (!file.key || file.url) return file;
 
             const previewUrl = previewUrlMap.get(file.key);
             if (!previewUrl) return file;
 
+            changed = true;
             return {
               ...file,
               url: previewUrl,
@@ -333,8 +357,9 @@ const FileSelector = ({
                 url: previewUrl
               })
             };
-          })
-        );
+          });
+          return changed ? nextFiles : currentFiles;
+        });
       })
       .finally(() => {
         filesNeedPreviewUrl.forEach((file) => {
@@ -397,15 +422,11 @@ const FileSelector = ({
   const isMaxSelected = canSelectFileAmount <= 0;
 
   const uploadFiles = useCallback(
-    async (files: FileSelectorRenderItemType[]) => {
-      const filterFiles = markFileSelectorUploading(files);
-      if (filterFiles.length === 0) return;
-
-      // 上传完成前只更新组件内部渲染态，不能把尚无 key/url 的文件清洗成空数组回写表单。
-      handleChangeFiles(files, false);
+    async (uploadingFiles: FileSelectorRenderItemType[]) => {
+      if (uploadingFiles.length === 0) return;
 
       await Promise.allSettled(
-        filterFiles.map(async (file) => {
+        uploadingFiles.map(async (file) => {
           if (!file.rawFile) return;
           setFileUploadingCount((state) => state + 1);
 
@@ -433,33 +454,37 @@ const FileSelector = ({
               onProgress: (loaded, total) => {
                 if (!total) return;
                 const percent = Math.round((loaded / total) * 100);
-                files.forEach((item) => {
-                  if (item.id === file.id) {
-                    item.process = percent;
-                  }
-                });
-                handleChangeFiles(files, false);
+                handleChangeFiles(
+                  markFileSelectorUploadProgress({
+                    files: fileListRef.current,
+                    id: file.id,
+                    process: percent
+                  }),
+                  false
+                );
               },
               t,
               maxSize
             });
             await uploader.upload();
 
-            // Update file url and key
-            markFileSelectorUploadSuccess({
-              files,
-              id: file.id,
-              key,
-              url: previewUrl
-            });
-            handleChangeFiles(files);
+            // Update file url and key on the latest list to avoid clobbering concurrent updates
+            handleChangeFiles(
+              markFileSelectorUploadSuccess({
+                files: fileListRef.current,
+                id: file.id,
+                key,
+                url: previewUrl
+              })
+            );
           } catch (error) {
-            markFileSelectorUploadError({
-              files,
-              id: file.id,
-              error: getErrText(error)
-            });
-            handleChangeFiles(files);
+            handleChangeFiles(
+              markFileSelectorUploadError({
+                files: fileListRef.current,
+                id: file.id,
+                error: getErrText(error)
+              })
+            );
           } finally {
             setFileUploadingCount((state) => Math.max(0, state - 1));
           }
@@ -482,7 +507,8 @@ const FileSelector = ({
   const [isDragging, setIsDragging] = useState(false);
   const onSelectFile = useCallback(
     async (files: File[]) => {
-      const remainingFileAmount = Math.max(maxSelectFiles - fileList.length, 0);
+      const remainingFileAmount = Math.max(maxSelectFiles - fileListRef.current.length, 0);
+      let hasNotifiedCountLimit = false;
       if (remainingFileAmount === 0) {
         toast({
           status: 'warning',
@@ -492,6 +518,7 @@ const FileSelector = ({
       }
       if (files.length > remainingFileAmount) {
         files = files.slice(0, remainingFileAmount);
+        hasNotifiedCountLimit = true;
         toast({
           status: 'warning',
           title: t('file:some_file_count_exceeds_limit', { maxCount: maxSelectFiles })
@@ -539,11 +566,26 @@ const FileSelector = ({
             })
         )
       );
-      const newFiles = [...loadFiles, ...fileList];
-      handleChangeFiles(newFiles, false);
-      uploadFiles(newFiles);
+      // 异步读取完成后按最新列表再次核对剩余配额，防止并发拖入/选图突破数量上限。
+      const { acceptedFiles, nextFiles, exceeded } = appendFileSelectorSelectedFiles({
+        currentFiles: fileListRef.current,
+        selectedFiles: loadFiles,
+        maxCount: maxSelectFiles
+      });
+      if (exceeded && !hasNotifiedCountLimit) {
+        toast({
+          status: 'warning',
+          title: t('file:some_file_count_exceeds_limit', { maxCount: maxSelectFiles })
+        });
+      }
+      if (acceptedFiles.length === 0) return;
+
+      const uploadingFiles = markFileSelectorUploading(acceptedFiles);
+      // 上传完成前只更新组件内部渲染态，不能把尚无 key/url 的文件清洗成空数组回写表单。
+      handleChangeFiles(nextFiles, false);
+      void uploadFiles(uploadingFiles);
     },
-    [maxSelectFiles, fileList, handleChangeFiles, uploadFiles, toast, t, maxSize]
+    [maxSelectFiles, handleChangeFiles, uploadFiles, toast, t, maxSize]
   );
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -654,37 +696,76 @@ const FileSelector = ({
 
       const trimmedUrl = url.trim();
       if (trimmedUrl) {
+        const id = getNanoid(6);
         const type = inferFileSelectorType(trimmedUrl);
         handleChangeFiles([
-          ...fileList,
+          ...fileListRef.current,
           {
-            id: getNanoid(6),
+            id,
             status: 1,
             type,
             url: trimmedUrl,
             name: trimmedUrl,
-            icon:
-              type === ChatFileTypeEnum.image
-                ? trimmedUrl
-                : getFileSelectorDisplayIcon({
-                    type,
-                    url: trimmedUrl,
-                    name: trimmedUrl
-                  })
+            icon: getFileSelectorDisplayIcon({
+              type,
+              url: trimmedUrl,
+              name: trimmedUrl
+            })
           }
         ]);
+
+        // 仅在用户主动添加无后缀 HTTP(S) 外链时调用后端安全探测，并将识别结果写回表单值。
+        if (/^https?:\/\//i.test(trimmedUrl) && !inferFileSelectorLinkFilename(trimmedUrl)) {
+          const controller = new AbortController();
+          inferControllersRef.current.set(id, controller);
+          void inferUrlFileType(
+            {
+              url: trimmedUrl,
+              ...(outLinkAuthData ? { outLinkAuthData } : {})
+            },
+            {
+              cancelToken: controller,
+              timeout: 5000
+            }
+          )
+            .then((inferred) => {
+              if (controller.signal.aborted) return;
+              const nextFiles = applyFileSelectorLinkInference({
+                files: fileListRef.current,
+                id,
+                url: trimmedUrl,
+                inferred
+              });
+              if (nextFiles) {
+                handleChangeFiles(nextFiles);
+              }
+            })
+            .catch(() => {
+              // 探测失败、超时或触发限流时保留通用图标，不阻塞外链添加流程。
+            })
+            .finally(() => {
+              if (inferControllersRef.current.get(id) === controller) {
+                inferControllersRef.current.delete(id);
+              }
+            });
+        }
       }
 
       setUrlInput('');
     },
-    [t, toast, handleChangeFiles, fileList]
+    [t, toast, handleChangeFiles, outLinkAuthData]
   );
 
   const handleDeleteFile = useCallback(
     (id: string) => {
-      handleChangeFiles(fileList.filter((file) => file.id !== id));
+      const controller = inferControllersRef.current.get(id);
+      if (controller) {
+        controller.abort();
+        inferControllersRef.current.delete(id);
+      }
+      handleChangeFiles(fileListRef.current.filter((file) => file.id !== id));
     },
-    [handleChangeFiles, fileList]
+    [handleChangeFiles]
   );
 
   const isUploading = fileList.some(isFileSelectorUploading);
@@ -743,6 +824,12 @@ const FileSelector = ({
                   {isDragging
                     ? t('file:release_the_mouse_to_upload_the_file')
                     : t('file:select_and_drag_file_tip')}
+                </Box>
+                <Box color={'myGray.500'} fontSize={'xs'} mt={1}>
+                  {t('file:upload_file_limit_tip', {
+                    maxCount: maxSelectFiles,
+                    maxSize: formatFileSize(maxSize)
+                  })}
                 </Box>
                 <File onSelect={(files) => onSelectFile(files)} />
               </>

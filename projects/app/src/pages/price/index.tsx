@@ -59,7 +59,7 @@ const PriceBox = () => {
 
   const handleLoginRequired = useCallback(
     (intent: PricePurchaseIntent) => {
-      savePricePurchaseIntent(intent);
+      savePricePurchaseIntent({ intent });
       const tab = intent.type === 'standard' ? 'standard' : 'extra';
       void router.push(getAuthLoginRedirectPath({ lastRoute: `/price?resumePurchase=1#${tab}` }));
     },

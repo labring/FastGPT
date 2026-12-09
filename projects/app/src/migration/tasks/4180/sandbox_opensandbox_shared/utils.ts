@@ -1,6 +1,21 @@
 import { randomUUID } from 'node:crypto';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type {
+  SandboxArchiveInfoType,
+  SandboxStorageType
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { batchRun } from '@fastgpt/global/common/system/utils';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import type {
+  SandboxInstanceStatusType,
+  SandboxResourceLimitsType,
+  SandboxSourceType
+} from '@fastgpt/global/core/ai/sandbox/type';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -12,20 +27,8 @@ import {
   assertSandboxSourceActive,
   SandboxSourceMissingError
 } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import {
-  type getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { LEGACY_DEVBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/legacy';
-import {
-  SANDBOX_PROVIDER,
-  type SandboxArchiveInfoType,
-  type SandboxInstanceStatusType,
-  type SandboxResourceLimitsType,
-  type SandboxSourceType,
-  type SandboxStorageType
-} from '@fastgpt/service/core/ai/sandbox/type';
+import type { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 
@@ -173,18 +176,15 @@ export const isLegacyOpenSandboxArchiveAuthoritative = (
 /** 检查 `v3` 集合是否已存在对应逻辑实例（任意唯一键命中即视为已迁移，避免重复写入或覆盖在线状态）。 */
 export const hasMigratedV3Record = async (
   doc: Pick<SandboxMigrationDoc, 'sourceType' | 'sourceId' | 'userId' | 'sandboxId'>
-): Promise<boolean> => {
-  const existing = await MongoSandboxInstance.collection.findOne(
-    {
-      $or: [
-        { sourceType: doc.sourceType, sourceId: doc.sourceId, userId: doc.userId },
-        { provider: SANDBOX_PROVIDER, sandboxId: doc.sandboxId }
-      ]
-    },
-    { projection: { _id: 1 } }
-  );
-  return Boolean(existing);
-};
+): Promise<boolean> =>
+  injectRepo(SandboxInstanceRepoToken).existsBySandboxIdOrSource({
+    sandboxId: doc.sandboxId,
+    source: {
+      sourceType: doc.sourceType,
+      sourceId: doc.sourceId,
+      userId: doc.userId
+    }
+  });
 
 /** 校验 Sandbox 归属的 App / Skill 是否仍处于未删除活跃状态，并按单轮缓存避免重复查库。 */
 export const isSandboxSourceActive = async (
@@ -277,12 +277,6 @@ export const buildTarZstArchiveInfo = (params: {
   archivedAt: new Date()
 });
 
-const isMongoDuplicateKeyError = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  'code' in error &&
-  (error as { code?: unknown }).code === 11000;
-
 /**
  * 将已迁移或转码完成的沙盒记录幂等插入 `agent_sandbox_instances_v3`（`archived` + `.tar.zst`）。
  *
@@ -298,7 +292,7 @@ export async function commitMigratedSandboxArchive(params: {
   const deleteUploadedArchive = async () => {
     if (archive.sizeBytes > 0) {
       await getS3SandboxSource()
-        .deleteArchiveObject({ key: archive.objectKey })
+        .removeObject(archive.objectKey)
         .catch(() => undefined);
     }
   };
@@ -323,56 +317,32 @@ export async function commitMigratedSandboxArchive(params: {
         }
       : undefined;
 
-  const insertDoc = {
-    _id: current._id,
-    provider: SANDBOX_PROVIDER,
-    sandboxId: current.sandboxId,
-    sourceType: current.sourceType,
-    sourceId: current.sourceId,
-    userId: current.userId,
-    ...(current.teamId !== null && current.teamId !== undefined && current.teamId !== ''
-      ? { teamId: current.teamId }
-      : {}),
-    status: SandboxInstanceStatusEnum.archived,
-    createdAt: current.createdAt instanceof Date ? current.createdAt : new Date(),
-    lastActiveAt: current.lastActiveAt instanceof Date ? current.lastActiveAt : new Date(),
-    ...(normalizedLimit && Object.keys(normalizedLimit).length > 0
-      ? { limit: normalizedLimit }
-      : {}),
-    ...(current.versionId !== null && current.versionId !== undefined && current.versionId !== ''
-      ? { versionId: current.versionId }
-      : {}),
-    storage: {
+  const inserted = await injectRepo(SandboxInstanceRepoToken).insertArchivedIfAbsent({
+    data: {
+      _id: String(current._id),
+      sandboxId: current.sandboxId,
+      sourceType: current.sourceType,
+      sourceId: current.sourceId,
+      userId: current.userId,
+      ...(current.teamId !== null && current.teamId !== undefined && current.teamId !== ''
+        ? { teamId: current.teamId }
+        : {}),
+      createdAt: current.createdAt instanceof Date ? current.createdAt : new Date(),
+      lastActiveAt: current.lastActiveAt instanceof Date ? current.lastActiveAt : new Date(),
+      ...(normalizedLimit && Object.keys(normalizedLimit).length > 0
+        ? { limit: normalizedLimit }
+        : {}),
+      ...(current.versionId !== null && current.versionId !== undefined && current.versionId !== ''
+        ? { versionId: current.versionId }
+        : {}),
       archive
     }
-  };
-
-  try {
-    const result = await MongoSandboxInstance.collection.updateOne(
-      {
-        sourceType: current.sourceType,
-        sourceId: current.sourceId,
-        userId: current.userId
-      },
-      {
-        $setOnInsert: insertDoc
-      },
-      {
-        upsert: true
-      }
-    );
-    if (result.upsertedCount === 0) {
-      await deleteUploadedArchive();
-      return false;
-    }
-    return true;
-  } catch (error) {
-    if (isMongoDuplicateKeyError(error)) {
-      await deleteUploadedArchive();
-      return false;
-    }
-    throw error;
+  });
+  if (!inserted) {
+    await deleteUploadedArchive();
+    return false;
   }
+  return true;
 }
 
 /** 读取历史失败快照并剥离上一轮 `preflight` 阻断记录，由调用方按实际是否继续决定何时回写快照。 */
@@ -514,7 +484,7 @@ export async function retryFailedSandboxDocs(params: {
         failures.delete(id);
       }
     }
-    await batchRun(retryDocs, processDoc, concurrency);
+    await batchRun({ arr: retryDocs, fn: processDoc, batchSize: concurrency });
     await context.reportFailedRecords([...failures.values()]);
     await saveCheckpoint();
     await onChunkComplete?.();
@@ -657,7 +627,7 @@ export async function runSandboxDocCursorStage(params: {
       break;
     }
 
-    await batchRun(batch, runAndTrackDoc, concurrency);
+    await batchRun({ arr: batch, fn: runAndTrackDoc, batchSize: concurrency });
 
     if (failures.size >= maxFailures) {
       await progressReporter.flush();

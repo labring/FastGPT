@@ -9,10 +9,24 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import {
+  CommandExecutionError,
+  ConnectionError,
+  SandboxNotFoundError,
+  SandboxOutcomeUnknownError
+} from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  prepareSandboxDiskForWrite: vi.fn(),
+  checkDockerSandboxDiskQuota: vi.fn(),
+  enqueueSandboxDiskCheck: vi.fn(),
+  runWithSandboxPvcDiskFullRetry: vi.fn(),
   authSandboxRuntimeSession: vi.fn(),
   buildSandboxClientQueryFromChatSource: vi.fn(),
   execute: vi.fn(),
@@ -28,7 +42,15 @@ vi.mock('@/service/core/sandbox/access', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/quota', () => ({
-  prepareSandboxDiskForWrite: mocks.prepareSandboxDiskForWrite
+  checkDockerSandboxDiskQuota: mocks.checkDockerSandboxDiskQuota
+}));
+
+vi.mock('@fastgpt/service/core/ai/sandbox/application/diskCheck', () => ({
+  enqueueSandboxDiskCheck: mocks.enqueueSandboxDiskCheck
+}));
+
+vi.mock('@fastgpt/service/core/ai/sandbox/application/pvcResize/service', () => ({
+  runWithSandboxPvcDiskFullRetry: mocks.runWithSandboxPvcDiskFullRetry
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/interface/runtime', () => ({
@@ -58,12 +80,13 @@ const createReq = (path: string) =>
 describe('sandbox extractZip API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.prepareSandboxDiskForWrite.mockResolvedValue({
+    mocks.checkDockerSandboxDiskQuota.mockResolvedValue({
       enabled: false,
       exceeded: false,
       usedBytes: 0,
       limitBytes: 0
     });
+    mocks.runWithSandboxPvcDiskFullRetry.mockImplementation(({ run }) => run());
     mocks.authSandboxRuntimeSession.mockResolvedValue({
       uid: 'user-1',
       teamId: 'team-1',
@@ -83,12 +106,15 @@ describe('sandbox extractZip API', () => {
       }),
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
       opensandbox: {
+        sandboxId: 'sandbox-1',
+        workspaceClaimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app,
         execute: mocks.execute
       }
     });
   });
 
-  it('requires write permission and extracts a zip via OpenSandbox execd in sessionWorkDirectory', async () => {
+  it('requires write permission and extracts zip without prlimit when Docker soft limit is disabled', async () => {
     const result = await handler(createReq('uploads/archive.zip'));
 
     expect(mocks.authSandboxRuntimeSession).toHaveBeenCalledWith(
@@ -109,10 +135,43 @@ describe('sandbox extractZip API', () => {
     expect(script).toContain("parent_dir='./uploads'");
     expect(script).toContain("base_name='archive'");
     expect(result).toEqual({ targetDirPath: 'uploads/archive' });
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'sandbox-1',
+        workspaceClaimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app
+      })
+    );
+  });
+
+  it('auto-expands PVC and retries extraction once on K8s unzip exitCode 50 (ENOSPC), skipping retry on non-disk errors', async () => {
+    mocks.runWithSandboxPvcDiskFullRetry.mockImplementation(async ({ isResultDiskFull, run }) => {
+      const first = await run();
+      return isResultDiskFull?.(first) ? run() : first;
+    });
+    mocks.execute
+      .mockResolvedValueOnce({ exitCode: 50, stdout: '', stderr: 'write error (disk full?).' })
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'uploads/archive\n', stderr: '' });
+
+    await expect(handler(createReq('uploads/archive.zip'))).resolves.toEqual({
+      targetDirPath: 'uploads/archive'
+    });
+    expect(mocks.execute).toHaveBeenCalledTimes(2);
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledTimes(1);
+
+    mocks.execute.mockClear();
+    mocks.enqueueSandboxDiskCheck.mockClear();
+    mocks.execute.mockResolvedValueOnce({ exitCode: 9, stdout: '', stderr: 'corrupt zip' });
+    await expect(handler(createReq('corrupt.zip'))).rejects.toMatchObject({
+      name: 'UserError',
+      message: SkillErrEnum.archiveExtractionFailed
+    });
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledTimes(1);
   });
 
   it('guards Docker extractions with prlimit --fsize inside runWithRecovery', async () => {
-    mocks.prepareSandboxDiskForWrite.mockResolvedValueOnce({
+    mocks.checkDockerSandboxDiskQuota.mockResolvedValueOnce({
       enabled: true,
       exceeded: false,
       usedBytes: 128,
@@ -222,8 +281,8 @@ describe('sandbox extractZip API', () => {
     }
   });
 
-  it('rejects extraction before invoking execd when sandbox disk quota is exceeded', async () => {
-    mocks.prepareSandboxDiskForWrite.mockResolvedValueOnce({
+  it('rejects extraction before invoking execd when Docker disk quota is exceeded', async () => {
+    mocks.checkDockerSandboxDiskQuota.mockResolvedValueOnce({
       enabled: true,
       exceeded: true,
       usedBytes: 2048,
@@ -234,6 +293,7 @@ describe('sandbox extractZip API', () => {
       new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
     );
     expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 
   it('maps disk-full extraction failures (ENOSPC, unzip code 50, Docker SIGXFSZ) to agentSandboxDiskQuotaExceeded', async () => {
@@ -255,12 +315,6 @@ describe('sandbox extractZip API', () => {
       new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
     );
 
-    mocks.prepareSandboxDiskForWrite.mockResolvedValueOnce({
-      enabled: true,
-      exceeded: false,
-      usedBytes: 128,
-      limitBytes: 1024 * 1024
-    });
     mocks.execute.mockResolvedValueOnce({
       exitCode: 153,
       stdout: '',
@@ -301,5 +355,87 @@ describe('sandbox extractZip API', () => {
       name: 'UserError',
       message: SkillErrEnum.archiveExtractionFailed
     });
+  });
+
+  it('maps pre-init/post-init SandboxOutcomeUnknownError to safe UserError without replay, and replays once on confirmed 404', async () => {
+    const { SandboxClient } = await vi.importActual<
+      typeof import('@fastgpt/service/core/ai/sandbox/application/runtime/client')
+    >('@fastgpt/service/core/ai/sandbox/application/runtime/client');
+    type Exec = OpenSandboxClient['execute'];
+    const ok: Exec = async () => ({ exitCode: 0, stdout: 'uploads/archive\n', stderr: '' });
+    const q = {
+      sandboxId: 'sb-z',
+      sourceType: ChatSourceTypeEnum.app as const,
+      sourceId: '507f1f77bcf86cd799439011',
+      userId: 'u',
+      chatId: 'chat-1'
+    };
+    const baseRes = {
+      ...q,
+      provider: SANDBOX_PROVIDER,
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: new Date(),
+      teamId: 't'
+    };
+    const mk = (id: string, fn: Exec) => {
+      const s = new OpenSandboxClient({
+        apiKey: 't',
+        baseUrl: 'http://127.0.0.1:8080',
+        sessionId: 'sb-z',
+        remoteSandboxId: id
+      });
+      vi.spyOn(s, 'close').mockResolvedValue(undefined);
+      const execute = vi.spyOn(s, 'execute').mockImplementation(fn);
+      const rt: PreparedSandboxRuntime = {
+        resource: { _id: id, ...baseRes, instanceId: id },
+        opensandbox: s
+      };
+      return { rt, execute };
+    };
+    const runWith = (bExec: Exec) => {
+      const [broken, recovered] = [mk('r1', bExec), mk('r2', ok)];
+      let cur = broken.rt;
+      const prepare = vi.fn(
+        async (_c: PreparedSandboxRuntime, o?: { verifyHealth?: boolean }) =>
+          (cur = o?.verifyHealth ? recovered.rt : cur)
+      );
+      mocks.getSandboxClient.mockResolvedValueOnce(
+        new SandboxClient({ query: q, runtime: broken.rt, prepare })
+      );
+      return { prepare, broken, recovered };
+    };
+
+    for (const [started, cause, reason, heals] of [
+      [false, new ConnectionError('5s', { cause: new DOMException('t', 'TimeoutError') }), '5s', 2],
+      [true, new TypeError('fetch failed'), 'fetch failed', 1]
+    ] as const) {
+      const p = runWith(async (cmd) => {
+        throw new SandboxOutcomeUnknownError('u', {
+          cause: new CommandExecutionError(`f: ${cmd}`, { command: cmd, started, cause })
+        });
+      });
+      const err = await handler(createReq('uploads/archive.zip')).catch((e) => e);
+      expect(err).toMatchObject({
+        name: 'UserError',
+        message: SkillErrEnum.archiveExtractionFailed,
+        displayMessage: expect.stringContaining(`(${reason})`)
+      });
+      expect(err instanceof UserError && err.displayMessage).not.toContain('zip_path=');
+      expect([p.prepare.mock.calls.length, p.recovered.execute.mock.calls.length]).toEqual([
+        heals,
+        0
+      ]);
+    }
+
+    const dead = runWith(async () => {
+      throw new SandboxNotFoundError('gone');
+    });
+    expect(await handler(createReq('uploads/archive.zip'))).toEqual({
+      targetDirPath: 'uploads/archive'
+    });
+    expect([
+      dead.broken.execute.mock.calls.length,
+      dead.recovered.execute.mock.calls.length
+    ]).toEqual([1, 1]);
   });
 });

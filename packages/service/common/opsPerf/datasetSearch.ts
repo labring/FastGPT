@@ -10,7 +10,7 @@ import {
   type DatasetSearchModeMetricValue,
   type DatasetSearchStageKey,
   type OpsPerfErrorCode,
-  type VectorEngineMetricValue
+  type SearchEngineMetricValue
 } from '@fastgpt/global/common/opsPerf/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getVectorType } from '../vectorDB/constants';
@@ -68,7 +68,7 @@ export const withDatasetSearchPerf = <T extends DatasetSearchPerfResultShape>(
     const uniqueDatasetIds = [...new Set((params.datasetIds ?? []).map(String))].filter(Boolean);
     const initialMode = (params.searchMode ??
       DatasetSearchModeEnum.embedding) as DatasetSearchModeMetricValue;
-    const vectorEngine = (getVectorType() ?? 'unknown') as VectorEngineMetricValue;
+    const searchEngine = (getVectorType() ?? 'unknown') as SearchEngineMetricValue;
 
     return {
       domain: 'dataset.search',
@@ -79,7 +79,7 @@ export const withDatasetSearchPerf = <T extends DatasetSearchPerfResultShape>(
         indexScale: 'unknown',
         usingReRank: Boolean(params.usingReRank && params.rerankModel),
         usingExtension: Boolean(params.usingExtension && params.extensionModel),
-        vectorEngine
+        searchEngine
       },
       metrics: {
         totalDatasetCount: uniqueDatasetIds.length

@@ -19,8 +19,6 @@ import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.aiModelId]?: string;
-  /** @deprecated */
-  [NodeInputKeyEnum.aiModel]?: string;
   [NodeInputKeyEnum.aiSystemPrompt]?: string;
   [NodeInputKeyEnum.history]?: ChatItemMiniType[] | number;
   [NodeInputKeyEnum.userChatInput]: string;
@@ -36,7 +34,7 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
     node,
     usagePush,
     runningUserInfo,
-    params: { modelId, model, systemPrompt, history, userChatInput }
+    params: { modelId, systemPrompt, history, userChatInput }
   } = props;
   if (!userChatInput) {
     return Promise.reject('Question is empty');
@@ -46,7 +44,6 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
     appTeamId: props.runningAppInfo.teamId,
     userInfo: runningUserInfo,
     modelId,
-    model,
     modelHandle
   });
   const embeddingModel = modelHandle.getDefaultModelData('embedding');

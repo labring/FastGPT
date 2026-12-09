@@ -54,7 +54,7 @@ export const SandboxPath: OpenAPIPath = {
       ],
       summary: '校验沙盒访问凭证',
       description:
-        '仅供 agent-sandbox-proxy 内部调用。ticket 查询参数与 x-sandbox-preview-session 请求头二选一，并且必须携带 x-proxy-token。',
+        '仅供 agent-sandbox-proxy 内部调用。ticket 查询参数与 x-sandbox-preview-session 请求头二选一，并且必须携带 x-proxy-token。仅当 Preview session 确认无效或过期且已配置合法 site.publicUrl 时，错误响应会附带 x-preview-error-url 响应头供代理引导浏览器跳转；有效会话遇到沙盒/端点故障时不附带该头。',
       tags: [DevApiTagsMap.reverseInvokeSandbox],
       requestParams: {
         query: SandboxVerifyTicketQuerySchema,

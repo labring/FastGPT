@@ -25,6 +25,10 @@ export const MarketplaceToolChildSchema = z.object({
   description: PluginTextSchema.optional().meta({
     example: { en: 'Search the web', 'zh-CN': '搜索互联网内容' },
     description: '子工具简介'
+  }),
+  toolDescription: z.unknown().optional().meta({
+    description: '旧版子工具调用说明（兼容存量插件与旧版 FastGPT）',
+    deprecated: true
   })
 });
 export type MarketplaceToolChildType = z.infer<typeof MarketplaceToolChildSchema>;
@@ -68,6 +72,10 @@ export const MarketplaceToolBaseSchema = z.object({
   description: PluginTextSchema.meta({
     example: { en: 'Search the web', 'zh-CN': '搜索互联网内容' },
     description: '工具简介'
+  }),
+  toolDescription: z.unknown().optional().meta({
+    description: '旧版工具调用说明（兼容存量插件与旧版 FastGPT）',
+    deprecated: true
   }),
   icon: z.string().meta({ example: 'https://example.com/icon.svg', description: '工具图标' }),
   author: z.string().optional().meta({ example: 'FastGPT', description: '插件作者' }),
@@ -328,6 +336,10 @@ export const DeleteMarketplacePkgBodySchema = z.object({
   type: z.enum(['tool', 'moderation']).optional().meta({
     example: 'tool',
     description: '插件类型 (tool 或 moderation)'
+  }),
+  etag: z.string().trim().min(1).optional().meta({
+    example: 'abcdef123456',
+    description: '可选的预期 ETag，传入时仅在匹配该 ETag 时执行原子删除，避免同版本重发后误删新包'
   })
 });
 export type DeleteMarketplacePkgBodyType = z.infer<typeof DeleteMarketplacePkgBodySchema>;

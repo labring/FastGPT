@@ -1,9 +1,10 @@
-import type { SandboxResourceDoc } from '../../infrastructure/instance/repository';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
   SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
-  SANDBOX_STALE_OPERATION_TIMEOUT_MS,
-  SandboxInstanceStatusEnum
+  SANDBOX_IN_FLIGHT_CREATE_PHASES,
+  SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../../constants';
 
 export const ARCHIVING_ROLLBACK_RESUME_PHASES = [
@@ -12,7 +13,7 @@ export const ARCHIVING_ROLLBACK_RESUME_PHASES = [
 ] as const;
 
 /** 回滚是已持久化的操作方向；不从错误文本推断方向。 */
-export const isSandboxActivationRollback = (resource: SandboxResourceDoc) =>
+export const isSandboxActivationRollback = (resource: SandboxInstanceDTO) =>
   SANDBOX_ACTIVATION_ROLLBACK_PHASES.some((phase) => phase === resource.operation?.phase);
 
 /**
@@ -21,20 +22,21 @@ export const isSandboxActivationRollback = (resource: SandboxResourceDoc) =>
  * - 从静态 `stopped` 启动的 `archiving:claimed` 也可能拉起临时容器打包。
  */
 function mayHaveInFlightSandboxCreate(
-  resource: Pick<SandboxResourceDoc, 'status' | 'operation'>
+  resource: Pick<SandboxInstanceDTO, 'status' | 'operation'>
 ): boolean {
   const phase = resource.operation?.phase;
-  if (resource.status === 'provisioning') return phase === 'claimed';
-  if (resource.status === 'restoring') return phase === 'volumeAssigned';
-  if (resource.status === 'archiving' && phase === 'claimed') {
-    return resource.operation?.previousStatus === 'stopped';
-  }
-  return false;
+  return SANDBOX_IN_FLIGHT_CREATE_PHASES.some(
+    (item) =>
+      item.status === resource.status &&
+      item.phase === phase &&
+      (item.previousStatus === undefined ||
+        item.previousStatus === resource.operation?.previousStatus)
+  );
 }
 
 /** 返回与当前阶段匹配的孤儿接管 / 未决控制面冷却窗口（可能存在在途创建时为 240s，其余阶段为 60s）。 */
 export const getStaleOperationTimeoutMs = (
-  resource: Pick<SandboxResourceDoc, 'status' | 'operation'>
+  resource: Pick<SandboxInstanceDTO, 'status' | 'operation'>
 ): number =>
   mayHaveInFlightSandboxCreate(resource)
     ? SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS
@@ -45,7 +47,7 @@ export const getStaleOperationTimeoutMs = (
  * - 已明确记录 `retryAfter` 的失败记录按 `retryAfter <= now` 判定；
  * - 节点崩溃/重启遗留的无 `retryAfter` 孤儿记录按 `heartbeatAt` 超过当前阶段对应阈值（240s 创建未决 / 60s 其余阶段）判定。
  */
-export function canResumeSandboxOperation(resource: SandboxResourceDoc, now = new Date()) {
+export function canResumeSandboxOperation(resource: SandboxInstanceDTO, now = new Date()) {
   const operation = resource.operation;
   if (!operation) return false;
   if (operation.retryAfter) return operation.retryAfter <= now;
@@ -57,7 +59,7 @@ const isOperationRecoverableWithRollbackPhases = ({
   rollbackPhases,
   now
 }: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   rollbackPhases: readonly string[];
   now?: Date;
 }): boolean => {
@@ -71,7 +73,7 @@ const isOperationRecoverableWithRollbackPhases = ({
 
 /** 判断 archiving 记录是否已到可由后台任务或恢复入口接管的时机。 */
 export function isArchivingOperationRecoverable(
-  resource: SandboxResourceDoc,
+  resource: SandboxInstanceDTO,
   now = new Date()
 ): boolean {
   if (resource.status !== SandboxInstanceStatusEnum.archiving) return false;
@@ -85,9 +87,9 @@ export function isArchivingOperationRecoverable(
 
 /** 先遵守新失败的 retryAfter；旧回滚记录仅续跑清理，无 retryAfter 的正向孤儿记录等待心跳超时。 */
 export function isSandboxActivationRecoverable(
-  resource: SandboxResourceDoc,
+  resource: SandboxInstanceDTO,
   now = new Date()
-): resource is SandboxResourceDoc & { status: 'provisioning' | 'restoring' } {
+): resource is SandboxInstanceDTO & { status: 'provisioning' | 'restoring' } {
   return (
     (resource.status === SandboxInstanceStatusEnum.provisioning ||
       resource.status === SandboxInstanceStatusEnum.restoring) &&

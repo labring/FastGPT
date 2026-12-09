@@ -1,7 +1,6 @@
-import { normalizeAppLogKeys } from '@fastgpt/global/core/app/logs/utils';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
+import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
@@ -19,16 +18,19 @@ async function handler(req: ApiRequestProps): Promise<getLogKeysResponseType> {
     querySchema: GetLogKeysQuerySchema
   });
 
-  const { teamId } = await authApp({
+  const { teamId, appId: authorizedAppId } = await authApp({
     req,
     authToken: true,
     appId,
     per: AppReadChatLogPerVal
   });
 
-  const result = await MongoAppLogKeys.findOne({ teamId, appId });
+  const logKeys = await appLogKeysService.getLogKeys({
+    teamId: String(teamId),
+    appId: authorizedAppId
+  });
 
-  return GetLogKeysResponseSchema.parse({ logKeys: normalizeAppLogKeys(result?.logKeys) });
+  return GetLogKeysResponseSchema.parse({ logKeys });
 }
 
 export default NextAPI(handler);

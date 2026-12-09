@@ -69,7 +69,10 @@ export const AuditListItemSchema = z
       description: '操作日志 ID'
     }),
     sourceMember: SourceMemberSchema.meta({
-      description: '发起操作的团队成员'
+      description: '发起操作的团队成员或系统操作者'
+    }),
+    scope: z.enum(['member', 'system']).optional().meta({
+      description: '审计操作来源作用域；system 表示由系统自动触发（如外部成员同步）'
     }),
     event: z
       .enum([...TeamAuditEventList, 'unknown'] as const)
@@ -83,6 +86,9 @@ export const AuditListItemSchema = z
       description: '操作发生时间'
     }),
     resources: AuditListResourcesSchema.optional().meta({ description: '关联的操作资源列表' }),
+    transferTargetMember: SourceMemberSchema.optional().meta({
+      description: '成员移出、确认离开或主动离开时实时补齐的资源移交接收人'
+    }),
     metadata: z
       .record(
         z.string(),
@@ -124,11 +130,11 @@ export type AuditListResponseType = z.infer<typeof AuditListResponseSchema>;
  * Tags: ['团队管理']
  * ============================================================================ */
 export const AuditExportBodySchema = AuditFilterSchema.extend({
-  locale: LanguageSchema.meta({ example: 'zh-CN', description: 'CSV 表头、事件和详情的语言' })
+  locale: LanguageSchema.meta({ example: 'zh-CN', description: '导出表头、事件和详情的语言' })
 }).superRefine(validateAuditRange);
 export type AuditExportBodyType = z.infer<typeof AuditExportBodySchema>;
 export const AuditExportResponseSchema = z.string().meta({
-  description: '带 UTF-8 BOM 的 CSV 文件流',
-  example: '\uFEFF操作时间,操作人员,操作类型,资源,详情'
+  description: '团队审计日志 XLSX 文件流',
+  format: 'binary'
 });
 export type AuditExportResponseType = z.infer<typeof AuditExportResponseSchema>;

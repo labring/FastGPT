@@ -216,7 +216,7 @@ const ThirdPartyVariableItemModal = ({
               });
               if (!result.success) {
                 getConfigFormErrors({ error: result.error, values: form.getValues() }).forEach(
-                  ({ name, message }) => form.setError(name as never, { type: 'validate', message })
+                  ({ name, message }) => form.setError(name, { type: 'validate', message })
                 );
                 return;
               }

@@ -363,7 +363,9 @@ export function createHttpToolService(): HttpToolService {
           customHeaders !== undefined);
 
       const validatedBaseUrl =
-        config?.baseUrl !== undefined ? parseHttpUrl(config.baseUrl, 'HTTP target URL') : undefined;
+        config?.baseUrl !== undefined
+          ? parseHttpUrl({ rawUrl: config.baseUrl, label: 'HTTP target URL' })
+          : undefined;
 
       const validatedConfigPreview = hasConfig
         ? UpdateHttpToolsBodySchema.parse({
@@ -467,7 +469,9 @@ export function createHttpToolService(): HttpToolService {
       const normalizedHeaders = normalizeHeaderSecretInput(config.headerSecret);
       const customHeaders = normalizeCustomHeadersString(config.customHeaders);
       const validatedBaseUrl =
-        config.baseUrl !== undefined ? parseHttpUrl(config.baseUrl, 'HTTP target URL') : undefined;
+        config.baseUrl !== undefined
+          ? parseHttpUrl({ rawUrl: config.baseUrl, label: 'HTTP target URL' })
+          : undefined;
       const hasConfigUpdate =
         validatedBaseUrl !== undefined ||
         config.apiSchemaStr !== undefined ||
@@ -660,7 +664,7 @@ export function createHttpToolService(): HttpToolService {
       const appId = trimIfString(input.appId);
       const explicitBaseUrlRaw = trimIfString(input.baseUrl);
       const explicitBaseUrl = explicitBaseUrlRaw
-        ? parseHttpUrl(explicitBaseUrlRaw, 'HTTP target URL')
+        ? parseHttpUrl({ rawUrl: explicitBaseUrlRaw, label: 'HTTP target URL' })
         : '';
       const rawToolSelector = trimIfString(input.toolPath);
       if (!rawToolSelector) {
@@ -674,7 +678,7 @@ export function createHttpToolService(): HttpToolService {
         if (explicitBaseUrl) {
           validateRelativeToolPath(rawToolSelector);
         } else if (isAbsoluteHttpUrl(rawToolSelector)) {
-          parseHttpUrl(rawToolSelector, 'HTTP tool URL');
+          parseHttpUrl({ rawUrl: rawToolSelector, label: 'HTTP tool URL' });
         } else {
           throw new CliArgumentError(
             'Either --id <appId> or --target-url <url> is required.',
@@ -741,13 +745,17 @@ export function createHttpToolService(): HttpToolService {
         if (!explicitBaseUrl && isAbsoluteHttpUrl(candidatePath)) {
           return {
             resolvedBaseUrl: '',
-            resolvedToolPath: parseHttpUrl(candidatePath, 'HTTP tool URL')
+            resolvedToolPath: parseHttpUrl({ rawUrl: candidatePath, label: 'HTTP tool URL' })
           };
         }
         const base =
           explicitBaseUrl ||
           (savedBaseUrl
-            ? parseHttpUrl(savedBaseUrl, 'HTTP target URL', { allowSchemeLess: true })
+            ? parseHttpUrl({
+                rawUrl: savedBaseUrl,
+                label: 'HTTP target URL',
+                options: { allowSchemeLess: true }
+              })
             : '');
         if (!base) {
           throw new CliArgumentError(
@@ -759,7 +767,9 @@ export function createHttpToolService(): HttpToolService {
         const relativePath =
           explicitBaseUrl && matchedTool && isAbsoluteHttpUrl(candidatePath)
             ? (() => {
-                const parsed = new URL(parseHttpUrl(candidatePath, 'HTTP tool URL'));
+                const parsed = new URL(
+                  parseHttpUrl({ rawUrl: candidatePath, label: 'HTTP tool URL' })
+                );
                 return `${parsed.pathname}${parsed.search}`;
               })()
             : candidatePath;

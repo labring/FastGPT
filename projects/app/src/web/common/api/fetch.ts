@@ -29,12 +29,17 @@ import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import type { OnOptimizePromptProps } from '@/components/common/PromptEditor/OptimizerPopover';
 import type { OnOptimizeCodeProps } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/NodeCode/Copilot';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
-import type { StreamNoNeedToBeResumeType } from '@fastgpt/global/openapi/core/ai/api';
+import {
+  StreamNoNeedToBeResumeSchema,
+  type StreamNoNeedToBeResumeType
+} from '@fastgpt/global/openapi/core/ai/api';
+import { z } from 'zod';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
 import { getLanguageRequestHeaders } from '@fastgpt/web/i18n/utils';
+import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 
 type StreamFetchProps = {
   url?: string;
@@ -98,6 +103,10 @@ export const createStreamFetchError = ({
       : {})
   };
 };
+
+const ResumeUnavailableSchema = z.object({
+  reason: z.enum(StreamResumeUnavailableReasonEnum)
+});
 
 export type ResumeUnavailableType = {
   reason: `${StreamResumeUnavailableReasonEnum}`;
@@ -192,7 +201,6 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
       case SseResponseEventEnum.toolResponse:
       case SseResponseEventEnum.interactive:
       case SseResponseEventEnum.plan:
-      case SseResponseEventEnum.planStatus:
       case SseResponseEventEnum.skillCall: {
         onmessage({ responseValueId, event, ...obj });
         break;
@@ -410,6 +418,7 @@ function $ssefetch(params: SSEFetchParams) {
 
     try {
       const fetchEventSourceOptions: FetchEventSourceInit = {
+        fetch: fetchWithSession,
         ...restRequestInit,
         headers: {
           ...getLanguageRequestHeaders(),
@@ -602,6 +611,7 @@ function $resumefetch({
       const req = new Request(getWebReqUrl(url));
 
       await fetchEventSource(req, {
+        fetch: fetchWithSession,
         headers: {
           ...getLanguageRequestHeaders(),
           [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
@@ -639,7 +649,7 @@ function $resumefetch({
 
           if (event === StreamResumeCompletedEvent) {
             try {
-              completedChat = JSON.parse(data) as StreamNoNeedToBeResumeType;
+              completedChat = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
             } catch (parseErr) {
               error = getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed'));
             }
@@ -648,7 +658,12 @@ function $resumefetch({
 
           if (event === StreamResumeUnavailableEvent) {
             try {
-              resumeUnavailable = JSON.parse(data) as ResumeUnavailableType;
+              const parsed = ResumeUnavailableSchema.safeParse(JSON.parse(data));
+              resumeUnavailable = parsed.success
+                ? parsed.data
+                : {
+                    reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable
+                  };
             } catch {
               resumeUnavailable = {
                 reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable

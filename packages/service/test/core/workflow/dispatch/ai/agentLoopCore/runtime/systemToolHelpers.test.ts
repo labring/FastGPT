@@ -1,3 +1,4 @@
+import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   buildAgentLoopCoreSystemToolFileUrl,
@@ -85,7 +86,8 @@ describe('agentLoopCore system tool helpers', () => {
           {
             url: 'https://files.example.com/file_1.pdf'
           }
-        ]
+        ],
+        attachedMediaUrls: new Map()
       });
       expect(result).toEqual({
         response: '<file>content</file>',
@@ -107,6 +109,47 @@ describe('agentLoopCore system tool helpers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('forwards outbound attachedMediaUrls from agentLoop directly to execute', async () => {
+    const execute = vi.fn(async () => ({
+      response: '[]',
+      usages: []
+    }));
+    const executor = createAgentLoopCoreReadFileExecutor({
+      enabled: true,
+      execute
+    });
+    const attachedMediaUrls = new Map([
+      ['https://files.example.com/extracted-photo.png', ChatFileTypeEnum.image],
+      ['https://files.example.com/voice-file.mp3', ChatFileTypeEnum.audio]
+    ] as const);
+
+    await executor!({
+      call: {
+        id: 'call_read',
+        type: 'function',
+        function: {
+          name: 'read_files',
+          arguments: JSON.stringify({
+            urls: ['https://files.example.com/extracted-photo.png']
+          })
+        }
+      },
+      messages: [
+        {
+          role: 'user',
+          content: 'Check https://files.example.com/extracted-photo.png'
+        }
+      ],
+      attachedMediaUrls
+    });
+
+    expect(execute).toHaveBeenCalledWith({
+      callId: 'call_read',
+      files: [{ url: 'https://files.example.com/extracted-photo.png' }],
+      attachedMediaUrls
+    });
   });
 
   it('does not create read file executor when disabled', () => {

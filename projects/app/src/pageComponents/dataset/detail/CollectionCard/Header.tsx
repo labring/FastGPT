@@ -1,7 +1,7 @@
 import React from 'react';
 import { Box, Flex, Button, Link, useDisclosure, HStack } from '@chakra-ui/react';
 import { postDatasetCollection, putDatasetCollectionById } from '@/web/core/dataset/api/collection';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyInput from '@/components/MyInput';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -14,21 +14,20 @@ import {
   DatasetTypeEnum,
   DatasetTypeMap,
   DatasetStatusEnum,
-  ApiDatasetTypeMap
+  ApiDatasetTypeMap,
+  ImportDataSourceEnum
 } from '@fastgpt/global/core/dataset/constants';
 import EditFolderModal, { useEditFolder } from '../../EditFolderModal';
 import { TabEnum } from '../../../../pages/dataset/detail/index';
 import FolderPath from '@/components/common/folder/Path';
 import dynamic from 'next/dynamic';
 
-import { ImportDataSourceEnum } from '@fastgpt/global/core/dataset/constants';
 import { useContextSelector } from 'use-context-selector';
 import { CollectionPageContext } from './Context';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import DatasetTagFilter from './DatasetTagFilter';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import Icon from '@fastgpt/web/components/common/Icon';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import TagManageModal from './TagManageModal';
@@ -63,7 +62,7 @@ const Header = ({
   hasTrainingError: boolean;
   onOpenTrainingErrorModal: () => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { feConfigs } = useSystemStore();
   const { isPc } = useSystem();
@@ -177,7 +176,7 @@ const Header = ({
               >
                 <Flex align={'center'}>
                   {!isWebSite && <MyIcon name="common/list" mr={2} w={'20px'} color={'black'} />}
-                  {t(DatasetTypeMap[datasetDetail?.type]?.collectionLabel as any)}({total})
+                  {t(DatasetTypeMap[datasetDetail?.type]?.collectionLabel)}({total})
                 </Flex>
                 {/* Website sync */}
                 {datasetDetail?.websiteConfig?.url && (
@@ -373,7 +372,7 @@ const Header = ({
                     <HStack gap={2}>
                       <Button
                         onClick={onOpenWebsiteModal}
-                        leftIcon={<Icon name="change" w={'1rem'} />}
+                        leftIcon={<MyIcon name="change" w={'1rem'} />}
                       >
                         {t('dataset:params_config')}
                       </Button>
@@ -381,7 +380,7 @@ const Header = ({
                         <Button
                           variant={'whitePrimary'}
                           onClick={openDatasetSyncConfirm}
-                          leftIcon={<Icon name="common/confirm/restoreTip" w={'1rem'} />}
+                          leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
                           isDisabled={hasTrainingData}
                         >
                           {t('dataset:immediate_sync')}
@@ -431,7 +430,7 @@ const Header = ({
               ) : (
                 <Button
                   onClick={onOpenWebsiteModal}
-                  leftIcon={<Icon name="common/setting" w={'18px'} />}
+                  leftIcon={<MyIcon name="common/setting" w={'18px'} />}
                 >
                   {t('common:core.dataset.Set Website Config')}
                 </Button>
@@ -520,7 +519,7 @@ const Header = ({
                     <Button
                       variant={'whitePrimary'}
                       onClick={openDatasetSyncConfirm}
-                      leftIcon={<Icon name="common/confirm/restoreTip" w={'1rem'} />}
+                      leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
                     >
                       {t('dataset:immediate_sync')}
                     </Button>

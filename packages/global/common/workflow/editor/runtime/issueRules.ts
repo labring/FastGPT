@@ -18,12 +18,12 @@ import {
   nodeInputIsReference,
   workflowInputUsesSecretValues
 } from '../../reference';
+import { collectAgentSelectedToolModelEntries } from '../../model/agentTool';
 import {
-  collectAgentSelectedToolModelEntries,
   isWorkflowModelExpression,
   isWorkflowSystemModelInput,
   workflowModelReferenceIsAvailable
-} from '../../model';
+} from '../../model/parse';
 import { getIfElseBranchConditions } from '../../condition';
 import { workflowModelKeyMappings } from '../../../../core/workflow/model/constants';
 import { moduleTemplatesFlat } from '../../../../core/workflow/template/constants';

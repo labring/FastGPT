@@ -1,6 +1,6 @@
 import { Mongoose, Schema, type Model } from 'mongoose';
 import type { DatasetDataEmbedding } from '@fastgpt/global/core/dataset/data/embedding/type';
-import { defineIndex } from '../../mongo/schemaIndexes';
+import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { DatasetEmbeddingCollectionName } from '../constants';
 
 // 独立连接允许向量库与业务库部署在不同集群，且避免 Next.js 热更新重复建立连接。
@@ -14,14 +14,18 @@ export const DatasetDataEmbeddingMongoSchema = new Schema<DatasetDataEmbedding>(
     collectionId: { type: String, required: true },
     vector: { type: [Number], required: true },
     createTime: { type: Date, required: true },
-    text: String
+    fulltextTokens: String
   },
   { autoIndex: false, autoCreate: false, versionKey: false }
 );
 
-// 新集合没有 FastGPT 历史索引；只声明当前查询和孤儿向量清理所需的普通索引。
-defineIndex(DatasetDataEmbeddingMongoSchema, { key: { teamId: 1, datasetId: 1, collectionId: 1 } });
-defineIndex(DatasetDataEmbeddingMongoSchema, { key: { createTime: 1 } });
+// 普通索引服务于范围查询与孤儿清理，独立向量库不接入 coreMongoCollections；mongot 的索引单独管理。
+export const datasetDataEmbeddingMongoCollection = defineMongoCollection<DatasetDataEmbedding>({
+  name: DatasetEmbeddingCollectionName,
+  datasource: 'main',
+  schema: DatasetDataEmbeddingMongoSchema,
+  indexes: [{ key: { teamId: 1, datasetId: 1, collectionId: 1 } }, { key: { createTime: 1 } }]
+});
 
 export const MongoDatasetDataEmbedding: Model<DatasetDataEmbedding> =
   embeddingMongo.models[DatasetEmbeddingCollectionName] ??

@@ -1,7 +1,7 @@
 # FastGPT Data Access Layer 设计
 
-> 状态：Redis Runtime、Adapter、Cache 和 BullMQ 数据合同已迁入 `@fastgpt/dal`。
-> 本文是 DAL/Redis 的唯一架构事实来源，只描述稳定边界、当前合同和发布约束，不记录阶段性任务与测试快照。
+> 状态：Redis Runtime、Adapter、Cache、Lease 与 BullMQ 数据合同，以及双引擎数据库运行时与领域仓储（`@fastgpt/dal/db/*`）均已收敛至 `@fastgpt/dal`。
+> 本文是 DAL/Redis 子系统的唯一架构事实来源；MongoDB + OceanBase 领域仓储架构、L0–L4 分层与分期规范见 [多数据库适配与领域仓储重构设计](./multi-db-repository-architecture.md)。
 
 ## 1. 决策与范围
 
@@ -20,7 +20,7 @@ FastGPT 使用独立 workspace package `@fastgpt/dal` 承载数据访问基础�
 projects/app、pro/admin、其他服务端应用
 ```
 
-当前迁移范围仅包含 Redis 和依赖 Redis 的 BullMQ。MongoDB、Vector DB 不在本轮范围内，也不会因为 Redis 迁移完成而自动进入 DAL。
+本文聚焦 Redis、分布式租约（`redis/lease/*`）与依赖 Redis 的 BullMQ 合同；关系/文档数据库持久化（`@fastgpt/dal/db/*`）见 [multi-db-repository-architecture.md](./multi-db-repository-architecture.md)，Vector DB 不在 `@fastgpt/dal` 范围内。
 
 依赖约束：
 
@@ -155,7 +155,7 @@ Cache 拥有 key、TTL、codec、miss、read-through、single-flight 和故障�
 | `WechatQrLoginCache` | 按渠道、成员和扫码会话保存 QR JSON；480 秒 | miss 表示过期；损坏数据和 Redis 错误 fail-closed |
 | `DailyActiveDedupeCache` | `1`；86400 秒 | `SET NX EX` 原子声明；Redis 故障 fail-open |
 | `SystemVersionCache` | UUID；永久 | 原子初始化；错误 fail-closed；wildcard 只删除子 key |
-| `FixedWindowRateLimitCache` | count 和剩余 TTL | 原子固定窗口；Redis 错误由调用方按场景决定放行或拒绝（团队 QPM fail-open） |
+| `RateLimitCache` | count 和剩余 TTL | 原子固定窗口；Redis 错误由调用方按场景决定放行或拒绝（团队 QPM fail-open） |
 | `TeamQpmCache` | positive integer；1 小时 | 损坏值按 miss；Redis 错误传播 |
 | `TeamPointCache` | total/surplus 双 key；60 秒 | 成对读写；异常回源 Mongo；写入 best-effort |
 | `SessionCache` | hash；7 天 | hash 与 TTL 原子写；损坏记录清理 |
@@ -183,8 +183,10 @@ DAL 维护 Queue/Worker runtime、连接 binding、队列名、job data、jobId�
 AppDeleteMQService             DatasetDeleteMQService
 TeamDeleteMQService            SkillCreateMQService
 SkillDeleteMQService           DatasetSyncMQService
+DatasetPermissionSyncMQService DatasetTrainingMQService
 EvaluationMQService            CollectionUpdateMQService
-S3FileDeleteMQService          WechatMQService
+S3FileDeleteMQService          SandboxDiskCheckMQService
+WechatMQService
 ```
 
 Queue/Worker 通过方法懒创建；service class 可以注入 `BullMQBinding` 测试，不在模块加载时连接 Redis。Worker 异常恢复必须保留业务 listener，shutdown 状态下不得重启。

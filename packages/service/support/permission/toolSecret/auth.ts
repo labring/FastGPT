@@ -14,7 +14,7 @@ import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSec
 import { getTmbPermissionMap } from '../controller';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
-import { resourcePermissionRepo } from '../repository/resourcePermissionRepo';
+import { resourcePermissionService } from '../resourcePermissionService';
 
 /**
  * 严格判定当前成员是否为密钥创建者本人。
@@ -83,7 +83,7 @@ export const getSharedToolSecretIds = async ({
     getOrgIdSetWithParentByTmbId({ tmbId, teamId })
   ]);
 
-  const sharedIds = await resourcePermissionRepo.findResourceKeysByCollaboratorsPermission({
+  return resourcePermissionService.findResourceKeysByCollaboratorsPermission({
     teamId,
     resourceType: PerResourceTypeEnum.toolSecret,
     tmbId,
@@ -94,8 +94,6 @@ export const getSharedToolSecretIds = async ({
     personalPermissionPriority: true,
     rolePerMap: ToolSecretRolePerMap
   });
-
-  return Array.from(sharedIds);
 };
 
 /**

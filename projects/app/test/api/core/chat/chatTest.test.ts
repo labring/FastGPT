@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -40,7 +47,7 @@ vi.mock('@fastgpt/service/common/geo', () => ({
 
 vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
-  teamFrequencyLimit: vi.fn()
+  teamFrequencyLimit: vi.fn().mockResolvedValue(true)
 }));
 
 vi.mock('@fastgpt/service/common/middle/tracks/utils', () => ({
@@ -52,19 +59,27 @@ vi.mock('@fastgpt/service/common/middle/i18n', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', () => ({
-  prepareWorkflowFileQuery: vi.fn()
+  prepareWorkflowFileQuery: vi.fn().mockResolvedValue({
+    query: [{ type: 'text', text: { content: 'hi' } }],
+    maxFileAmount: 5,
+    maxBytesPerFile: 1024
+  })
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch/context/streamResponse', () => ({
-  createWorkflowStreamResponseContext: vi.fn()
+  createWorkflowStreamResponseContext: vi.fn().mockResolvedValue({
+    responseWrite: vi.fn(),
+    writeStreamError: vi.fn(),
+    flushResume: vi.fn()
+  })
 }));
 
 vi.mock('@fastgpt/service/core/chat/controller', () => ({
-  getChatItems: vi.fn()
+  getChatItems: vi.fn().mockResolvedValue({ histories: [] })
 }));
 
 vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
-  MongoChat: { findOne: vi.fn() }
+  MongoChat: { findOne: vi.fn().mockResolvedValue(null) }
 }));
 
 vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
@@ -74,18 +89,27 @@ vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
-  preChatRound: vi.fn()
+  preChatRound: vi.fn().mockResolvedValue({
+    chatId: 'chat-id',
+    responseChatItemId: 'resp-id',
+    generationToken: 'tok',
+    shouldPersistChatRound: true,
+    shouldFinalizePreparedRound: true,
+    releaseGenerationLease: vi.fn()
+  })
 }));
 
 vi.mock('@fastgpt/service/support/user/team/utils', () => ({
-  getRunningUserInfoByTmbId: vi.fn()
+  getRunningUserInfoByTmbId: vi.fn().mockResolvedValue({})
 }));
 
+import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
+import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import handler from '@/pages/api/core/chat/chatTest';
 
 const appId = '68ad85a7463006c963799a05';
 
-const buildRequest = () => ({
+const buildRequest = (overrides: Record<string, unknown> = {}) => ({
   body: {
     messages: [{ role: 'user', content: 'hello' }],
     nodes: [],
@@ -93,7 +117,8 @@ const buildRequest = () => ({
     chatConfig: {},
     appId,
     appName: 'test-app',
-    chatId: 'chat-id'
+    chatId: 'chat-id',
+    ...overrides
   },
   headers: {}
 });
@@ -117,5 +142,56 @@ describe('chatTest API permission', () => {
       expect.objectContaining({ appId, per: WritePermissionVal })
     );
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('passes appSandboxEnabled into preChatRound before dispatchWorkFlow across Round 1 ON and Round 2 OFF', async () => {
+    mocks.authApp.mockResolvedValue({
+      app: { _id: appId, type: AppTypeEnum.workflow, teamId: 't1', tmbId: 'u1' },
+      teamId: 't1',
+      tmbId: 'u1',
+      isRoot: false
+    });
+    mocks.prepareAppWorkflowResources.mockResolvedValue([]);
+    mocks.dispatchWorkFlow.mockResolvedValue({
+      assistantResponses: [],
+      system_memories: {},
+      newVariables: {},
+      durationSeconds: 1,
+      customFeedbacks: [],
+      workflowRuntimeSummary: {}
+    });
+    const res = { status: vi.fn().mockReturnThis(), end: vi.fn() };
+    const agentNode = (value: boolean) => ({
+      nodeId: 'a1',
+      name: 'a1',
+      flowNodeType: FlowNodeTypeEnum.agent,
+      outputs: [],
+      inputs: [
+        {
+          key: NodeInputKeyEnum.useAgentSandbox,
+          label: '',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value
+        }
+      ]
+    });
+
+    await handler(buildRequest({ nodes: [agentNode(true)] }) as any, res as any);
+    expect(preChatRound).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: 'chat-id', appSandboxEnabled: true })
+    );
+    expect(vi.mocked(preChatRound).mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.dispatchWorkFlow.mock.invocationCallOrder[0]
+    );
+
+    await handler(buildRequest({ nodes: [agentNode(false)] }) as any, res as any);
+    expect(preChatRound).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: 'chat-id', appSandboxEnabled: false })
+    );
+    expect(finalizeChatRound).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        systemMetadata: expect.objectContaining({ [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false })
+      })
+    );
   });
 });

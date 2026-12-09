@@ -241,9 +241,12 @@ const Reference = ({ item, nodeId }: RenderInputProps) => {
         {isDynamicOptionsInput && (
           <MySourceHandle
             nodeId={nodeId}
-            handleId={getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY)}
+            handleId={getHandleId({
+              nodeId,
+              type: 'source',
+              key: USER_SELECT_REFERENCE_HANDLE_KEY
+            })}
             position={Position.Right}
-            translate={[34, 0]}
             nodeAnchored
           />
         )}
@@ -372,19 +375,23 @@ const SingleReferenceSelector = ({
               {!!selected?.avatar && (
                 <Avatar src={selected.avatar} w={'1.05rem'} borderRadius={'xs'} flexShrink={0} />
               )}
-              <Box
-                data-preserve-width
-                ml={selected?.avatar ? 1 : 0}
-                minW={0}
-                flex={1}
-                overflow={'hidden'}
-                textOverflow={'ellipsis'}
-                whiteSpace={'nowrap'}
-                color={isInvalidReference ? 'red.600' : undefined}
-                title={isInvalidReference ? referenceTitle : undefined}
+              <MyTooltip
+                label={isInvalidReference ? referenceTitle : selected?.text}
+                showOnlyWhenOverflow={!isInvalidReference}
               >
-                {selected?.text || t('common:invalid_variable')}
-              </Box>
+                <Box
+                  data-preserve-width
+                  ml={selected?.avatar ? 1 : 0}
+                  minW={0}
+                  flex={1}
+                  overflow={'hidden'}
+                  textOverflow={'ellipsis'}
+                  whiteSpace={'nowrap'}
+                  color={isInvalidReference ? 'red.600' : undefined}
+                >
+                  {selected?.text || t('common:invalid_variable')}
+                </Box>
+              </MyTooltip>
               {isInvalidReference && (
                 <MyTooltip label={invalidReason} shouldWrapChildren={false}>
                   <Box
@@ -549,18 +556,22 @@ const MultipleReferenceSelector = ({
                         {!!icon && (
                           <Avatar src={icon} w={'1rem'} borderRadius={'xs'} flexShrink={0} />
                         )}
-                        <Box
-                          ml={icon ? 1 : 0}
-                          minW={0}
-                          maxW={'10ch'}
-                          flex={'0 1 auto'}
-                          overflow={'hidden'}
-                          textOverflow={'ellipsis'}
-                          whiteSpace={'nowrap'}
-                          title={isInvalidReference ? referenceTitle : undefined}
+                        <MyTooltip
+                          label={isInvalidReference ? referenceTitle : nodeName}
+                          showOnlyWhenOverflow={!isInvalidReference}
                         >
-                          {nodeName || (isInvalidReference ? t('common:invalid_variable') : '')}
-                        </Box>
+                          <Box
+                            ml={icon ? 1 : 0}
+                            minW={0}
+                            maxW={'10ch'}
+                            flex={'0 1 auto'}
+                            overflow={'hidden'}
+                            textOverflow={'ellipsis'}
+                            whiteSpace={'nowrap'}
+                          >
+                            {nodeName || (isInvalidReference ? t('common:invalid_variable') : '')}
+                          </Box>
+                        </MyTooltip>
                       </Flex>
                       {!!nodeName && !!outputName && (
                         <>
@@ -571,17 +582,18 @@ const MultipleReferenceSelector = ({
                             flexShrink={0}
                             color={'myGray.500'}
                           />
-                          <Box
-                            minW={0}
-                            maxW={'10ch'}
-                            flex={'0 1 auto'}
-                            overflow={'hidden'}
-                            textOverflow={'ellipsis'}
-                            whiteSpace={'nowrap'}
-                            title={outputName}
-                          >
-                            {outputName}
-                          </Box>
+                          <MyTooltip label={outputName} showOnlyWhenOverflow>
+                            <Box
+                              minW={0}
+                              maxW={'10ch'}
+                              flex={'0 1 auto'}
+                              overflow={'hidden'}
+                              textOverflow={'ellipsis'}
+                              whiteSpace={'nowrap'}
+                            >
+                              {outputName}
+                            </Box>
+                          </MyTooltip>
                         </>
                       )}
                     </Flex>

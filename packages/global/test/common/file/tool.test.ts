@@ -101,10 +101,7 @@ describe('文件工具函数测试', () => {
 
   describe('hasUtf8Bom', () => {
     it('should detect BOM at start of buffer', () => {
-      const buf = Buffer.concat([
-        Buffer.from([0xef, 0xbb, 0xbf]),
-        Buffer.from('hello', 'utf8')
-      ] as unknown as Uint8Array[]);
+      const buf = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello', 'utf8')]);
       expect(hasUtf8Bom(buf)).toBe(true);
     });
 
@@ -346,7 +343,7 @@ describe('文件工具函数测试', () => {
       const head = Buffer.alloc(1024, 0x41); // 'A'
       const body = Buffer.alloc(8000, 0x42); // 'B'
       const tail = Buffer.alloc(1024, 0x43); // 'C'
-      const buf = Buffer.concat([head, body, tail] as unknown as Uint8Array[]);
+      const buf = Buffer.concat([head, body, tail]);
       const sample = getDetectSample(buf);
 
       expect(sample[0]).toBe(0x41); // from head
@@ -389,10 +386,7 @@ describe('文件工具函数测试', () => {
   describe('detectFileEncoding', () => {
     it('should detect UTF-8 with BOM', () => {
       const content = Buffer.from('Hello 世界', 'utf8');
-      const bomBuffer = Buffer.concat([
-        Buffer.from([0xef, 0xbb, 0xbf]),
-        content
-      ] as unknown as Uint8Array[]);
+      const bomBuffer = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), content]);
       expect(detectFileEncoding(bomBuffer)).toBe('utf-8');
     });
 

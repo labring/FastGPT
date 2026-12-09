@@ -1,7 +1,6 @@
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
-import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { DispatchSubAppResponse } from '../../type';
 import {
   getToolNameCandidates,
@@ -15,7 +14,7 @@ import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '../../../../../types/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 import { pushTrack } from '../../../../../../../common/middle/tracks/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -33,10 +32,7 @@ import type { RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { pluginClient } from '../../../../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../../../../app/tool/runtime/utils';
-import {
-  InvokeProcessor,
-  resolveAuthorizedInvokeModelIds
-} from '../../../../../../../support/invoke/invoke';
+import { prepareSystemToolInvoke } from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../../resource/service';
 import {
@@ -71,6 +67,8 @@ export type Props = {
     [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
     [key: string]: any;
   };
+  /** 当前 Agent 工具持久化的静态手动绑定参数（排除 AI 生成参数），用于反向调用快照授权校验。 */
+  fixedInputBindings?: Record<string, unknown>;
   runningUserInfo: WorkflowDispatchProps['runningUserInfo'];
   runningAppInfo: WorkflowDispatchProps['runningAppInfo'];
   chatId: WorkflowDispatchProps['chatId'];
@@ -83,6 +81,7 @@ export type Props = {
 export const dispatchTool = async ({
   tool: { name, avatar, version, toolConfig },
   params: { system_input_config, ...params },
+  fixedInputBindings,
   runningUserInfo,
   runningAppInfo,
   chatId,
@@ -204,39 +203,40 @@ export const dispatchTool = async ({
       const appId = getWorkflowAppId(runningAppInfo);
 
       // 系统工具的用户信息反向调用必须使用实际运行成员，不能使用应用 owner。
-      const resourceContext = getWorkflowResourceContext();
-      const teamId = String(runningUserInfo.teamId);
-      const authorizedModelIds = resolveAuthorizedInvokeModelIds({
-        permissions: tool.permissions,
-        resourceContext,
-        teamId,
-        inputSchema: toolDetail?.inputSchema,
-        toolInput: params
-      });
-      const invokeToken = appId
-        ? new InvokeProcessor({
-            appId,
-            chatId,
-            uId: uid,
-            permissions: tool.permissions ?? [],
-            teamId,
-            tmbId: String(runningUserInfo.tmbId),
-            usageId,
-            toolId: toolConfig.systemTool.toolId,
-            ...(resourceContext?.isRoot ? { isRoot: true } : {}),
-            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {})
-          }).generateToken()
+      const boundToolInput = fixedInputBindings
+        ? Object.fromEntries(
+            Object.entries(fixedInputBindings).filter(
+              ([key, value]) =>
+                key !== NodeInputKeyEnum.systemInputConfig &&
+                value !== undefined &&
+                value !== null &&
+                !(typeof value === 'string' && value.includes('{{'))
+            )
+          )
         : undefined;
+      const { pluginInput, invokeToken } = prepareSystemToolInvoke({
+        appId,
+        chatId,
+        uId: uid,
+        teamId: String(runningUserInfo.teamId),
+        tmbId: String(runningUserInfo.tmbId),
+        hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+        isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
+        usageId,
+        toolId: toolConfig.systemTool.toolId,
+        permissions: tool.permissions,
+        resourceContext: getWorkflowResourceContext(),
+        inputSchema: toolDetail?.inputSchema,
+        rawToolInput: Object.fromEntries(Object.entries(params)),
+        boundToolInput
+      });
 
       const streamParams = {
         pluginId,
         ...(childId ? { childId } : {}),
         version: tool.version ?? version ?? '',
         source: runtimeToolSource,
-        input: stripUnsetOptionalToolInputs({
-          input: Object.fromEntries(Object.entries(params)),
-          inputSchema: toolDetail?.inputSchema
-        }),
+        input: pluginInput,
         secrets: inputConfigParams,
         systemVar: {
           app: {

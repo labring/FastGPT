@@ -4,8 +4,14 @@
  * API 层负责鉴权和请求校验；本文件负责定位运行态 edit-debug sandbox、打包工作区、
  * 上传版本包、创建版本记录，并同步运行实例的 versionId 字段。
  */
-import { mongoSessionRun } from '../../../../../common/mongo/sessionRun';
-import { Types } from '../../../../../common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../../common/mongo/sessionRun';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getEditDebugSandboxId } from '../../../skill/edit/config';
 import { updateCurrentVersion } from '../../../skill/manage';
@@ -13,8 +19,6 @@ import { removeSkillPackageTTL, type SkillStorageInfo } from '../../../skill/pac
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { getRunningSkillEditSandbox, packageAndUploadSkillTarZstInSandbox } from './runtime';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
-import { createVersion } from '../../../skill/version';
-import { updateSandboxInstanceRecordBySandboxId } from '../../infrastructure/instance/repository';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -53,7 +57,7 @@ export async function saveDeploySkillFromSandbox({
         throw new UserError(SkillErrEnum.editSandboxNotRunning);
       }
 
-      const versionId = new Types.ObjectId().toString();
+      const versionId = createEntityId();
       const createdAt = new Date();
       const resolvedVersionName = versionName || formatTime2YMDHMS(createdAt);
 
@@ -94,17 +98,18 @@ export async function saveDeploySkillFromSandbox({
           throw new UserError(SkillErrEnum.unExist);
         }
 
-        await createVersion(
-          {
-            versionId,
+        await injectRepo(AgentSkillsVersionRepoToken).create({
+          data: {
+            id: versionId,
             skillId,
             tmbId,
             versionName: resolvedVersionName,
             storageKey: storageInfo.key,
-            runtimeSkills
+            runtimeSkills,
+            createdAt
           },
-          session
-        );
+          tx: bridgeClientSessionToDbSession(session, 'main')
+        });
         await removeSkillPackageTTL(storageInfo.key, session);
 
         return {
@@ -117,21 +122,23 @@ export async function saveDeploySkillFromSandbox({
       });
 
       // 发布新版本成功后，更新运行中沙盒实例的 versionId，保证后续版本切换时能够正确执行版本比对和容器重建
-      const updatedSandboxInfo = await updateSandboxInstanceRecordBySandboxId({
-        sandboxId: sandboxInfo.sandboxId,
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: skillId,
-        userId: ChatSourceTypeEnum.skillEdit,
-        versionId,
-        touchActive: true
-      }).catch((err) => {
-        logger.error('[Sandbox] Failed to update sandbox versionId after deploy', {
+      const updatedSandboxInfo = await injectRepo(SandboxInstanceRepoToken)
+        .updateRunningBySandboxId({
           sandboxId: sandboxInfo.sandboxId,
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          userId: ChatSourceTypeEnum.skillEdit,
           versionId,
-          error: err
+          touchActive: true
+        })
+        .catch((err) => {
+          logger.error('[Sandbox] Failed to update sandbox versionId after deploy', {
+            sandboxId: sandboxInfo.sandboxId,
+            versionId,
+            error: err
+          });
+          return null;
         });
-        return null;
-      });
       if (!updatedSandboxInfo) {
         logger.warn(
           '[Sandbox] Skip updating sandbox versionId after deploy because sandbox state changed',

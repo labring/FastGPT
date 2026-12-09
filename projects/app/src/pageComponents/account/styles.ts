@@ -1,4 +1,4 @@
-import type { BoxProps, TextProps } from '@chakra-ui/react';
+import type { BoxProps, FlexProps, TextProps } from '@chakra-ui/react';
 
 /** 账号页面标题与内容分组标题共用的文字视觉样式，不包含容器布局。 */
 export const accountTitleTextStyles = {
@@ -22,3 +22,20 @@ export const accountContentScrollStyles = {
   minH: 0,
   overflowY: ['visible', 'auto']
 } satisfies BoxProps;
+
+/** 账号页可滚动内容区的外层遮罩容器：桌面端锁高接管内层滚动，移动端自然撑高包裹全部内容。 */
+export const accountContentLoadingWrapperStyles = {
+  flex: ['1 0 auto', '1 0 0'],
+  h: ['auto', 0],
+  minH: 0,
+  display: 'flex',
+  flexDirection: 'column'
+} satisfies BoxProps;
+
+/** 账号页内容加载遮罩指示器：移动端随二级导航内容区滚动保持在可视区居中，桌面端维持局部容器居中。 */
+export const accountLoadingIndicatorStyles = {
+  position: ['sticky', 'static'],
+  top: ['calc(50% - 2.5rem)', 'auto'],
+  bottom: ['calc(50% - 2.5rem)', 'auto'],
+  py: [4, 0]
+} satisfies FlexProps;

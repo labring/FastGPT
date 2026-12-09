@@ -1,5 +1,9 @@
 import { POST } from '@/web/common/api/request';
 import type {
+  InferUrlFileTypeBody,
+  InferUrlFileTypeResponse
+} from '@fastgpt/global/openapi/common/file/api';
+import type {
   PresignChatFileGetUrlParams,
   PresignChatFilePostUrlParams,
   PresignDraftChatFilePostUrlParams
@@ -14,42 +18,56 @@ export const getUploadAvatarPresignedUrl = (
     autoExpired?: boolean;
   }
 ) => {
-  return POST<CreatePostPresignedUrlResponseType>('/common/file/presignAvatarPostUrl', params);
+  return POST<CreatePostPresignedUrlResponseType>({
+    url: '/common/file/presignAvatarPostUrl',
+    data: params
+  });
 };
 
 export const getUploadChatFilePresignedUrl = (
   params: PresignChatFilePostUrlParams,
-  config?: Parameters<typeof POST>[2]
+  config?: Parameters<typeof POST>[0]['config']
 ) => {
-  return POST<CreatePostPresignedUrlResponseType>(
-    '/core/chat/file/presignChatFilePostUrl',
-    params,
+  return POST<CreatePostPresignedUrlResponseType>({
+    url: '/core/chat/file/presignChatFilePostUrl',
+    data: params,
     config
-  );
+  });
 };
 
 export const getUploadDraftChatFilePresignedUrl = (
   params: PresignDraftChatFilePostUrlParams,
-  config?: Parameters<typeof POST>[2]
+  config?: Parameters<typeof POST>[0]['config']
 ) => {
-  return POST<CreatePostPresignedUrlResponseType>(
-    '/core/chat/file/presignDraftChatFilePostUrl',
-    params,
+  return POST<CreatePostPresignedUrlResponseType>({
+    url: '/core/chat/file/presignDraftChatFilePostUrl',
+    data: params,
     config
-  );
+  });
 };
 
 export const getPresignedChatFileGetUrl = (params: PresignChatFileGetUrlParams) => {
-  return POST<string>('/core/chat/file/presignChatFileGetUrl', params);
+  return POST<string>({ url: '/core/chat/file/presignChatFileGetUrl', data: params });
 };
 
 export const getUploadTempFilePresignedUrl = (
   params: PresignFileUploadParams,
-  config?: Parameters<typeof POST>[2]
+  config?: Parameters<typeof POST>[0]['config']
 ) => {
-  return POST<CreatePostPresignedUrlResponseType>(
-    '/common/file/presignTempFilePostUrl',
-    params,
+  return POST<CreatePostPresignedUrlResponseType>({
+    url: '/common/file/presignTempFilePostUrl',
+    data: params,
     config
-  );
+  });
+};
+
+export const inferUrlFileType = (
+  params: InferUrlFileTypeBody,
+  config?: Parameters<typeof POST>[0]['config']
+) => {
+  return POST<InferUrlFileTypeResponse>({
+    url: '/common/file/inferUrlFileType',
+    data: params,
+    config
+  });
 };

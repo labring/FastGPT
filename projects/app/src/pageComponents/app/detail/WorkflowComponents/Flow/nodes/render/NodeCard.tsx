@@ -17,7 +17,7 @@ import {
   useWorkflowOverlayValue,
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
-import { storeNode2FlowNode } from '@/web/core/workflow/utils';
+import { shouldRenderNodeIntro, storeNode2FlowNode } from '@/web/core/workflow/utils';
 import {
   getWorkflowIssueUIStatus,
   useWorkflowIssueTranslation
@@ -82,7 +82,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useQuery } from '@tanstack/react-query';
 import { useBoolean, useCreation } from 'ahooks';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import { omit } from 'lodash-es';
@@ -129,8 +129,8 @@ type Props = {
   searchedText?: string;
   /** 调试结果标记：同上，调试路径的数据入口在收尾票统一改读 host。 */
   debugResult?: FlowNodeItemType['debugResult'];
-  /** 覆盖文档 intro 的展示文案（并行运行的结束节点用本地化说明）。 */
-  intro?: string;
+  /** 覆盖文档 intro 的展示文案（并行运行的结束节点用本地化说明，避免与展开的 data.intro 碰撞）。 */
+  introOverride?: string;
   menuForbid?: {
     copilot?: boolean;
     debug?: boolean;
@@ -161,7 +161,7 @@ const getCurrentSystemToolTemplate = async (node?: WorkflowNodeData) => {
 };
 
 const NodeCard = (props: Props) => {
-  const { t, i18n } = useTranslation();
+  const { t, i18n } = useSafeTranslation();
   const {
     children,
     minW = `${WORKFLOW_NODE_MIN_WIDTH}px`,
@@ -173,7 +173,7 @@ const NodeCard = (props: Props) => {
     selected,
     searchedText,
     debugResult,
-    intro: introOverride,
+    introOverride,
     menuForbid,
     customStyle,
     rtDoms
@@ -205,6 +205,7 @@ const NodeCard = (props: Props) => {
   const intro = introOverride ?? node?.intro;
   const pluginId = node?.pluginId;
   const flowNodeType = node?.flowNodeType;
+  const showIntro = shouldRenderNodeIntro({ flowNodeType, intro });
   const colorSchema = node?.colorSchema;
 
   // 问题文案归 Runtime：直接读节点 snapshot 的 Issue View，标红焦点仍由 host 单点持有。
@@ -518,7 +519,7 @@ const NodeCard = (props: Props) => {
               )}
               {showHeader && (
                 <Box px={4} pt={4} position={'relative'}>
-                  <Flex alignItems={'center'} mb={1}>
+                  <Flex alignItems={'center'} mb={showIntro ? 1 : 0}>
                     <NodeTitleSection
                       nodeId={nodeId}
                       avatar={avatar}
@@ -543,7 +544,9 @@ const NodeCard = (props: Props) => {
                     <NodeStatusBadge status={toolStatus} error={node?.pluginData?.error} />
                   </Flex>
 
-                  <NodeIntro nodeId={nodeId} intro={intro} flowNodeType={flowNodeType} />
+                  {showIntro && (
+                    <NodeIntro nodeId={nodeId} intro={intro} flowNodeType={flowNodeType} />
+                  )}
                 </Box>
               )}
             </Box>
@@ -558,7 +561,9 @@ const NodeCard = (props: Props) => {
               {!isFolded ? (
                 <>
                   {inputConfig &&
-                  (!inputConfig?.value || isTeamSecretInvalid || isSystemSecretInvalid) ? (
+                  typeof inputConfig.key === 'string' &&
+                  Array.isArray(inputConfig.renderTypeList) &&
+                  (!inputConfig.value || isTeamSecretInvalid || isSystemSecretInvalid) ? (
                     <NodeSecret
                       appId={appId}
                       nodeId={nodeId}
@@ -570,7 +575,7 @@ const NodeCard = (props: Props) => {
                       source={nodeSource}
                       version={node?.version}
                       systemKeyCost={node?.systemKeyCost}
-                      inputConfig={inputConfig as unknown as FlowNodeInputItemType}
+                      inputConfig={inputConfig as FlowNodeInputItemType}
                     />
                   ) : (
                     children
@@ -701,7 +706,7 @@ const NodeTitleSection = React.memo<{
   searchedText?: string;
   appId?: string;
 }>(({ nodeId, avatar, name, searchedText, appId }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const nodeActions = useNodeActions(nodeId);
 
@@ -795,7 +800,7 @@ const NodeIntro = React.memo(function NodeIntro({
   intro?: string;
   flowNodeType?: FlowNodeTypeEnum;
 }) {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const nodeActions = useNodeActions(nodeId);
   const [isIntroEditing, setIsIntroEditing] = useState(false);
 
@@ -845,7 +850,7 @@ const NodeIntro = React.memo(function NodeIntro({
 });
 
 const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNodeData }) {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   const nodeActions = useNodeActions(node.nodeId);
   const { openConfirm: openKeepLatestConfirm, ConfirmModal: KeepLatestConfirmModal } = useConfirm({
@@ -1011,7 +1016,7 @@ const MenuRender = React.memo(function MenuRender({
   nodeId: string;
   menuForbid?: Props['menuForbid'];
 }) {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { openDebugNode, DebugInputModal } = useDebug();
   const actions = useWorkflowActions();
   const nodeActions = useNodeActions(nodeId);
@@ -1020,7 +1025,7 @@ const MenuRender = React.memo(function MenuRender({
   // 删除走 ReactFlow 的 deleteElements：它派生的 remove 变更由画布变更漏斗接管。
   const { deleteElements } = useReactFlow();
 
-  const { computedNewNodeName } = useWorkflowUtils();
+  const { createNodeNameAllocator } = useWorkflowUtils();
 
   const isFolded = useNode(nodeId, (handle) => !!handle?.view.isFolded);
 
@@ -1033,17 +1038,15 @@ const MenuRender = React.memo(function MenuRender({
     const data = runtime?.getNode(nodeId);
     const position = runtime?.getNodeView(nodeId)?.position;
     if (!data || !position) return;
+
+    const allocateNodeName = createNodeNameAllocator();
     const newNode = storeNode2FlowNode({
       item: {
         flowNodeType: data.flowNodeType,
         avatar: data.avatar,
         avatarLinear: data.avatarLinear,
         colorSchema: data.colorSchema,
-        name: computedNewNodeName({
-          templateName: data.name,
-          flowNodeType: data.flowNodeType,
-          pluginId: data.pluginId
-        }),
+        name: allocateNodeName(data.name),
         intro: data.intro,
         nodeId: getNanoid(),
         position: { x: position.x + 200, y: position.y + 50 },
@@ -1065,7 +1068,7 @@ const MenuRender = React.memo(function MenuRender({
     });
     clearCanvasSelection();
     actions.addNode(canvasNodeToStoreNode(newNode));
-  }, [actions, clearCanvasSelection, computedNewNodeName, nodeId, runtime, t]);
+  }, [actions, clearCanvasSelection, createNodeNameAllocator, nodeId, runtime, t]);
   const Render = useMemo(() => {
     const menuList = [
       ...(menuForbid?.fold
@@ -1139,7 +1142,7 @@ const MenuRender = React.memo(function MenuRender({
               leftIcon={<MyIcon name={item.icon as any} w={'16px'} mr={-1} />}
               onClick={item.onClick}
             >
-              {t(item.label as any)}
+              {t(item.label)}
             </Button>
           ))}
         </Box>
@@ -1178,7 +1181,7 @@ const NodeActionButtons = React.memo<{
   readmeUrl?: string;
   rtDoms?: React.ReactNode[];
 }>(({ nodeTemplate, courseUrl, readmeUrl, rtDoms }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   const buttons = useMemo(() => {
     const result: React.ReactNode[] = [];
@@ -1247,7 +1250,7 @@ NodeActionButtons.displayName = 'NodeActionButtons';
 // 节点错误徽章组件
 const NodeStatusBadge = React.memo<{ status?: PluginStatusType; error?: string | null }>(
   ({ status, error }) => {
-    const { t } = useTranslation();
+    const { t } = useSafeTranslation();
     const errorText = getToolErrorMessage({ status, error, t });
 
     if (errorText) {
@@ -1314,7 +1317,7 @@ const NodeSecret = React.memo(function NodeSecret({
   systemKeyCost?: number;
   inputConfig: FlowNodeInputItemType | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   // 密钥配置只会落在 systemInputConfig 记录上：提交走字段句柄，等价旧 onChangeNode updateInput。
   const inputFieldActions = useFieldActions({
     nodeId,

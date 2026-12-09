@@ -1,4 +1,7 @@
-import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import {
+  getSystemInstanceConfig,
+  publishSystemInstanceConfigSnapshot
+} from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -19,8 +22,11 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { publishSystemInstanceConfigSnapshot } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -33,7 +39,7 @@ describe('create dataset', () => {
     async (vlmModelId) => {
       const users = await getFakeUsers(1);
       const owner = users.members[0];
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         resourceType: 'team',
         teamId: owner.teamId,
         resourceId: null,
@@ -78,7 +84,7 @@ describe('create dataset', () => {
   it('does not restore a legacy VLM name when the canonical selection is explicitly unset', async () => {
     const users = await getFakeUsers(1);
     const owner = users.members[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: owner.teamId,
       resourceId: null,
@@ -105,7 +111,7 @@ describe('create dataset', () => {
   it('rejects permissionSync when creating a folder', async () => {
     const users = await getFakeUsers(1);
     const owner = users.members[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: owner.teamId,
       resourceId: null,
@@ -136,7 +142,7 @@ describe('create dataset', () => {
 
   it('should return 200 when create dataset success', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -281,7 +287,7 @@ describe('create dataset inheritPermission', () => {
     const users = await getFakeUsers(2);
     const [owner, collaborator] = users.members;
     const teamId = users.owner.teamId;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId,
       resourceId: null,
@@ -294,7 +300,7 @@ describe('create dataset inheritPermission', () => {
       teamId,
       tmbId: owner.tmbId
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId,
@@ -321,10 +327,11 @@ describe('create dataset inheritPermission', () => {
     teamId: string;
     datasetId: string;
   }) => {
-    const rows = await MongoResourcePermission.find(
-      { resourceType: PerResourceTypeEnum.dataset, teamId, resourceId: datasetId },
-      'tmbId permission'
-    ).lean();
+    const rows = await findResourcePermissionDocs({
+      resourceType: PerResourceTypeEnum.dataset,
+      teamId,
+      resourceId: datasetId
+    });
     return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
   };
 

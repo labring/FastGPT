@@ -130,7 +130,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate positive day offset correctly', () => {
       const start = new Date('2024-03-15');
       const end = new Date('2024-03-20');
-      const result = calculateOffsetDates(start, end, 5, AppLogTimespanEnum.day);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 5,
+        timespan: AppLogTimespanEnum.day
+      });
 
       expect(result.offsetStart.getDate()).toBe(20);
       expect(result.offsetEnd.getDate()).toBe(25);
@@ -139,7 +144,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate negative day offset correctly', () => {
       const start = new Date('2024-03-15');
       const end = new Date('2024-03-20');
-      const result = calculateOffsetDates(start, end, -5, AppLogTimespanEnum.day);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: -5,
+        timespan: AppLogTimespanEnum.day
+      });
 
       expect(result.offsetStart.getDate()).toBe(10);
       expect(result.offsetEnd.getDate()).toBe(15);
@@ -148,7 +158,12 @@ describe('calculateOffsetDates', () => {
     it('should handle month boundary crossing', () => {
       const start = new Date('2024-03-28');
       const end = new Date('2024-03-31');
-      const result = calculateOffsetDates(start, end, 5, AppLogTimespanEnum.day);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 5,
+        timespan: AppLogTimespanEnum.day
+      });
 
       expect(result.offsetStart.getMonth()).toBe(3); // April
       expect(result.offsetStart.getDate()).toBe(2);
@@ -159,7 +174,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate positive week offset correctly', () => {
       const start = new Date('2024-03-01');
       const end = new Date('2024-03-07');
-      const result = calculateOffsetDates(start, end, 2, AppLogTimespanEnum.week);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 2,
+        timespan: AppLogTimespanEnum.week
+      });
 
       expect(result.offsetStart.getDate()).toBe(15);
       expect(result.offsetEnd.getDate()).toBe(21);
@@ -168,7 +188,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate negative week offset correctly', () => {
       const start = new Date('2024-03-15');
       const end = new Date('2024-03-21');
-      const result = calculateOffsetDates(start, end, -1, AppLogTimespanEnum.week);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: -1,
+        timespan: AppLogTimespanEnum.week
+      });
 
       expect(result.offsetStart.getDate()).toBe(8);
       expect(result.offsetEnd.getDate()).toBe(14);
@@ -179,7 +204,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate positive month offset correctly', () => {
       const start = new Date('2024-03-01');
       const end = new Date('2024-03-31');
-      const result = calculateOffsetDates(start, end, 2, AppLogTimespanEnum.month);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 2,
+        timespan: AppLogTimespanEnum.month
+      });
 
       expect(result.offsetStart.getMonth()).toBe(4); // May
       expect(result.offsetEnd.getMonth()).toBe(4); // May
@@ -188,7 +218,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate negative month offset correctly', () => {
       const start = new Date('2024-03-01');
       const end = new Date('2024-03-31');
-      const result = calculateOffsetDates(start, end, -2, AppLogTimespanEnum.month);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: -2,
+        timespan: AppLogTimespanEnum.month
+      });
 
       expect(result.offsetStart.getMonth()).toBe(0); // January
       expect(result.offsetEnd.getMonth()).toBe(0); // January
@@ -197,7 +232,12 @@ describe('calculateOffsetDates', () => {
     it('should handle year boundary crossing', () => {
       const start = new Date('2024-11-01');
       const end = new Date('2024-11-30');
-      const result = calculateOffsetDates(start, end, 3, AppLogTimespanEnum.month);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 3,
+        timespan: AppLogTimespanEnum.month
+      });
 
       expect(result.offsetStart.getFullYear()).toBe(2025);
       expect(result.offsetStart.getMonth()).toBe(1); // February
@@ -208,7 +248,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate positive quarter offset correctly', () => {
       const start = new Date('2024-01-01');
       const end = new Date('2024-03-15'); // Use mid-month to avoid month overflow
-      const result = calculateOffsetDates(start, end, 1, AppLogTimespanEnum.quarter);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 1,
+        timespan: AppLogTimespanEnum.quarter
+      });
 
       expect(result.offsetStart.getMonth()).toBe(3); // April
       expect(result.offsetEnd.getMonth()).toBe(5); // June
@@ -217,7 +262,12 @@ describe('calculateOffsetDates', () => {
     it('should calculate negative quarter offset correctly', () => {
       const start = new Date('2024-04-01');
       const end = new Date('2024-06-15'); // Use mid-month to avoid month overflow
-      const result = calculateOffsetDates(start, end, -1, AppLogTimespanEnum.quarter);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: -1,
+        timespan: AppLogTimespanEnum.quarter
+      });
 
       expect(result.offsetStart.getMonth()).toBe(0); // January
       expect(result.offsetEnd.getMonth()).toBe(2); // March
@@ -226,7 +276,12 @@ describe('calculateOffsetDates', () => {
     it('should handle year boundary crossing with quarter', () => {
       const start = new Date('2024-10-01');
       const end = new Date('2024-12-15'); // Use mid-month to avoid month overflow
-      const result = calculateOffsetDates(start, end, 2, AppLogTimespanEnum.quarter);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 2,
+        timespan: AppLogTimespanEnum.quarter
+      });
 
       expect(result.offsetStart.getFullYear()).toBe(2025);
       expect(result.offsetStart.getMonth()).toBe(3); // April 2025
@@ -240,7 +295,7 @@ describe('calculateOffsetDates', () => {
       const originalStartTime = start.getTime();
       const originalEndTime = end.getTime();
 
-      calculateOffsetDates(start, end, 5, AppLogTimespanEnum.day);
+      calculateOffsetDates({ start, end, offset: 5, timespan: AppLogTimespanEnum.day });
 
       expect(start.getTime()).toBe(originalStartTime);
       expect(end.getTime()).toBe(originalEndTime);
@@ -249,7 +304,12 @@ describe('calculateOffsetDates', () => {
     it('should handle zero offset', () => {
       const start = new Date('2024-03-15');
       const end = new Date('2024-03-20');
-      const result = calculateOffsetDates(start, end, 0, AppLogTimespanEnum.day);
+      const result = calculateOffsetDates({
+        start,
+        end,
+        offset: 0,
+        timespan: AppLogTimespanEnum.day
+      });
 
       expect(result.offsetStart.getTime()).toBe(start.getTime());
       expect(result.offsetEnd.getTime()).toBe(end.getTime());

@@ -7,7 +7,7 @@ import {
   OpsPerfErrorCodeValues,
   OpsPerfEventReasonValues,
   OpsPerfEventStatusValues,
-  VectorEngineMetricValues
+  SearchEngineMetricValues
 } from '../../../common/opsPerf/constants';
 import {
   DatasetSearchDimsSchema,
@@ -129,8 +129,9 @@ export type RetrievalEnginePerfSummary = z.infer<typeof RetrievalEnginePerfSumma
 
 export const GetDatasetSearchPerfResponseSchema = z.object({
   meta: z.object({
-    vectorEngine: z.enum(VectorEngineMetricValues).meta({ description: '当前实例向量库引擎' }),
-    fullTextEngine: z.enum(['milvus', 'mongo']).meta({ description: '当前实例全文检索引擎' }),
+    searchEngine: z
+      .enum(SearchEngineMetricValues)
+      .meta({ description: '当前实例检索引擎（向量与全文统一）' }),
     bucketGranularity: z.enum(['hour', 'day']).meta({ description: '趋势图展示聚合粒度' }),
     eventRetentionDays: z.number().int().positive().default(OPS_PERF_EVENT_RETENTION_DAYS).meta({
       description: '单点排查样本 TTL 保留天数（明细列表与缺口计数均受此窗口截断）',

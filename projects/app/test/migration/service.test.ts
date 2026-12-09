@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import {
+  findSystemMigrationState as findState,
+  getSystemMigrationFailedRecordCollection as getFailedRecordCollection,
+  getSystemMigrationStateCollection as getStateCollection
+} from '@test/utils/systemMigrationFixture';
 import type { SystemMigration } from '@/migration/registry';
 import {
   getSystemMigrationFailedRecords,
@@ -7,10 +12,6 @@ import {
   retrySystemMigration,
   startManualSystemMigration
 } from '@/migration/service';
-import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
 
 const migrations: readonly SystemMigration[] = [
   {
@@ -55,21 +56,19 @@ describe('system migration service', () => {
       { blockStartup: true, independent: false }
     ]);
     for (const migration of [prerequisite, blocker]) {
-      await MongoSystemMigrationState.updateOne(
+      await getStateCollection().updateOne(
         { _id: migration.id },
         { $set: { status: SystemMigrationStatusEnum.failed } }
       );
       await expect(retrySystemMigration(migration.id, registry)).rejects.toThrow(
         'restarting the lease-owning App node'
       );
-      expect((await MongoSystemMigrationState.findById(migration.id))?.status).toBe(
-        SystemMigrationStatusEnum.failed
-      );
+      expect((await findState(migration.id))?.status).toBe(SystemMigrationStatusEnum.failed);
     }
   });
 
   it('merges static ordered metadata with generic Mongo state', async () => {
-    await MongoSystemMigrationState.create({
+    await getStateCollection().insertOne({
       _id: migrations[0].id,
       status: SystemMigrationStatusEnum.succeeded,
       result: { migratedCount: 3 },
@@ -123,7 +122,7 @@ describe('system migration service', () => {
   });
 
   it('ignores Mongo states that are not present in the static registry', async () => {
-    await MongoSystemMigrationState.insertMany([
+    await getStateCollection().insertMany([
       {
         _id: migrations[0].id,
         status: SystemMigrationStatusEnum.succeeded
@@ -149,15 +148,16 @@ describe('system migration service', () => {
         reason: { message: 'bad source data' }
       }
     ];
-    await MongoSystemMigrationState.create({
+    await getStateCollection().insertOne({
       _id: migrations[0].id,
       status: SystemMigrationStatusEnum.failed
     });
-    await MongoSystemMigrationFailedRecord.insertMany(
+    await getFailedRecordCollection().insertMany(
       failedRecords.map((record) => ({
         migrationId: migrations[0].id,
         runId: 'failed-run',
-        ...record
+        ...record,
+        createdAt: new Date()
       }))
     );
 
@@ -172,22 +172,30 @@ describe('system migration service', () => {
     });
 
     await expect(
-      getSystemMigrationFailedRecords(migrations[0].id, 'migrating', migrations)
+      getSystemMigrationFailedRecords({
+        migrationId: migrations[0].id,
+        stageKey: 'migrating',
+        migrations
+      })
     ).resolves.toEqual({
       migrationId: migrations[0].id,
       stageKey: 'migrating',
       failedRecords
     });
     await expect(
-      getSystemMigrationFailedRecords('unknown', 'migrating', migrations)
+      getSystemMigrationFailedRecords({ migrationId: 'unknown', stageKey: 'migrating', migrations })
     ).rejects.toThrow('System migration not found');
     await expect(
-      getSystemMigrationFailedRecords(migrations[0].id, 'unknown', migrations)
+      getSystemMigrationFailedRecords({
+        migrationId: migrations[0].id,
+        stageKey: 'unknown',
+        migrations
+      })
     ).rejects.toThrow('System migration stage not found');
   });
 
   it.each(migrations)('retries a failed task in either scheduling mode: $id', async (migration) => {
-    await MongoSystemMigrationState.create({
+    await getStateCollection().insertOne({
       _id: migration.id,
       status: SystemMigrationStatusEnum.failed,
       runId: 'failed-run',
@@ -195,7 +203,7 @@ describe('system migration service', () => {
     });
 
     await expect(retrySystemMigration(migration.id, migrations)).resolves.toBeUndefined();
-    expect(await MongoSystemMigrationState.findById(migration.id).lean()).toMatchObject({
+    expect(await findState(migration.id)).toMatchObject({
       status: SystemMigrationStatusEnum.pending,
       checkpoint: { cursor: 12 }
     });
@@ -214,7 +222,7 @@ describe('startManualSystemMigration', () => {
     await expect(startManualSystemMigration(dependent.id, [dependent])).rejects.toThrow(
       'System migration dependency not registered: 20261008_missing'
     );
-    expect(await MongoSystemMigrationState.findById(dependent.id)).toBeNull();
+    expect(await findState(dependent.id)).toBeNull();
   });
 
   it('requires a successful prerequisite before starting or retrying a dependent migration', async () => {
@@ -237,15 +245,13 @@ describe('startManualSystemMigration', () => {
       SystemMigrationStatusEnum.running,
       SystemMigrationStatusEnum.failed
     ]) {
-      await MongoSystemMigrationState.updateOne({ _id: prerequisite.id }, { $set: { status } });
+      await getStateCollection().updateOne({ _id: prerequisite.id }, { $set: { status } });
       await expect(startManualSystemMigration(dependent.id, registry)).rejects.toMatchObject({
         prerequisiteNameKey: prerequisite.nameKey
       });
-      expect((await MongoSystemMigrationState.findById(dependent.id))?.status).toBe(
-        SystemMigrationStatusEnum.waiting
-      );
+      expect((await findState(dependent.id))?.status).toBe(SystemMigrationStatusEnum.waiting);
     }
-    await MongoSystemMigrationState.updateOne(
+    await getStateCollection().updateOne(
       { _id: dependent.id },
       { $set: { status: SystemMigrationStatusEnum.failed } }
     );
@@ -254,22 +260,18 @@ describe('startManualSystemMigration', () => {
       message: 'system_migration:prerequisite_not_succeeded',
       prerequisiteNameKey: prerequisite.nameKey
     });
-    await MongoSystemMigrationState.updateOne(
+    await getStateCollection().updateOne(
       { _id: prerequisite.id },
       { $set: { status: SystemMigrationStatusEnum.succeeded } }
     );
     await retrySystemMigration(dependent.id, registry);
-    expect((await MongoSystemMigrationState.findById(dependent.id))?.status).toBe(
-      SystemMigrationStatusEnum.pending
-    );
-    await MongoSystemMigrationState.updateOne(
+    expect((await findState(dependent.id))?.status).toBe(SystemMigrationStatusEnum.pending);
+    await getStateCollection().updateOne(
       { _id: dependent.id },
       { $set: { status: SystemMigrationStatusEnum.waiting } }
     );
     await startManualSystemMigration(dependent.id, registry);
-    expect((await MongoSystemMigrationState.findById(dependent.id))?.status).toBe(
-      SystemMigrationStatusEnum.pending
-    );
+    expect((await findState(dependent.id))?.status).toBe(SystemMigrationStatusEnum.pending);
   });
 
   it('lists a waiting task, then accepts exactly one concurrent start', async () => {
@@ -291,13 +293,13 @@ describe('startManualSystemMigration', () => {
       'Only a manual'
     );
     await startManualSystemMigration(manual.id, [manual]);
-    await MongoSystemMigrationState.updateOne(
+    await getStateCollection().updateOne(
       { _id: manual.id },
       { $set: { status: SystemMigrationStatusEnum.failed, checkpoint: { cursor: 12 } } }
     );
     await expect(startManualSystemMigration(manual.id, [manual])).rejects.toThrow('Only a waiting');
     await retrySystemMigration(manual.id, [manual]);
-    expect(await MongoSystemMigrationState.findById(manual.id).lean()).toMatchObject({
+    expect(await findState(manual.id)).toMatchObject({
       status: 'pending',
       checkpoint: { cursor: 12 }
     });

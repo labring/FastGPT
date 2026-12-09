@@ -1,4 +1,5 @@
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getChatPublishSourceName,
   getChatPublishSourceType
@@ -28,12 +29,15 @@ export const updateChatPublishSource = async (
     publishSource?: ChatPublishSourceType;
     sourceName?: string;
     outLinkUid?: string;
+    appSandboxEnabled?: boolean;
   }
 ) => {
   const current = resolveCurrentChatPublishSource(params);
   const name = current.id ? getChatPublishSourceName({ name: params.sourceName }) : undefined;
   const guarded = current.type === ChatSourceEnum.share || current.type === ChatSourceEnum.mcp;
   const apiRequest = current.type === ChatSourceEnum.api;
+  const hasTestSandboxEnabled =
+    current.type === ChatSourceEnum.test && typeof params.appSandboxEnabled === 'boolean';
   const sourceQuery = { ...buildChatSourceQuery(params), chatId: params.chatId };
   const now = new Date();
   const $set = {
@@ -83,14 +87,28 @@ export const updateChatPublishSource = async (
               ? { outLinkUid: chat.outLinkUid ?? null }
               : {})
         },
-        { $set, $unset }
+        {
+          $set: {
+            ...$set,
+            ...(hasTestSandboxEnabled
+              ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: params.appSandboxEnabled }
+              : {})
+          },
+          $unset
+        }
       );
       if (result.matchedCount) return current;
       continue;
     }
 
     try {
-      await MongoChat.create({ ...$set, createTime: now });
+      await MongoChat.create({
+        ...$set,
+        ...(hasTestSandboxEnabled
+          ? { metadata: { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: params.appSandboxEnabled } }
+          : {}),
+        createTime: now
+      });
       return current;
     } catch (error) {
       if ((error as { code?: number }).code !== 11000) throw error;

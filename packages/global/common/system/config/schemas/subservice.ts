@@ -1,5 +1,6 @@
 import z from 'zod';
 import { SANDBOX_IMAGE_REFERENCE_RE } from '../../../../core/ai/sandbox/constants';
+import { OpenSandboxRuntimeSchema } from '../../../../core/ai/sandbox/type';
 import { SANDBOX_VOLUME_NAME_RE } from '../../../../core/ai/sandbox/volume';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '../../../string/url';
 import { nonNegativeInteger, positiveInteger, positiveNumber, textWithDefault } from './primitives';
@@ -41,6 +42,9 @@ export const AgentSandboxProxyConfigSchema = z.strictObject({
 });
 
 export const DEFAULT_SANDBOX_VOLUME_NAME_PREFIX = 'fastgpt-session';
+export const SANDBOX_LIFECYCLE_CONCURRENCY_MIN = 1;
+export const SANDBOX_LIFECYCLE_CONCURRENCY_MAX = 100;
+export const DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY = 10;
 
 /** 沙盒持久卷前缀校验：拼接后需满足 DNS label 规范且留出 sandboxId 后缀空间。 */
 export const AgentSandboxVolumeNamePrefixSchema = z
@@ -66,6 +70,13 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
       maxEditDebug: nonNegativeInteger(100),
       // 单团队活跃实例配额；null 表示不限制
       maxPerTeam: z.number().int().positive().nullable().default(null),
+      // 后台生命周期与回收任务并发上限（归档、停机、删除、超时恢复与孤儿对账共用）
+      lifecycleConcurrency: z
+        .number()
+        .int()
+        .min(SANDBOX_LIFECYCLE_CONCURRENCY_MIN)
+        .max(SANDBOX_LIFECYCLE_CONCURRENCY_MAX)
+        .default(DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY),
       npmRegistry: textWithDefault(),
       pypiIndexUrl: textWithDefault(),
       aptMirror: textWithDefault(),
@@ -78,7 +89,7 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
     .strictObject({
       baseUrl: serviceBaseUrl,
       apiKey: textWithDefault(),
-      runtime: z.enum(['docker', 'kubernetes']).default('docker'),
+      runtime: OpenSandboxRuntimeSchema.default('docker'),
       cpuOvercommitFactor: z.number().min(1).default(1),
       memoryOvercommitFactor: z.number().min(1).default(1),
       enableDynamicPvcResize: z.boolean().default(false),

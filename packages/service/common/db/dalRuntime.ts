@@ -24,6 +24,11 @@ export type ConfigureDalRuntimeOptions = {
   logWriteUrl?: string;
   maxConnections?: number;
   transactionRunner?: DbTransactionRunner;
+  /**
+   * Phase 1A 应用启动门禁：为 `true` 时若主方言为 `oceanbase` 但未显式配置伴生 `MONGODB_URI`，
+   * 在注册全局 `DbRuntime` 之前原子 fail-fast 抛出 `DbConfigurationError`，避免残留半装配运行态。
+   */
+  requireLegacyMongo?: boolean;
 };
 
 type ProcessSignalListener = (signal: NodeJS.Signals) => unknown;
@@ -41,13 +46,18 @@ export type RegisterDalRuntimeShutdownOptions = {
   logger?: ShutdownLogger;
   processRef?: ProcessShutdownTarget;
   signals?: readonly NodeJS.Signals[];
-  /** 仅用于单测替换默认关闭动作；默认并发关闭 Redis 与 Database Runtime。 */
+  /** 仅用于单测替换默认关闭动作；默认并发关闭 Redis 与数据库（含生产 Mongo 连接池）。 */
   closeResources?: readonly CloseResource[];
+  /** 等待宿主信号监听器完成排空并请求退出的最长超时（毫秒），防止非退出型监听器造成永久挂死。 */
+  hostDrainTimeoutMs?: number;
+  /** 关闭全部 DAL 资源的最长总超时预算（毫秒），超时后记录告警并强制退出。 */
+  closeTimeoutMs?: number;
 };
 
 type DalShutdownRegistration = {
   processRef: ProcessShutdownTarget;
   closeResources: readonly CloseResource[];
+  signalsKey: string;
   unregister: () => void;
 };
 
@@ -57,7 +67,76 @@ type DalShutdownContext = {
 
 const DAL_SHUTDOWN_CONTEXT_SYMBOL = Symbol.for('@fastgpt/service/dal-runtime-shutdown');
 const DEFAULT_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
-const DEFAULT_DAL_CLOSE_RESOURCES: readonly CloseResource[] = [closeRedisRuntime, closeDbRuntime];
+const DEFAULT_HOST_DRAIN_TIMEOUT_MS = 15_000;
+const DEFAULT_DAL_CLOSE_TIMEOUT_MS = 10_000;
+
+/**
+ * 关闭数据库 Runtime 并在生产停机阶段释放已建立的进程共享 MongoDB 连接池。
+ * 放在优雅停机编排而非 `closeDbRuntime()` 内，避免破坏测试套件先注销 Runtime 再 `dropDatabase()` 的清理顺序。
+ */
+const closeDbAndMongoResources = async (): Promise<void> => {
+  let dbCloseError: unknown;
+  try {
+    await closeDbRuntime();
+  } catch (error) {
+    dbCloseError = error;
+  }
+
+  const uniqueMongoClients = Array.from(
+    new Set(
+      [connectionMongo, connectionLogMongo].filter(
+        (client) => client !== undefined && client.connection.readyState !== 0
+      )
+    )
+  );
+  const mongoResults = await Promise.allSettled(
+    uniqueMongoClients.map((client) => client.disconnect())
+  );
+  const errors = [
+    ...(dbCloseError !== undefined ? [dbCloseError] : []),
+    ...mongoResults.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+  ];
+
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, 'Multiple database runtimes or MongoDB pools failed to close');
+  }
+};
+
+const DEFAULT_DAL_CLOSE_RESOURCES: readonly CloseResource[] = [
+  closeRedisRuntime,
+  closeDbAndMongoResources
+];
+
+const waitWithDeadline = async <T>({
+  promise,
+  timeoutMs,
+  onTimeout
+}: {
+  promise: Promise<T>;
+  timeoutMs: number;
+  onTimeout: () => T;
+}): Promise<T> => {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+};
 
 const silentShutdownLogger: ShutdownLogger = {
   info: () => undefined,
@@ -115,11 +194,18 @@ export const registerDalRuntimeShutdown = ({
   logger = silentShutdownLogger,
   processRef = process,
   signals = DEFAULT_SHUTDOWN_SIGNALS,
-  closeResources = DEFAULT_DAL_CLOSE_RESOURCES
+  closeResources = DEFAULT_DAL_CLOSE_RESOURCES,
+  hostDrainTimeoutMs = DEFAULT_HOST_DRAIN_TIMEOUT_MS,
+  closeTimeoutMs = DEFAULT_DAL_CLOSE_TIMEOUT_MS
 }: RegisterDalRuntimeShutdownOptions = {}) => {
   const context = getDalShutdownContext();
+  const signalsKey = [...signals].sort().join(',');
   const existing = context.registration;
-  if (existing?.processRef === processRef && existing.closeResources === closeResources) {
+  if (
+    existing?.processRef === processRef &&
+    existing.closeResources === closeResources &&
+    existing.signalsKey === signalsKey
+  ) {
     return existing.unregister;
   }
   existing?.unregister();
@@ -165,39 +251,64 @@ export const registerDalRuntimeShutdown = ({
     const hasLateListeners = processRef
       .listeners(signal)
       .some((listener) => listener !== selfHandler);
-    // 存在宿主监听器时接管 exit，防止其在 DAL 资源释放完成前抢先退出进程。
-    const exitGate =
-      hostListeners.length > 0 || hasLateListeners ? interceptProcessExit(processRef) : undefined;
+    // 存在宿主监听器（前置或后置）时接管 exit，防止其在 DAL 资源释放完成前抢先退出进程。
+    const hasHostDrainers = hostListeners.length > 0 || hasLateListeners;
+    const exitGate = hasHostDrainers ? interceptProcessExit(processRef) : undefined;
 
     shutdownPromise = (async () => {
       let exitCode = 1;
       try {
-        // 1. 先交由宿主框架停接并排空在途 HTTP 请求，以其请求退出作为排空完成信号。
-        if (hostListeners.length > 0) {
+        // 1. 先交由宿主框架停接并排空在途 HTTP 请求；加超时兜底防止非退出型/异常监听器造成永久死锁。
+        if (hasHostDrainers && exitGate !== undefined) {
           for (const listener of hostListeners) {
             void Promise.resolve()
               .then(() => listener(signal))
               .catch((error) => logger.error('Host shutdown listener failed', { signal, error }));
           }
-          await exitGate?.requested;
+          const drained = await waitWithDeadline({
+            promise: exitGate.requested.then(() => true),
+            timeoutMs: hostDrainTimeoutMs,
+            onTimeout: () => false
+          });
+          if (!drained) {
+            logger.error('Timed out waiting for host shutdown listeners to request process exit', {
+              signal,
+              hostDrainTimeoutMs
+            });
+          }
         }
 
-        // 2. 并发关闭同级资源，单个失败不阻断其余资源释放。
-        const results = await Promise.allSettled(
-          closeResources.map((close) => Promise.resolve().then(close))
-        );
-        const errors = results.flatMap((result) =>
-          result.status === 'rejected' ? [result.reason] : []
-        );
-        if (errors.length > 0) {
-          const error =
-            errors.length === 1
-              ? errors[0]
-              : new AggregateError(errors, 'Multiple DAL runtimes failed to close');
-          logger.error('DAL runtime close failed after process shutdown signal', { error });
+        // 2. 并发关闭同级资源，单个失败不阻断其余资源释放；受总关闭超时预算约束。
+        const closeOutcome = await waitWithDeadline<{
+          timedOut: boolean;
+          results: PromiseSettledResult<void>[];
+        }>({
+          promise: Promise.allSettled(
+            closeResources.map((close) => Promise.resolve().then(close))
+          ).then((results) => ({ timedOut: false, results })),
+          timeoutMs: closeTimeoutMs,
+          onTimeout: () => ({ timedOut: true, results: [] })
+        });
+
+        if (closeOutcome.timedOut) {
+          logger.error('Timed out closing DAL runtimes after process shutdown signal', {
+            signal,
+            closeTimeoutMs
+          });
         } else {
-          logger.info('DAL runtimes closed after process shutdown signal');
-          exitCode = exitGate?.requestedCode() ?? 0;
+          const errors = closeOutcome.results.flatMap((result) =>
+            result.status === 'rejected' ? [result.reason] : []
+          );
+          if (errors.length > 0) {
+            const error =
+              errors.length === 1
+                ? errors[0]
+                : new AggregateError(errors, 'Multiple DAL runtimes failed to close');
+            logger.error('DAL runtime close failed after process shutdown signal', { error });
+          } else {
+            logger.info('DAL runtimes closed after process shutdown signal');
+            exitCode = exitGate?.requestedCode() ?? 0;
+          }
         }
       } catch (error) {
         logger.error('DAL runtime close failed after process shutdown signal', { error });
@@ -228,6 +339,7 @@ export const registerDalRuntimeShutdown = ({
   const registration: DalShutdownRegistration = {
     processRef,
     closeResources,
+    signalsKey,
     unregister
   };
   context.registration = registration;
@@ -317,6 +429,13 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
       logWriteUrl: rawLogUrl
     });
 
+    const fallbackMongoMainUrl = (process.env.MONGODB_URI ?? '').trim();
+    if (options?.requireLegacyMongo && fallbackMongoMainUrl.length === 0) {
+      throw new DbConfigurationError(
+        `Application startup in Phase 1A requires MONGODB_URI even when DB_DIALECT=${dialect} because legacy Mongo-backed startup modules are still active`
+      );
+    }
+
     const oceanBaseDeps = createOceanBaseRuntimeDeps({
       ...topology,
       maxConnections
@@ -324,13 +443,13 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
 
     const oceanBaseLogger = getLogger(LogCategories.INFRA.OCEANBASE ?? LogCategories.INFRA.MONGO);
     // 渐进迁移混合模式：已接入 DAL 但尚未实现 OceanBase 的 Mongo 专用仓储及其事务继续通过伴生 Mongo Runtime 执行；
-    // 已具备双实现的仓储仍严格路由到 OceanBase。未配置 MONGODB_URI 时不挂载，保持纯 OceanBase fail-closed。
-    const fallbackMongoMainUrl = (process.env.MONGODB_URI ?? MONGO_URL).trim();
+    // 已具备双实现的仓储仍严格路由到 OceanBase。仅当进程显式配置了 `process.env.MONGODB_URI` 时挂载，
+    // 绝不回退 `serviceEnv.MONGODB_URI` 的本地开发默认串，保证纯 OceanBase 部署真正 fail-closed。
     const fallbackMongo =
       fallbackMongoMainUrl.length > 0
         ? buildMongoRuntimeConfig({
             mainWriteUrl: fallbackMongoMainUrl,
-            logWriteUrl: process.env.MONGODB_LOG_URI ?? serviceEnv.MONGODB_LOG_URI
+            logWriteUrl: process.env.MONGODB_LOG_URI
           })
         : undefined;
 

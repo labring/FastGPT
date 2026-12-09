@@ -2,7 +2,7 @@
 
 状态：当前实现
 
-最后核对：2026-11-30
+最后核对：2026-12-03
 
 > 本文档定义 AI Agent / WorkflowBuilder / Skill 编辑所使用的持久化 **Agent Sandbox** 完整架构、不变量、状态机与安全/运维契约；工作流「代码运行」节点使用的无状态 Code Sandbox（`projects/code-sandbox`）不在本文档范围内。
 > 集成测试环境与 6 个测试套件说明见 [Agent Sandbox 集成测试](./integration-testing.md)；Kubernetes 动态 PVC 在线扩容详见 [Agent Sandbox Kubernetes 动态 PVC 扩容设计方案](./k8s-dynamic-pvc-resize.md)。
@@ -26,7 +26,7 @@ flowchart LR
   Browser -->|"WS /fs, /terminal & GET /preview/:sessionId/*"| Proxy["agent-sandbox-proxy（Rust :1006，可拆 PREVIEW_PORT）"]
   Proxy -->|"verifyTicket（x-proxy-token + upstream_headers）& keepalive"| App
   App <-->|"实例状态 / Checkpoint / Archive 指针（v3）"| Mongo[("MongoDB")]
-  App <-->|"30s 自动续租可重入 Sandbox Lease / Preview Session / 孤儿卷标记"| Redis[("Redis")]
+  App <-->|"30s 可重入 Lease / Preview Session / 孤儿卷标记 / BullMQ sandboxDiskCheck & Docker 红区"| Redis[("Redis")]
   App -->|"ensure / inspect / resize / remove / list（按完整 claimName 对账）"| VM["volume-manager（K8s PVC / Docker 卷）"]
   VM -->|"K8s RWO PVC（UID precondition / resourceVersion CAS）"| K8s["Kubernetes API"]
   VM -->|"Docker 原生 local 命名卷"| Docker["Docker Daemon"]
@@ -44,7 +44,7 @@ flowchart LR
 interface（面向 Workflow / API / Skill Edit / sourceCleanup，接收 sourceType/sourceId/userId/chatId）
     │
     ▼
-application（runtime / lifecycle / lease / archive / ideAgent / preview / file / quota / ownership / sourceGuard / skillEdit / toolCall / cron）
+application（runtime / lifecycle / lease / archive / ideAgent / preview / file / quota / pvcResize / diskCheck / ownership / sourceGuard / skillEdit / toolCall / cron）
     │
     ▼
 infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume service）
@@ -65,7 +65,7 @@ infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume
 | 配置组 | 字段与默认值 | 职责说明 |
 | --- | --- | --- |
 | 开关与代理 | `enabled`、`proxy: { wsUrl, previewUrl, secret }` | 全局启停；WS / 预览网关地址与 HS256 代理共享密钥（≥ 32 字节） |
-| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`devStorageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与分来源整数 GiB 存储配额（应用对话 / 开发调试）、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、包管理器默认镜像源、K8s 容器出网代理 |
+| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`devStorageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`lifecycleConcurrency=10`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与分来源整数 GiB 存储配额（应用对话 / 开发调试）、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、后台生命周期任务并发上限（1–100，热生效）、包管理器默认镜像源、K8s 容器出网代理 |
 | `opensandbox` | `baseUrl`、`apiKey`、`runtime='docker'\|'kubernetes'`、`cpuOvercommitFactor=1`、`memoryOvercommitFactor=1`、`enableDynamicPvcResize=false`、`image`、`useServerProxy=true`、`enableUpstreamProxy=false`、`volumeManagerUrl`、`volumeManagerToken`、`volumeNamePrefix='fastgpt-session'` | 控制面地址与凭据、底层运行时、K8s 超售系数、K8s 动态 PVC 在线扩容开关、默认容器镜像（需含完整 tag）、Server Proxy 端点转发开关、Docker 上游代理开关、`volume-manager` 地址/Token 与 PVC 前缀 |
 
 资源限制与超售规则：
@@ -77,9 +77,9 @@ infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume
 
 以下环境变量仅由独立容器/微服务自身读取，不纳入主站 `system_instance_configs`：
 
-- **`projects/agent-sandbox-proxy`**：`PORT`（默认 `1006`）、`PREVIEW_PORT`（默认复用 `PORT` 单端口模式；显式设为不同端口如 `1007` 时拆分为 WS `/fs`·`/terminal` 与 HTTP `/preview` 双端口监听）、`FASTGPT_APP_URL`、`FASTGPT_APP_REQUEST_TIMEOUT_SECS`、`AGENT_SANDBOX_PROXY_SECRET`、`AGENT_SANDBOX_PROXY_ADDRESS_CACHE_TTL_SECS`、`AGENT_SANDBOX_PROXY_REWRITE_HOST`、`RUST_LOG`。
-- **`projects/volume-manager`**：`PORT`、`VM_AUTH_TOKEN`、`VM_RUNTIME`（`docker | kubernetes`）、`VM_DOCKER_SOCKET`、`VM_DOCKER_API_VERSION`、`VM_K8S_NAMESPACE`、`VM_K8S_PVC_STORAGE_CLASS`、`LOG_ENABLE_CONSOLE`、`LOG_CONSOLE_LEVEL`、`LOG_ENABLE_OTEL`、`LOG_OTEL_*`。
-- **`projects/fastgpt-ide-agent` 与沙盒镜像入口（`/usr/local/bin/entrypoint.sh`）**：`FASTGPT_WORKDIR`（默认 `/home/sandbox/workspace`）、`FASTGPT_RUNTIME_DIR`（默认 `/var/lib/fastgpt-runtime`）、`HOME`（默认 `/home/sandbox`）、`SHELL`、`FASTGPT_DISK_SOFT_LIMIT_BYTES`、`FASTGPT_IDE_MAX_FILE_BYTES`、`FASTGPT_IDE_WS_MAX_MESSAGE_BYTES`、`FASTGPT_IDE_WS_MAX_FRAME_BYTES`；`entrypoint.sh` 校验目录可写后直接 `exec fastgpt-ide-agent` 作为前景进程（`stdout/stderr` 交由容器运行时收集），`/terminal` 拉起子 shell 时由 `src/terminal/bridge.rs` 清理这 6 个启动控制变量；镜像同时固化 `PIP_BREAK_SYSTEM_PACKAGES=1` 与 `PIP_NO_CACHE_DIR=1`，避免在持久 `$HOME` 产生冗余 pip 缓存。
+- **`pro/agent-sandbox-proxy`**：`PORT`（默认 `1006`）、`PREVIEW_PORT`（默认复用 `PORT` 单端口模式；显式设为不同端口如 `1007` 时拆分为 WS `/fs`·`/terminal` 与 HTTP `/preview` 双端口监听）、`FASTGPT_APP_URL`、`FASTGPT_APP_REQUEST_TIMEOUT_SECS`、`AGENT_SANDBOX_PROXY_SECRET`、`AGENT_SANDBOX_PROXY_ADDRESS_CACHE_TTL_SECS`、`AGENT_SANDBOX_PROXY_REWRITE_HOST`、`RUST_LOG`。
+- **`pro/volume-manager`**：`PORT`、`VM_AUTH_TOKEN`、`VM_RUNTIME`（`docker | kubernetes`）、`VM_DOCKER_SOCKET`、`VM_DOCKER_API_VERSION`、`VM_K8S_NAMESPACE`、`VM_K8S_PVC_STORAGE_CLASS`、`LOG_ENABLE_CONSOLE`、`LOG_CONSOLE_LEVEL`、`LOG_ENABLE_OTEL`、`LOG_OTEL_*`。
+- **`pro/fastgpt-ide-agent` 与沙盒镜像入口（`/usr/local/bin/entrypoint.sh`）**：`FASTGPT_WORKDIR`（默认 `/home/sandbox/workspace`）、`FASTGPT_RUNTIME_DIR`（默认 `/var/lib/fastgpt-runtime`）、`HOME`（默认 `/home/sandbox`）、`SHELL`、`FASTGPT_DISK_SOFT_LIMIT_BYTES`、`FASTGPT_IDE_MAX_FILE_BYTES`、`FASTGPT_IDE_WS_MAX_MESSAGE_BYTES`、`FASTGPT_IDE_WS_MAX_FRAME_BYTES`；`entrypoint.sh` 校验目录可写后直接 `exec fastgpt-ide-agent` 作为前景进程（`stdout/stderr` 交由容器运行时收集），`/terminal` 拉起子 shell 时由 `src/terminal/bridge.rs` 清理这 6 个启动控制变量；镜像同时固化 `PIP_BREAK_SYSTEM_PACKAGES=1` 与 `PIP_NO_CACHE_DIR=1`，避免在持久 `$HOME` 产生冗余 pip 缓存。
 
 ---
 
@@ -145,7 +145,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 ### 4.2 Quota 与团队归属不变量
 
-- **共用活跃池与状态口径（`application/quota.ts`）**：`app`、`workflowBuilder`、`skillEdit` 共用系统总上限（`common.maxEditDebug`，默认 `100`）与团队配额（`common.maxPerTeam`，默认不限）。**只统计 `sandboxActiveStatusList`：`['provisioning', 'running', 'stopping', 'restoring']`**；`stopped`、`archiving`（短暂后台打包容器受 `SANDBOX_ARCHIVE_CONCURRENCY = 2` 反压控制，防止满额阻塞 PVC 回收）、`archived`、`deleting` 不计入，释放路径（`stop` / `archive` / `delete` / `keepalive` / `checkExist`）不经过配额检查。
+- **共用活跃池与状态口径（`application/quota.ts`）**：`app`、`workflowBuilder`、`skillEdit` 共用系统总上限（`common.maxEditDebug`，默认 `100`）与团队配额（`common.maxPerTeam`，默认不限）。**只统计 `sandboxActiveStatusList`：`['provisioning', 'running', 'stopping', 'restoring']`**；`stopped`、`archiving`（短暂后台打包容器受 `common.lifecycleConcurrency` 反压控制，默认 `10`，防止满额阻塞 PVC 回收）、`archived`、`deleting` 不计入，释放路径（`stop` / `archive` / `delete` / `keepalive` / `checkExist`）不经过配额检查。
 - **准入点与并发语义**：在新建、停止重启、`restoring` 前检查（运行态快路径与过渡态接管不重复占额），超限直接拒绝并返回 409（`510004` / `510005`），不排队；检查与写入之间允许极短并发窗口（高并发下可短暂略超，不为此加全局分布式队列）。
 - **团队归属强制约束（`application/ownership.ts`）**：所有新实例和缺乏 `teamId` 的存量实例统一通过 source（App / Skill）解析并回填 `teamId`，若 source 缺失团队、归属冲突或回填失败立即拒绝运行，**不降级为仅检查系统配额**。
 
@@ -205,6 +205,8 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
   - `patchMetadata` 封装 1.3.0 `PATCH /sandboxes/{id}/metadata`，配合服务端 `[kubernetes] metadata_sync_pods = true` 与 `pvcResize` 在途去重支撑动态 PVC 在线扩容的秒级 Pod label nudge；
   - `writeFiles` 按无冲突路径分波次有界并发上传；
   - `execute` 消费 SSE 并在收到 `execution_complete` / `error` 时立即 `abort` 底层流消除尾延迟，复用 SDK 1.3.0 `inferExecutionExitCode` 并将 `CommandTimeout` 与进程启动失败明细透传到 `stderr`（避免 `shell.tool.ts` 静默隐藏），配合 `BoundedOutputBuffer` 防 OOM；`create` 固定传 `timeoutSeconds: null`（无服务端自动到期杀停）；
+  - `execute` 超时语义：`timeout` 仅指命令执行时长（由 execd 原生执行），前置可用性/磁盘探针/自愈各自受固定时限约束、不占用命令预算。因 SDK 1.3.0 `sseFetch` 固定 `timeoutSeconds: 0`，`execute` 用单一可重置看门狗按阶段兜底：首包前固定 5s（已驱逐 Pod IP 会卡 127s TCP SYN），同时后台保留 10s 监听以便迟到 `init` 补发 `interrupt`；首包后切换为 `timeout + 1s` 截止，到期补发 `interrupt` 并保留已收输出返回 `CommandTimeout`。已收到首包的命令失败以 `CommandExecutionError.started` 标记，被所有可恢复判定排除、绝不重放；
+  - **原语级重放安全与连接自愈解耦（`errors.ts` / `opensandbox.ts` / `client.ts` / `prepare.ts` / `state.ts` / `entrypoint.ts`）**：`errors.ts` 将 SDK 1.3.0 `createTimedFetch` / `createRedirectSafeFetch` 超时与 5s 首包超时归入 `isTransientSandboxConnectError`，并与确认容器不可用（`isConfirmedSandboxUnavailableError`：404 / `SandboxStateError`）严格分离，同时提供共享脱敏日志构造器 `toSafeSandboxErrorLog`。两个非幂等原语自带重放保护：`OpenSandboxClient.execute` 默认 `idempotent: false`（仅 `find`/`grep`/Skill 扫描传 `idempotent: true`），首包前遇确认容器失效抛可重放错误，首包前遇未决瞬时超时/断连、任意无终态 EOF（含 0 事件空流）或首包后断流统一抛 `SandboxOutcomeUnknownError`（`reason` 剥离命令/脚本原文，`client.exec` 与 `entrypoint` 日志均复用 `code`/`stage`/`reason` 脱敏字段）；`OpenSandboxClient.replaceContent` 仅首批未提交且确认容器失效时允许重放，首批未决瞬时异常或后续批次（`committedBatches > 0`）任意可恢复异常（含 404）保留已生效与未知明细（`partialResults`）并抛 `SandboxOutcomeUnknownError`。`SandboxClient.retryOnRecoverableError` 采用单一两轮循环：遇 `SandboxOutcomeUnknownError` 首次且根因可恢复时尽力 `recover()` 修复漂移/驱逐 Pod 但绝不重放（次轮结果未知同样透传不丢语义），`exec`/`sandbox_edit_file`/`extractZip`/`entrypoint` 与 `pro` 调用方自动受保护。`prepareSandbox` 按步骤执行并在同容器自愈（实例 `id` 未变）时仅重试当前失败步骤，绝不重放前置步骤（如 `runSandboxEntrypoint`），同时 `state.ts` 按物理容器身份缓存写 `state.json` 遇可恢复异常后的待落盘快照与本容器已尝试过的非可恢复入口命令，在同容器重试时仅补写状态且绝不重放已成功或结果未知的 App/Skill entrypoint；仅在容器实际重建（实例 `id` 变化）时从 step 0 完整初始化新容器。`ideAgent.ts` 对不接受 `AbortSignal` 的 SDK `getEndpoint`/`readFiles` 做信号竞态，使 `3s` 探针与用户停止按时生效，并通过 `keepAliveTimeout: 60s` 连接池复用与 `15min` 逐容器口令缓存（遇 `401` 强制刷新）降低跨网通信开销；
   - `stop()` 调用 `kill` 删除远端容器但保留 FastGPT PVC/Mongo/S3；`close()` 仅释放本地 HTTP 传输不改远端生命周期；有 client 走 `Sandbox.kill()`、无 client 后台清理走 `SandboxManager.killSandbox()`，两条路均幂等确认 `404`/`UnExist`；
   - 适配 1.3.0 默认 `execd_run_as_init = true`（PID 1 `execd --init` 托管 `entrypoint.sh` → `fastgpt-ide-agent`）：`fastgpt-ide-agent` 启动先 `TcpListener::bind` `1318`/`1319` 再写 `.fastgpt-ide-agent-password` 消除冷启动竞态，`ideAgent.ts` 使用 `redirect: 'manual'` 显式拦截 3xx 防止泄露鉴权头。
 
@@ -214,12 +216,12 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 ### 6.1 安全与隔离边界总览
 
-1. **非 root 容器镜像（含 `root` 目标）与卷权限**：[`projects/agent-sandbox/Dockerfile`](../../../../../projects/agent-sandbox/Dockerfile) 默认 `nonroot` 目标以 `sandbox`（`uid=10001`）运行；同时提供 `root` 目标（将 `/etc/passwd` 中 `root` 家目录改写为 `/home/sandbox` 并创建 `/root -> /home/sandbox` 软链，用于需要写入 `/etc/apt` 配置 `aptMirror` 等场景）。Kubernetes Pod 与 PVC 绑定 `fsGroup: 10001` 与 `fsGroupChangePolicy: "OnRootMismatch"` 确保挂卷可写且大目录不反复 `chown`。Docker 模式下 `opensandbox-server` 与 `volume-manager` 均挂载 `/var/run/docker.sock`（Unix socket 忽略 `:ro` 标记，`volume-manager` 需调用 Docker Volume 创建/删除 API）。
+1. **非 root 容器镜像（含 `root` 目标）与卷权限**：[`pro/agent-sandbox/Dockerfile`](../../../../../pro/agent-sandbox/Dockerfile) 默认 `nonroot` 目标以 `sandbox`（`uid=10001`）运行；同时提供 `root` 目标（将 `/etc/passwd` 中 `root` 家目录改写为 `/home/sandbox` 并创建 `/root -> /home/sandbox` 软链，用于需要写入 `/etc/apt` 配置 `aptMirror` 等场景）。Kubernetes Pod 与 PVC 绑定 `fsGroup: 10001` 与 `fsGroupChangePolicy: "OnRootMismatch"` 确保挂卷可写且大目录不反复 `chown`。Docker 模式下 `opensandbox-server` 与 `volume-manager` 均挂载 `/var/run/docker.sock`（Unix socket 忽略 `:ro` 标记，`volume-manager` 需调用 Docker Volume 创建/删除 API）。
 2. **网络出站策略**：
    - Docker 运行时网络策略与代理聚合在 [`network.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/network.ts)：固定注入完整 `OPEN_SANDBOX_PROTECTED_NETWORK_DENY_RULES`（`defaultAction: 'allow'`），封堵 `localhost`、`127.0.0.0/8`、`::1/128`、RFC1918 私网、CGNAT `100.64.0.0/10`、链路本地及云元数据段 `169.254.0.0/16`、IPv6 环回/私网/组播（`224.0.0.0/4`、`fc00::/7`、`fe80::/10`）、`*.local` 以及 Docker/OrbStack 宿主机别名，调用方仅允许追加 `deny` 规则且禁止绕过或改成 `allow`；Docker 出网代理通过 OpenSandbox 服务端 `config.toml` 的 `[egress.upstream_proxy]` 实现，并在管理端开启 `opensandbox.enableUpstreamProxy` 时下发 `credentialProxy: { enabled: true }`（开启透明 MITM 时 TCP 80/443 会经 `nat OUTPUT` 转发至上游代理，因此企业上游代理自身也必须配置禁止回访私网与云元数据 CIDR 的 ACL）。两端切换需在维护窗口内按序操作以避免 OpenSandbox 返回 HTTP 400：启用时先确保 OpenSandbox 支持 `dns+nft` 并在 FastGPT 开启 `enableUpstreamProxy`，再配置 `[egress.upstream_proxy]` 并重启 OpenSandbox；停用或回滚旧版 FastGPT 前，必须先从 `config.toml` 移除 `[egress.upstream_proxy]` 并重启 OpenSandbox，再关闭 FastGPT 开关。
    - Kubernetes 运行时不启用 OpenSandbox Egress Sidecar（不传 `networkPolicy` 与 `credentialProxy`），仅在配置了 `common.httpProxy` / `common.httpsProxy` 时注入容器出网代理环境变量（自动合并去重 `localhost,127.0.0.1,::1`），由部署侧 `CiliumNetworkPolicy` / `NetworkPolicy` 统一拦截集群内网/节点/元数据 CIDR 并按 `IP:Port` 放行 CoreDNS、代理与公网出口（同时由企业上游代理侧拦截目标为私网及云元数据 CIDR 的请求）。
 3. **逐实例随机口令与通道隔离**：已移除 `secureAccess` 端点令牌；`getEndpoint` 仅按 `useServerProxy` 附带控制面代理头 `OPEN-SANDBOX-API-KEY`。`fastgpt-ide-agent` 启动生成逐实例随机口令写至 `/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password`（`0600`），所有 WS（`1318`）与 HTTP（`1319`）请求校验 `x-fastgpt-agent-token`；`agent-sandbox-proxy` 从 `verifyTicket.upstream_headers` 取得该口令及控制面代理头，仅做 Header 语法校验并无条件保护 `Host`/WS 握手头/`x-fastgpt-preview-method` 后透传；`preview.rs` 仅放行携带 `x-fastgpt-preview-origin: ide-agent` 的响应（非 `ide-agent` 来源的 4xx/5xx 一律拒收转 502）。
-4. **`fs/*` 与 `GET /preview/*` 边界分治**：`fastgpt-ide-agent` 无 `fs/exec`（压缩包原地解压由 `/api/core/ai/sandbox/extractZip` 在 `runWithRecovery` 内探测配额，Docker 下以 `prlimit --fsize` 包裹 OpenSandbox `execd` 执行 `unzip -oq ... </dev/null`，Docker/K8s 双端统一映射磁盘写满与 `unzip 50`/`SIGXFSZ(153)`）；`fs/*` 与终端/Shell 同 uid，支持工作区内合法软链读写，拦截 `..`、绝对路径、`\`、NUL/控制字符和根目录 `lost+found`，并将 Docker 软限与 OS `StorageFull`/`QuotaExceeded` 统一映射为 JSON-RPC `-32005`；直接暴露浏览器的 `GET /preview/*` 使用 `cap-std` 将文件打开与软链解析严格锁在工作区目录内，返回 `x-fastgpt-preview-origin: ide-agent`。
+4. **`fs/*` 与 `GET /preview/*` 边界分治**：`fastgpt-ide-agent` 无 `fs/exec`（压缩包原地解压由 `/api/core/ai/sandbox/extractZip` 在 `runWithRecovery` 内执行：Docker 校验软限并以 `prlimit --fsize` 包裹 OpenSandbox `execd` 执行 `unzip -oq ... </dev/null`，K8s 写前零探盘并在 `exitCode 50`/OS 满盘时同步扩容重试 1 次，双端统一映射磁盘写满与 `unzip 50`/`SIGXFSZ(153)`）；`fs/*` 与终端/Shell 同 uid，支持工作区内合法软链读写，拦截 `..`、绝对路径、`\`、NUL/控制字符和根目录 `lost+found`，并将 Docker 软限与 OS `StorageFull`/`QuotaExceeded` 统一映射为 JSON-RPC `-32005`；直接暴露浏览器的 `GET /preview/*` 使用 `cap-std` 将文件打开与软链解析严格锁在工作区目录内，返回 `x-fastgpt-preview-origin: ide-agent`。
 
 ### 6.2 归档信任边界与 HTTP / 条目规范
 
@@ -227,11 +229,11 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 | 层级 | 明确承担职责 | 明确不承担 |
 | --- | --- | --- |
-| `fastgpt-ide-agent`（[`archive.rs`](../../../../../projects/fastgpt-ide-agent/src/archive.rs)） | `tokio::io::duplex` + `tar` + `zstd(level=1)` 零 `/tmp` 流式收发。打包：单遍遍历、按主站下发规则跳过（`.gitignore` 语法）、固定忽略根 `lost+found`、原子写临时文件与 socket/FIFO/设备；文件在打包期间变化时按 header 长度截断或补零防中途失败；默认原样写入软链，传 `skipSymlinks: true` 时跳过软链。解包：完全交由 `tar::Archive::unpack`（跳 `..`、拒绝经软链父目录/硬链逃逸、目录权限延后、覆盖同名）并排空校验 zstd checksum，成功后失效 `disk.rs` 缓存。 | 条目数/体积上限、软/硬链接业务策略、缓存目录硬编码名单、自研清盘/回滚 |
+| `fastgpt-ide-agent`（[`archive.rs`](../../../../../pro/fastgpt-ide-agent/src/archive.rs)） | `tokio::io::duplex` + `tar` + `zstd(level=1)` 零 `/tmp` 流式收发。打包：单遍遍历、按主站下发规则跳过（`.gitignore` 语法）、固定忽略根 `lost+found`、原子写临时文件与 socket/FIFO/设备；文件在打包期间变化时按 header 长度截断或补零防中途失败；默认原样写入软链，传 `skipSymlinks: true` 时跳过软链。解包：完全交由 `tar::Archive::unpack`（跳 `..`、拒绝经软链父目录/硬链逃逸、目录权限延后、覆盖同名）并排空校验 zstd checksum，成功后失效 `disk.rs` 缓存。 | 条目数/体积上限、软/硬链接业务策略、缓存目录硬编码名单、自研清盘/回滚 |
 | 主站流式编解码（[`tarZst.ts`](../../../../../packages/service/common/file/tarZst.ts)、[`zip.ts`](../../../../../packages/service/common/file/zip.ts)） | 不可信输入校验边界：header 数与总解压字节上限；`normalizeArchiveEntryPath` 统一拦截绝对路径、Windows 盘符、`..`、NUL；仅产出 `file`/`directory`/`symlink`。ZIP 经 HTTP Range（512 KiB LRU 块缓存 + 大条目直通）→ `yauzl` → tar/PAX → `zstd` 实时转码（拒绝加密条目）。 | 解析软链目标文件、按 MIME 拒整包 |
 | 主站业务策略 | 决定打包目标、软链策略与排除集；冷归档全量打包 `$HOME`（保留软链）；Skill 发布只包 `workspace`、应用 `.gitignore`、跳过并拒绝任何软链且校验任意层级 `SKILL.md`；Skill 导出打包完整 `workspace`（不应用 `.gitignore`、不校验 `SKILL.md`、跳过软链）。 | — |
 
-**IDE Agent 1319 端口 HTTP 契约**（主站统一经 [`ideAgent.ts`](../../../../../packages/service/core/ai/sandbox/application/ideAgent.ts) `fetchIdeAgentRoute` 封装 `packSandboxDirectory` / `extractToSandboxDirectory` / `getSandboxDiskUsage` 调用，内置 `401` 刷新口令重读；归档路由支持 `502/503/504` 退避与请求体重开，`GET /disk-usage` 使用短超时且 `maxAttempts: 1` 快速返回）：
+**IDE Agent 1319 端口 HTTP 契约**（主站统一经 [`ideAgent.ts`](../../../../../packages/service/core/ai/sandbox/application/ideAgent.ts) `fetchIdeAgentRoute` 封装 `packSandboxDirectory` / `extractToSandboxDirectory` / `getSandboxDiskUsage` / `getSandboxFilesystemUsage` 调用：共享 `keepAliveTimeout: 60s` HTTP 连接池与 `15min` 逐容器口令缓存并在 `401` 时刷新重读；归档路由支持 `502/503/504` 退避与请求体重开，`GET /disk-usage` 与 `GET /filesystem-usage` 使用 `3s` 短超时且 `maxAttempts: 1` 快速返回，后者在旧镜像 `404` 时返回 `null`）：
 
 | 路由 | 请求输入 | 响应与异常语义 |
 | --- | --- | --- |
@@ -248,40 +250,41 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 | Skill 保存发布（`skillEdit/deploy.ts`、`runtime.ts`） | `pack(targetDir='workspace', gitignore, skipSymlinks: true)` → 单流 `pipe` 并行送达 S3 上传与 `parseTarZstStream` | 排除默认 `.gitignore` + 根 `.gitignore` + `package.zip` + `.fastgpt/`；校验总大小、任意层级 `SKILL.md` 合法元数据并**拒绝任何软链条目**（`archiveSymlinkNotAllowed`），失败删未绑定 S3 对象 |
 | Skill 导出（`api/core/ai/skill/export.ts`、`skillEdit/runtime.ts`） | `pack(targetDir='workspace', applyIgnoreRules: false, skipSymlinks: true)` → `parseTarZstStream` → `archiver` 实时流出 `.zip` | 不应用 `.gitignore`（仅排除 `package.zip` 与 `.fastgpt/`）、不校验 `SKILL.md`；容器与解析侧均跳过软链（空工作区含仅剩软链返回 `archiveEmpty`）；强制校验总字节上限与路径规范化 |
 | Skill 部署注入（`runtime/skill/core.ts`、`prepare.ts`） | `openSkillPackageTarZstStream`（`.tar.zst` 直传；`.zip` Range 实时转码）→ `extract(targetDir)` | 压缩/解压总大小上限、路径规范化、支持兼容导入包与历史 `.zip` |
-| 用户界面 ZIP 解压（`extractZip.ts`） | 在 `runWithRecovery` 内探测配额，Docker 下通过 `prlimit --fsize` 调用 `execd` 执行 `unzip -oq ... </dev/null`（失败自动 `rm -rf` 清理半成品目录） | 鉴权后单级 `mkdir` 原子占位解压；Docker/K8s 双端将 `unzip` 退出码 `50`（`PK_DISK`）、`SIGXFSZ(153)` 与 OS 满盘诊断统一映射为 `510007` |
+| 用户界面 ZIP 解压（`extractZip.ts`） | 在 `runWithRecovery` 内执行：Docker 检查软限并通过 `prlimit --fsize` 调用 `execd` 执行 `unzip -oq ... </dev/null`；K8s 写前零探盘，失败 `rm -rf "$target_dir"` 后遇 `exitCode 50`/OS 满盘同步扩容重试 1 次 | 鉴权后单级 `mkdir` 原子占位解压；Docker/K8s 双端将 `unzip` 退出码 `50`（`PK_DISK`）、`SIGXFSZ(153)` 与 OS 满盘诊断统一映射为 `510007` |
 
 **S3 CoW 归档通道（[`common/s3/sources/sandbox/index.ts`](../../../../../packages/service/common/s3/sources/sandbox/index.ts)）**：使用 `sandbox/archive-v2/<sandboxId>/<12位hex generation>.tar.zst` 不可变键（与 4.17.x 遗留 `sandbox/archive/<sandboxId>/package.zip` 严格前缀隔离，运行期 `deleteSandboxArchives` 仅清理 `sandbox/archive-v2/` 前缀而绝不删除旧 `sandbox/archive/` 历史键）；流式上传采用 **`5 MiB` 惰性分片阈值**（`<= 5 MiB` 单次 `uploadObject`，`> 5 MiB` 自动切换多厂商统一 `IStorage` Multipart 接口，失败自动 `abortMultipartUpload`）；`restoring` 成功切换或再次冷归档提交新 `storage.archive` 并删完旧卷后，异步尽力清理被覆盖的旧代 S3 对象；后台归档 Cron 使用 `matchLastActiveAt` CAS 与 `waitTimeoutMs: 0`，前台并发请求随时抢占让路。
 
 ### 6.3 `volume-manager` PVC 代际生命周期与双向孤儿 GC
 
-- **K8s PVC `Terminating` 竞态收敛（[`K8sVolumeDriver.ts`](../../../../../projects/volume-manager/src/drivers/K8sVolumeDriver.ts)）**：
+- **K8s PVC `Terminating` 竞态收敛（[`K8sVolumeDriver.ts`](../../../../../pro/volume-manager/src/drivers/K8sVolumeDriver.ts)）**：
   - K8s 中 `DELETE PVC` 返回 `2xx` 仅代表标记 `deletionTimestamp`，旧 PVC 处于 `Terminating` 时新 Pod 无法调度。因此主站预生成并持久化完整 **`claimName`（`${volumeNamePrefix}-${sandboxId}-${8位hex|0}`）**，`volume-manager` 只负责底层操作而不推导业务 ID；**删除时永远消费 Mongo 已持久化的 `claimName`，即使修改前缀配置也能正确回收历史卷**。
   - `K8sVolumeDriver` 只解析 `metadata.uid` 与 `deletionTimestamp` 收敛为 `absent`、`active(uid)`、`deleting(uid)`：`ensure` 不返回任何带 `deletionTimestamp` 的 PVC（遇删除中先等待 UID 消失再创建，409 退避重读）；`remove` 携带 **`preconditions.uid`** 发起删除并按 **`500ms`** 间隔最长轮询 **`5 分钟`** 直至当前 UID 消失或被替换（说明：保证 PVC API generation 结束，不承诺底层 CSI detach 同步完成）。
 - **所有权标签与兼容过渡**：托管卷统一标注 `app=fastgpt`、`managed-by=fastgpt-volume-manager`；4.18.0 过渡期仅对 Task 7/8 迁移与清理任务保留 `allowLegacyUnlabeled`（经 `legacy/index.ts` `shouldForwardAllowLegacyUnlabeled` 门控，移除窗口 `>= 4.19.0`）接管未完整打标的 4.17.x 存量卷，同时 `canAdoptLegacyLabels` 严格拒接 `app.kubernetes.io/`、`com.docker.compose.`、`k8s-app`、`helm.sh/chart` 等外部平台卷。
-- **四大定时调度任务（[`application/cron.ts`](../../../../../packages/service/core/ai/sandbox/application/cron.ts)，各自持有独立 `TimerIdEnum` 锁）**：
-  - **`*/10 * * * *`（`stopInactiveSandboxes`）**：停用超 `suspendMinutes` 的活跃 `running` 实例。
-  - **`*/10 * * * *`（`recoverStaleSandboxOperations`）**：并发恢复或回滚超期/失败的 `archiving`、`stopping`、`deleting`、`provisioning`、`restoring`。
-  - **`0 */1 * * *`（`archiveInactiveSandboxes`）**：配合 `55 分钟` 整点去重定时锁与可自动续租的全局扫盘租约（`agent-sandbox:archive-sweep`，单轮未结束时跳过跨整点重入、失租即停止派发后续批次），以 `SANDBOX_ARCHIVE_CONCURRENCY = 2`（游标批大小 `100`）对超 `archiveInactiveDays` 的 `stopped` 实例执行冷归档。
-  - **`*/30 * * * *`（`reconcileOrphanSandboxResources`）**：双向孤儿 GC——① **孤儿容器**：无对应 `v3`/`v2` Mongo 记录的容器满 `10 分钟` 宽限（或容器 `metadata.operationId` 已落后于当前文档）立即销毁（`v3` 未命中时只读回查 `v2`，防止误杀未迁移运行中的 4.17.x 容器）；② **孤儿存储卷**：仅凭当前 `listSessionVolumes` 写入 Redis 观察标记（TTL **`2 小时`**，`ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS`），观测间隔满 **`30 分钟`**（`ORPHAN_VOLUME_GRACE_PERIOD_MS`）且再次对账确认仍无 `v3` 与 `v2` 并集 `storage.volumes.claimName` 引用时执行销毁（防止并发新建尚未落库及未迁移 `v2` 卷被误删）。
+- **四大定时调度任务（[`application/cron.ts`](../../../../../packages/service/core/ai/sandbox/application/cron.ts)）**：
+  - **`*/10 * * * *`（`stopInactiveSandboxes`，`TimerIdEnum` 锁）**：停用超 `suspendMinutes` 的活跃 `running` 实例。
+  - **`*/10 * * * *`（`recoverStaleSandboxOperations`，`TimerIdEnum` 锁）**：并发恢复或回滚超期/失败的 `archiving`、`stopping`、`deleting`、`provisioning`、`restoring`。
+  - **`0 */1 * * *`（`archiveInactiveSandboxes`，`TimerIdEnum` 锁）**：配合 `55 分钟` 整点去重定时锁与可自动续租的全局扫盘租约（`agent-sandbox:archive-sweep`，单轮未结束时跳过跨整点重入、失租即停止派发后续批次），按 `common.lifecycleConcurrency`（默认 `10`，无状态 keyset 批大小 `max(20, concurrency)`）对超 `archiveInactiveDays` 的 `stopped` 实例执行冷归档。
+  - **`*/30 * * * *`（`reconcileOrphanSandboxResources`，`TimerIdEnum` 锁）**：双向孤儿 GC——① **孤儿容器**：无对应 `v3`/`v2` Mongo 记录的容器满 `10 分钟` 宽限（或容器 `metadata.operationId` 已落后于当前文档）立即销毁（`v3` 未命中时只读回查 `v2`，防止误杀未迁移运行中的 4.17.x 容器）；② **孤儿存储卷**：仅凭当前 `listSessionVolumes` 写入 Redis 观察标记（TTL **`2 小时`**，`ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS`），观测间隔满 **`30 分钟`**（`ORPHAN_VOLUME_GRACE_PERIOD_MS`）且再次对账确认仍无 `v3` 与 `v2` 并集 `storage.volumes.claimName` 引用时执行销毁（防止并发新建尚未落库及未迁移 `v2` 卷被误删）。
 
-### 6.4 磁盘配额软限制与统一写满处理
+### 6.4 双运行时统一异步磁盘容量治理与写满处理
 
-Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Docker 卷软限制 + 双端统一写满映射”分工，**不新增配置项、不在主站维护二级磁盘缓存**；其中 Docker 软限制区分两层边界：① **用量统计（`disk.rs`）**仅扫描 `/home/sandbox`（`$HOME`）挂载卷，不统计容器临时层（如 `/tmp`）；② **进程级单文件上限（`RLIMIT_FSIZE`）**作用于子 shell 与 PTY 进程本身，对该进程写入任意路径（包括 `/tmp`）均生效：
+Agent Sandbox 对 Kubernetes 与 Docker 两种运行时实现**热路径统一 0 额外 WAN RTT**，并在 [`application/diskCheck.ts`](../../../../../packages/service/core/ai/sandbox/application/diskCheck.ts) 与 BullMQ `sandboxDiskCheck` 队列收敛「写操作 + keepalive 触发 10s 延迟去重 MQ」与后台 Worker（按 `claimName` 原子去重、严禁唤醒非 `running` 实例）；[`application/quota.ts`](../../../../../packages/service/core/ai/sandbox/application/quota.ts) 专职激活配额与 **Docker 异步 Redis 软限制**，[`application/pvcResize/service.ts`](../../../../../packages/service/core/ai/sandbox/application/pvcResize/service.ts) 专职 **Kubernetes 动态 PVC 在线扩容**，两者零互相耦合。其中 Docker 软限制区分两层边界：① **用量统计（`disk.rs`）**仅扫描 `/home/sandbox`（`$HOME`）挂载卷，不统计容器临时层（如 `/tmp`）；② **进程级单文件上限（`RLIMIT_FSIZE`）**作用于子 shell 与 PTY 进程本身，对该进程写入任意路径（包括 `/tmp`）均生效：
 
-- **双运行时开关边界（[`runtimeProfile.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile.ts)）**：
-  - **Kubernetes**：`/home/sandbox` 上限由原生 RWO PVC（`storageSizeGi` / `devStorageSizeGi`）在存储层硬执行，写满原生返回 `ENOSPC`；`buildBaseSandboxRuntimeEnv` **不注入** `FASTGPT_DISK_SOFT_LIMIT_BYTES`。未开启动态 PVC 扩容时 `quota.ts` 零扫描、零 RPC、零 `RLIMIT_FSIZE` 副作用直接放行；开启 `enableDynamicPvcResize` 时按 `GET /filesystem-usage` 水位自动在线扩容至对应上限（详见 [K8s 动态 PVC 扩容设计](./k8s-dynamic-pvc-resize.md)）。
+- **双运行时开关与热路径边界（[`runtimeProfile.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile.ts)）**：
+  - **Kubernetes**：`/home/sandbox` 上限由原生 RWO PVC（`storageSizeGi` / `devStorageSizeGi`）在存储层硬执行，写满原生返回 `ENOSPC`；`buildBaseSandboxRuntimeEnv` **不注入** `FASTGPT_DISK_SOFT_LIMIT_BYTES`，`quota.ts` 零扫描、零 RPC、零 `RLIMIT_FSIZE` 副作用。开启 `enableDynamicPvcResize` 时全写入口热路径同样 **0 同步探盘 RTT**，采用「写操作与 keepalive 触发 10s 延迟去重 BullMQ `sandboxDiskCheck` 异步预扩容 + 写入 `ENOSPC` 同步兜底」（详见 [K8s 动态 PVC 扩容设计](./k8s-dynamic-pvc-resize.md)）。
   - **Docker**：Docker named volume 默认不强制容量上限，因此仅在 `opensandbox.runtime === 'docker'` 时注入 `FASTGPT_DISK_SOFT_LIMIT_BYTES = String(getAgentSandboxDiskBytes())`，开启容器内卷软限与 `RLIMIT_FSIZE` 单文件防爆。
-- **容器侧单点缓存探针、WS 拦截与异步 PTY（`projects/fastgpt-ide-agent/`）**：
-  - **单点用量探针（[`disk.rs`](../../../../../projects/fastgpt-ide-agent/src/disk.rs)）**：递归遍历 `$HOME`（`symlink_metadata`/`lstat` 不跟随软链，Unix 下按 `blocks * 512` 计量并对 `nlink > 1` 的非目录硬链按 `(st_dev, st_ino)` 去重）。全系统仅在 `disk.rs` 维护一份内存缓存：未超限 **15s TTL** 零盘扫描返回；超限态附加 **1s 短防抖**（`OVER_QUOTA_DEBOUNCE`）吸收突发探针；通过单飞 `scan_lock` + 单调递增 `generation` 围栏串行化扫盘并防止并发回填过期快照；`GET /disk-usage?refresh=1` 以及 `fs/delete`、`/archive/extract` 成功后的 `invalidate_disk_usage_cache()` 无条件清缓存即时解锁。
-  - **IDE WS `/fs` 与 `/terminal`（[`fs.rs`](../../../../../projects/fastgpt-ide-agent/src/fs.rs)、[`fs/error.rs`](../../../../../projects/fastgpt-ide-agent/src/fs/error.rs)、[`terminal.rs`](../../../../../projects/fastgpt-ide-agent/src/terminal.rs)、[`terminal/bridge.rs`](../../../../../projects/fastgpt-ide-agent/src/terminal/bridge.rs)）**：
+- **容器侧探针、Docker 后台同步 + 前台纯读 Redis 与异步 PTY（`pro/fastgpt-ide-agent/` & `application/quota.ts`）**：
+  - **容器侧探针（[`disk.rs`](../../../../../pro/fastgpt-ide-agent/src/disk.rs)）**：递归遍历 `$HOME`（`symlink_metadata`/`lstat` 不跟随软链，Unix 下按 `blocks * 512` 计量并对 `nlink > 1` 的非目录硬链按 `(st_dev, st_ino)` 去重）。未超限 **15s TTL** 零盘扫描返回；超限态附加 **1s 短防抖**（`OVER_QUOTA_DEBOUNCE`）吸收突发探针；通过单飞 `scan_lock` + 单调递增 `generation` 围栏串行化扫盘并防止并发回填过期快照；`GET /disk-usage?refresh=1` 以及 `fs/delete`、`/archive/extract` 成功后的 `invalidate_disk_usage_cache()` 无条件清缓存即时解锁。
+  - **主站侧 Docker 后台同步与前台纯读 Redis（[`application/quota.ts`](../../../../../packages/service/core/ai/sandbox/application/quota.ts)）**：写操作（`toolCall/type.ts`、`shell.tool.ts`、`file.ts`、`upload.ts`、`extractZip.ts`）与 `keepaliveSandboxSession` 异步投递 10s 延迟去重 `sandboxDiskCheck` 任务；后台 Worker 调用 `syncDockerSandboxDiskQuota` 请求 `GET /disk-usage?refresh=1`（强制刷新绕过容器 15s 绿区缓存与 1s 超限防抖，确保 10s 延迟去重后的写后检查读到最新真实用量），超限时写 Redis 键 `agent-sandbox:docker-disk-exceeded:${claimName}`（JSON `{ usedBytes, limitBytes }`，兜底 TTL **`60s`**），未超限时删除该键（**绿区 Redis 0 key**）。主站前台热路径写前仅读 1 次 Redis（缺失或 Redis 异常 fail-open，兼容旧版 `'1'` 标记），**永不穿透容器、全程 0 WAN RTT**：未命中直接放行（`shell.tool.ts` 与 `extractZip.ts` 直接套用静态 `getAgentSandboxDiskBytes(sourceType)` 的 `prlimit --fsize=L:L`），命中则直接拦截或降级 `RLIMIT_FSIZE=0:0`，`sandbox_shell` 清理后 10s 自动删键恢复可写。
+  - **IDE WS `/fs` 与 `/terminal`（[`fs.rs`](../../../../../pro/fastgpt-ide-agent/src/fs.rs)、[`fs/error.rs`](../../../../../pro/fastgpt-ide-agent/src/fs/error.rs)、[`terminal.rs`](../../../../../pro/fastgpt-ide-agent/src/terminal.rs)、[`terminal/bridge.rs`](../../../../../pro/fastgpt-ide-agent/src/terminal/bridge.rs)）**：
     - `fs/write_file`、`fs/mkdir` 写前校验软限，`fs/delete`、`fs/move` 与全部只读方法始终放行；`FsError::DiskQuotaExceeded` 与 `FsError::Io` 中的 OS `StorageFull`/`QuotaExceeded`（`ENOSPC`/`EDQUOT`，同时覆盖 K8s 硬满盘与 Docker 宿主机满盘）统一映射为 JSON-RPC 错误码 **`-32005`**。前端 [`SandboxEditor/hook.tsx`](../../../../../projects/app/src/pageComponents/chat/SandboxEditor/hook.tsx) 识别 `-32005` 及 API `510007`（`isDiskQuotaExceededApiError`），直接反馈本地化超限提示并在 `getTicket` 上停止无意义重试。
-    - `/terminal` 基于纯异步 **`pty-process 0.5.4`**（替换同步 `portable-pty`，省去每终端 2 条专用 OS 线程），派生子 shell 前剥离 6 个 `FASTGPT_*` 启动变量；Docker 下仅在 WebSocket 建连时探测一次配额并在 `pre_exec` 设置进程硬上限（正常态 `RLIMIT_FSIZE = limit:limit`；超限态**不关闭连接**，推送 `[Disk Quota Exceeded]` 黄色 ANSI 警告横幅并降级为只读自救 PTY `RLIMIT_FSIZE = 0:0`、`HISTFILE=/dev/null`，对包括 `/tmp` 在内的文件写入均生效）。用户在自救终端用 `du`/`ls`/`rm` 将 `$HOME` 清理至限额以下后：WS `/fs` 与下一次 `sandbox_shell` 调用在缓存刷新（`fs/delete` 即时清缓存，终端 `rm` 最多 1s 防抖或 `refresh=1`）后自动恢复可写；**原只读 PTY 进程因硬上限已设为 `0` 不会原地恢复，须重开终端**新建连接后恢复写入。
+    - `/terminal` 基于纯异步 **`pty-process 0.5.4`**（替换同步 `portable-pty`，省去每终端 2 条专用 OS 线程），派生子 shell 前剥离 6 个 `FASTGPT_*` 启动变量；Docker 下仅在 WebSocket 建连时探测一次配额并在 `pre_exec` 设置进程硬上限（正常态 `RLIMIT_FSIZE = limit:limit`；超限态**不关闭连接**，推送 `[Disk Quota Exceeded]` 黄色 ANSI 警告横幅并降级为只读自救 PTY `RLIMIT_FSIZE = 0:0`、`HISTFILE=/dev/null`，对包括 `/tmp` 在内的文件写入均生效）。用户在自救终端用 `du`/`ls`/`rm` 将 `$HOME` 清理至限额以下后：WS `/fs` 在容器缓存过期（`fs/delete` 即时，终端 `rm` 最多 1s）后即刻恢复可写，主站工具/API 在 `sandbox_shell` 触发的 10s 延迟检查、`keepalive` 触发的异步检查或 60s Redis 兜底 TTL 到期后自动解锁；**原只读 PTY 进程因硬上限已设为 `0` 不会原地恢复，须重开终端**新建连接后恢复写入。
 - **主站统一写满映射与工具/用户入口收敛（Docker + K8s）**：
   - **底层写满识别（[`infrastructure/opensandbox/errors.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/errors.ts)）**：`isSandboxDiskFullError` 沿 `cause` 链识别 `ENOSPC` / `EDQUOT` / `No space left on device` / `Disk quota exceeded`；`getSandboxCommandDiskFullReason` 仅在命令 `exitCode` 非零时区分 `fileSizeLimit`（`exitCode === 153` 或 `SIGXFSZ`/`file size limit exceeded`）与 `diskFull`（避免 `grep`/`cat` 正常输出误判）。
-  - **用户态写入口（[`application/quota.ts`](../../../../../packages/service/core/ai/sandbox/application/quota.ts)）**：Docker 探针（`getSandboxDiskQuotaStatus`）在网络/超时异常时默认 **fail-open** 放行（`runWithRecovery` 内传 `rethrowRecoverable: true` 时透传可恢复传输异常触发自愈）；超限或执行期命中 `rethrowSandboxDiskQuotaExceededError` 统一抛 **`510007` `agentSandboxDiskQuotaExceeded`（HTTP 403）**。覆盖 [`upload.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/upload.ts)、[`file.ts`](../../../../../packages/service/core/ai/sandbox/application/file.ts)（`writeUrlFilesToSandbox`，先判超限再下载 URL，`runtime/files.ts` 直接复用）、[`runtime/prepare.ts`](../../../../../packages/service/core/ai/sandbox/application/runtime/prepare.ts)（`prepareWorkDirectory`）、[`getTicket.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/getTicket.ts)（建会话目录）与 [`extractZip.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/extractZip.ts)（Docker 启用 `prlimit --fsize`，双端统一映射 `unzip` 退出码 `50`/`153` 与 OS 满盘诊断）。
-  - **Agent 工具守卫与禁自动删指引（[`toolCall/type.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/type.ts)、[`shell.tool.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/shell.tool.ts)）**：
-    - `writeFile.tool.ts` 与 `editFile.tool.ts` 声明 `requiresWritableDisk: true`，由 `createToolRunner` 在 `runWithRecovery` 内统一执行 Docker 写前配额门禁及 Docker/K8s 执行期 `isSandboxDiskFullError` 捕获，超限时返回 `{ success: false, error: formatAgentDiskQuotaNotice(...) }`（不中断 Agent Loop）；
-    - `shell.tool.ts` 直接执行 `/bin/bash -c`（输出由 `OpenSandboxClient.execute` `BoundedOutputBuffer` 与 `truncateSandboxToolOutput` 尾部截断保护）；Docker 正常态包裹 `prlimit --fsize=L:L -- /bin/bash -c ... 2>&1; exit $?`（避免 `exec` 导致 `SIGXFSZ` 丢失退出码 `153`），超限态降级 `prlimit --fsize=0:0 -- /bin/bash -c ... 2>&1 | cat; exit "${PIPESTATUS[0]}"`（经管道转交 `cat` 避免直接写 `execd` 日志触发 `SIGXFSZ`）；执行后统一结合 `quotaStatus.exceeded` 与 `getSandboxCommandDiskFullReason` 追加 `formatAgentDiskQuotaNotice`；
+  - **用户态写入口**：Docker 写前软限（`checkDockerSandboxDiskQuota` / `assertDockerSandboxWorkspaceWritable`）纯读 Redis（0 WAN RTT，Redis 异常 **fail-open**）；超限或执行期命中 `rethrowSandboxDiskQuotaExceededError` 统一抛 **`510007` `agentSandboxDiskQuotaExceeded`（HTTP 403）**。覆盖 [`upload.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/upload.ts)（Docker 读 Redis 拦截，执行期满盘统一映射 `510007`）、[`file.ts`](../../../../../packages/service/core/ai/sandbox/application/file.ts)（`writeUrlFilesToSandbox`，Docker 下载前读 Redis 拦截；K8s 写前零探盘、`ENOSPC` 保留逐项结果仅按未成功条目剩余 `incomingBytes` 扩容并重试失败项 1 次）与 [`extractZip.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/extractZip.ts)（Docker 读 Redis 并套用静态 `prlimit --fsize`；K8s 写前零探盘、`exitCode 50`/OS 满盘扩容重试 1 次，双端统一映射 `50`/`153` 与 OS 满盘诊断）。
+  - **Agent 工具守卫与禁自动删指引（[`toolCall/type.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/type.ts)、[`writeFile.tool.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/writeFile.tool.ts)、[`editFile.tool.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/editFile.tool.ts)、[`shell.tool.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/shell.tool.ts)）**：
+    - `writeFile.tool.ts` 与 `editFile.tool.ts` 统一声明 `requiresWritableDisk: true`；`createToolRunner` 在 Docker 下纯读 Redis 拦截（0 WAN RTT），在 K8s 下写前零探盘，遇 `ENOSPC` 时仅调用 `expandSandboxPvcOnDiskFull` 同步扩容并统一返回 `formatAgentDiskExpandedNotice()`（**所有 AI 工具绝不自动重放，交由模型决定是否重试**）；满容返回 `{ success: false, error: formatAgentDiskQuotaNotice(...) }`（不中断 Agent Loop）；
+    - `shell.tool.ts` 在 Docker 下纯读 Redis（不进 `runWithRecovery`、0 WAN RTT）：未超限直接按静态限额包裹 `prlimit --fsize=L:L -- /bin/bash -c ... 2>&1; exit $?`（避免 `exec` 导致 `SIGXFSZ` 丢失退出码 `153`），命中 Redis 超限直接降级 `prlimit --fsize=0:0 -- /bin/bash -c ... 2>&1 | cat; exit "${PIPESTATUS[0]}"`（经管道转交 `cat` 避免直接写 `execd` 日志触发 `SIGXFSZ`）；K8s 下写前零探盘直接执行，遇 `diskFull` 以 `strategy: 'threshold'` 先探盘确认工作卷压力再同步扩容（避免 `/tmp` 满误扩工作卷），扩容成功返回 `formatAgentDiskExpandedNotice()`（严禁重放命令）；
     - **严禁自动删除原则**：`formatAgentDiskQuotaNotice` 明确要求模型 **`Do NOT delete files automatically`**，仅允许用 `du -sh` 排查空间占用并向用户说明，必须获得用户明确确认后再删除文件。
 
 ---
@@ -305,9 +308,9 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
 
 共提供 8 个内置工具，由 `runSandboxTools` 与 `createToolRunner`（[`toolCall/type.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/type.ts)）统一执行 JSON 解析、Zod 参数校验、容器就绪恢复、写入磁盘配额门禁及标准结果封装（已彻底移除旧 `sandbox_search` 入口）：
 
-- `sandbox_shell`：在默认工作目录直接经 `/bin/bash -c` 执行命令（超时 `1..600s`），采用尾部保留截断（`direction: 'tail'`），Docker 下按配额状态包裹 `prlimit --fsize`（详见 §6.4）；
+- `sandbox_shell`：在默认工作目录直接经 `/bin/bash -c` 执行命令（超时 `1..600s`），采用尾部保留截断（`direction: 'tail'`）；Docker 下纯读 Redis（0 WAN RTT、不进 `runWithRecovery`）按静态限额或 `RLIMIT_FSIZE=0:0` 包裹 `prlimit`，K8s 下写前零探盘、撞盘只扩不重放（详见 §6.4）；
 - `sandbox_read_file`（[`readFile.tool.ts`](../../../../../packages/service/core/ai/sandbox/application/toolCall/readFile.tool.ts)）：显式设置 `allowOutsideWorkspace: true`（允许读取内置只读 Skill 等受控目录），通过 `readFileStream(..., { offset, limit: requestLimit + 1 })` 流式读取并在原始字节达 `50 KiB + 1` 时断流，以 `<lineNo>→<content>` 格式化输出并在空文件、超 EOF `offset` 与单行超 `50 KiB` 场景返回结构化提示；
-- `sandbox_write_file` / `sandbox_edit_file`：声明 `requiresWritableDisk: true` 接入统一磁盘写满/软限守卫（详见 §6.4），写入前自动建父目录；
+- `sandbox_write_file` / `sandbox_edit_file`：声明 `requiresWritableDisk: true` 接入统一磁盘写满/软限守卫（Docker 纯读 Redis 拦截，K8s 撞盘只扩不重放交由模型决定是否重试，详见 §6.4），写入前自动建父目录；
 - `sandbox_grep` / `sandbox_find` / `sandbox_ls`：共享默认限制（`DEFAULT_GREP_LIMIT=100`、`MAX_GREP_LINE_CHARS=500`、`DEFAULT_FIND_LIMIT=1000`、`DEFAULT_LS_LIMIT=500`），文本输出统一受 **`2000` 行 / `50 KiB`**（按 UTF-8 字符边界截断）上限保护；
 - `sandbox_get_file_url`：在工作区内验证路径后创建 Redis preview session 并返回短期只读代理 URL，不再上传 S3 临时文件。
 
@@ -325,14 +328,15 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
   - 创建使用 Redis Lua 原子脚本同时完成过期索引淘汰、配额检查与写入：**单 session TTL 固定 `2 小时`（`7200s`），单 Sandbox 最多 `500` 个活跃 session**；超出抛出 `SandboxPreviewSessionLimitError`。
   - **安全语义**：preview URL 本质是针对该 Sandbox Workspace 的**短期只读 Bearer Capability**（Redis 中只保存业务寻址上下文，不存沙盒 IP 或 IDE Agent 口令）；支持 `GET`、`HEAD`、`ETag` 与单段 `Range`；禁止目录列表、路径穿越与逃逸 Workspace 软链；响应强制附加 `Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`，且预览代理必须与主站不同源隔离；HTML 产物内必须使用 `./assets/...` 等相对资源路径（`/assets/...` 根路径会丢失 `/preview/<sessionId>` 前缀）。
 
-### 8.2 可用性降级、`hasAgentSandbox` 与删除清理边界
+### 8.2 可用性降级、根应用 UI 边界与删除清理边界
 
 - **可用性判断（[`application/availability.ts`](../../../../../packages/service/core/ai/sandbox/application/availability.ts)）**：
   - **App / WorkflowBuilder（优雅降级）**：`resolveAppSandboxAvailability` 按系统开关 -> 应用开关 -> 团队套餐（查询异常亦降级）顺序返回 `available: false` 及 `systemDisabled` / `appDisabled` / `teamPlanUnavailable`。不可用时跳过沙盒 system prompt、沙盒工具、依赖沙盒的 Skill、runtime 准备与 entrypoint，**不中断普通问答**。页面初始化不主动弹错误，仅点击虚拟环境入口或触发文件接口时提示；所有文件/Ticket/预览接口在服务端重新鉴权，不依赖前端拦截。
   - **Skill Edit / 显式调试（强依赖）**：调用 `assertSandboxAvailable` 在系统关闭或套餐不支持时直接返回 `510000` 权限错误。
-- **工作流 `hasAgentSandbox` 传播与流式时序（[`workflow/dispatch/ai/sandbox.ts`](../../../../../packages/service/core/workflow/dispatch/ai/sandbox.ts)、[`access.ts`](../../../../../projects/app/src/service/core/sandbox/access.ts)）**：
-  - 工作流中节点准备就绪后，`ensureWorkflowSandboxReadyForUse` **先落库更新 `Chat.summary.hasAgentSandbox = true`，再发送 SSE `ready` 事件**，保证本轮流式生成期间即可立即发起独立文件/Ticket API 鉴权；该标记只增不减，并经由子应用、插件、循环与并行节点向上层工作流摘要汇总（详情见 [Agent 节点设计](../../workflow/agent-node.md)）。
-  - 会话级入口（`resolveSandboxSessionAvailability`）按 `Chat.summary.hasAgentSandbox` → `Chat Test metadata`（仅表达本轮根节点开关，忽略子流程）→ 应用持久化节点配置优先级校验，且始终叠加系统与团队套餐实时校验。
+- **根应用单一事实源与子流程 UI 隔离（[`workflow/dispatch/ai/sandbox.ts`](../../../../../packages/service/core/workflow/dispatch/ai/sandbox.ts)、[`access.ts`](../../../../../projects/app/src/service/core/sandbox/access.ts)、[`checkExist.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/checkExist.ts)）**：
+  - 物理层继续在嵌套子应用、插件与工具子 Agent 间复用根会话共享容器（`WorkflowSandboxContext`）；`sandbox_get_file_url` 签发的只读预览链接继续通过 Redis preview session 与 `verifyTicket` 独立工作。
+  - UI 与文件/IDE 入口以**根应用自身沙盒配置**为唯一事实源：`resolveSandboxSessionAvailability` 对 App Chat 按 `Chat Test metadata`（`chatTest` 在执行工作流前即写入本轮节点开关）→ 应用草稿/已发布版本节点配置校验，始终叠加系统与团队套餐实时校验；`checkExist` 在 `!availability.available` 时固定返回 `{ exists: false, unavailableReason }`，避免物理容器复用跨会话污染空白对话。
+  - `ensureWorkflowSandboxReadyForUse` 在子应用/插件（`isChildApp`）内跳过根级 `sandboxStatus` SSE；`createAgentLoopCoreEventStream` 在工具子调用（`runtimeControl.isToolCall`）下为实时 `toolCall` 附加 `displayOnly: true`，与落库行为一致，不点亮根应用沙盒入口（详情见 [Agent 节点设计](../../workflow/agent-node.md)）。
 - **错误码约定（[`packages/global/common/error/code/sandbox.ts`](../../../../../packages/global/common/error/code/sandbox.ts)）**：
   - `510000` `agentSandboxPermissionDenied`
   - `510001` `agentSandboxInitializing`（409，租约等待超时）
@@ -344,7 +348,7 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
 - **删除清理边界（[`interface/resource/sourceCleanup.ts`](../../../../../packages/service/core/ai/sandbox/interface/resource/sourceCleanup.ts)）**：
   - **Chat 删除（App Chat 或 Skill Edit Chat）**：仅删除聊天记录与 chat S3 文件，**不删除共享 Sandbox 实例，也不单独清理沙盒内的 `sessions/<chatSegment>` 目录**。
   - **App 删除（`deleteAppSandboxes`）**：确认 App 软删除后，按 `app` 与 `workflowBuilder` 两个 `sourceType` 销毁全部用户级 Sandbox 容器、PVC、S3 归档与 Mongo 记录。
-  - **Skill 删除（`deleteSkillEditSandboxes`）**：确认 Skill 软删除后，并发（`SOURCE_DELETE_CONCURRENCY = 10`）销毁所属 Skill Edit Sandbox。
+  - **Skill 删除（`deleteSkillEditSandboxes`）**：确认 Skill 软删除后，按 `common.lifecycleConcurrency` 并发销毁所属 Skill Edit Sandbox。
 
 ---
 
@@ -385,7 +389,8 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
 | 系统配置 Schema | [`packages/global/common/system/config/schemas/subservice.ts`](../../../../../packages/global/common/system/config/schemas/subservice.ts) |
 | Interface 入口（runtime / session / cleanup） | [`packages/service/core/ai/sandbox/interface/`](../../../../../packages/service/core/ai/sandbox/interface) |
 | Runtime client / prepare / state / mirrors / entrypoint | [`packages/service/core/ai/sandbox/application/runtime/`](../../../../../packages/service/core/ai/sandbox/application/runtime) |
-| 生命周期收敛、Lease、资源 GC、归档、IDE 通信、预览、配额 | [`packages/service/core/ai/sandbox/application/`](../../../../../packages/service/core/ai/sandbox/application) |
+| 生命周期收敛、Lease、资源 GC、归档、IDE 通信、预览、配额、统一异步磁盘检查与动态扩容 | [`packages/service/core/ai/sandbox/application/`](../../../../../packages/service/core/ai/sandbox/application)、[`packages/service/core/ai/sandbox/application/pvcResize/`](../../../../../packages/service/core/ai/sandbox/application/pvcResize) |
+| BullMQ 统一异步磁盘检查队列与 Worker 注册 | [`packages/dal/redis/bullmq/services/sandboxDiskCheck.ts`](../../../../../packages/dal/redis/bullmq/services/sandboxDiskCheck.ts)、[`projects/app/src/service/common/bullmq/index.ts`](../../../../../projects/app/src/service/common/bullmq/index.ts) |
 | Skill 编辑态部署与内置 Skill | [`packages/service/core/ai/sandbox/application/skillEdit/`](../../../../../packages/service/core/ai/sandbox/application/skillEdit)、[`packages/service/core/ai/sandbox/application/runtime/skill/`](../../../../../packages/service/core/ai/sandbox/application/runtime/skill) |
 | 8 个沙盒内置工具执行 | [`packages/service/core/ai/sandbox/application/toolCall/`](../../../../../packages/service/core/ai/sandbox/application/toolCall) |
 | Mongo 实例仓储、OpenSandbox 1.3.0 与卷客户端 | [`packages/service/core/ai/sandbox/infrastructure/`](../../../../../packages/service/core/ai/sandbox/infrastructure) |
@@ -393,7 +398,7 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
 | Sandbox S3 对象源 | [`packages/service/common/s3/sources/sandbox/index.ts`](../../../../../packages/service/common/s3/sources/sandbox/index.ts) |
 | Next.js API 路由与鉴权服务 | [`projects/app/src/pages/api/core/ai/sandbox/`](../../../../../projects/app/src/pages/api/core/ai/sandbox)、[`projects/app/src/service/core/sandbox/`](../../../../../projects/app/src/service/core/sandbox) |
 | 4.18.0 沙盒迁移与清理任务 | [`projects/app/src/migration/tasks/4180/`](../../../../../projects/app/src/migration/tasks/4180) |
-| 镜像与外部 Rust/Node 协同微服务 | [`projects/agent-sandbox/`](../../../../../projects/agent-sandbox)、[`projects/fastgpt-ide-agent/`](../../../../../projects/fastgpt-ide-agent)、[`projects/agent-sandbox-proxy/`](../../../../../projects/agent-sandbox-proxy)、[`projects/volume-manager/`](../../../../../projects/volume-manager) |
+| 镜像与外部 Rust/Node 协同微服务 | [`pro/agent-sandbox/`](../../../../../pro/agent-sandbox)、[`pro/fastgpt-ide-agent/`](../../../../../pro/fastgpt-ide-agent)、[`pro/agent-sandbox-proxy/`](../../../../../pro/agent-sandbox-proxy)、[`pro/volume-manager/`](../../../../../pro/volume-manager) |
 
 ---
 

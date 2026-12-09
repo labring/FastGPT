@@ -64,8 +64,11 @@ describe('svgScope', () => {
       'aria-labelledby': 'title-id missing'
     });
     const svg = new FakeSvgElement({ id: 'root' }, [gradient, title, rect]);
+    const scopeFakeSvg = (element: FakeSvgElement, scopeId: string) => {
+      Reflect.apply(scopeSvgElementIds, undefined, [{ svg: element, scopeId }]);
+    };
 
-    scopeSvgElementIds(svg as unknown as SVGSVGElement, 'scope-a');
+    scopeFakeSvg(svg, 'scope-a');
 
     expect(svg.getAttribute('id')).toBe('scope-a__root');
     expect(gradient.getAttribute('id')).toBe('scope-a__paint0');
@@ -75,7 +78,7 @@ describe('svgScope', () => {
     expect(rect.getAttribute('href')).toBe('#scope-a__paint0');
     expect(rect.getAttribute('aria-labelledby')).toBe('scope-a__title-id missing');
 
-    scopeSvgElementIds(svg as unknown as SVGSVGElement, 'scope-a');
+    scopeFakeSvg(svg, 'scope-a');
 
     expect(gradient.getAttribute('id')).toBe('scope-a__paint0');
     expect(rect.getAttribute('fill')).toBe('url(#scope-a__paint0)');

@@ -1,7 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
-import * as repository from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import {
+  ensureSandboxInstanceTestIndexes,
+  findSandboxInstanceBySandboxId,
+  getSandboxInstanceCollection
+} from '@test/utils/sandboxInstanceFixture';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   runSandboxLifecycleOperation,
   runSandboxLifecycleDeletion,
@@ -16,11 +23,26 @@ import {
   SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '@fastgpt/service/core/ai/sandbox/constants';
 
+const sandboxRepoOverrides = vi.hoisted((): Partial<SandboxInstanceRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
+
 const sandboxId = 'runner-contract-test';
-const lease = { signal: new AbortController().signal, assertValid: vi.fn() };
-const read = () => repository.findSandboxInstanceBySandboxId({ sandboxId });
+const lease = { signal: new AbortController().signal, assertValid: vi.fn<() => void>() };
+const read = () => findSandboxInstanceBySandboxId(sandboxId);
 const create = async () => {
-  await MongoSandboxInstance.create({
+  const now = new Date();
+  await getSandboxInstanceCollection().insertOne({
     sandboxId,
     teamId: 'runner-team',
     sourceType: ChatSourceTypeEnum.app,
@@ -28,7 +50,8 @@ const create = async () => {
     userId: 'user',
     provider: 'opensandbox',
     status: 'running',
-    lastActiveAt: new Date()
+    createdAt: now,
+    lastActiveAt: now
   });
   return (await read())!;
 };
@@ -41,12 +64,13 @@ const definition = (
 });
 
 beforeAll(async () => {
-  await MongoSandboxInstance.init();
+  await ensureSandboxInstanceTestIndexes();
 });
 beforeEach(async () => {
   vi.restoreAllMocks();
+  resetDalRepoOverrides(sandboxRepoOverrides);
   lease.assertValid.mockReset();
-  await MongoSandboxInstance.deleteMany({ sandboxId });
+  await getSandboxInstanceCollection().deleteMany({ sandboxId });
 });
 
 describe('runSandboxLifecycleOperation', () => {
@@ -99,7 +123,7 @@ describe('runSandboxLifecycleOperation', () => {
     const failedDeterministic = (await read())!;
     expect(canResumeSandboxOperation(failedDeterministic)).toBe(true);
 
-    await MongoSandboxInstance.deleteMany({ sandboxId });
+    await getSandboxInstanceCollection().deleteMany({ sandboxId });
     const second = await create();
     const uncertainErr = new ConnectionError('Failed to stop sandbox', {
       cause: new TypeError('fetch failed')
@@ -122,8 +146,9 @@ describe('runSandboxLifecycleOperation', () => {
       )
     ).toBe(true);
 
-    await MongoSandboxInstance.deleteMany({ sandboxId });
-    await MongoSandboxInstance.create({
+    await getSandboxInstanceCollection().deleteMany({ sandboxId });
+    const archivedAt = new Date();
+    await getSandboxInstanceCollection().insertOne({
       sandboxId,
       teamId: 'runner-team',
       sourceType: ChatSourceTypeEnum.app,
@@ -131,7 +156,8 @@ describe('runSandboxLifecycleOperation', () => {
       userId: 'user',
       provider: 'opensandbox',
       status: 'archived',
-      lastActiveAt: new Date()
+      createdAt: archivedAt,
+      lastActiveAt: archivedAt
     });
     const archived = (await read())!;
     const createUncertainErr = new ConnectionError('Failed to create sandbox', {
@@ -219,18 +245,19 @@ describe('runSandboxLifecycleOperation', () => {
 
   it('resumes checkpoints without repeating prior steps and clears failure metadata', async () => {
     const resource = await create();
-    const claimed = (await repository.claimSandboxOperation({
+    const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+    const claimed = (await sandboxRepo.claimOperation({
       resource,
       status: 'stopping',
       type: 'stop'
     }))!;
-    const advanced = (await repository.advanceSandboxOperation({
+    const advanced = (await sandboxRepo.advanceOperation({
       resource: claimed,
       operationId: claimed.operation!.id,
       status: 'stopping',
       phase: 'providerStopped'
     }))!;
-    const step = vi.fn();
+    const step = vi.fn<SandboxLifecycleDefinition['steps'][number]['run']>();
     const result = await runSandboxLifecycleOperation({
       resource: advanced,
       lease,
@@ -242,8 +269,12 @@ describe('runSandboxLifecycleOperation', () => {
 
   it('rejects stale claims without executing side effects', async () => {
     const resource = await create();
-    await repository.claimSandboxOperation({ resource, status: 'stopping', type: 'stop' });
-    const step = vi.fn();
+    await injectRepo(SandboxInstanceRepoToken).claimOperation({
+      resource,
+      status: 'stopping',
+      type: 'stop'
+    });
+    const step = vi.fn<SandboxLifecycleDefinition['steps'][number]['run']>();
     await expect(
       runSandboxLifecycleOperation({ resource, lease, definition: definition(step) })
     ).rejects.toBeInstanceOf(SandboxOperationConflictError);
@@ -251,12 +282,14 @@ describe('runSandboxLifecycleOperation', () => {
   });
 
   it('uses the operation created with the initial record without replacing its token', async () => {
-    const initial = await repository.createSandboxProvisioningInstance({
-      sandboxId,
-      teamId: 'runner-team',
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: sandboxId,
-      userId: 'user'
+    const initial = await injectRepo(SandboxInstanceRepoToken).createProvisioning({
+      data: {
+        sandboxId,
+        teamId: 'runner-team',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: sandboxId,
+        userId: 'user'
+      }
     });
     const token = initial.instance!.operation!.id;
     await runSandboxLifecycleOperation({
@@ -323,7 +356,7 @@ describe('runSandboxLifecycleOperation', () => {
 
   it('rejects unknown persisted phases instead of treating them as claimed', async () => {
     const resource = await create();
-    const claimed = (await repository.claimSandboxOperation({
+    const claimed = (await injectRepo(SandboxInstanceRepoToken).claimOperation({
       resource,
       status: 'stopping',
       type: 'stop',
@@ -340,9 +373,9 @@ describe('runSandboxLifecycleOperation', () => {
 
   it('retains the original failure when error persistence is unavailable', async () => {
     const resource = await create();
-    vi.spyOn(repository, 'markSandboxOperationFailed').mockRejectedValueOnce(
-      new Error('mongo unavailable')
-    );
+    sandboxRepoOverrides.markOperationFailed = async () => {
+      throw new Error('mongo unavailable');
+    };
     await expect(
       runSandboxLifecycleOperation({
         resource,
@@ -365,6 +398,76 @@ describe('runSandboxLifecycleDeletion', () => {
         definition: { status: 'deleting', steps: [], finish: { type: 'delete' } }
       })
     ).resolves.toBeUndefined();
+    expect(await read()).toBeNull();
+  });
+
+  it('rolls back advanceSandboxOperation when onAdvanceTx fails inside the transaction', async () => {
+    const resource = await create();
+    await expect(
+      runSandboxLifecycleOperation({
+        resource,
+        lease,
+        definition: {
+          status: 'stopping',
+          steps: [
+            {
+              fromPhase: 'claimed',
+              toPhase: 'providerStopped',
+              run: async () => ({ versionId: 'should-rollback' }),
+              onAdvanceTx: async () => {
+                throw new Error('tx hook abort');
+              }
+            }
+          ],
+          finish: { type: 'complete', status: 'stopped' }
+        }
+      })
+    ).rejects.toThrow('tx hook abort');
+
+    const latest = await read();
+    expect(latest?.operation?.phase).toBe('claimed');
+    expect(latest?.versionId).toBeUndefined();
+  });
+
+  it('rolls back deleteClaimedSandboxRecord when onDeleteTx fails and supports legacyTerminalPhases', async () => {
+    const resource = await create();
+    await expect(
+      runSandboxLifecycleDeletion({
+        resource,
+        lease,
+        definition: {
+          status: 'deleting',
+          steps: [],
+          finish: {
+            type: 'delete',
+            onDeleteTx: async () => {
+              throw new Error('delete tx abort');
+            }
+          }
+        }
+      })
+    ).rejects.toThrow('delete tx abort');
+    expect(await read()).not.toBeNull();
+
+    const deleting = (await read())!;
+    const legacyClaimed = (await injectRepo(SandboxInstanceRepoToken).advanceOperation({
+      resource: deleting,
+      operationId: deleting.operation!.id,
+      status: 'deleting',
+      phase: 'archiveDeleted'
+    }))!;
+    const stepRun = vi.fn<SandboxLifecycleDefinition['steps'][number]['run']>();
+    await runSandboxLifecycleDeletion({
+      resource: legacyClaimed,
+      lease,
+      definition: {
+        status: 'deleting',
+        steps: [{ fromPhase: 'claimed', toPhase: 'providerDeleted', run: stepRun }],
+        legacyTerminalPhases: ['archiveDeleted'],
+        finish: { type: 'delete' }
+      }
+    });
+    expect(stepRun).not.toHaveBeenCalled();
     expect(await read()).toBeNull();
   });
 });

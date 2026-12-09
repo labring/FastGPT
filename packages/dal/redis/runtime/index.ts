@@ -7,16 +7,16 @@ export {
 } from './connection';
 export type {
   RedisBeforeCloseHook,
-  RedisClient,
   RedisClientFactory,
-  RedisConnectionRole,
   RedisConnectionSnapshot,
-  RedisConnectionState,
   RedisEndpoint,
   RedisRuntimeLogger,
   RedisRuntimeOptions
 } from './connection';
 export type {
+  RedisClient,
+  RedisConnectionRole,
+  RedisConnectionState,
   RedisRuntimeHealthMetric,
   RedisRuntimeMetrics,
   RedisRuntimeShutdownMetric

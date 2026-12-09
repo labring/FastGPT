@@ -109,10 +109,7 @@ export type SkillModuleResponseItemType = z.infer<typeof SkillModuleResponseItem
 export const ChatSummarySchema = z
   .object({
     llmInputTokens: NumSchema.default(0).meta({ description: '会话累计 LLM 输入 token 数' }),
-    llmOutputTokens: NumSchema.default(0).meta({ description: '会话累计 LLM 输出 token 数' }),
-    hasAgentSandbox: BoolSchema.optional().meta({
-      description: '服务端记录的会话运行期 Agent Sandbox 启用标记'
-    })
+    llmOutputTokens: NumSchema.default(0).meta({ description: '会话累计 LLM 输出 token 数' })
   })
   .default({ llmInputTokens: 0, llmOutputTokens: 0 });
 export type ChatSummaryType = z.infer<typeof ChatSummarySchema>;
@@ -298,7 +295,10 @@ export const AIChatItemValueSchema = z.object({
   skills: z.array(SkillModuleResponseItemSchema).nullish(),
   interactive: WorkflowInteractiveResponseTypeSchema.optional(),
   plan: AgentPlanReadSchema.nullish(),
-  planStatus: AgentPlanStatusSchema.nullish(),
+  planStatus: AgentPlanStatusSchema.nullish().meta({
+    deprecated: true,
+    description: '已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划'
+  }),
   agentPlanUpdate: AgentLoopPlanUpdateSchema.nullish(),
   agentAsk: AgentLoopAskSchema.nullish().meta({
     deprecated: true,
@@ -367,18 +367,6 @@ const ErrorTextItemSchema = z.object({
   errorText: z.string()
 });
 export type ErrorTextItemType = z.infer<typeof ErrorTextItemSchema>;
-
-/* --------- chat item response ---------- */
-export const ChatItemResponseSchema = z.object({
-  teamId: z.string(),
-  sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app),
-  appId: z.string(),
-  chatId: ChatIdSchema,
-  chatItemDataId: z.string(),
-  time: z.coerce.date().optional(),
-  data: ChatHistoryItemResSchema
-});
-export type ChatItemResponseSchemaType = z.infer<typeof ChatItemResponseSchema>;
 
 /* --------- team chat --------- */
 export const ChatAppListSchema = z.object({

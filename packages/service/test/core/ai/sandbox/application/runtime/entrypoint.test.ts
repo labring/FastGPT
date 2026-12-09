@@ -3,6 +3,20 @@ import { type ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import {
+  CommandExecutionError,
+  ConnectionError,
+  SandboxNotFoundError,
+  SandboxOutcomeUnknownError
+} from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { createTestOpenSandbox } from './testFixtures';
+
+const logWarn = vi.hoisted(() => vi.fn());
+vi.mock('@fastgpt/service/common/logger', async (orig) => ({
+  ...(await orig<typeof import('@fastgpt/service/common/logger')>()),
+  getLogger: () => ({ info: vi.fn(), warn: logWarn, error: vi.fn(), debug: vi.fn() })
+}));
+
+import {
   runAgentSandboxEntrypoint,
   withAgentSandboxLease
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/entrypoint';
@@ -133,6 +147,47 @@ describe('runtime entrypoint', () => {
     await runAgentSandboxEntrypoint(params);
     expect(startupCalls(sandbox)).toHaveLength(3);
     expect(sandbox.writeFiles).toHaveBeenCalledOnce();
+  });
+
+  it('rethrows confirmed 404, swallows SandboxOutcomeUnknownError, and strips raw/base64 scripts from logs', async () => {
+    logWarn.mockClear();
+    const { client: sandbox } = createTestOpenSandbox('pod-ep');
+    const enoent = Object.assign(new Error('e'), { code: 'ENOENT' });
+    vi.spyOn(sandbox, 'readFiles').mockResolvedValue([
+      { path: '/s', content: Buffer.from(''), error: enoent }
+    ]);
+    const writeFiles = vi.spyOn(sandbox, 'writeFiles');
+    const secret = 'export INIT_TOKEN=super-secret-value';
+    const cmdErr = (c: string, started = false) =>
+      new CommandExecutionError(c, {
+        command: c,
+        started,
+        cause: started ? new TypeError('fetch failed') : new ConnectionError('5s')
+      });
+    vi.spyOn(sandbox, 'execute')
+      .mockRejectedValueOnce(new SandboxNotFoundError('gone'))
+      .mockImplementationOnce(async (c) => {
+        throw new SandboxOutcomeUnknownError('u', { cause: cmdErr(c) });
+      })
+      .mockImplementationOnce(async (c) => {
+        throw cmdErr(c, true);
+      });
+    const params = { sandbox, scope: 'parent', sandboxEntrypoint: secret };
+    await expect(runAgentSandboxEntrypoint(params)).rejects.toBeInstanceOf(SandboxNotFoundError);
+    for (const expected of [
+      { label: 'sandbox', code: 'OUTCOME_UNKNOWN', stage: 'pre_init', reason: '5s' },
+      { label: 'sandbox', code: 'COMMAND_FAILED', stage: 'post_init', reason: 'fetch failed' }
+    ]) {
+      await expect(runAgentSandboxEntrypoint(params)).resolves.toBeUndefined();
+      expect(logWarn).toHaveBeenLastCalledWith(
+        '[Agent Skills] Entrypoint execution threw',
+        expected
+      );
+    }
+    const logs = JSON.stringify(logWarn.mock.calls);
+    expect(logs).not.toContain(secret);
+    expect(logs).not.toContain(Buffer.from(secret, 'utf-8').toString('base64'));
+    expect(writeFiles).not.toHaveBeenCalled();
   });
 
   it('serializes concurrent initializations on a shared sandboxId and times out when the lock never releases', async () => {

@@ -39,24 +39,92 @@ import {
 import { GetModelSummariesBodySchema, GetModelSummariesResponseSchema } from './summary';
 import { ChannelPath } from './channel';
 import {
-  ReplaceInvalidModelReferencesBodySchema,
-  ReplaceInvalidModelReferencesResponseSchema
-} from './invalidReferences';
+  ModelImpactExistsResponseSchema,
+  ModelImpactQuerySchema,
+  ModelImpactSummaryResponseSchema,
+  ModelReferenceSourcesResponseSchema,
+  ReplaceModelReferencesBodySchema,
+  ReplaceModelReferencesResponseSchema
+} from './references';
 
 export const AIModelPath: OpenAPIPath = {
   ...ChannelPath,
-  '/core/ai/model/invalidReferences/replace': {
+  '/core/ai/model/references/sources': {
+    get: {
+      summary: '获取团队模型引用替换的候选源模型',
+      description:
+        '仅团队 owner 或 root 可调用，返回当前团队含停用状态在内的全部模型与提供商元数据。',
+      tags: [DevApiTagsMap.model],
+      responses: {
+        200: {
+          description: '候选源模型列表及提供商信息',
+          content: { 'application/json': { schema: ModelReferenceSourcesResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/references/impact/summary/invalid': {
+    get: {
+      summary: '查询失效模型引用的影响汇总',
+      tags: [DevApiTagsMap.model],
+      responses: {
+        200: {
+          description: '当前团队的已发布应用或知识库中，引用目录已缺失模型的影响数量',
+          content: { 'application/json': { schema: ModelImpactSummaryResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/references/impact/summary': {
+    get: {
+      summary: '按模型查询引用影响汇总',
+      tags: [DevApiTagsMap.model],
+      requestParams: { query: ModelImpactQuerySchema },
+      responses: {
+        200: {
+          description: '指定模型中仍被已发布应用或知识库引用的模型的影响数量',
+          content: { 'application/json': { schema: ModelImpactSummaryResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/references/impact/exists/invalid': {
+    get: {
+      summary: '检查是否存在失效模型引用',
+      tags: [DevApiTagsMap.model],
+      responses: {
+        200: {
+          description: '当前团队是否存在引用目录已缺失模型的已发布应用或知识库',
+          content: { 'application/json': { schema: ModelImpactExistsResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/references/impact/exists': {
+    get: {
+      summary: '按模型检查是否存在引用影响',
+      tags: [DevApiTagsMap.model],
+      requestParams: { query: ModelImpactQuerySchema },
+      responses: {
+        200: {
+          description: '当前团队是否存在至少一个引用了指定模型的已发布应用或知识库',
+          content: { 'application/json': { schema: ModelImpactExistsResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/references/replace': {
     post: {
-      summary: '替换团队内失效模型引用',
-      description: '仅团队 owner 可调用；同步扫描知识库、应用和全部历史版本。STT 目标仅预留。',
+      summary: '替换团队内的模型引用',
+      description: '仅团队 owner 或 root 可调用，替换知识库和应用当前已发布版本的模型引用。',
       tags: [DevApiTagsMap.model],
       requestBody: {
-        content: { 'application/json': { schema: ReplaceInvalidModelReferencesBodySchema } }
+        content: { 'application/json': { schema: ReplaceModelReferencesBodySchema } }
       },
       responses: {
         200: {
-          description: '同步替换结果；逐条失败记录在统计和失败样例中',
-          content: { 'application/json': { schema: ReplaceInvalidModelReferencesResponseSchema } }
+          description: '批量替换是否完成及失败摘要',
+          content: { 'application/json': { schema: ReplaceModelReferencesResponseSchema } }
         }
       }
     }

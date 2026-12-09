@@ -1,8 +1,6 @@
 /** 管理后台端到端实测 K8s 动态 PVC 在线扩容（基于已保存配置，1Gi -> 2Gi，Redis 租约防并发）。 */
 import { randomUUID } from 'node:crypto';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
-import { getErrorMessage } from '@fastgpt/global/common/error/utils';
-import { replaceSensitiveText } from '@fastgpt/global/common/string/tools';
 import { isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
 import { delayWithSignal } from '@fastgpt/global/common/system/utils';
 import { DEFAULT_SANDBOX_VOLUME_NAME_PREFIX } from '@fastgpt/global/common/system/config/schemas/subservice';
@@ -26,7 +24,7 @@ import {
   ensureSessionVolume,
   resizeSessionVolume
 } from '../../infrastructure/volume/service';
-import { withTimeoutSignal } from '../../utils';
+import { sanitizeSandboxError, withTimeoutSignal } from '../../utils';
 import { getSandboxFilesystemUsage, invalidateIdeAgentPasswordCache } from '../ideAgent';
 import { waitForFilesystemExpansion } from './service';
 
@@ -43,25 +41,6 @@ const RESIZE_VERIFY_TIMEOUT_MS = 45_000;
 const POST_NUDGE_VERIFY_TIMEOUT_MS = 12_000;
 const PROBE_READY_TIMEOUT_SECONDS = 60;
 const PROBE_OP_TIMEOUT_MS = 15_000;
-
-const sanitizeError = ({
-  error,
-  fallback,
-  secrets = []
-}: {
-  error: unknown;
-  fallback: string;
-  secrets?: ReadonlyArray<string>;
-}): string => {
-  let msg = getErrorMessage(error, '').trim() || fallback;
-  for (const s of secrets) {
-    const trimmed = s.trim();
-    if (trimmed.length >= 4) msg = msg.replaceAll(trimmed, '***');
-  }
-  return replaceSensitiveText(msg)
-    .replace(/\bBearer\s+\S+/gi, 'Bearer ***')
-    .slice(0, 300);
-};
 
 /** 基于已保存的 Kubernetes 沙盒配置，端到端实测动态 PVC 在线扩容能力。 */
 export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeResponse> {
@@ -181,7 +160,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
             }
             if (!waitResult.nudgeSucceeded) {
               const nudgeDetail = waitResult.lastNudgeError
-                ? sanitizeError({
+                ? sanitizeSandboxError({
                     error: waitResult.lastNudgeError,
                     fallback: 'metadata patch failed',
                     secrets: [opensandbox.apiKey, opensandbox.volumeManagerToken]
@@ -234,7 +213,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
       return fail('Another PVC dynamic resize test is already running');
     }
     return fail(
-      sanitizeError({
+      sanitizeSandboxError({
         error,
         fallback: 'PVC dynamic resize test failed',
         secrets: [opensandbox.apiKey, opensandbox.volumeManagerToken]

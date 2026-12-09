@@ -28,11 +28,11 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import * as responseModule from '@fastgpt/service/common/response';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import { buildDebugRuntimeNodes } from '@fastgpt/service/core/ai/skill/debugChat';
 import { getEditDebugSandboxId } from '@fastgpt/service/core/ai/skill/edit/config';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { setModelTestMap, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -86,11 +86,11 @@ describe('buildDebugRuntimeNodes', () => {
   const SYSTEM_PROMPT = 'You are a helpful assistant.';
 
   it('should return exactly two nodes and one edge', () => {
-    const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes(
-      SKILL_ID,
-      MODEL_ID,
-      SYSTEM_PROMPT
-    );
+    const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes({
+      skillId: SKILL_ID,
+      modelId: MODEL_ID,
+      systemPrompt: SYSTEM_PROMPT
+    });
     expect(runtimeNodes).toHaveLength(2);
     expect(runtimeEdges).toHaveLength(1);
   });
@@ -98,7 +98,11 @@ describe('buildDebugRuntimeNodes', () => {
   // ── Start node ──────────────────────────────
   describe('start node (workflowStart)', () => {
     it('should be the first node with correct type and isEntry=true', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const startNode = runtimeNodes[0];
 
       expect(startNode.nodeId).toBe(START_NODE_ID);
@@ -108,7 +112,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should have exactly one userChatInput input with empty default value', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const startNode = runtimeNodes[0];
 
       expect(startNode.inputs).toHaveLength(1);
@@ -120,7 +128,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should declare userChatInput and userFiles outputs', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const startNode = runtimeNodes[0];
 
       expect(startNode.outputs).toHaveLength(2);
@@ -138,7 +150,11 @@ describe('buildDebugRuntimeNodes', () => {
   // ── Agent node ──────────────────────────────
   describe('agent node', () => {
     it('should have correct type and isEntry=false with showStatus=true', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       expect(agentNode.nodeId).toBe(AGENT_NODE_ID);
@@ -148,7 +164,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('userChatInput input should reference start node output', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const userInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.userChatInput);
@@ -159,7 +179,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('fileUrlList input should reference start node userFiles output', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const fileInput = runtimeNodes[1].inputs.find((i) => i.key === NodeInputKeyEnum.fileUrlList);
       expect(fileInput).toMatchObject({
         value: [START_NODE_ID, NodeOutputKeyEnum.userFiles],
@@ -168,7 +192,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('aiModelId input should carry the provided model ID', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const modelInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.aiModelId);
@@ -179,7 +207,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('aiSystemPrompt input should carry the provided system prompt', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const promptInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.aiSystemPrompt);
@@ -189,7 +221,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should enable vision preview for uploaded images', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const visionInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.aiChatVision);
@@ -202,7 +238,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('editSkillId input should contain exactly the given skillId', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const editSkillInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.editSkillId);
@@ -213,7 +253,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should not pass session skills or edit debug boolean', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       expect(agentNode.inputs.some((i) => i.key === NodeInputKeyEnum.skills)).toBe(false);
@@ -221,7 +265,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should have an answerText output with static type', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       expect(agentNode.outputs).toHaveLength(1);
@@ -236,7 +284,11 @@ describe('buildDebugRuntimeNodes', () => {
   // ── Edge ────────────────────────────────────
   describe('edge (start -> agent)', () => {
     it('should connect start to agent with waiting status', () => {
-      const { runtimeEdges } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeEdges } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const edge = runtimeEdges[0];
 
       expect(edge.source).toBe(START_NODE_ID);
@@ -245,11 +297,19 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should use correct handle IDs', () => {
-      const { runtimeEdges } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeEdges } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const edge = runtimeEdges[0];
 
-      expect(edge.sourceHandle).toBe(getHandleId(START_NODE_ID, 'source', 'right'));
-      expect(edge.targetHandle).toBe(getHandleId(AGENT_NODE_ID, 'target', 'left'));
+      expect(edge.sourceHandle).toBe(
+        getHandleId({ nodeId: START_NODE_ID, type: 'source', key: 'right' })
+      );
+      expect(edge.targetHandle).toBe(
+        getHandleId({ nodeId: AGENT_NODE_ID, type: 'target', key: 'left' })
+      );
     });
   });
 
@@ -257,7 +317,11 @@ describe('buildDebugRuntimeNodes', () => {
   describe('dynamic value injection', () => {
     it('should inject different edit skill ids correctly', () => {
       const anotherSkillId = '507f1f77bcf86cd799439022';
-      const { runtimeNodes } = buildDebugRuntimeNodes(anotherSkillId, MODEL_ID, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: anotherSkillId,
+        modelId: MODEL_ID,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const editSkillInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.editSkillId);
@@ -266,7 +330,11 @@ describe('buildDebugRuntimeNodes', () => {
 
     it('should inject different models correctly', () => {
       const anotherModelId = '507f1f77bcf86cd799439013';
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, anotherModelId, SYSTEM_PROMPT);
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: anotherModelId,
+        systemPrompt: SYSTEM_PROMPT
+      });
       const agentNode = runtimeNodes[1];
 
       const modelInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.aiModelId);
@@ -274,7 +342,11 @@ describe('buildDebugRuntimeNodes', () => {
     });
 
     it('should inject empty system prompt without error', () => {
-      const { runtimeNodes } = buildDebugRuntimeNodes(SKILL_ID, MODEL_ID, '');
+      const { runtimeNodes } = buildDebugRuntimeNodes({
+        skillId: SKILL_ID,
+        modelId: MODEL_ID,
+        systemPrompt: ''
+      });
       const agentNode = runtimeNodes[1];
 
       const promptInput = agentNode.inputs.find((i) => i.key === NodeInputKeyEnum.aiSystemPrompt);
@@ -456,7 +528,8 @@ describe('debugChat handler — parameter validation', () => {
 
   it('should NOT call sseErrRes with sandbox error when edit-debug sandbox exists', async () => {
     // Create sandbox instance
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -464,7 +537,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -491,7 +566,7 @@ describe('debugChat handler — parameter validation', () => {
   it('should reject read-only collaborators before running edit-debug sandbox', async () => {
     const reader = await getUser(`debug-chat-reader-${getNanoid(6)}`, testUser.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: testUser.teamId,
       resourceId: skillId,
@@ -499,7 +574,8 @@ describe('debugChat handler — parameter validation', () => {
       permission: ReadPermissionVal
     });
 
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -507,7 +583,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -534,7 +612,8 @@ describe('debugChat handler — parameter validation', () => {
   });
 
   it('should prepare and finalize a skill debug chat round with prepared ids', async () => {
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -542,7 +621,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -633,7 +714,7 @@ describe('debugChat handler — parameter validation', () => {
         config: { maxContext: 8192, maxResponse: 2048, quoteMaxToken: 4000 }
       });
       if (scenario === 'collaborator') {
-        await MongoResourcePermission.create({
+        await insertResourcePermissionDoc({
           resourceType: PerResourceTypeEnum.model,
           resourceId: modelId,
           teamId: testUser.teamId,
@@ -641,7 +722,8 @@ describe('debugChat handler — parameter validation', () => {
           permission: ReadPermissionVal
         });
       }
-      await MongoSandboxInstance.create({
+      const now = new Date();
+      await getSandboxInstanceCollection().insertOne({
         provider: 'opensandbox',
         sandboxId: getEditDebugSandboxId(skillId),
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -649,7 +731,9 @@ describe('debugChat handler — parameter validation', () => {
         userId: ChatSourceTypeEnum.skillEdit,
         status: 'running',
         teamId: testUser.teamId,
-        image: 'test-image:latest'
+        image: 'test-image:latest',
+        createdAt: now,
+        lastActiveAt: now
       });
 
       await Call(debugChatApi.default, {

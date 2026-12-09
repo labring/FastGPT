@@ -1,6 +1,10 @@
 import z from 'zod';
 import type { ClientSession } from '../mongo';
 import { DatasetVectorSearchDataSchema } from '@fastgpt/global/core/dataset/vectorData/type';
+import {
+  HNSW_EF_SEARCH_MIN,
+  HNSW_EF_SEARCH_MAX
+} from '@fastgpt/global/core/dataset/vectorData/constants';
 import { IntSchema } from '@fastgpt/global/common/zod';
 
 // Embedding recall item schema
@@ -17,7 +21,7 @@ export const InsertVectorControllerPropsSchema = z.object({
   datasetId: z.string(),
   collectionId: z.string(),
   vectors: z.array(z.array(z.number())),
-  // 全文文本,与 vectors 一一对应(provider=milvus 时写 modeldata_v2 的 text;其他向量库忽略)
+  // 全文原文与 vectors 一一对应；Milvus 写入 text 字段，SQL provider 写库前经外置分析器切词后写入全文列。
   texts: z.array(z.string()).optional()
 });
 export type InsertVectorControllerPropsType = z.infer<typeof InsertVectorControllerPropsSchema>;
@@ -74,7 +78,7 @@ export const EmbeddingRecallCtrlPropsSchema = z.object({
   datasetVectorData: z.array(DatasetVectorSearchDataSchema).optional(),
   vector: z.array(z.number()),
   limit: z.number(),
-  hnswEfSearch: IntSchema.min(100).max(1000).meta({
+  hnswEfSearch: IntSchema.min(HNSW_EF_SEARCH_MIN).max(HNSW_EF_SEARCH_MAX).meta({
     description: '本次 HNSW 搜索宽度，由召回入口统一限制在 100～1000 后传入'
   }),
   forbidCollectionIdList: z.array(z.string()),
@@ -113,11 +117,12 @@ export type VectorStoreHooks = {
 };
 
 // ==================== Vector Controller Interface ====================
-export interface VectorControllerType {
+export type VectorControllerType = {
   /**
-   * Initialize vector database (create tables, indexes, etc.)
+   * Initialize vector database (create tables, indexes, etc.).
+   * Returning `false` signals a degraded initialization failure so callers skip follow-up index preparation.
    */
-  init(): Promise<void>;
+  init(): Promise<boolean | void>;
 
   /**
    * Insert vectors into the database
@@ -138,6 +143,12 @@ export interface VectorControllerType {
   embRecall(props: EmbeddingRecallCtrlPropsType): Promise<EmbeddingRecallResponseType>;
 
   /**
+   * Full-text recall/search within the vector store, returning vector-row IDs and scores.
+   * Ownership verification and chunk deduplication are handled uniformly by the business recall layer.
+   */
+  fullTextRecall(props: FullTextSearchProps): Promise<FullTextRecallResponseType>;
+
+  /**
    * Get vector data by time range
    */
   getVectorDataByTime(start: Date, end: Date): Promise<GetVectorDataByTimeResponseType>;
@@ -146,7 +157,7 @@ export interface VectorControllerType {
    * Get vector count by filters
    */
   getVectorCount(props: GetVectorCountPropsType): Promise<number>;
-}
+};
 
 // ==================== 全文检索共享类型 ====================
 export type FullTextSearchProps = {
@@ -158,8 +169,10 @@ export type FullTextSearchProps = {
   filterCollectionIdList?: string[];
 };
 
+export type FullTextRecallResponseType = EmbeddingRecallResponseType;
+
 export type FullTextSearchItem = {
-  dataId: string; // dataset_data._id,由引擎各自归一化返回(milvus 按向量 id 反查)
+  dataId: string; // dataset_datas._id，原生全文命中按有效向量引用反查为业务 ID
   collectionId: string;
   score: number;
 };
@@ -173,12 +186,11 @@ export type FullTextWriteProps = {
 };
 
 /**
- * 全文检索统一接口。
- * 写/删契约:mongo 实现真实落库;milvus 实现为空(milvus 写/删由向量 insert/update/delete 通道承载,
- * 单表方案全文行即向量行)。
- * 写/删方法均支持可选 session,供 data 层事务内与主数据一并提交(milvus 空实现忽略 session)。
+ * 旧 Mongo 全文集合（dataset_data_texts）兼容存储接口。
+ * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
+ * 原生全文检索统一经 VectorControllerType.fullTextRecall -> searchVectorFullTextDocs 执行，不经过本接口。
  */
-export interface FullTextStore {
+export type FullTextStore = {
   search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;
   write(props: FullTextWriteProps[], session?: ClientSession): Promise<void>;
   deleteByDataId(dataId: string, session?: ClientSession): Promise<void>;
@@ -190,4 +202,4 @@ export interface FullTextStore {
     props: { teamId: string; datasetIds: string[]; collectionIds: string[] },
     session?: ClientSession
   ): Promise<void>;
-}
+};

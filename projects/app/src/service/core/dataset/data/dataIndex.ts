@@ -27,7 +27,7 @@ import {
 import { uniqueDatasetDataMarkdownImageUrls } from '@fastgpt/service/core/dataset/data/utils';
 import { isDatasetDataSystemIndexType } from '@fastgpt/global/core/dataset/data/utils';
 import { minChunkSize } from '@fastgpt/global/core/dataset/training/utils';
-import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/entity';
+import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import { serviceEnv } from '@fastgpt/service/env';
 
 export type DatasetDataIndexDraft = Omit<DatasetDataIndexItemType, 'dataId'> & {
@@ -464,7 +464,12 @@ export class DatasetDataIndexOperation {
       const index = currentIndexes.find((index) => index.dataId === item.dataId);
       if (!index) continue;
 
-      if ((isSameIndex ?? ((current, next) => current.text === next.text))(index, item)) {
+      if (
+        (
+          isSameIndex ??
+          ((current, next) => current.text === next.text && current.type === next.type)
+        )(index, item)
+      ) {
         patchResult.push({
           type: 'unChange',
           index: {
@@ -564,8 +569,8 @@ export class DatasetDataIndexOperation {
     const insertResult = vectorInputItems.length
       ? await insertDatasetDataVector({
           inputs: vectorInputItems.map((item) => item.input),
-          // 全文文本与向量一一对应(provider=milvus 时写 modeldata_v2 的 text)。
-          // imageEmbedding 只写稠密向量,BM25 文本必须为空串(不写图片 URL/S3 key),与迁移行为保持一致。
+          // 全文原文与向量一一对应：Milvus 写入 modeldata_v2，各 SQL 向量库经外置分词后写入 fulltext_tokens。
+          // imageEmbedding 只写稠密向量，全文文本必须为空串（不写图片 URL/S3 key），与迁移行为保持一致。
           texts: vectorInputItems.map((item) => (typeof item.input === 'string' ? item.input : '')),
           model: embModel,
           teamId,
@@ -856,7 +861,7 @@ export class DatasetDataIndexOperation {
       throw error;
     }
 
-    pushCollectionUpdateJob({
+    notifyDatasetCollectionUpdate({
       collectionId: sourceData.collectionId,
       datasetId: sourceData.datasetId,
       teamId: sourceData.teamId
@@ -907,13 +912,33 @@ export class DatasetDataIndexOperation {
       });
     });
 
-    pushCollectionUpdateJob({
-      collectionId: String(data.collectionId),
-      datasetId: String(data.datasetId),
-      teamId: String(data.teamId)
+    notifyDatasetCollectionUpdate({
+      collectionId: data.collectionId,
+      datasetId: data.datasetId,
+      teamId: data.teamId
     });
   }
 }
+
+/**
+ * 通知 collection 重新计算统计信息和更新时间（写后去抖通知）。
+ * 投递失败已由 MQ 服务记录日志，这里统一接住异步 rejection，避免冒泡为未捕获异常，同时保留底层可等待、可报错契约。
+ */
+export const notifyDatasetCollectionUpdate = ({
+  collectionId,
+  datasetId,
+  teamId
+}: {
+  collectionId: string;
+  datasetId: string;
+  teamId: string;
+}) => {
+  void pushCollectionUpdateJob({
+    collectionId: String(collectionId),
+    datasetId: String(datasetId),
+    teamId: String(teamId)
+  }).catch(() => {});
+};
 
 /**
  * 创建一条自定义数据索引及其向量记录。

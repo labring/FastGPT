@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactElement, ReactNode } from 'react';
+import { createElement, type ReactNode } from 'react';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { CanvasNodeProps } from '@/web/core/workflow/editor/canvas/canvasTypes';
 
 const mocks = vi.hoisted(() => ({
   draggableDisabledStates: [] as boolean[],
@@ -101,27 +102,33 @@ const renderNode = ({
   branchIds?: string[];
   condition?: string;
 } = {}) => {
-  const Component = (NodeIfElse as unknown as { type: (props: any) => ReactElement }).type;
   mocks.ifElseList = branchIds.map((branchId) => ({
     branchId,
     condition: 'AND',
     list: [{ condition, valueType: 'input' }]
   }));
 
-  const result = Component({
+  const props: CanvasNodeProps = {
+    id: 'similarity-route',
+    type: FlowNodeTypeEnum.ifElseNode,
     data: {
+      id: 'similarity-route',
       nodeId: 'similarity-route',
-      inputs: [
-        {
-          key: NodeInputKeyEnum.ifElseList,
-          value: mocks.ifElseList
-        }
-      ]
+      name: 'IfElse',
+      flowNodeType: FlowNodeTypeEnum.ifElseNode
     },
-    selected: false
-  });
+    selected: false,
+    dragging: false,
+    zIndex: 0,
+    selectable: true,
+    deletable: true,
+    draggable: true,
+    isConnectable: true,
+    positionAbsoluteX: 0,
+    positionAbsoluteY: 0
+  };
 
-  renderToStaticMarkup(result);
+  renderToStaticMarkup(createElement(NodeIfElse, props));
 };
 
 describe('NodeIfElse branch dragging', () => {

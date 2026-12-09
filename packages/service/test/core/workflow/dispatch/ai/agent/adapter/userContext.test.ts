@@ -119,7 +119,7 @@ const getUserContextMessagesForTest = async ({
 };
 
 describe('buildAgentLoopCoreInputFilesPrompt', () => {
-  it('serializes document, media and unknown files with their usage guidance', () => {
+  it('serializes document, media and unknown files as stable metadata without read_files induction', () => {
     const result = buildAgentLoopCoreInputFilesPrompt([
       {
         name: 'guide.pdf',
@@ -155,14 +155,14 @@ describe('buildAgentLoopCoreInputFilesPrompt', () => {
     expect(result).toContain('<url>https://files.example.com/voice.mp3</url>');
     expect(result).toContain('<url>https://files.example.com/demo.mp4</url>');
     expect(result).not.toContain('<id>');
+    expect(result).not.toContain('<attached>');
+    expect(result).not.toContain('read_files');
     expect(result).toContain('<type>image</type>');
     expect(result).toContain('<type>audio</type>');
     expect(result).toContain('<type>video</type>');
     expect(result).toContain('<type>document</type>');
     expect(result).toContain('<type>unknown</type>');
     expect(result).toContain('<url>/files/archive.zip</url>');
-    expect(result).toContain('若内容已随当前消息附带，请直接查看或收听并回答，无需调用 read_files');
-    expect(result).toContain('不要使用 read_files 读取');
     expect(result).not.toContain('<type>file</type>');
   });
 
@@ -192,6 +192,27 @@ describe('buildAgentLoopCoreInputFilesPrompt', () => {
 
   it('returns empty string when there are no files', () => {
     expect(buildAgentLoopCoreInputFilesPrompt()).toBe('');
+  });
+
+  it('preserves sandboxPath metadata alongside pure file entries', () => {
+    const result = buildAgentLoopCoreInputFilesPrompt([
+      {
+        name: 'voice.mp3',
+        type: ChatFileTypeEnum.audio,
+        url: 'https://files.example.com/voice.mp3',
+        sandboxPath: '/home/sandbox/workspace/user_files/voice.mp3'
+      }
+    ]);
+
+    expect(result).toContain('## 对话文件');
+    expect(result).toContain('<name>voice.mp3</name>');
+    expect(result).toContain('<type>audio</type>');
+    expect(result).toContain('<url>https://files.example.com/voice.mp3</url>');
+    expect(result).toContain(
+      '<sandboxPath>/home/sandbox/workspace/user_files/voice.mp3</sandboxPath>'
+    );
+    expect(result).not.toContain('<attached>');
+    expect(result).not.toContain('read_files');
   });
 });
 

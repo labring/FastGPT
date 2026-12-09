@@ -4,7 +4,7 @@ import {
   getWorkflowNodeModelInputs,
   isWorkflowModelExpression,
   isWorkflowSystemModelInput
-} from '@fastgpt/global/common/workflow/model';
+} from '@fastgpt/global/common/workflow/model/parse';
 import { getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
 import {
   getModelDefault,

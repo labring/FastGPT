@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import handler from '@/pages/api/core/ai/skill/import';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { downloadSkillPackageStream } from '@fastgpt/service/core/ai/skill/package/storage';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { getSkillPackageMaxBytes } from '@fastgpt/service/core/ai/sandbox/config';
@@ -75,8 +77,12 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('demo-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const version = await MongoAgentSkillsVersion.findOne({ skillId: skill?._id }).lean();
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
+    });
     expect(version?.storageKey).toMatch(/\.zip$/);
 
     const storedBuffer = await readStoredPackage(version!.storageKey);
@@ -119,8 +125,12 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('chunked-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const version = await MongoAgentSkillsVersion.findOne({ skillId: skill?._id }).lean();
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
+    });
     expect(version?.storageKey).toMatch(/\.zip$/);
     const storedBuffer = await readStoredPackage(version!.storageKey);
     expect(storedBuffer.equals(content)).toBe(true);
@@ -144,5 +154,35 @@ describe('skill/import stream', () => {
     await expect(
       MongoAgentSkills.findOne({ name: 'package', teamId: user.teamId })
     ).resolves.toBeNull();
+  });
+
+  it('导入技能携带自定义头像时在同一事务内调用 refreshAvatar 移除临时 TTL', async () => {
+    const user = await getUser(`skill-import-avatar-${getNanoid(6)}`);
+    const zip = new JSZip();
+    zip.file('SKILL.md', '---\nname: avatar-skill\n---\n');
+    const content = await zip.generateAsync({ type: 'nodebuffer' });
+    const avatar = `/api/system/img/avatar/${user.teamId}/custom.png`;
+
+    const refreshAvatar = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getS3AvatarSource).mockReturnValueOnce({
+      ...getS3AvatarSource(),
+      refreshAvatar
+    });
+
+    const res = await callImport({
+      content,
+      filename: 'avatar-skill.zip',
+      user,
+      query: { avatar },
+      headers: { 'content-type': 'application/zip' }
+    });
+
+    expect(res).toEqual(expect.objectContaining({ code: 200 }));
+    const skill = await MongoAgentSkills.findById(res.data).lean();
+    expect(skill?.avatar).toBe(avatar);
+    expect(refreshAvatar).toHaveBeenCalledTimes(1);
+    expect(refreshAvatar.mock.calls[0]?.length).toBe(3);
+    expect(refreshAvatar.mock.calls[0]?.[0]).toBe(avatar);
+    expect(refreshAvatar.mock.calls[0]?.[1]).toBeUndefined();
   });
 });

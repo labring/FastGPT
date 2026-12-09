@@ -1,3 +1,4 @@
+import { ServerResponse } from 'node:http';
 import { defaultQAModels } from '@fastgpt/global/core/ai/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -304,12 +305,35 @@ describe('runSkillDebugChat', () => {
 });
 
 describe('handleSkillDebugChat', () => {
+  const createMockApiResponse = () => {
+    const baseRes = new ServerResponse(req);
+    vi.spyOn(baseRes, 'end').mockReturnThis();
+    let ended = false;
+    Object.defineProperty(baseRes, 'writableEnded', {
+      get: () => ended,
+      set: (value: boolean) => {
+        ended = value;
+      },
+      configurable: true
+    });
+    const res: NodeApiResponse = Object.assign(baseRes, {
+      status: vi.fn<NodeApiResponse['status']>().mockReturnThis(),
+      json: vi.fn<NodeApiResponse['json']>()
+    });
+    return {
+      res,
+      markEnded: () => {
+        ended = true;
+      }
+    };
+  };
+
   it('preserves Node rate limiting, SSE initialization and sandbox preparation actions', async () => {
-    const res = { end: vi.fn() } as unknown as NodeApiResponse;
+    const { res } = createMockApiResponse();
     const { agentSandboxPrepareActions } = createTransport();
 
     await expect(
-      handleSkillDebugChat(req, res, body, { agentSandboxPrepareActions })
+      handleSkillDebugChat({ req, res, body, options: { agentSandboxPrepareActions } })
     ).resolves.toBe('');
 
     expect(mocks.teamFrequencyLimit).toHaveBeenCalledWith({
@@ -334,38 +358,37 @@ describe('handleSkillDebugChat', () => {
   });
 
   it('ends a rate-limited response without starting a workflow stream', async () => {
-    const response = { end: vi.fn(), writableEnded: false };
-    const res = response as unknown as NodeApiResponse;
+    const { res, markEnded } = createMockApiResponse();
     mocks.teamFrequencyLimit.mockImplementationOnce(async () => {
-      response.end();
-      response.writableEnded = true;
+      res.end();
+      markEnded();
       return false;
     });
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(mocks.createWorkflowStreamResponseContext).not.toHaveBeenCalled();
     expect(res.end).toHaveBeenCalledOnce();
   });
 
   it('formats an error before stream initialization and ends the Node response', async () => {
-    const res = { end: vi.fn() } as unknown as NodeApiResponse;
+    const { res } = createMockApiResponse();
     const error = new Error('Permission denied');
     mocks.authSkill.mockRejectedValueOnce(error);
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(sseErrRes).toHaveBeenCalledWith(res, error);
     expect(res.end).toHaveBeenCalledOnce();
   });
 
   it('ends the response when persisting a failed workflow also fails', async () => {
-    const res = { end: vi.fn() } as unknown as NodeApiResponse;
+    const { res } = createMockApiResponse();
     mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('Workflow failed'));
     const error = new Error('Failure persistence failed');
     mocks.failChatRound.mockRejectedValueOnce(error);
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(sseErrRes).toHaveBeenCalledWith(res, error);
     expect(streamContext.flushResume).toHaveBeenCalledOnce();

@@ -26,9 +26,15 @@ import {
   parseFileExtensionFromUrl,
   parseFilenameExtension
 } from '@fastgpt/global/common/string/tools';
+import type { LLMAttachedMediaType } from './request/types';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { getMultipleDataToBase64 } from '../../../common/system/constants';
+import {
+  getMultipleDataToBase64,
+  getServiceAxiosMaxContentLength
+} from '../../../common/system/constants';
+import { openS3DownloadAliasByUrl } from '../../../common/s3/download';
+import { readStreamToBuffer } from '../../../common/s3/utils';
 import {
   classifyUrlMediaType,
   createFileClassificationContext,
@@ -264,7 +270,8 @@ export const loadRequestMessages = async ({
   useVideo = false,
   extractFiles,
   fileContext = createFileClassificationContext(),
-  supportReason = false
+  supportReason = false,
+  attachedMediaUrls
 }: {
   messages: ChatCompletionMessageParam[];
   useVision?: boolean;
@@ -274,18 +281,40 @@ export const loadRequestMessages = async ({
   /** 在一次请求或 Agent 运行内复用分类和降级结果，不跨请求共享。 */
   fileContext?: FileClassificationContext;
   supportReason?: boolean;
+  /** 收集本轮实际归一化成功并保留在出站消息中的媒体原始 URL 及其媒体类型。 */
+  attachedMediaUrls?: Map<string, LLMAttachedMediaType>;
 }) => {
+  const recordAttachedMedia = (url: string | undefined, type: LLMAttachedMediaType) => {
+    if (!attachedMediaUrls || !url || url.startsWith('data:')) return;
+    attachedMediaUrls.set(url, type);
+  };
   /**
    * 从 URL 下载二进制内容并转成 data URL。
-   * 用于供应商不能访问内部文件或模型配置要求 base64 的媒体输入。
+   * 仅在 multipleDataToBase64 开启时用于将音视频输入转为内联 base64。
    */
   const loadUrlAsBase64Data = async (url: string) => {
-    const response = await axios.get<ArrayBuffer>(url, {
-      responseType: 'arraybuffer',
-      timeout: 10000
-    });
+    // 本实例签发的下载短链直读存储，沿用网络通道的 10s 时限与共享 axios 响应体上限。
+    const signal = AbortSignal.timeout(10000);
+    const local = await openS3DownloadAliasByUrl({ url, abortSignal: signal });
+    const buffer = await (async () => {
+      if (!local) {
+        return Buffer.from(
+          (await axios.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 10000 })).data
+        );
+      }
+      const maxBytes = getServiceAxiosMaxContentLength();
+      if (local.contentLength !== undefined && local.contentLength > maxBytes) {
+        local.stream.destroy();
+        throw new Error(`S3 object exceeds maximum allowed size (${maxBytes} bytes)`);
+      }
+      return readStreamToBuffer({
+        stream: local.stream,
+        maxBytes,
+        signal
+      });
+    })();
 
-    return `data:;base64,${Buffer.from(response.data).toString('base64')}`;
+    return `data:;base64,${buffer.toString('base64')}`;
   };
 
   /**
@@ -310,7 +339,7 @@ export const loadRequestMessages = async ({
 
   /**
    * 创建图片 content part。
-   * 图片协议当前只需要 URL，内部文件转 base64 的动作由后续归一化阶段处理。
+   * 图片协议当前只需要 URL，是否转 base64 由后续归一化阶段按 multipleDataToBase64 开关处理。
    */
   const createImageContentPart = (
     url: string
@@ -357,15 +386,15 @@ export const loadRequestMessages = async ({
   });
 
   /**
-   * 判断媒体是否需要在服务端转 base64。
-   * 本地路径只有服务端能读取；multipleDataToBase64 用于兼容不支持远程 URL 的模型。
+   * 判断对话媒体是否需要在服务端转 base64。
+   * 严格只看 multipleDataToBase64：关闭时无论绝对还是相对路径都不在服务端拉取二进制，避免大文件导致内存溢出。
    * 开关在本次请求入口只取一次：若逐条媒体求值，管理员中途保存配置会触发快照
-   * 重载，导致同一次请求部分图片转 base64、部分保留远程 URL 的混合形态。
+   * 重载，导致同一次请求部分媒体转 base64、部分保留 URL 的混合形态。
    */
   const multipleDataToBase64 = getMultipleDataToBase64();
-  const shouldLoadMediaAsBase64 = (url: string) => {
-    return url.startsWith('/') || multipleDataToBase64;
-  };
+  /** 关闭强制转 base64 时，相对路径无法被模型供应商访问，视为无效媒体直接丢弃，避免透传报错或拉流占满内存。 */
+  const isInvalidPassthroughMediaUrl = (url: string) =>
+    !multipleDataToBase64 && url.startsWith('/');
 
   /**
    * 剥离系统自动注入的 <system-reminder> 块，仅对用户原始输入做长度判断与链接提取。
@@ -510,7 +539,7 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 归一化图片输入：内部文件或强制配置时转 base64，远程图片直接透传给模型服务。
+   * 归一化图片输入：开启 multipleDataToBase64 时转 base64；关闭时有效 URL 直接透传，相对路径视为无效图片丢弃。
    * 不在 FastGPT 服务端做 HEAD 可访问性校验，避免多图并发请求引发外部连接耗尽 DoS。
    */
   const normalizeImageContentPart = async (
@@ -523,9 +552,13 @@ export const loadRequestMessages = async ({
     }
 
     const imgUrl = imageItem.image_url.url;
-    if (shouldLoadMediaAsBase64(imgUrl)) {
+    if (isInvalidPassthroughMediaUrl(imgUrl)) {
+      return;
+    }
+    if (multipleDataToBase64) {
       try {
         const { completeBase64: base64 } = await loadImageBase64(imgUrl);
+        recordAttachedMedia(imgUrl, ChatFileTypeEnum.image);
 
         return {
           ...imageItem,
@@ -539,11 +572,12 @@ export const loadRequestMessages = async ({
       }
     }
 
+    recordAttachedMedia(imgUrl, ChatFileTypeEnum.image);
     return imageItem;
   };
 
   /**
-   * 归一化音频输入：远程 URL 可直接保留，内部文件或强制 base64 场景转成 data URL。
+   * 归一化音频输入：开启 multipleDataToBase64 时转成 data URL；关闭时保留有效链接，丢弃相对路径。
    */
   const normalizeAudioContentPart = async (
     item: Extract<ChatCompletionContentPart, { type: 'input_audio' }>
@@ -553,12 +587,17 @@ export const loadRequestMessages = async ({
     if (audioData.startsWith('data:')) {
       return audioItem;
     }
+    if (isInvalidPassthroughMediaUrl(audioData)) {
+      return;
+    }
 
-    if (!shouldLoadMediaAsBase64(audioData)) {
+    if (!multipleDataToBase64) {
+      recordAttachedMedia(audioData, ChatFileTypeEnum.audio);
       return audioItem;
     }
 
     const data = await loadUrlAsBase64Data(audioData);
+    recordAttachedMedia(audioData, ChatFileTypeEnum.audio);
     return {
       ...audioItem,
       input_audio: {
@@ -580,12 +619,17 @@ export const loadRequestMessages = async ({
     if (videoUrl.startsWith('data:')) {
       return videoItem;
     }
+    if (isInvalidPassthroughMediaUrl(videoUrl)) {
+      return;
+    }
 
-    if (!shouldLoadMediaAsBase64(videoUrl)) {
+    if (!multipleDataToBase64) {
+      recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
       return videoItem;
     }
 
     const url = await loadUrlAsBase64Data(videoUrl);
+    recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
     return {
       ...videoItem,
       video_url: {
@@ -603,6 +647,7 @@ export const loadRequestMessages = async ({
   ): Promise<ChatCompletionContentPart | undefined> => {
     const { key: _key, ...fileItem } = item;
     if (!useVision && !useAudio && !useVideo) return;
+    if (isInvalidPassthroughMediaUrl(fileItem.url)) return;
 
     const parsed = await classifyUrlMediaType({
       url: fileItem.url,
@@ -644,7 +689,7 @@ export const loadRequestMessages = async ({
 
   /**
    * 将 FastGPT 内部媒体 content part 归一化为供应商可消费的消息格式。
-   * 本地路径和强制 base64 开关会在这里统一转换；内部 key 只会被剥离，不参与处理。
+   * 是否转 base64 统一由 multipleDataToBase64 开关决定；内部 key 只会被剥离，不参与处理。
    */
   const normalizeMediaContentParts = async (content: ChatCompletionContentPart[]) => {
     const normalized = await Promise.all(content.map((item) => normalizeMediaContentPart(item)));
@@ -674,6 +719,7 @@ export const loadRequestMessages = async ({
 
           const base64 = await loadCachedToolImageDataUri(toolCallId, imageItem.image_url.url);
           if (!base64) return undefined;
+          recordAttachedMedia(imageItem.image_url.url, ChatFileTypeEnum.image);
           return {
             ...imageItem,
             image_url: {

@@ -2,6 +2,10 @@
     image:  ${{oceanbase.image}}:${{oceanbase.tag}}
     container_name: fastgpt-ob
     restart: always
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     # ports: # 生产环境建议不要暴露
     #   - 2881:2881
     networks:

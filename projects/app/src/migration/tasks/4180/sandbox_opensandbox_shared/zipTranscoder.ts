@@ -9,9 +9,11 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
 import { resolveStorageZipRangeSource } from '@fastgpt/service/common/s3/utils/zipRange';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { deleteOpenSandboxContainer } from '@fastgpt/service/core/ai/sandbox/application/resource';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 import {
   buildTarZstArchiveInfo,
   commitMigratedSandboxArchive,
@@ -127,7 +129,7 @@ export async function transcodeLegacyZipArchiveWithinLease(params: {
     return committed ? 'migrated' : 'skipped';
   } catch (err) {
     if (!cleanupDoneBeforeCommit && archive.sizeBytes > 0) {
-      await s3Source.deleteArchiveObject({ key: archive.objectKey }).catch(() => undefined);
+      await s3Source.removeObject(archive.objectKey).catch(() => undefined);
     }
     throw err;
   }

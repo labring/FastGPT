@@ -1,6 +1,6 @@
 import { getWorkerController, WorkerNameEnum } from './utils';
 import { getLogger, LogCategories } from '../common/logger';
-import { getTokenWorkerCount } from './tokenWorkerConfig';
+import { getTokenWorkerCount, getTokenWorkerResourceLimits } from './tokenWorkerConfig';
 
 const logger = getLogger(LogCategories.SYSTEM);
 
@@ -15,7 +15,8 @@ export const preLoadWorker = async () => {
   const max = getTokenWorkerCount();
   const workerController = getWorkerController({
     name: WorkerNameEnum.countGptMessagesTokens,
-    maxReservedThreads: max
+    maxReservedThreads: max,
+    resourceLimits: getTokenWorkerResourceLimits
   });
 
   await Promise.all(

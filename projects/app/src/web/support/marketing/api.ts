@@ -5,4 +5,4 @@ import type {
 } from '@fastgpt/global/openapi/common/other/api';
 
 export const postFetchWorkflow = (data: FetchWorkflowBodyType) =>
-  POST<FetchWorkflowResponseType>('/support/marketing/fetchWorkflow', data);
+  POST<FetchWorkflowResponseType>({ url: '/support/marketing/fetchWorkflow', data });

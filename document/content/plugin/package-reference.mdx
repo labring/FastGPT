@@ -3,7 +3,7 @@ title: 插件包与 SDK 参考
 description: 工具插件的构建产物、作者侧元信息与 Schema 声明，以及 SDK 和 CLI 入口
 ---
 
-本文面向工具插件作者，说明交付文件与代码中的声明位置。执行命令见[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing)，服务容量和环境变量见[插件运行时配置](/zh-CN/plugin/runtime)。模型预设采用[静态配置贡献流程](/zh-CN/plugin/model-presets)。
+本文面向工具插件作者，说明交付文件与代码中的声明位置。执行命令见[调试、打包与发布](/plugin/debugging-and-publishing)，服务容量和环境变量见[插件运行时配置](/plugin/runtime)。模型预设采用[静态配置贡献流程](/plugin/model-presets)。
 
 ## 构建产物
 
@@ -23,19 +23,20 @@ description: 工具插件的构建产物、作者侧元信息与 Schema 声明�
 
 以下是作者在 SDK 定义中维护的字段。构建生成的 Manifest 结构由所用 CLI 与 SDK 版本决定。
 
-| 声明位置                                                                 | 作用                                                                |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| `manifest.pluginId`                                                      | 稳定的插件标识，用于识别同一插件的不同版本                          |
-| `manifest.version`                                                       | 语义化版本号，供安装和更新时识别版本                                |
-| `manifest.name`、`manifest.description`                                  | 中英文显示名称与功能说明                                            |
-| `manifest.versionDescription`                                            | 本版本的变更说明                                                    |
-| `manifest.tags`                                                          | 插件分类标签                                                        |
-| `createToolHandler({ inputSchema })`                                     | 输入类型、约束、默认值与界面字段说明                                |
-| `createToolHandler({ outputSchema })`                                    | handler 返回值的类型与字段说明                                      |
-| `createToolHandler({ secretSchema })`、`defineToolSet({ secretSchema })` | 密钥配置与敏感字段声明（单工具在 handler 声明，工具集支持顶层共享） |
-| `defineToolSet({ children })`                                            | 工具集的子工具 ID、名称、说明与 handler                             |
+| 声明位置                                                                 | 作用                                                                                       |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `manifest.pluginId`                                                      | 稳定的插件标识，用于识别同一插件的不同版本                                                 |
+| `manifest.version`                                                       | 语义化版本号，供安装和更新时识别版本                                                       |
+| `manifest.name`、`manifest.description`                                  | 中英文显示名称与功能说明                                                                   |
+| `manifest.versionDescription`                                            | 本版本的变更说明                                                                           |
+| `manifest.tags`                                                          | 插件分类标签                                                                               |
+| `manifest.permission`                                                    | 宿主能力权限声明（如 `file-upload:allow`、`model:invoke`、`userInfo:read`）                |
+| `createToolHandler({ inputSchema })`                                     | 输入类型、约束、默认值与界面字段说明；配合 `Model` 可声明模型选择器（`format: 'modelId'`） |
+| `createToolHandler({ outputSchema })`                                    | handler 返回值的类型与字段说明                                                             |
+| `createToolHandler({ secretSchema })`、`defineToolSet({ secretSchema })` | 密钥配置与敏感字段声明（单工具在 handler 声明，工具集支持顶层共享）                        |
+| `defineToolSet({ children })`                                            | 工具集的子工具 ID、名称、说明与 handler                                                    |
 
-工具集的子工具 ID 应保持稳定，保证已配置的工作流可以继续引用。密钥通过 `secretSchema` 声明，handler 从 `ctx.secrets` 读取；图标命名见[工具开发指南](/zh-CN/plugin/system-tool-development#5-图标规范)。
+工具集的子工具 ID 应保持稳定，保证已配置的工作流可以继续引用。密钥通过 `secretSchema` 声明，handler 从 `ctx.secrets` 读取；图标命名见[工具开发指南](/plugin/system-tool-development#5-图标规范)。
 
 CLI 的 `tool` 与 `tool-suite` 用于选择项目骨架。安装后的工具类型、子工具关系和展示信息由构建产物与插件服务共同提供。
 
@@ -43,11 +44,13 @@ CLI 的 `tool` 与 `tool-suite` 用于选择项目骨架。安装后的工具类
 
 执行 handler 时，SDK 提供 `ctx` 运行时上下文参数，支持以下能力：
 
-| 属性 / 方法               | 作用                                                                                                         | 使用场景                          |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------- |
-| `ctx.secrets`             | 包含已配置并解密的敏感配置对象                                                                               | 读取 API Key、Token、私有服务端点 |
-| `ctx.invoke.uploadFile()` | 向 FastGPT 宿主上传文件（`{ file, fileName, contentType }`），返回 `[result, err]` 元组与 `result.accessURL` | 工具输出报表文件、图片或媒体资源  |
-| `ctx.streamResponse()`    | 向客户端流式发送文本回答片段（`{ type: 'answer' \| 'fastAnswer', content }`）                                | 实时流式输出长文本回答内容        |
+| 属性 / 方法                      | 作用                                                                                                                                   | 使用场景                                       |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `ctx.secrets`                    | 包含已配置并解密的敏感配置对象                                                                                                         | 读取 API Key、Token、私有服务端点              |
+| `ctx.invoke.uploadFile()`        | 向 FastGPT 宿主上传文件（`{ file, fileName, contentType }`），返回 `[result, err]` 元组与 `result.accessURL`（需 `file-upload:allow`） | 工具输出报表文件、图片或媒体资源               |
+| `ctx.invoke.createModelClient()` | 创建经宿主通道代理的标准官方 `OpenAI` SDK 客户端，支持 `chat.completions.create()` 流式与非流式调用及平台透明计费（需 `model:invoke`） | 工具内部调用 FastGPT 平台配置的对话/多模态模型 |
+| `ctx.invoke.userInfo()`          | 获取当前调用上下文的用户信息，返回 `[result, err]` 元组（需 `userInfo:read`）                                                          | 需要识别当前操作成员身份的工具                 |
+| `ctx.streamResponse()`           | 向客户端流式发送文本回答片段（`{ type: 'answer' \| 'fastAnswer', content }`）                                                          | 实时流式输出长文本回答内容                     |
 
 ## SDK 与 CLI 入口
 
@@ -61,6 +64,6 @@ CLI 的 `tool` 与 `tool-suite` 用于选择项目骨架。安装后的工具类
 
 ## 交付与安装
 
-- 作者按[验证清单](/zh-CN/plugin/debugging-and-publishing#验证清单)检查构建、输入输出和测试环境真实调用。
-- 团队管理员按[团队安装指南](/zh-CN/plugin/team-installation)安装、更新与删除插件。
-- root 管理员按[系统工具管理指南](/zh-CN/guide/build/tools/system-plugins/upload_system_tool)进行全系统交付。
+- 作者按[验证清单](/plugin/debugging-and-publishing#验证清单)检查构建、输入输出和测试环境真实调用。
+- 团队管理员按[团队安装指南](/plugin/team-installation)安装、更新与删除插件。
+- root 管理员按[系统工具管理指南](/guide/build/tools/system-plugins/upload_system_tool)进行全系统交付。

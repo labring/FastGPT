@@ -1,5 +1,8 @@
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { createTestWorkflowFileContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext as runWithContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -10,7 +13,6 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { WorkflowResourceError } from '@fastgpt/service/core/workflow/resource/service';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as modelGetters from '../../../../../core/ai/model/catalog/service';
 import { runInTestWorkflowContext } from '../context/fixtures';

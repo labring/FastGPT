@@ -3,6 +3,8 @@ import {
   SandboxReadyTimeoutException,
   SandboxUnhealthyException
 } from '@alibaba-group/opensandbox';
+import { getErrText } from '@fastgpt/global/common/error/utils';
+import type { ContentReplaceResult } from './type';
 
 /** OpenSandbox 控制面与数据面内部异常基类，保留错误码与底层 cause 供上层分类处理。 */
 class SandboxException extends Error {
@@ -78,24 +80,88 @@ export class SandboxStateError extends SandboxException {
 /** 沙盒内命令流执行异常，附带原始命令与底层错误原因。 */
 export class CommandExecutionError extends SandboxException {
   readonly command: string;
+  /** 是否已收到 SSE 首包（已启动命令被所有可恢复判定排除，绝不重放）。 */
+  readonly started: boolean;
 
   constructor(
     message: string,
     options: {
       command: string;
+      started?: boolean;
       cause?: Error;
     }
   ) {
     super(message, { code: 'COMMAND_FAILED', cause: options.cause });
     this.command = options.command;
+    this.started = options.started ?? false;
     this.name = 'CommandExecutionError';
   }
 }
 
 const MAX_ERROR_CAUSE_DEPTH = 8;
 
+/** 剥离 `CommandExecutionError` 包装并提取安全原因文本，避免原始命令或 Base64 脚本渗入日志与外层错误。 */
+const getSafeReason = (error: unknown, fallback: string): string => {
+  let source = error;
+  for (let d = 0; d < MAX_ERROR_CAUSE_DEPTH && source instanceof CommandExecutionError; d += 1) {
+    source = source.cause;
+  }
+  if (source instanceof SandboxOutcomeUnknownError) return source.reason;
+  if (source === undefined || source instanceof CommandExecutionError) return fallback;
+  return getErrText(source).trim() || fallback;
+};
+
+/** 非幂等沙盒操作遇未决瞬时超时/断连或部分批次已提交后的结果未知错误（禁止重放，并被可恢复判定排除）。 */
+export class SandboxOutcomeUnknownError extends SandboxException {
+  /** 剥离内部命令包装后的瞬时原因摘要，避免对外泄露内部脚本。 */
+  readonly reason: string;
+  /** 多批次按原文替换部分提交时的逐条结果快照，供上层向模型精确回报已生效与未知条目。 */
+  readonly partialResults?: ContentReplaceResult[];
+
+  constructor(
+    message: string,
+    options?: { reason?: string; cause?: unknown; partialResults?: ContentReplaceResult[] }
+  ) {
+    super(message, { code: 'OUTCOME_UNKNOWN', cause: options?.cause });
+    this.reason = options?.reason?.trim() || getSafeReason(options?.cause, message);
+    this.partialResults = options?.partialResults;
+    this.name = 'SandboxOutcomeUnknownError';
+  }
+}
+
+/** 将沙盒错误转为脱敏后的结构化诊断字段，剥离 `CommandExecutionError` 中的原始命令与脚本。 */
+export function toSafeSandboxErrorLog(error: unknown): {
+  code: string;
+  stage?: 'pre_init' | 'post_init';
+  reason: string;
+} {
+  const reason = getSafeReason(error, 'Command execution failed');
+  if (error instanceof SandboxOutcomeUnknownError) {
+    return {
+      code: error.code,
+      stage:
+        error.cause instanceof CommandExecutionError && error.cause.started
+          ? 'post_init'
+          : 'pre_init',
+      reason
+    };
+  }
+  if (error instanceof CommandExecutionError) {
+    return { code: error.code, stage: error.started ? 'post_init' : 'pre_init', reason };
+  }
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code.trim()
+      : '';
+  return {
+    code: code || (error instanceof Error && error.name ? error.name : 'UNKNOWN_ERROR'),
+    reason
+  };
+}
+
+// 覆盖底层网络断连及 OpenSandbox 1.3.0 SDK 定时中止（createTimedFetch / createRedirectSafeFetch）抛出的普通 Error。
 const TRANSIENT_TRANSPORT_PATTERN =
-  /ENOTCONN|Transport endpoint is not connected|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed/i;
+  /ENOTCONN|Transport endpoint is not connected|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ETIMEDOUT|EPIPE|UND_ERR_|fetch failed|\[\w+\] Request timed out \(timeoutSeconds=|Redirect chain timed out \(overallTimeoutMs=/i;
 
 const DISK_FULL_PATTERN = /\b(?:ENOSPC|EDQUOT)\b|no space left on device|disk quota exceeded/i;
 const FSIZE_LIMIT_PATTERN = /\bSIGXFSZ\b|file size limit exceeded/i;
@@ -252,47 +318,40 @@ const isTransientSandboxConnectNode = (current: unknown): boolean => {
   return Boolean(current && typeof current === 'object' && isTransientTransportError(current));
 };
 
-/**
- * 判断异常或其 `cause` 链是否**明确证实**远端容器已销毁、非 Running 终态或工作区明确不健康。
- *
- * 这是运行态触发 `stop -> 重建` 及数据面非重连放弃的唯一真值边界；瞬时 502/503/504、网络错误
- * 与仅因探测超时的 `SandboxReadyTimeoutException`（非明确非目录返回值）绝不命中。
- */
-export function isConfirmedSandboxUnavailableError(error: unknown): boolean {
-  if (isSandboxFileNotFoundError(error)) {
-    return false;
-  }
-  return hasMatchingErrorInCauseChain({
-    error,
-    predicate: isConfirmedSandboxUnavailableNode
-  });
-}
+const isNonRecoverableBoundaryNode = (current: unknown): boolean =>
+  isFileNotFoundException(current) ||
+  current instanceof SandboxOutcomeUnknownError ||
+  (current instanceof CommandExecutionError && current.started);
 
 /**
- * 判断连接/探测异常是否属于结果未决的瞬时网关、传输或就绪超时错误（不含已确认的容器失效与文件缺失）。
+ * 判断异常或其 `cause` 链是否**明确证实**远端容器已销毁、非 Running 终态或工作区不健康（允许重建与非幂等重放的唯一真值边界）。
  */
+export function isConfirmedSandboxUnavailableError(error: unknown): boolean {
+  let matched = false;
+  for (const current of iterCauseChain(error)) {
+    if (isNonRecoverableBoundaryNode(current)) return false;
+    if (isConfirmedSandboxUnavailableNode(current)) matched = true;
+  }
+  return matched;
+}
+
+/** 判断连接/探测异常是否属于结果未决的瞬时网关、传输或就绪超时错误（不含确认失效与非可恢复边界）。 */
 export function isTransientSandboxConnectError(error: unknown): boolean {
   let hasTransient = false;
   for (const current of iterCauseChain(error)) {
-    if (isFileNotFoundException(current) || isConfirmedSandboxUnavailableNode(current)) {
+    if (isNonRecoverableBoundaryNode(current) || isConfirmedSandboxUnavailableNode(current)) {
       return false;
     }
-    if (isTransientSandboxConnectNode(current)) {
-      hasTransient = true;
-    }
+    if (isTransientSandboxConnectNode(current)) hasTransient = true;
   }
   return hasTransient;
 }
 
-/**
- * 判断底层异常是否代表远端容器丢失或连接中断，适合触发慢路径自愈探测并重试一次。
- */
+/** 判断底层异常是否代表远端容器丢失或连接中断，适合触发慢路径自愈探测（等价于确认失效或瞬时传输异常）。 */
 export function isRecoverableSandboxError(error: unknown): boolean {
   let matched = false;
   for (const current of iterCauseChain(error)) {
-    if (isFileNotFoundException(current)) {
-      return false;
-    }
+    if (isNonRecoverableBoundaryNode(current)) return false;
     if (isConfirmedSandboxUnavailableNode(current) || isTransientSandboxConnectNode(current)) {
       matched = true;
     }

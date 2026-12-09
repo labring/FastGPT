@@ -20,7 +20,7 @@ import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import MultipleRowSelect from '@fastgpt/web/components/common/MySelect/MultipleRowSelect';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import AppConfigItem, { AppConfigItemAction } from './AppConfigItem';
@@ -43,7 +43,7 @@ const TTSSelect = ({
   value?: AppTTSConfigType;
   onChange: (e: AppTTSConfigType) => void;
 }) => {
-  const { t, i18n } = useTranslation();
+  const { t, i18n } = useSafeTranslation();
   const value = inputValue ?? defaultTTSConfig;
   const { getModelProvider } = useUserModelStore();
   const { isOpen, onOpen, onClose } = useDisclosure();
@@ -70,7 +70,7 @@ const TTSSelect = ({
       },
       ...sortModelSelectorModels(ttsModels).map((model) => {
         const providerData = getModelProvider(model.provider, i18n.language);
-        const modelName = t(model.name as any);
+        const modelName = t(model.name);
         return {
           avatar: providerData.avatar,
           label: (

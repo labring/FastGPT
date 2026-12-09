@@ -226,11 +226,25 @@ describe('useChatInputForm', () => {
     expect(textarea.current?.style.height).toBe('128px');
 
     currentWidth = 400;
+    const resizeEntry: ResizeObserverEntry = {
+      borderBoxSize: [],
+      contentBoxSize: [],
+      devicePixelContentBoxSize: [],
+      target: textarea.current!,
+      contentRect: {
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 0,
+        top: 0,
+        right: 400,
+        bottom: 0,
+        left: 0,
+        toJSON: () => ({})
+      }
+    };
     await act(async () => {
-      resizeCallback?.(
-        [{ contentRect: { width: 400 } } as unknown as ResizeObserverEntry],
-        {} as ResizeObserver
-      );
+      resizeCallback?.([resizeEntry], {} as ResizeObserver);
     });
     expect(textarea.current?.style.height).toBe('24px');
     expect(textarea.current?.style.overflowY).toBe('hidden');

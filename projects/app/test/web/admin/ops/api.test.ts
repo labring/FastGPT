@@ -23,7 +23,7 @@ describe('admin ops performance api boundary', () => {
 
   it('returns overview payload when pro service responds with valid overview shape', async () => {
     const validPayload = {
-      meta: { vectorEngine: 'pg', fullTextEngine: 'mongo', bucketGranularity: 'hour' },
+      meta: { searchEngine: 'pg', bucketGranularity: 'hour' },
       summary: { totalCount: 10 },
       trend: [],
       stageStats: []

@@ -1,4 +1,5 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   isNestedParentNodeType,
   type FlowNodeTypeEnum
@@ -29,6 +30,17 @@ import {
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
 
+const isCopiedWorkflowNode = (
+  value: unknown
+): value is Node<FlowNodeItemType, FlowNodeTypeEnum> & { type: FlowNodeTypeEnum } =>
+  isPlainRecord(value) &&
+  typeof value.type === 'string' &&
+  value.type.length > 0 &&
+  isPlainRecord(value.data) &&
+  isPlainRecord(value.position) &&
+  typeof value.position.x === 'number' &&
+  typeof value.position.y === 'number';
+
 export const useKeyboard = () => {
   const { t } = useTranslation();
   const mouseInCanvas = useWorkflowUIValue((v) => v.mouseInCanvas);
@@ -39,7 +51,7 @@ export const useKeyboard = () => {
   const cancelPendingViewport = useWorkflowCanvasValue((v) => v.cancelPendingViewport);
 
   const { copyData } = useCopyData();
-  const { computedNewNodeName } = useWorkflowUtils();
+  const { createNodeNameAllocator } = useWorkflowUtils();
   // 复制只碰 renderer 交互状态（选中、位置），直接读 reactflow store；
   // 清选中走 select 变更漏斗，不用 useReactFlow().setNodes（受控模式下会转成整份 reset 变更）。
   const { screenToFlowPosition, getNodes, zoomIn, zoomOut } = useReactFlow();
@@ -91,13 +103,13 @@ export const useKeyboard = () => {
 
     const copyResult = await navigator.clipboard.readText();
     try {
-      const parseData = JSON.parse(copyResult) as Node<FlowNodeItemType, FlowNodeTypeEnum>[];
+      const parsed: unknown = JSON.parse(copyResult);
       // check is array
-      if (!Array.isArray(parseData)) return;
+      if (!Array.isArray(parsed)) return;
       // filter workflow data
-      const filteredData = parseData.filter(
-        (item) => !!item.type && item.data?.unique !== true && !isNestedParentNodeType(item.type)
-      );
+      const filteredData = parsed
+        .filter(isCopiedWorkflowNode)
+        .filter((item) => item.data.unique !== true && !isNestedParentNodeType(item.type));
 
       if (filteredData.length === 0) return;
 
@@ -112,6 +124,7 @@ export const useKeyboard = () => {
       const originalCenterX = (minX + maxX) / 2;
       const originalCenterY = (minY + maxY) / 2;
 
+      const allocateNodeName = createNodeNameAllocator();
       const newNodes = filteredData.map((item) => {
         const nodeId = getNanoid();
         return {
@@ -120,11 +133,7 @@ export const useKeyboard = () => {
           id: nodeId,
           data: {
             ...item.data,
-            name: computedNewNodeName({
-              templateName: item.data?.name || '',
-              flowNodeType: item.data?.flowNodeType || '',
-              pluginId: item.data?.pluginId
-            }),
+            name: allocateNodeName(item.data?.name ?? ''),
             nodeId,
             parentNodeId: undefined
           },
@@ -149,7 +158,7 @@ export const useKeyboard = () => {
   }, [
     actions,
     clearCanvasSelection,
-    computedNewNodeName,
+    createNodeNameAllocator,
     getMousePosition,
     hasInputtingElement,
     mouseInCanvas,

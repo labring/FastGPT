@@ -6,24 +6,45 @@ import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
 import handler from '@/pages/api/core/app/del';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { getRootUser } from '@test/datas/users';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
+import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  clearChatItemResponseCollection,
+  countChatItemResponseDocs,
+  insertChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
-import { MongoChatFavouriteApp } from '@fastgpt/service/core/chat/favouriteApp/schema';
-import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { countOpenApiDocs } from '@test/utils/openApiFixture';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  countResourcePermissionDocs,
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
+import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
 // Mock dependencies for queue functionality
@@ -63,7 +84,7 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => {
 // Mock S3 and image removal functions
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined)
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue([])
   })
 }));
 
@@ -173,42 +194,48 @@ describe('App Delete API Integration', () => {
     expect(await MongoOutLink.countDocuments({ appId: testApp._id })).toBe(1);
 
     // Create favourite app
-    await MongoChatFavouriteApp.create({
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      appId: testApp._id,
-      name: 'Test Favourite App'
+    const chatFavouriteAppRepo = injectRepo(ChatFavouriteAppRepoToken);
+    const chatSettingRepo = injectRepo(ChatSettingRepoToken);
+    await chatFavouriteAppRepo.upsertManyByTeamAndApp({
+      teamId: String(rootUser.teamId),
+      items: [{ appId: String(testApp._id), order: 0 }]
     });
     expect(
-      await MongoChatFavouriteApp.countDocuments({ teamId: rootUser.teamId, appId: testApp._id })
-    ).toBe(1);
+      await chatFavouriteAppRepo.listAppIdsByTeam({ teamId: String(rootUser.teamId) })
+    ).toContain(String(testApp._id));
 
     // Add to quick apps
-    await MongoChatSetting.findOneAndUpdate(
-      { teamId: rootUser.teamId },
-      { $addToSet: { quickAppIds: String(testApp._id) } },
-      { upsert: true }
-    );
-    const settingBefore = await MongoChatSetting.findOne({ teamId: rootUser.teamId });
+    await chatSettingRepo.deleteByTeam({ teamId: String(rootUser.teamId) });
+    await chatSettingRepo.create({
+      data: {
+        teamId: String(rootUser.teamId),
+        appId: createEntityId(),
+        quickAppIds: [String(testApp._id)]
+      }
+    });
+    const settingBefore = await chatSettingRepo.findByTeam({ teamId: String(rootUser.teamId) });
     expect(settingBefore?.quickAppIds).toContain(String(testApp._id));
 
     // Add to MCP key apps
-    const mcpKey = await MongoMcpKey.create({
-      name: 'Test MCP Key',
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      apps: [
-        {
-          appId: testApp._id,
-          appName: 'Test App',
-          toolName: 'testTool',
-          description: 'Test Tool'
-        }
-      ]
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        name: 'Test MCP Key',
+        teamId: rootUser.teamId,
+        tmbId: rootUser.tmbId,
+        apps: [
+          {
+            appId: String(testApp._id),
+            appName: 'Test App',
+            toolName: 'testTool',
+            description: 'Test Tool'
+          }
+        ]
+      }
     });
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(1);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+      String(testApp._id)
+    );
 
     // Record app usage so delete API verifies app_records cleanup end-to-end
     await appRecordService.recordUsage({
@@ -245,13 +272,13 @@ describe('App Delete API Integration', () => {
     ).not.toContain(String(testApp._id));
     expect(await MongoOutLink.countDocuments({ appId: testApp._id })).toBe(0);
     expect(
-      await MongoChatFavouriteApp.countDocuments({ teamId: rootUser.teamId, appId: testApp._id })
-    ).toBe(0);
-    const settingAfter = await MongoChatSetting.findOne({ teamId: rootUser.teamId });
+      await chatFavouriteAppRepo.listAppIdsByTeam({ teamId: String(rootUser.teamId) })
+    ).not.toContain(String(testApp._id));
+    const settingAfter = await chatSettingRepo.findByTeam({ teamId: String(rootUser.teamId) });
     expect(settingAfter?.quickAppIds).not.toContain(String(testApp._id));
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(0);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).not.toContain(
+      String(testApp._id)
+    );
 
     // Verify queue job was added
     expect(mockQueue.add).toHaveBeenCalledWith(
@@ -268,7 +295,7 @@ describe('App Delete API Integration', () => {
 
     // Cleanup
     await MongoApp.deleteOne({ _id: testApp._id });
-    await MongoMcpKey.deleteOne({ _id: mcpKey._id });
+    await mcpKeyRepo.deleteById({ id: mcpKey._id });
   });
 
   it('should handle folder deletion correctly', async () => {
@@ -326,12 +353,15 @@ describe('App Delete API Integration', () => {
     });
     const pluginId = `commercial-api-delete-test-${Date.now()}`;
 
-    await MongoSystemTool.create({
-      pluginId,
-      customConfig: {
-        name: 'API Delete System Workflow Tool',
-        version: 'test-version',
-        associatedPluginId: String(workflowToolApp._id)
+    const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+    await systemPluginToolRepo.create({
+      data: {
+        pluginId,
+        customConfig: {
+          name: 'API Delete System Workflow Tool',
+          version: 'test-version',
+          associatedPluginId: String(workflowToolApp._id)
+        }
       }
     });
 
@@ -347,11 +377,11 @@ describe('App Delete API Integration', () => {
 
     expect(result.code).toBe(200);
 
-    const systemTool = await MongoSystemTool.findOne({ pluginId }).lean();
+    const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
     expect(systemTool).not.toBeNull();
     expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
 
-    await MongoSystemTool.deleteOne({ pluginId });
+    await connectionMongo.connection.db?.collection('system_plugin_tools').deleteOne({ pluginId });
     await MongoApp.deleteOne({ _id: workflowToolApp._id });
   });
 
@@ -542,12 +572,15 @@ describe('App Delete Data Cleanup Verification', () => {
       const workflowToolAppId = String(workflowToolApp._id);
       const pluginId = `commercial-delete-test-${Date.now()}`;
 
-      await MongoSystemTool.create({
-        pluginId,
-        customConfig: {
-          name: 'System Workflow Tool',
-          version: 'test-version',
-          associatedPluginId: workflowToolAppId
+      const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+      await systemPluginToolRepo.create({
+        data: {
+          pluginId,
+          customConfig: {
+            name: 'System Workflow Tool',
+            version: 'test-version',
+            associatedPluginId: workflowToolAppId
+          }
         }
       });
 
@@ -558,13 +591,101 @@ describe('App Delete Data Cleanup Verification', () => {
         id: 'test-workflow-tool-cleanup-job'
       });
 
-      const systemTool = await MongoSystemTool.findOne({ pluginId }).lean();
+      const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
       expect(systemTool).not.toBeNull();
       expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
       expect(systemTool?.customConfig?.name).toBe('System Workflow Tool');
       expect(await MongoApp.countDocuments({ _id: workflowToolAppId })).toBe(0);
 
-      await MongoSystemTool.deleteOne({ pluginId });
+      await connectionMongo.connection.db
+        ?.collection('system_plugin_tools')
+        .deleteOne({ pluginId });
+    });
+
+    it('should clean up cross-team root log keys as well as app owner log keys on permanent app deletion', async () => {
+      const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const ownerAuth = await getUser(`app-log-keys-owner-${uniqueSuffix}`);
+      const targetApp = await MongoApp.create({
+        name: 'Cross Team Target App',
+        teamId: ownerAuth.teamId,
+        tmbId: ownerAuth.tmbId,
+        type: AppTypeEnum.simple
+      });
+      const siblingApp = await MongoApp.create({
+        name: 'Cross Team Sibling App',
+        teamId: ownerAuth.teamId,
+        tmbId: ownerAuth.tmbId,
+        type: AppTypeEnum.simple
+      });
+      const targetAppId = String(targetApp._id);
+      const siblingAppId = String(siblingApp._id);
+      const repo = injectRepo(AppLogKeysRepoToken);
+
+      try {
+        const ownerSave = await Call(updateLogKeys, {
+          auth: ownerAuth,
+          headers: {},
+          body: {
+            appId: targetAppId,
+            logKeys: [{ key: AppLogKeysEnum.USER, enable: false }]
+          }
+        });
+        expect(ownerSave.code).toBe(200);
+
+        const rootSave = await Call(updateLogKeys, {
+          auth: rootUser,
+          headers: {},
+          body: {
+            appId: targetAppId,
+            logKeys: [{ key: AppLogKeysEnum.TITLE, enable: true }]
+          }
+        });
+        expect(rootSave.code).toBe(200);
+
+        const siblingSave = await Call(updateLogKeys, {
+          auth: ownerAuth,
+          headers: {},
+          body: {
+            appId: siblingAppId,
+            logKeys: [{ key: AppLogKeysEnum.SOURCE, enable: true }]
+          }
+        });
+        expect(siblingSave.code).toBe(200);
+
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: targetAppId })
+        ).not.toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: rootUser.teamId, appId: targetAppId })
+        ).not.toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: siblingAppId })
+        ).not.toBeNull();
+
+        await MongoApp.updateOne({ _id: targetApp._id }, { deleteTime: new Date() });
+
+        await appDeleteProcessor({
+          data: { teamId: ownerAuth.teamId, appId: targetAppId },
+          id: 'test-cross-team-log-keys-job'
+        });
+
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: targetAppId })
+        ).toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: rootUser.teamId, appId: targetAppId })
+        ).toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: siblingAppId })
+        ).not.toBeNull();
+      } finally {
+        await appLogKeysService.deleteByAppId({ appId: targetAppId });
+        await appLogKeysService.deleteByAppId({ appId: siblingAppId });
+        await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
+        await MongoTeamMember.deleteMany({ teamId: ownerAuth.teamId });
+        await MongoTeam.deleteOne({ _id: ownerAuth.teamId });
+        await MongoUser.deleteOne({ _id: ownerAuth.userId });
+      }
     });
   });
 
@@ -601,18 +722,17 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 3. 创建聊天项响应
-    await MongoChatItemResponse.create({
-      appId: appId,
-      teamId: teamId,
-      tmbId: rootUser.tmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      chatItemId: `test-chat-item-${timestamp}`,
-      time: timestamp,
-      text: 'This is a test response',
-      q: 'Test question',
-      a: 'Test answer',
-      responseData: []
-    });
+    await insertChatItemResponseDocs([
+      {
+        appId: appId,
+        teamId: teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: `test-chat-${timestamp}`,
+        chatItemDataId: `test-chat-item-${timestamp}`,
+        time: new Date(timestamp),
+        data: { id: `test-response-${timestamp}` }
+      }
+    ]);
 
     // 4. 创建分享链接
     await MongoOutLink.create({
@@ -628,13 +748,15 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 5. 创建 OpenAPI 配置
-    await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.app,
-      appId: appId,
-      teamId: teamId,
-      tmbId: rootUser.tmbId,
-      apiKey: `test_api_${timestamp}`,
-      limit: 1000
+    await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        appId: String(appId),
+        teamId: String(teamId),
+        tmbId: String(rootUser.tmbId),
+        apiKey: `test_api_${timestamp}`,
+        limit: { maxUsagePoints: 1000 }
+      }
     });
 
     // 6. 创建应用版本
@@ -648,34 +770,29 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 7. 创建聊天输入引导
-    await MongoChatInputGuide.create({
-      appId: appId,
-      text: 'Test input guide',
-      userKey: 'test_user',
-      createTime: timestamp
+    await chatInputGuideService.createMany({
+      appId: String(appId),
+      textList: ['Test input guide']
     });
 
     // 8. 创建精选应用记录
-    await MongoChatFavouriteApp.create({
-      teamId: teamId,
-      tmbId: rootUser.tmbId,
-      appId: appId,
-      name: 'Test Favourite App'
+    await injectRepo(ChatFavouriteAppRepoToken).upsertManyByTeamAndApp({
+      teamId: String(teamId),
+      items: [{ appId: String(appId), order: 0 }]
     });
 
     // 9. 创建快捷应用设置（包含此应用）
-    await MongoChatSetting.findOneAndUpdate(
-      { teamId: teamId },
-      {
-        teamId: teamId,
-        tmbId: rootUser.tmbId,
-        quickAppIds: [appId]
-      },
-      { upsert: true }
-    );
+    await injectRepo(ChatSettingRepoToken).deleteByTeam({ teamId: String(teamId) });
+    await injectRepo(ChatSettingRepoToken).create({
+      data: {
+        teamId: String(teamId),
+        appId: createEntityId(),
+        quickAppIds: [String(appId)]
+      }
+    });
 
     // 10. 创建权限记录
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: teamId,
       tmbId: rootUser.tmbId,
@@ -683,12 +800,11 @@ describe('App Delete Data Cleanup Verification', () => {
       permission: 100 // 100 = write permission
     });
 
-    // 11. 创建日志密钥
-    await MongoAppLogKeys.create({
-      appId: appId,
-      teamId: teamId,
-      key: `test_key_${timestamp}`,
-      createTime: timestamp
+    // 11. 创建日志列配置
+    await appLogKeysService.updateLogKeys({
+      teamId: String(teamId),
+      appId: String(appId),
+      logKeys: []
     });
   }
 
@@ -696,25 +812,34 @@ describe('App Delete Data Cleanup Verification', () => {
   async function verifyTestDataExists(appId: string, teamId: string) {
     expect(await MongoChat.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoChatItem.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatItemResponse.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countChatItemResponseDocs({ appId })).toBeGreaterThan(0);
     expect(await MongoOutLink.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countOpenApiDocs({ appId })).toBeGreaterThan(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBeGreaterThan(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBeGreaterThan(0);
+    expect(
+      await injectRepo(ChatFavouriteAppRepoToken).listAppIdsByTeam({ teamId: String(teamId) })
+    ).toContain(String(appId));
 
-    const chatSettings = await MongoChatSetting.findOne({ teamId });
-    expect(chatSettings?.quickAppIds).toContain(appId);
+    const chatSettings = await injectRepo(ChatSettingRepoToken).findByTeam({
+      teamId: String(teamId)
+    });
+    expect(chatSettings?.quickAppIds).toContain(String(appId));
 
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         resourceType: PerResourceTypeEnum.app,
         teamId,
         resourceId: appId
       })
     ).toBeGreaterThan(0);
 
-    expect(await MongoAppLogKeys.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(
+      await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+        teamId: String(teamId),
+        appId: String(appId)
+      })
+    ).not.toBeNull();
   }
 
   // 辅助函数：验证所有数据被删除
@@ -722,32 +847,41 @@ describe('App Delete Data Cleanup Verification', () => {
     // 验证聊天相关数据被删除
     expect(await MongoChat.countDocuments({ appId })).toBe(0);
     expect(await MongoChatItem.countDocuments({ appId })).toBe(0);
-    expect(await MongoChatItemResponse.countDocuments({ appId })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId })).toBe(0);
 
     // 验证应用配置数据被删除
     expect(await MongoOutLink.countDocuments({ appId })).toBe(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBe(0);
+    expect(await countOpenApiDocs({ appId })).toBe(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBe(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBe(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBe(0);
 
     // 验证用户相关数据被删除
-    expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBe(0);
+    expect(
+      await injectRepo(ChatFavouriteAppRepoToken).listAppIdsByTeam({ teamId: String(teamId) })
+    ).not.toContain(String(appId));
 
     // 验证快捷应用设置被更新
-    const chatSettings = await MongoChatSetting.findOne({ teamId });
-    expect(chatSettings?.quickAppIds).not.toContain(appId);
+    const chatSettings = await injectRepo(ChatSettingRepoToken).findByTeam({
+      teamId: String(teamId)
+    });
+    expect(chatSettings?.quickAppIds).not.toContain(String(appId));
 
     // 验证权限数据被删除
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         resourceType: PerResourceTypeEnum.app,
         teamId,
         resourceId: appId
       })
     ).toBe(0);
 
-    // 验证日志密钥被删除
-    expect(await MongoAppLogKeys.countDocuments({ appId })).toBe(0);
+    // 验证日志列配置被删除
+    expect(
+      await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+        teamId: String(teamId),
+        appId: String(appId)
+      })
+    ).toBeNull();
   }
 
   // 辅助函数：清理测试数据
@@ -755,23 +889,39 @@ describe('App Delete Data Cleanup Verification', () => {
     await mongoSessionRun(async (session) => {
       await MongoChat.deleteMany({ appId }, { session });
       await MongoChatItem.deleteMany({ appId }, { session });
-      await MongoChatItemResponse.deleteMany({ appId }, { session });
+      await clearChatItemResponseCollection({ appId }, { session });
       await MongoOutLink.deleteMany({ appId }, { session });
-      await MongoOpenApi.deleteMany({ appId }, { session });
+      await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
+        teamId: String(teamId),
+        appIds: [String(appId)],
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoAppVersion.deleteMany({ appId }, { session });
-      await MongoChatInputGuide.deleteMany({ appId }, { session });
-      await MongoChatFavouriteApp.deleteMany({ teamId, appId }, { session });
-      await MongoResourcePermission.deleteMany(
-        {
-          resourceType: PerResourceTypeEnum.app,
-          teamId,
-          resourceId: appId
-        },
-        { session }
-      );
-      await MongoAppLogKeys.deleteMany({ appId }, { session });
-      await MongoSystemTool.deleteMany({ 'customConfig.associatedPluginId': appId }, { session });
-      await MongoChatSetting.deleteMany({ teamId }, { session });
+      await chatInputGuideService.deleteByAppId({
+        appId: String(appId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
+      await injectRepo(ChatFavouriteAppRepoToken).deleteByTeamAndApps({
+        teamId: String(teamId),
+        appIds: [String(appId)],
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
+      await deleteResourcePermissionDocs({
+        resourceType: PerResourceTypeEnum.app,
+        teamId,
+        resourceId: appId
+      });
+      await appLogKeysService.deleteByAppId({
+        appId: String(appId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
+      await connectionMongo.connection.db
+        ?.collection('system_plugin_tools')
+        .deleteMany({ 'customConfig.associatedPluginId': appId }, { session });
+      await injectRepo(ChatSettingRepoToken).deleteByTeam({
+        teamId: String(teamId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
     });
   }
 });

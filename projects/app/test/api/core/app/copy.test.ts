@@ -34,17 +34,25 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 describe('Copy', () => {
   it('should return success', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -111,7 +119,7 @@ describe('Copy', () => {
         agentModel: 'gpt-4o-mini'
       }
     ]);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.members[0].teamId,
       resourceId: String(readableDataset._id),
@@ -224,7 +232,7 @@ describe('Copy', () => {
         session
       });
 
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -329,7 +337,7 @@ describe('Copy', () => {
         Promise.all([
           MongoApp.countDocuments({ teamId: owner.teamId }),
           MongoAppVersion.countDocuments(),
-          MongoResourcePermission.countDocuments()
+          countResourcePermissionDocs()
         ]);
       const before = await countResources();
       const denied = await copy();
@@ -479,4 +487,87 @@ describe('Copy', () => {
       );
     }
   );
+
+  it('rolls back legacy Mongo avatar copy on quota rejection or transaction failure and commits it on success', async () => {
+    configureAgentQuota();
+    const { owner } = await getFakeUsers(0);
+    const imageRepo = injectRepo(ImageRepoToken);
+    const sourceImage = await imageRepo.create({
+      data: {
+        teamId: owner.teamId,
+        binary: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+        metadata: { mime: 'image/jpeg' }
+      }
+    });
+    const legacyAvatarUrl = `${imageBaseUrl}${sourceImage._id}.jpeg`;
+    const sourceId = await createapi.onCreateApp({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'legacy-avatar-source',
+      avatar: legacyAvatarUrl,
+      type: AppTypeEnum.simple,
+      nodes: []
+    });
+
+    // 1. 事务提交前失租回滚：使用真实 Mongo 事务验证旧版 Mongo 图片副本随事务一起回滚，不留孤儿记录。
+    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+      '@fastgpt/service/common/mongo/sessionRun'
+    );
+    const sessionRunSpy = vi
+      .spyOn(sessionRunModule, 'mongoSessionRun')
+      .mockImplementation(actualSessionRun.mongoSessionRun);
+    let leaseAssertCalled = false;
+    const leaseLostSpy = vi
+      .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+      .mockImplementationOnce(async (_opts, fn) =>
+        fn({
+          signal: new AbortController().signal,
+          assertValid: () => {
+            leaseAssertCalled = true;
+            throw new Error('lease lost during legacy avatar copy');
+          }
+        })
+      );
+    try {
+      const txFailRes = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
+        copyapi.default,
+        { auth: owner, body: { appId: sourceId } }
+      );
+      expect(leaseAssertCalled).toBe(true);
+      expect(txFailRes.code).toBe(500);
+      expect(txFailRes.error).toBeInstanceOf(Error);
+      expect((txFailRes.error as Error).message).toBe('lease lost during legacy avatar copy');
+      expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
+    } finally {
+      sessionRunSpy.mockRestore();
+      leaseLostSpy.mockRestore();
+    }
+
+    // 2. 配额拒绝：未进入落库事务，不复制旧版 Mongo 图片。
+    await MongoApp.insertMany(
+      Array.from({ length: 9 }, () => ({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'existing-agent',
+        type: AppTypeEnum.chatAgent
+      }))
+    );
+    const quotaFailRes = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
+      copyapi.default,
+      { auth: owner, body: { appId: sourceId } }
+    );
+    expect(quotaFailRes.error).toBe(TeamErrEnum.appAmountNotEnough);
+
+    // 腾出 1 个配额后复制成功，校验最终仅有「原图 + 成功副本」2 条图片记录（前两次失败均产生 0 条孤儿）。
+    await MongoApp.deleteOne({ teamId: owner.teamId, name: 'existing-agent' });
+    const successRes = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
+      copyapi.default,
+      { auth: owner, body: { appId: sourceId } }
+    );
+    expect(successRes.code).toBe(200);
+    const copiedApp = await MongoApp.findById(successRes.data.appId).lean();
+    expect(copiedApp?.avatar).toContain(imageBaseUrl);
+    expect(copiedApp?.avatar).not.toBe(legacyAvatarUrl);
+    expect(await imageRepo.deleteByTeam({ teamId: owner.teamId })).toBe(2);
+  });
 });

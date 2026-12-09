@@ -1,19 +1,16 @@
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { addDatasetDeleteJob, type DatasetDeleteJobData } from './index';
-import {
-  delDatasetRelevantData,
-  findDatasetAndAllChildren,
-  dispatchDatasetStorageCleanup
-} from '../controller';
-import { MongoDatasetCollectionTags } from '../tag/schema';
-import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
+import { delDatasetRelevantData, findDatasetAndAllChildren } from '../controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { MongoDataset } from '../schema';
 import { markDatasetsForDeletion } from './mongo/mark';
 import { removeImageByPath } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeDatasetVectorIndexes } from '../vectorData/service';
 
@@ -66,33 +63,31 @@ const deleteDatasets = async ({
   await removeDatasetVectorIndexes({ teamId, datasetIds });
 
   // delete collection.tags
-  await MongoDatasetCollectionTags.deleteMany({
+  await datasetCollectionTagService.deleteByDatasets({
     teamId,
-    datasetId: { $in: datasetIds }
+    datasetIds
   });
 
-  await MongoDatasetCollectionTagsV2.deleteMany({
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  await datasetCollectionTagV2Repo.deleteByDatasets({
     teamId,
-    datasetId: { $in: datasetIds }
+    datasetIds
   });
 
-  // Delete dataset avatar
-  for await (const dataset of datasets) {
-    await removeImageByPath(dataset.avatar);
-  }
-
-  const cleanupJobs = await mongoSessionRun((session) =>
+  await mongoSessionRun((session) =>
     delDatasetRelevantData({ datasets, session, deleteDataset: true })
   );
-  // 队列失败时保留已软删除的库文档；重试仍能构造总目录，无需逐对象清理记录。
-  await dispatchDatasetStorageCleanup(cleanupJobs);
 
   await mongoSessionRun(async (session) => {
-    await resourcePermissionRepo.deleteByResources({
-      teamId,
+    // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。
+    for (const dataset of datasets) {
+      await removeImageByPath(dataset.avatar, session);
+    }
+    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+      teamId: String(teamId),
       resourceType: PerResourceTypeEnum.dataset,
-      resourceIds: datasetIds,
-      session
+      resourceIds: datasetIds.map(String),
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
     await MongoDataset.deleteMany({ teamId, _id: { $in: datasetIds } }, { session });
   });

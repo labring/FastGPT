@@ -235,6 +235,7 @@ for (const [locale, homeOrigin, timestamp] of [
       locale === 'zh-CN'
         ? [
             '    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/single-locale" />',
+            '    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/single-locale" />',
             '    <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/single-locale" />'
           ].join('\n')
         : [
@@ -249,6 +250,7 @@ for (const [locale, homeOrigin, timestamp] of [
     <loc>${docsOrigin}/guide</loc>
     <lastmod>${timestamp}</lastmod>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/guide" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/guide" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/guide" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/guide" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/guide" />
@@ -257,6 +259,7 @@ for (const [locale, homeOrigin, timestamp] of [
     <loc>${docsOrigin}/fallback</loc>
     <lastmod>2026-10-01T00:00:00Z</lastmod>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/fallback" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/fallback" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/fallback" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/fallback" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/fallback" />
@@ -264,6 +267,7 @@ for (const [locale, homeOrigin, timestamp] of [
   <url>
     <loc>${docsOrigin}/undated</loc>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/undated" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/undated" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/undated" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/undated" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/undated" />
@@ -319,7 +323,14 @@ for (const [homeOrigin, docsOrigin] of [
     });
     const response = GET();
     assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get('cache-control'),
+      'public, max-age=300, s-maxage=3600, must-revalidate'
+    );
     const text = await response.text();
+    assert.ok(!/User-Agent:\s*bingbot/i.test(text), 'robots.txt must not block bingbot');
+    assert.ok(!/User-Agent:\s*googlebot/i.test(text), 'robots.txt must not block Googlebot');
+    assert.ok(!/^Disallow:\s*\/\s*$/m.test(text), 'robots.txt must not disallow root');
     for (const agent of [
       '*',
       'OAI-SearchBot',
@@ -814,6 +825,7 @@ test('middleware resolves section landings, language roots, and historical paths
     ['/zh-CN/docs/introduction/FAQ/docker', '/zh-CN/self-host/troubleshooting/faq'],
     ['/zh-CN/self-host/config/json', '/zh-CN/self-host/config/env'],
     ['/zh-CN/self-host/config/sandbox/common', '/zh-CN/self-host/config/sandbox/opensandbox'],
+    ['/zh-CN/self-host/config/sandbox/sealosdevbox', '/zh-CN/self-host/config/sandbox/opensandbox'],
     ['/zh-CN/docs/introduction/development/configuration', '/zh-CN/self-host/config/env'],
     ['/zh-CN/docs/introduction/development/signoz', '/zh-CN/self-host/config/signoz'],
     [
@@ -1353,7 +1365,7 @@ test('openapi.json and [lang]/openapi.json serve locale-isolated OpenAPI 3.1 spe
     const bodyText = await response.text();
     const parsed = JSON.parse(bodyText);
     assert.equal(parsed.openapi, '3.1.0');
-    assert.equal(Object.keys(parsed.paths).length, 50);
+    assert.equal(Object.keys(parsed.paths).length, 51);
     assert.equal(parsed.servers[0]?.url, expectedServer);
     assert.ok(
       !bodyText.includes(forbiddenServer),
@@ -1422,4 +1434,23 @@ test('openapi.json and [lang]/openapi.json serve locale-isolated OpenAPI 3.1 spe
     { params: Promise.resolve({ lang: 'fr' }) }
   );
   assert.equal(unknownRes.status, 404);
+});
+
+test('next.config.ts attaches X-Robots-Tag: noindex to raw deploy and skill assets', async () => {
+  const nextConfigMod = loadModule('../next.config.ts', {
+    imports: {
+      'fumadocs-mdx/next': { createMDX: () => (cfg) => cfg }
+    }
+  });
+  const headerRules = await nextConfigMod.default.headers();
+  const findRule = (source) => headerRules.find((rule) => rule.source === source);
+
+  for (const source of ['/deploy/:path*', '/cli/skill.md', '/skills/:path*']) {
+    const rule = findRule(source);
+    assert.ok(rule, `Missing headers rule for ${source}`);
+    assert.ok(
+      rule.headers.some((h) => h.key === 'X-Robots-Tag' && h.value === 'noindex'),
+      `Expected X-Robots-Tag: noindex on ${source}`
+    );
+  }
 });

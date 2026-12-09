@@ -154,6 +154,7 @@ describe('nodeInputTypeToInputType', () => {
     [FlowNodeInputTypeEnum.multipleSelect, InputTypeEnum.multipleSelect],
     [FlowNodeInputTypeEnum.JSONEditor, InputTypeEnum.JSONEditor],
     [FlowNodeInputTypeEnum.selectLLMModel, InputTypeEnum.selectLLMModel],
+    [FlowNodeInputTypeEnum.selectDataset, InputTypeEnum.selectDataset],
     [FlowNodeInputTypeEnum.fileSelect, InputTypeEnum.fileSelect],
     [FlowNodeInputTypeEnum.timePointSelect, InputTypeEnum.timePointSelect],
     [FlowNodeInputTypeEnum.timeRangeSelect, InputTypeEnum.timeRangeSelect]

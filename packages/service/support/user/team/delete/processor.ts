@@ -3,20 +3,21 @@ import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { MongoApp } from '../../../../core/app/schema';
 import { MongoDataset } from '../../../../core/dataset/schema';
-import { MongoOpenApi } from '../../../openapi/schema';
-import { MongoGroupMemberModel } from '../../../permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '../../../permission/memberGroup/memberGroupSchema';
 import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
 import { MongoOrgModel } from '../../../permission/org/orgSchema';
-import { resourcePermissionRepo } from '../../../permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
 import { MongoTeamMember } from '../teamMemberSchema';
 import { MongoTeam } from '../teamSchema';
-import { MongoMcpKey } from '../../../mcp/schema';
-import { MongoChatSetting } from '../../../../core/chat/setting/schema';
-import { MongoChatFavouriteApp } from '../../../../core/chat/favouriteApp/schema';
-import { MongoDiscountCoupon } from '../../../wallet/discountCoupon/schema';
-import { MongoTeamAudit } from '../../audit/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
@@ -63,36 +64,24 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await imageService.deleteImagesByTeam({ teamId });
 
       // 3. 删除门户
-      await MongoChatSetting.deleteMany({
-        teamId
-      });
-      await MongoChatFavouriteApp.deleteMany({
-        teamId
-      });
+      await injectRepo(ChatSettingRepoToken).deleteByTeam({ teamId: String(teamId) });
+      await injectRepo(ChatFavouriteAppRepoToken).deleteByTeam({ teamId: String(teamId) });
 
       // 4. 删除独立资源
       // 删除 API key
-      await MongoOpenApi.deleteMany({
-        teamId
-      });
+      await injectRepo(OpenApiRepoToken).deleteByTeam({ teamId });
       // 分享链接直接绑定团队；不能只依赖 app delete 队列清理，避免队列延迟期间继续可访问。
       await MongoOutLink.deleteMany({
         teamId
       });
       // 删除 MCP
-      await MongoMcpKey.deleteMany({
-        teamId
-      });
+      await injectRepo(McpKeyRepoToken).deleteByTeam({ teamId });
       // 审计日志
-      await MongoTeamAudit.deleteMany({
-        teamId
-      });
+      await injectRepo(TeamAuditRepoToken).deleteByTeam({ teamId });
 
       // 5. 删除财务相关
       // 删除优惠券
-      await MongoDiscountCoupon.deleteMany({
-        teamId
-      });
+      await injectRepo(TeamDiscountCouponRepoToken).deleteByTeam({ teamId: String(teamId) });
 
       await MongoTeamSub.deleteMany({
         teamId
@@ -111,16 +100,18 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
 
       // 6. 删除团队信息
       // 删除权限
-      await resourcePermissionRepo.deleteByTeam(teamId);
+      await injectRepo(ResourcePermissionRepoToken).deleteByTeam({ teamId: String(teamId) });
 
-      // 删除群组
-      const groups = await MongoMemberGroupModel.find({ teamId });
-      await MongoGroupMemberModel.deleteMany({
-        groupId: { $in: groups.map((item) => item._id) }
-      });
-      await MongoMemberGroupModel.deleteMany({
-        teamId
-      });
+      // 删除群组：仅按 _id 窄投影提取全部权威群组 ID，避免历史坏字段跳过群组导致成员关系残留
+      const normalizedTeamId = String(teamId);
+      const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+      const groupIds = await memberGroupRepo.listIdsByTeam({ teamId: normalizedTeamId });
+      if (groupIds.length > 0) {
+        await injectRepo(GroupMemberRepoToken).deleteByGroupIds({
+          groupIds
+        });
+      }
+      await memberGroupRepo.deleteByTeam({ teamId: normalizedTeamId });
 
       // 删除组织
       await MongoOrgModel.deleteMany({

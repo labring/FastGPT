@@ -1,5 +1,5 @@
-import type { ReqHeaderAuthType } from '../type';
-import { type AuthModeType } from '../type';
+import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
+import type { ReqHeaderAuthType, AuthModeType } from '../type';
 import { SERVICE_LOCAL_HOST } from '../../../common/system/tools';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import Cookie from 'cookie';
@@ -12,6 +12,18 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import {
+  SESSION_ACCESS_COOKIE_NAME,
+  SESSION_API_PATH,
+  SESSION_REFRESH_COOKIE_NAME
+} from '@fastgpt/global/support/user/session/constants';
+import type { SessionCredentials } from '@fastgpt/global/support/user/session/type';
+import {
+  isNativeSessionTransport,
+  readRequestSessionCredentials,
+  readSessionContextHeader
+} from '../../user/session/http';
 
 export const authCert = async (props: AuthModeType) => {
   const result = await parseHeaderCert(props);
@@ -38,17 +50,13 @@ export async function parseHeaderCert({
   authAppApiKey = false,
   allowAccountCancellation = false
 }: AuthModeType) {
-  // parse jwt
-  async function authCookieToken(cookie?: string, token?: string) {
-    // 获取 cookie
-    const cookies = Cookie.parse(cookie ?? '');
-    const cookieToken = token || cookies[TokenName];
-
-    if (!cookieToken) {
-      return Promise.reject(ERROR_ENUM.unAuthorization);
+  // 按 Cookie 优先于 Header 且单通道不交叉的原则解析会话 Access Token
+  async function authSessionAccessToken(accessToken?: string) {
+    if (!accessToken) {
+      throw new Error(SessionErrEnum.accessMissing);
     }
 
-    return { ...(await authUserSession(cookieToken)), sessionId: cookieToken };
+    return authUserSession(accessToken);
   }
   // from authorization get apikey
   async function parseAuthorization(authorization?: string) {
@@ -102,7 +110,10 @@ export async function parseHeaderCert({
     }
   }
 
-  const { cookie, token, rootkey, authorization } = (req.headers || {}) as ReqHeaderAuthType;
+  const { rootkey, authorization } = (req.headers || {}) as ReqHeaderAuthType;
+  const sessionCredentials = authToken
+    ? readRequestSessionCredentials(req)
+    : { channel: 'none' as const };
 
   const {
     uid,
@@ -114,7 +125,7 @@ export async function parseHeaderCert({
     isRoot,
     sourceName,
     sessionId,
-    sessionCreatedAt,
+    session,
     legacyAppId,
     parsedAppId,
     apiKeyAuthProxy,
@@ -141,9 +152,19 @@ export async function parseHeaderCert({
         sourceName: authResponse.sourceName
       };
     }
-    if (authToken && (token || cookie)) {
-      // user token(from fastgpt web)
-      const sessionData = await authCookieToken(cookie, token);
+    if (authToken && sessionCredentials.channel !== 'none') {
+      // Cookie 通道优先于 Header 通道；命中 Cookie 通道时即便缺少 AT 也不回退读取 Header。
+      const sessionData = await authSessionAccessToken(sessionCredentials.accessToken);
+      // 浏览器多标签共享固定 Cookie：若请求携带页面已知上下文且与当前 Cookie 不一致，拒绝写入并要求同步页面。
+      if (sessionCredentials.channel === 'cookie') {
+        const expectedContext = readSessionContextHeader(req);
+        if (
+          expectedContext &&
+          expectedContext !== `${sessionData.sessionId}:${sessionData.session.contextVersion}`
+        ) {
+          throw new Error(SessionErrEnum.contextChanged);
+        }
+      }
 
       return {
         uid: sessionData.userId,
@@ -154,7 +175,7 @@ export async function parseHeaderCert({
         authType: AuthUserTypeEnum.token,
         isRoot: sessionData.isRoot,
         sessionId: sessionData.sessionId,
-        sessionCreatedAt: sessionData.createdAt
+        session: sessionData.session
       };
     }
     if (authRoot && rootkey) {
@@ -171,7 +192,9 @@ export async function parseHeaderCert({
       };
     }
 
-    return Promise.reject(ERROR_ENUM.unAuthorization);
+    return Promise.reject(
+      authToken ? new Error(SessionErrEnum.accessMissing) : ERROR_ENUM.unAuthorization
+    );
   })();
 
   if (!authRoot && (!teamId || !tmbId)) {
@@ -207,11 +230,9 @@ export async function parseHeaderCert({
     apikey: openApiKey,
     isRoot: !!isRoot,
     sessionId,
-    sessionCreatedAt
+    session
   };
 }
-
-export const TokenName = 'fastgpt_token';
 
 /** 统一生成登录 Cookie 属性，确保写入与清理行为一致。 */
 const getAuthCookieOptions = () => ({
@@ -221,26 +242,65 @@ const getAuthCookieOptions = () => ({
   secure: getSystemInstanceConfig().security.authCookieSecure
 });
 
-/**
- * 写入登录凭证 Cookie；读取当前实例策略，开启后浏览器只会通过 HTTPS 发送凭证。
- */
-export const setCookie = (res: NodeHttpResponse, token: string) => {
-  res.setHeader(
-    'Set-Cookie',
-    Cookie.serialize(TokenName, token, {
-      ...getAuthCookieOptions(),
-      maxAge: 604800
-    })
-  );
+/** 与 webEnv / Next basePath 使用同一前缀归一化，签发和删除必须匹配实际会话请求路径。 */
+const getRefreshCookiePath = () =>
+  `${stripUrlTrailingSlash(serviceEnv.NEXT_PUBLIC_BASE_URL)}/api${SESSION_API_PATH}`;
+
+const getExistingSetCookieHeaders = (res: NodeHttpResponse) => {
+  const existing = res.getHeader?.('Set-Cookie');
+  return existing === undefined
+    ? []
+    : Array.isArray(existing)
+      ? existing.map(String)
+      : [String(existing)];
 };
 
-/** 清理登录凭证 Cookie，并复用写入时的路径与安全属性。 */
-export const clearCookie = (res: NodeHttpResponse) => {
-  res.setHeader(
-    'Set-Cookie',
-    Cookie.serialize(TokenName, '', {
+/**
+ * 写入固定名称的双凭证 Cookie；原生 Header 传输（如 CLI）不下发 Cookie。
+ * Access Cookie 的 Max-Age 与 Refresh 对齐，确保过期后浏览器仍能触发明确过期信号及 SSR 恢复，
+ * 真实有效期由服务端严格校验。
+ */
+export const setCookie = ({
+  res,
+  credentials,
+  req
+}: {
+  res: NodeHttpResponse;
+  credentials: SessionCredentials;
+  req?: NodeHttpRequest;
+}) => {
+  res.setHeader('x-fastgpt-session', JSON.stringify(credentials.session));
+  if (req && isNativeSessionTransport(req)) return;
+  const headers = getExistingSetCookieHeaders(res);
+  const now = Date.now();
+  const refreshMaxAge = Math.max(0, Math.ceil((credentials.session.refreshExpiresAt - now) / 1000));
+  headers.push(
+    Cookie.serialize(SESSION_ACCESS_COOKIE_NAME, credentials.token, {
       ...getAuthCookieOptions(),
-      maxAge: 0
+      maxAge: refreshMaxAge
+    }),
+    Cookie.serialize(SESSION_REFRESH_COOKIE_NAME, credentials.refreshToken, {
+      ...getAuthCookieOptions(),
+      path: getRefreshCookiePath(),
+      maxAge: refreshMaxAge
     })
   );
+  res.setHeader('Set-Cookie', headers);
+};
+
+/** 清理固定名称的 Access 与窄路径 Refresh Cookie；原生 Header 传输不下发 Set-Cookie。 */
+export const clearCookie = (res: NodeHttpResponse, req?: NodeHttpRequest) => {
+  if (req && isNativeSessionTransport(req)) return;
+  res.setHeader('Set-Cookie', [
+    ...getExistingSetCookieHeaders(res),
+    Cookie.serialize(SESSION_ACCESS_COOKIE_NAME, '', {
+      ...getAuthCookieOptions(),
+      maxAge: 0
+    }),
+    Cookie.serialize(SESSION_REFRESH_COOKIE_NAME, '', {
+      ...getAuthCookieOptions(),
+      path: getRefreshCookiePath(),
+      maxAge: 0
+    })
+  ]);
 };

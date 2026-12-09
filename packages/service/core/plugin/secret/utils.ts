@@ -72,7 +72,7 @@ export const evaluateToolSecretValues = ({
         ? rawValue === 'true'
         : rawValue;
 
-    filteredValues[input.key] = valueTypeFormat(valueForFormatting, valueType);
+    filteredValues[input.key] = valueTypeFormat({ value: valueForFormatting, valueType });
   }
 
   return {

@@ -7,7 +7,7 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   PerResourceTypeEnum,
@@ -34,7 +34,7 @@ describe('delHistory api test', () => {
     });
     appId = String(app._id);
     // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -230,7 +230,7 @@ describe('delHistory api test', () => {
     const skillChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: testUser.teamId,
         resourceId: skillId,

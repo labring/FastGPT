@@ -5,8 +5,9 @@
  */
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
-import { MongoAgentSkillsVersion } from '../../../../skill/version/schema';
 import {
   extractSkillMetadataFromMarkdown,
   RUNTIME_SKILL_SCAN_PRUNE_DIRS
@@ -23,7 +24,7 @@ import {
   writeSandboxRuntimeState
 } from '../state';
 import { extractToSandboxDirectory } from '../../ideAgent';
-import { runWithSandboxPvcMaxCapacityRetry } from '../../pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from '../../pvcResize/service';
 import { openSkillPackageTarZstStream } from '../../../../skill/package/storage';
 
 const logger = getLogger(LogCategories.MODULE.AI.AGENT);
@@ -78,8 +79,10 @@ export const getAgentSkillInfos = async ({
     deployedSkillVersions?.map((version) => [normalizeSandboxDir(version.targetDir), version]) || []
   );
 
+  // SKILL.md 扫描为只读命令，允许在首包前遇未决瞬时超时自愈后安全重放。
   const { exitCode, stdout, stderr } = await sandbox.execute(
-    buildSkillInfoFindCommand(scanDirectories)
+    buildSkillInfoFindCommand(scanDirectories),
+    { idempotent: true }
   );
   if (exitCode !== 0) {
     logger.warn('[Agent Skills] Find command failed for directories', {
@@ -181,17 +184,17 @@ export const injectAgentSkillFilesToSandbox = async ({
   if (skills.length === 0) return [];
 
   const currentVersionIds = skills
-    .map((skill) => skill.currentVersionId)
-    .filter((id): id is NonNullable<typeof id> => !!id);
+    .map((skill) => (skill.currentVersionId ? String(skill.currentVersionId) : undefined))
+    .filter((id): id is string => Boolean(id));
   const currentVersions =
     currentVersionIds.length > 0
-      ? await MongoAgentSkillsVersion.find({
-          _id: { $in: currentVersionIds }
+      ? await injectRepo(AgentSkillsVersionRepoToken).findStorageByIds({
+          ids: currentVersionIds
         })
       : [];
   const versionMap = new Map<string, (typeof currentVersions)[number]>();
   for (const version of currentVersions) {
-    versionMap.set(String(version.skillId), version);
+    versionMap.set(version.skillId, version);
   }
 
   const deployableSkills = skills.flatMap((skill) => {
@@ -244,8 +247,9 @@ export const injectAgentSkillFilesToSandbox = async ({
 
     try {
       // 逐包流式解压并在首次 ENOSPC 时清理临时目录、在线扩容至上限后重试一次，避免并发写盘与目录清理争用。
-      await runWithSandboxPvcMaxCapacityRetry({
+      await runWithSandboxPvcDiskFullRetry({
         sandbox,
+        strategy: 'max',
         signal,
         beforeRetry: cleanupTempDirs,
         run: async () => {

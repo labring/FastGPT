@@ -2,15 +2,16 @@ import { readMigrationDomainConfig, readMigrationConfigValue } from './validatio
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import z from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
   SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
   systemInstanceConfigDomainOverrideSchemaMap,
   type SystemInstanceConfigDomainKey
 } from '@fastgpt/global/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { encryptDomainSecrets } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
 type DefaultConfigOverrides = Partial<
   Record<SystemInstanceConfigDomainKey, Record<string, unknown>>
@@ -89,31 +90,15 @@ export const initializeEmptyInstanceConfig = async ({
     };
   });
 
-  try {
-    return await mongoSessionRun(
-      async (session) => {
-        const count = await MongoSystemInstanceConfig.countDocuments({
-          domain: { $in: SYSTEM_INSTANCE_CONFIG_DOMAINS }
-        }).session(session);
-        if (count > 0) return [];
-        // 前面已执行前置 Schema 校验；跳过 Mongoose 终审 validator，避免在代理 backfill 前提前拒绝非 none 沙箱。
-        await MongoSystemInstanceConfig.insertMany(documents, {
-          session,
-          ordered: true,
-          lean: true
-        });
-        return [...SYSTEM_INSTANCE_CONFIG_DOMAINS];
-      },
-      { readPreference: 'primary' }
-    );
-  } catch (error) {
-    // 不同启动事务可能争抢 domain 唯一键；仅在另一方已完整提交时接受其结果。
-    if ((error as { code?: number })?.code === 11000) {
-      const count = await MongoSystemInstanceConfig.countDocuments({
-        domain: { $in: SYSTEM_INSTANCE_CONFIG_DOMAINS }
-      }).read('primary');
-      if (count === SYSTEM_INSTANCE_CONFIG_DOMAINS.length) return [];
-    }
-    throw error;
-  }
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  const { createdDomains } = await runInTransaction(
+    (tx) =>
+      instanceConfigRepo.initializeAllDomainsIfEmpty({
+        documents,
+        totalDomainCount: SYSTEM_INSTANCE_CONFIG_DOMAINS.length,
+        tx
+      }),
+    { repos: [SystemInstanceConfigRepoToken] }
+  );
+  return createdDomains;
 };

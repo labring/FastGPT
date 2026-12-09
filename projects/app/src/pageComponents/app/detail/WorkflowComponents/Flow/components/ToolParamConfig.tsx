@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { Box, Button } from '@chakra-ui/react';
 import { useBoolean } from 'ahooks';
@@ -19,7 +19,7 @@ import { useContextSelector } from 'use-context-selector';
 import { ReferSelector, useReference } from '../nodes/render/RenderInput/templates/Reference';
 
 const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInputItemType[] }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   // nodeId 是可选 prop：hook 必须无条件调用，空 id 时 useNode / useField 返回 undefined。
   const nodeData = useNode(nodeId ?? '', (node) => node?.data);
@@ -50,7 +50,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
     }
 
     return t('workflow:tool_active_config_type', {
-      type: t(SystemToolSecretInputTypeMap[val.type]?.text as any)
+      type: t(SystemToolSecretInputTypeMap[val.type]?.text)
     });
   }, [inputConfig?.value, t]);
 

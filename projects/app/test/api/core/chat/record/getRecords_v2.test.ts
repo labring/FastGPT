@@ -17,7 +17,7 @@ import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -331,17 +331,19 @@ describe('getRecords_v2 skill edit target', () => {
         obj: ChatRoleEnum.AI,
         value: []
       }),
-      MongoChatItemResponse.create({
-        ...base,
-        chatItemDataId: 'nested',
-        data: {
-          id: 'run-app-err',
-          nodeId: 'run-app-node',
-          moduleName: '子应用',
-          moduleType: FlowNodeTypeEnum.runApp,
-          errorText: '500\n{"secret":"nested-leak"}'
+      insertChatItemResponseDocs([
+        {
+          ...base,
+          chatItemDataId: 'nested',
+          data: {
+            id: 'run-app-err',
+            nodeId: 'run-app-node',
+            moduleName: '子应用',
+            moduleType: FlowNodeTypeEnum.runApp,
+            errorText: '500\n{"secret":"nested-leak"}'
+          }
         }
-      }),
+      ]),
       MongoChatItem.create({
         ...base,
         tmbId: testUser.tmbId,
@@ -349,17 +351,19 @@ describe('getRecords_v2 skill edit target', () => {
         obj: ChatRoleEnum.AI,
         value: []
       }),
-      MongoChatItemResponse.create({
-        ...base,
-        chatItemDataId: 'internal',
-        data: {
-          id: 'http-err',
-          nodeId: 'http-node',
-          moduleName: 'HTTP 请求',
-          moduleType: FlowNodeTypeEnum.httpRequest468,
-          errorText: '500\n{"secret":"http-leak"}'
+      insertChatItemResponseDocs([
+        {
+          ...base,
+          chatItemDataId: 'internal',
+          data: {
+            id: 'http-err',
+            nodeId: 'http-node',
+            moduleName: 'HTTP 请求',
+            moduleType: FlowNodeTypeEnum.httpRequest468,
+            errorText: '500\n{"secret":"http-leak"}'
+          }
         }
-      })
+      ])
     ]);
 
     const outLinkAuthData = { shareId, outLinkUid };
@@ -384,5 +388,204 @@ describe('getRecords_v2 skill edit target', () => {
       expect(JSON.stringify(res.data)).not.toContain('nested-leak');
       expect(JSON.stringify(res.data)).not.toContain('http-leak');
     }
+  });
+
+  it('normalizes legacy interactive inputForm valueType on read', async () => {
+    const legacyApp = await MongoApp.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      name: 'Legacy Workflow Tool',
+      type: AppTypeEnum.workflowTool
+    });
+    const legacyChatId = `legacy-zod-${Date.now()}`;
+    const base = {
+      teamId: testUser.teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: String(legacyApp._id),
+      chatId: legacyChatId
+    };
+
+    await MongoChat.create({
+      ...base,
+      tmbId: testUser.tmbId,
+      source: ChatSourceEnum.online
+    });
+
+    await Promise.all([
+      MongoChatItem.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        dataId: 'legacy-q',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: '[]' } }]
+      }),
+      MongoChatItem.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        dataId: 'legacy-a',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              entryNodeIds: ['node-1'],
+              memoryEdges: [],
+              nodeOutputs: [],
+              type: 'userInput',
+              params: {
+                description: 'top-level legacy form',
+                inputForm: [
+                  {
+                    type: 'numberInput',
+                    key: 'count',
+                    label: 'Count',
+                    min: '',
+                    max: 0,
+                    required: false
+                  },
+                  {
+                    type: 'input',
+                    key: 'remark',
+                    label: 'Remark',
+                    valueType: 'legacyUnknown',
+                    required: false
+                  }
+                ]
+              }
+            }
+          },
+          {
+            interactive: {
+              entryNodeIds: ['node-2'],
+              memoryEdges: [],
+              nodeOutputs: [],
+              type: 'childrenInteractive',
+              params: {
+                childrenResponse: {
+                  entryNodeIds: ['child-1'],
+                  memoryEdges: [],
+                  nodeOutputs: [],
+                  type: 'userInput',
+                  params: {
+                    description: 'nested legacy form',
+                    inputForm: [
+                      {
+                        type: 'switch',
+                        key: 'flag',
+                        label: 'Flag',
+                        required: false
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
+      })
+    ]);
+
+    const res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: {
+        appId: String(legacyApp._id),
+        chatId: legacyChatId,
+        pageSize: 10
+      }
+    });
+
+    expect(res.code).toBe(200);
+    const aiItem = res.data.list.find((item) => item.dataId === 'legacy-a');
+    expect(aiItem).toBeDefined();
+    const topForm = (aiItem as any).value[0].interactive.params.inputForm;
+    const nestedForm = (aiItem as any).value[1].interactive.params.childrenResponse.params
+      .inputForm;
+    expect(topForm.map((item: any) => item.valueType)).toEqual(['number', 'string']);
+    expect(topForm[0].min).toBeUndefined();
+    expect(topForm[0].max).toBe(0);
+    expect(nestedForm.map((item: any) => item.valueType)).toEqual(['boolean']);
+  });
+
+  it('preserves legacy numeric quote scores in getRecords_v2 preview totalQuoteList across sparse increments', async () => {
+    const app = await MongoApp.create({
+      name: 'Legacy Quote Score Records App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const quoteChatId = getNanoid();
+    const quoteId = '68ad85a7463006c963799a31';
+    const datasetId = '68ad85a7463006c963799a32';
+    const collectionId = '68ad85a7463006c963799a33';
+    const base = {
+      teamId: testUser.teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: String(app._id),
+      chatId: quoteChatId
+    };
+
+    await Promise.all([
+      MongoChat.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        source: ChatSourceEnum.online
+      }),
+      MongoChatItem.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        dataId: 'ai-quote',
+        obj: ChatRoleEnum.AI,
+        value: [{ type: 'text', text: { content: `Answer [${quoteId}](CITE)` } }]
+      }),
+      insertChatItemResponseDocs([
+        {
+          ...base,
+          chatItemDataId: 'ai-quote',
+          data: {
+            id: 'ds-node-1',
+            nodeId: 'ds-node-1',
+            moduleName: '知识库检索',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            quoteList: [
+              {
+                id: quoteId,
+                datasetId,
+                collectionId,
+                sourceId: 'src-legacy',
+                sourceName: 'legacy.md',
+                chunkIndex: 0,
+                score: 0.9
+              }
+            ]
+          }
+        },
+        {
+          ...base,
+          chatItemDataId: 'ai-quote',
+          data: {
+            id: 'ds-node-1',
+            runningTime: 0.5
+          }
+        }
+      ])
+    ]);
+
+    const res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: {
+        appId: String(app._id),
+        chatId: quoteChatId,
+        pageSize: 10
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0].totalQuoteList).toEqual([
+      expect.objectContaining({
+        id: quoteId,
+        score: 0.9
+      })
+    ]);
   });
 });

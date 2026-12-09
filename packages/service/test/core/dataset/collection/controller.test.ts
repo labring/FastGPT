@@ -44,7 +44,7 @@ const {
   mockWriteResources: vi.fn()
 }));
 
-// 开关要回查 dataset 文档、ACL 快照要读写 MongoResourcePermission：都是真库读写，且集合权限
+// 开关要回查 dataset 文档、ACL 快照要读写 ResourcePermissionRepository：都是真库读写，且集合权限
 // 生命周期本身由 support/permission 下的测试覆盖。此处只钉「批量路径有没有在**同一事务**里
 // 初始化 ACL」，故替换掉这两处 IO。
 vi.mock('@fastgpt/service/support/permission/collection/datasetSwitch', async (importOriginal) => ({
@@ -52,18 +52,22 @@ vi.mock('@fastgpt/service/support/permission/collection/datasetSwitch', async (i
   getDatasetCollectionPermissionEnabled: mockPermissionEnabled,
   lockDatasetCollectionPermissionState: mockPermissionEnabled
 }));
-vi.mock(
-  '@fastgpt/service/support/permission/repository/resourcePermissionRepo',
-  async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    resourcePermissionRepo: {
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ResourcePermissionRepository',
+    overrides: {
       findByResource: mockFindByResource,
       findByResourceIds: mockFindByResourceIds,
       replaceResources: mockWriteResources,
       insertResources: mockWriteResources
     }
-  })
-);
+  });
+});
 
 // 标签解析要读写真库，且其正确性由上游标签模块自身测试覆盖；此处只钉「批量路径有没有把
 // 解析结果写进 doc」，故直接 mock 掉解析结果
@@ -361,7 +365,9 @@ describe('bulkInsertFolderCollections', () => {
     expect(mockWriteResources).toHaveBeenCalledTimes(1);
     const call = mockWriteResources.mock.calls[0][0];
     expect(call.resourceType).toBe(PerResourceTypeEnum.collection);
-    expect(call.session).toBe(mockInsertMany.mock.calls[0][1].session);
+    expect(bridgeDbSessionToClientSession(call.tx, 'main')).toBe(
+      mockInsertMany.mock.calls[0][1].session ?? undefined
+    );
     const collaboratorsOf = (id: Types.ObjectId) =>
       call.resources.find((item: { resourceId: string }) => item.resourceId === String(id))
         .collaborators;
@@ -738,8 +744,11 @@ describe('createApiFileCollectionsBatch', () => {
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: ['parent'],
-      session: {}
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
     });
+    expect(
+      bridgeDbSessionToClientSession(mockFindByResourceIds.mock.calls[0][0].tx, 'main')
+    ).toEqual({});
     expect(mockFindByResource).not.toHaveBeenCalled();
     expect(mockWriteResources).toHaveBeenCalledTimes(1);
     expect(mockWriteResources.mock.calls[0][0].resources).toHaveLength(200);
@@ -782,7 +791,9 @@ describe('createApiFileCollectionsBatch', () => {
     expect(mockWriteResources).toHaveBeenCalledTimes(1);
     const transaction = mockInsertMany.mock.calls[0][1].session;
     if (session) expect(transaction).toBe(session);
-    expect(mockWriteResources.mock.calls[0][0].session).toBe(transaction);
+    expect(bridgeDbSessionToClientSession(mockWriteResources.mock.calls[0][0].tx, 'main')).toBe(
+      transaction ?? undefined
+    );
     expect(mockCreateTrainingUsages).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         bills: [
@@ -863,7 +874,9 @@ describe('createApiFileCollectionsBatch', () => {
 
     expect(mockWriteResources).toHaveBeenCalledTimes(1);
     const call = mockWriteResources.mock.calls[0][0];
-    expect(call.session).toBe(mockInsertMany.mock.calls[0][1].session);
+    expect(bridgeDbSessionToClientSession(call.tx, 'main')).toBe(
+      mockInsertMany.mock.calls[0][1].session ?? undefined
+    );
     expect(call.resources.map((item: { resourceId: string }) => item.resourceId)).toEqual(
       docs.map((doc: { _id: Types.ObjectId }) => String(doc._id))
     );
@@ -1099,8 +1112,11 @@ describe('createCollectionPermissionsBatch', () => {
       teamId,
       resourceType: PerResourceTypeEnum.dataset,
       resourceId: 'enabled',
-      session: {}
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
     });
+    expect(bridgeDbSessionToClientSession(mockFindByResource.mock.calls[0][0].tx, 'main')).toEqual(
+      {}
+    );
     expect(
       mockWriteResources.mock.calls[0][0].resources.map(
         (item: { resourceId: string }) => item.resourceId

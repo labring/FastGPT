@@ -7,6 +7,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { MongoDatasetImageSchema } from '@fastgpt/service/core/dataset/image/schema';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
@@ -68,13 +69,13 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   ]);
 
   const previewTexts = list.flatMap(({ q, a }) => (a ? [q, a] : [q]));
-  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
-    previewTexts,
-    { ttlMs: 60 * 60 * 1000 },
-    {
+  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls({
+    documentQuoteTexts: previewTexts,
+    expiry: { ttlMs: 60 * 60 * 1000 },
+    options: {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }
-  );
+  });
   let previewTextIndex = 0;
   list.forEach((item) => {
     item.q = previewTextsWithUrls[previewTextIndex++] ?? item.q;
@@ -87,33 +88,36 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const imageSizeMap = new Map<string, number>();
 
   if (imageIds.length > 0) {
-    const imageInfos = await MongoDatasetImageSchema.find(
-      { _id: { $in: imageIds.filter((id) => !isS3ObjectKey(id, 'dataset')) } },
-      '_id length',
-      {
-        ...readFromSecondary
-      }
-    ).lean();
+    // 无伴生历史 Mongo 数据源（纯 OceanBase 模式）时跳过旧版 GridFS 图片体积查询；混合模式照常回源，S3 图片元信息始终回填。
+    if (hasLegacyMongoSource()) {
+      const imageInfos = await MongoDatasetImageSchema.find(
+        { _id: { $in: imageIds.filter((id) => !isS3ObjectKey(id, 'dataset')) } },
+        '_id length',
+        {
+          ...readFromSecondary
+        }
+      ).lean();
 
-    imageInfos.forEach((item) => {
-      imageSizeMap.set(String(item._id), item.length);
-    });
+      imageInfos.forEach((item) => {
+        imageSizeMap.set(String(item._id), item.length);
+      });
+    }
 
     const s3ImageIds = imageIds.filter(
       (id) =>
         isS3ObjectKey(id, 'dataset') &&
         isAuthorizedDatasetFileS3Key({ key: id, datasetId: collection.datasetId })
     );
-    await batchRun(
-      s3ImageIds,
-      async (id) => {
+    await batchRun({
+      arr: s3ImageIds,
+      fn: async (id) => {
         const metadata = await getS3DatasetSource().getFileMetadata(id);
         if (metadata?.contentLength) {
           imageSizeMap.set(id, metadata.contentLength);
         }
       },
-      5
-    );
+      batchSize: 5
+    });
   }
 
   const formatList = await Promise.all(

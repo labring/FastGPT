@@ -23,6 +23,9 @@ vi.mock('next/router', () => ({
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { team: { permission: {} } }, setUserInfo: vi.fn() })
 }));
+vi.mock('@/web/support/user/team/usePendingLeaveCount', () => ({
+  usePendingLeaveCount: () => 0
+}));
 vi.mock('@/web/support/customDomain/api', () => ({
   activeCustomDomain: vi.fn(),
   checkCustomDomainDNSResolve: vi.fn(),

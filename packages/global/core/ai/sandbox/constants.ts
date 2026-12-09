@@ -1,5 +1,5 @@
 import { hashStr } from '../../../common/string/tools';
-import type { ChatSourceTypeEnum } from '../../chat/constants';
+import { ChatSourceTypeEnum } from '../../chat/constants';
 
 // ---- 沙盒运行期路径与端口约定 ----
 export const OPEN_SANDBOX_DEFAULT_HOME_PATH = '/home/sandbox';
@@ -20,10 +20,105 @@ export const storageSizeGiToBytes = (storageSizeGi: number): number =>
   Math.round(storageSizeGi * GIB_BYTES);
 
 // ---- 沙盒状态 ----
+export const SANDBOX_PROVIDER = 'opensandbox' as const;
+
 export const SandboxStatusEnum = {
   running: 'running',
   stopped: 'stopped'
 } as const;
+
+export const sandboxInstanceStatusList = [
+  'provisioning',
+  'running',
+  'stopping',
+  'stopped',
+  'archiving',
+  'archived',
+  'restoring',
+  'deleting'
+] as const;
+
+export const SandboxInstanceStatusEnum = {
+  provisioning: 'provisioning',
+  running: 'running',
+  stopping: 'stopping',
+  stopped: 'stopped',
+  archiving: 'archiving',
+  archived: 'archived',
+  restoring: 'restoring',
+  deleting: 'deleting'
+} as const satisfies Record<(typeof sandboxInstanceStatusList)[number], string>;
+
+export const sandboxStableStatusList = ['running', 'stopped', 'archived'] as const;
+
+/**
+ * 计入沙箱 Quota 的实例状态：占用或正在激活/释放计算容器，不含 stopped/archived/deleting 以及正在冷归档回收的 archiving。
+ * 系统总上限与团队配额共用同一个计数池（忽略 provider 与 sourceType）。
+ * archiving 与 deleting 同样处于资源下线释放路径，不得被 Quota 阻塞。
+ */
+export const sandboxActiveStatusList = [
+  'provisioning',
+  'running',
+  'stopping',
+  'restoring'
+] as const satisfies readonly (typeof sandboxInstanceStatusList)[number][];
+
+export const sandboxTransitionalStatusList = [
+  'provisioning',
+  'stopping',
+  'archiving',
+  'restoring',
+  'deleting'
+] as const satisfies readonly (typeof sandboxInstanceStatusList)[number][];
+
+export const sandboxOperationTypeList = [
+  'provision',
+  'stop',
+  'archive',
+  'restore',
+  'delete'
+] as const;
+
+export const SandboxOperationTypeEnum = {
+  provision: 'provision',
+  stop: 'stop',
+  archive: 'archive',
+  restore: 'restore',
+  delete: 'delete'
+} as const satisfies Record<(typeof sandboxOperationTypeList)[number], string>;
+
+export const expectedOperationByStatus = {
+  running: undefined,
+  stopped: undefined,
+  archived: undefined,
+  provisioning: 'provision',
+  stopping: 'stop',
+  archiving: 'archive',
+  restoring: 'restore',
+  deleting: 'delete'
+} as const satisfies Record<
+  (typeof sandboxInstanceStatusList)[number],
+  (typeof sandboxOperationTypeList)[number] | undefined
+>;
+
+/** 判断实例是否处于计入 Quota 的活跃状态。 */
+export const isSandboxActiveStatus = (status: (typeof sandboxInstanceStatusList)[number]) =>
+  sandboxActiveStatusList.some((activeStatus) => activeStatus === status);
+
+export const sandboxSourceTypeList = [
+  ChatSourceTypeEnum.app,
+  ChatSourceTypeEnum.workflowBuilder,
+  ChatSourceTypeEnum.skillEdit
+] as const;
+
+export const sandboxRemoteStateList = [
+  'UnExist',
+  'Running',
+  'Starting',
+  'Stopped',
+  'Deleting',
+  'Error'
+] as const;
 
 /** 普通 App Chat 中 Sandbox 不可用的产品态原因。 */
 export enum SandboxUnavailableReasonEnum {

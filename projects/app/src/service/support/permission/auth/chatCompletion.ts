@@ -3,7 +3,11 @@ import { resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
 import type { NextApiRequest } from 'next';
 import type { AuthResponseType } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
-import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import {
+  AuthUserTypeEnum,
+  ReadPermissionVal,
+  ReadRoleVal
+} from '@fastgpt/global/support/permission/constant';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
@@ -13,7 +17,6 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
-import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 
 /**
  * 鉴权 Chat Completions 头部请求，并返回后续对话运行需要的应用、团队和成员上下文。
@@ -146,6 +149,7 @@ export const authChatCompletionHeaderRequest = async ({
     canReadModerationRecords: permission.hasWritePer,
     responseAllData: true,
     showCite: true,
-    showSkillReferences
+    showSkillReferences,
+    hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app
   };
 };

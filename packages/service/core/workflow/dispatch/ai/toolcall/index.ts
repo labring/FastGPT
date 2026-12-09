@@ -60,7 +60,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     responseChatItemId,
     params: {
       modelId,
-      model,
       systemPrompt,
       userChatInput,
       history = 6,
@@ -99,8 +98,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     const toolModel = await loadWorkflowModelResource({
       appTeamId: runningAppInfo.teamId,
       userInfo: runningUserInfo,
-      modelId,
-      model
+      modelId
     });
     const useVision = aiChatVision && toolModel.config.vision;
     const useAudio = aiChatAudio && toolModel.config.audio;
@@ -176,8 +174,8 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           sourceType: sandboxSourceType,
           sourceId: sandboxSourceId,
           userId: sandboxContext.userId,
-          chatId: sandboxContext.chatId,
-          teamId: sandboxContext.teamId,
+          isChildApp:
+            Boolean(runningAppInfo.isChildApp) || runningAppInfo.sourceId !== sandboxSourceId,
           prepareRuntime: ({ onUpgrade, onUpgradeComplete }) =>
             withAgentSandboxLease({
               sandboxId: getRunningSandboxId({
@@ -207,9 +205,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
             })
         })
       : undefined;
-    if (useSandbox) {
-      props.nodeSummary?.mergeNodeSummary({ hasAgentSandbox: true });
-    }
 
     const toolCallMemoryContext = getWorkflowContext().memoryContext.fork(`node:${nodeId}`, {
       history,

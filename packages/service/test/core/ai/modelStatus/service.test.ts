@@ -10,18 +10,35 @@ import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/cache
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createSystemInstanceConfigContainerMock,
+  findOneSystemInstanceConfigDoc,
+  countSystemInstanceConfigDocs,
+  getSystemInstanceConfigCollection,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
+import {
   aggregateRecordsToTimelinePoints,
   checkAndRunModelStatusProbe,
+  getModelStatus,
   getModelStatusProbeConfig,
   probeModelStatus,
   runManualModelStatusProbe,
+  runModelStatusProbe,
   testModelStatusWebhook,
   updateModelStatusProbeConfig
 } from '../../../../core/ai/modelStatus/service';
-import { MongoModelStatusProbeRecord } from '../../../../core/ai/modelStatus/schema';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { connectionMongo } from '../../../../common/mongo';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
+import { modelStatusProbeRecordService } from '../../../../core/ai/modelStatus/recordService';
 import * as modelStatusService from '../../../../core/ai/modelStatus/service';
+import * as modelTestModule from '../../../../core/ai/model/test';
 import { MODEL_TEST_TIMEOUT_MS } from '../../../../core/ai/model/test';
 import { decryptDomainSecrets } from '../../../../common/system/systemInstanceConfig/secrets';
 
@@ -193,12 +210,18 @@ describe('probeModelStatus', () => {
   });
 
   it('declares the model-time lookup index and 30-day TTL index', () => {
-    const indexes = MongoModelStatusProbeRecord.schema.indexes();
+    const collection = coreMongoCollections.find(
+      (item) => item.name === 'model_status_probe_records'
+    );
+    expect(collection).toBeDefined();
+    expect(collection?.datasource).toBe('main');
 
-    const path = MongoModelStatusProbeRecord.schema.path('requestEndedAt') as unknown as {
-      defaultValue?: unknown;
-    };
-    expect(path.defaultValue).toBeUndefined();
+    const indexes = collection!.schema.indexes();
+
+    const schemaPath = collection!.schema.path('requestEndedAt');
+    expect(
+      schemaPath && 'defaultValue' in schemaPath ? schemaPath.defaultValue : undefined
+    ).toBeUndefined();
     expect(indexes).toEqual(
       expect.arrayContaining([
         [{ modelId: 1, requestEndedAt: -1 }, expect.any(Object)],
@@ -253,25 +276,33 @@ describe('aggregateRecordsToTimelinePoints', () => {
 
 describe('model status probe configuration', () => {
   it('reads the current snapshot without querying the persisted scope', async () => {
-    const findSpy = vi.spyOn(MongoSystemInstanceConfig, 'findOne');
-    expect(await getModelStatusProbeConfig()).toEqual({
-      enabled: false,
-      intervalMinutes: 5,
-      webhookTokenConfigured: false
-    });
+    const findSpy = vi.fn();
+    await withSystemInstanceConfigRepoOverride({
+      method: 'findByDomain',
+      override: async (params, original) => {
+        findSpy(params);
+        return original(params);
+      },
+      run: async () => {
+        expect(await getModelStatusProbeConfig()).toEqual({
+          enabled: false,
+          intervalMinutes: 5,
+          webhookTokenConfigured: false
+        });
 
-    getTestInstanceConfig().modelStatusProbe = {
-      enabled: true,
-      intervalMinutes: 15,
-      webhookToken: 'snapshot-token'
-    };
-    expect(await getModelStatusProbeConfig()).toEqual({
-      enabled: true,
-      intervalMinutes: 15,
-      webhookTokenConfigured: true
+        getTestInstanceConfig().modelStatusProbe = {
+          enabled: true,
+          intervalMinutes: 15,
+          webhookToken: 'snapshot-token'
+        };
+        expect(await getModelStatusProbeConfig()).toEqual({
+          enabled: true,
+          intervalMinutes: 15,
+          webhookTokenConfigured: true
+        });
+        expect(findSpy).not.toHaveBeenCalled();
+      }
     });
-    expect(findSpy).not.toHaveBeenCalled();
-    findSpy.mockRestore();
   });
 
   it('encrypts the token, reuses ciphertext on partial saves, and replaces or clears it', async () => {
@@ -282,7 +313,7 @@ describe('model status probe configuration', () => {
       webhookToken: 'stored-token',
       clearWebhookToken: false
     });
-    const first = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const first = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(first).toMatchObject({
       revision: 1,
       overrides: {
@@ -315,13 +346,13 @@ describe('model status probe configuration', () => {
       webhookUrl: 'https://example.com/hook',
       webhookTokenConfigured: true
     });
-    const second = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const second = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(second).toMatchObject({
       _id: first?._id,
       revision: 2,
       overrides: { enabled: false, intervalMinutes: 15, webhookToken: firstCipher }
     });
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'modelStatusProbe' })).toBe(1);
+    expect(await countSystemInstanceConfigDocs({ domain: 'modelStatusProbe' })).toBe(1);
 
     const response = await updateModelStatusProbeConfig({
       enabled: false,
@@ -329,7 +360,7 @@ describe('model status probe configuration', () => {
       webhookToken: 'replacement-token',
       clearWebhookToken: false
     });
-    const replaced = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const replaced = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     const replacedOverrides = replaced?.overrides as
       | { webhookToken?: { secret: string } }
       | undefined;
@@ -345,25 +376,25 @@ describe('model status probe configuration', () => {
       webhookUrl: '',
       clearWebhookToken: true
     });
-    const cleared = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const cleared = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(cleared?.revision).toBe(4);
     expect(cleared?.overrides).toEqual({ enabled: false, intervalMinutes: 5 });
     expect(getTestInstanceConfig().modelStatusProbe.webhookToken).toBeUndefined();
   });
 
   it('accepts legacy plaintext and encrypts it when saving a partial update', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 10, webhookToken: 'legacy-token' },
       revision: 1
-    } as any);
+    });
 
     const response = await updateModelStatusProbeConfig({
       enabled: false,
       intervalMinutes: 15,
       clearWebhookToken: false
     });
-    const saved = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const saved = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(saved).toMatchObject({
       revision: 2,
       overrides: { webhookToken: { secret: expect.any(String) } }
@@ -375,11 +406,11 @@ describe('model status probe configuration', () => {
 
   it('rejects corrupt ciphertext without overwriting its configuration', async () => {
     const invalidCipher = `${'0'.repeat(32)}:00:${'0'.repeat(32)}`;
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 10, webhookToken: { secret: invalidCipher } },
       revision: 1
-    } as any);
+    });
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: false })
@@ -391,9 +422,7 @@ describe('model status probe configuration', () => {
         ])
       }
     });
-    expect(
-      await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean()
-    ).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' })).toMatchObject({
       revision: 1,
       overrides: { enabled: true, webhookToken: { secret: invalidCipher } }
     });
@@ -401,29 +430,33 @@ describe('model status probe configuration', () => {
 
   it('rejects an invalid retained token and lets the administrator explicitly clear it', async () => {
     const oldToken = 't'.repeat(2049);
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 1, webhookToken: oldToken },
       revision: 1
-    } as any);
+    });
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: false })
     ).rejects.toMatchObject({
       cause: { issues: [expect.objectContaining({ path: ['webhookToken'] })] }
     });
-    const unchanged = await MongoSystemInstanceConfig.findOne({
+    const unchanged = await findOneSystemInstanceConfigDoc({
       domain: 'modelStatusProbe'
-    }).lean();
+    });
     expect(unchanged?.revision).toBe(1);
-    expect(unchanged?.overrides.webhookToken === oldToken).toBe(true);
+    expect(
+      (unchanged?.overrides as { webhookToken?: unknown } | undefined)?.webhookToken === oldToken
+    ).toBe(true);
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: true })
     ).resolves.toEqual({ enabled: false, intervalMinutes: 5, webhookTokenConfigured: false });
-    const repaired = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const repaired = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(repaired).toMatchObject({ revision: 2, overrides: { intervalMinutes: 5 } });
-    expect(repaired?.overrides.webhookToken).toBeUndefined();
+    expect(
+      (repaired?.overrides as { webhookToken?: unknown } | undefined)?.webhookToken
+    ).toBeUndefined();
   });
 
   it('keeps the successful write when refreshing the snapshot fails', async () => {
@@ -436,7 +469,7 @@ describe('model status probe configuration', () => {
           clearWebhookToken: false
         })
       ).resolves.toMatchObject({ enabled: true, intervalMinutes: 10 });
-      const record = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+      const record = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
       expect(record).toMatchObject({ revision: 1, overrides: { enabled: true } });
       expect((await getModelStatusProbeConfig()).enabled).toBe(false);
     } finally {
@@ -560,5 +593,239 @@ describe('testModelStatusWebhook', () => {
     await expect(
       testModelStatusWebhook({ webhookUrl: 'https://example.com/webhook' })
     ).rejects.toThrowError(UserError);
+  });
+});
+
+describe('getModelStatus and runModelStatusProbe live MongoDB integration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('aggregates 48h probe history from MongoDB and tolerates legacy null optional fields', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+    const embeddingModelId = '68ad85a7463006c963799a69';
+
+    // 写入 1 条超过 48h 的历史记录（不应计入 48h 快照），2 条 48h 内记录（含 1 条历史 null 可选字段格式）
+    await connectionMongo.connection.collection('model_status_probe_records').insertMany([
+      {
+        modelId: llmModelId,
+        name: 'gpt-5',
+        model: 'gpt-5',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'red',
+        latencyMs: null,
+        attempts: 4,
+        error: 'stale outside 48h window',
+        startedAt: new Date(nowMs - 72 * 60 * 60 * 1000),
+        requestStartedAt: new Date(nowMs - 72 * 60 * 60 * 1000),
+        requestEndedAt: new Date(nowMs - 72 * 60 * 60 * 1000)
+      },
+      {
+        modelId: llmModelId,
+        name: 'gpt-5',
+        model: 'gpt-5',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'red',
+        latencyMs: null,
+        attempts: 4,
+        error: 'gpt-5: upstream error',
+        startedAt: new Date(nowMs - 2 * 60 * 60 * 1000),
+        requestStartedAt: new Date(nowMs - 2 * 60 * 60 * 1000),
+        requestEndedAt: new Date(nowMs - 2 * 60 * 60 * 1000)
+      },
+      {
+        modelId: llmModelId,
+        name: 'gpt-5',
+        model: 'gpt-5',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'green',
+        latencyMs: 180,
+        attempts: 1,
+        error: null,
+        startedAt: new Date(nowMs - 10 * 60 * 1000),
+        requestStartedAt: new Date(nowMs - 10 * 60 * 1000),
+        requestEndedAt: new Date(nowMs - 10 * 60 * 1000)
+      }
+    ]);
+
+    const snapshot = await getModelStatus();
+    expect(snapshot.summary).toEqual({
+      enabledModels: 2,
+      green: 1,
+      yellow: 0,
+      red: 0,
+      unknown: 1
+    });
+    expect(snapshot.lastProbeTime).toBe(new Date(nowMs - 10 * 60 * 1000).toISOString());
+
+    const llmStatus = snapshot.models.find((item) => item.modelId === llmModelId);
+    const embStatus = snapshot.models.find((item) => item.modelId === embeddingModelId);
+    expect(llmStatus).toMatchObject({
+      status: 'green',
+      totalChecks: 2,
+      stabilityPercent: 50,
+      latest: {
+        modelId: llmModelId,
+        status: 'green',
+        latencyMs: 180,
+        attempts: 1
+      }
+    });
+    expect(llmStatus?.latest?.error).toBeUndefined();
+    expect(embStatus).toMatchObject({
+      status: 'unknown',
+      totalChecks: 0,
+      latest: null
+    });
+  });
+
+  it('persists probe records via repository and triggers edge-triggered error/recovered webhooks', async () => {
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5,
+      webhookUrl: 'https://example.com/status-hook',
+      webhookToken: 'hook-secret'
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue('ok')
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 第 1 轮：所有模型探测失败 -> 落库 red 并触发 model_status_error
+    const testSpy = vi
+      .spyOn(modelTestModule, 'testModelConnection')
+      .mockRejectedValue(new Error('probe boom'));
+
+    const firstRound = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(firstRound.skipped).toBe(false);
+    expect(firstRound.records).toHaveLength(2);
+    expect(firstRound.records.every((r) => r.status === 'red')).toBe(true);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).event)).toEqual([
+      'model_status_error',
+      'model_status_error'
+    ]);
+
+    // 第 2 轮：仍持续失败 -> 落库但不重复发送告警风暴
+    fetchMock.mockClear();
+    const secondRound = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(secondRound.records.every((r) => r.status === 'red')).toBe(true);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(4);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 第 3 轮：恢复正常 -> 落库 green 并基于 findLatestStatusByModelId 上一状态触发 model_status_recovered
+    testSpy.mockResolvedValue(undefined);
+    const thirdRound = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(thirdRound.records.every((r) => r.status === 'green')).toBe(true);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(6);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).event)).toEqual([
+      'model_status_recovered',
+      'model_status_recovered'
+    ]);
+  });
+
+  it('persists new green probe and sends recovered webhook even when previous legacy record has invalid non-status fields', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+    const embeddingModelId = '68ad85a7463006c963799a69';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5,
+      webhookUrl: 'https://example.com/status-hook',
+      webhookToken: 'hook-secret'
+    };
+
+    // 写入旧版可接受但非状态字段不符合新读契约的历史样本（如小数 attempts: 1.5、负延迟等）
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'red',
+      latencyMs: -5,
+      attempts: 1.5,
+      error: 'legacy red',
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue('ok')
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const res = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(res.skipped).toBe(false);
+    expect(res.records).toHaveLength(2);
+    expect(res.records.every((r) => r.status === 'green')).toBe(true);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: { $in: [llmModelId, embeddingModelId] }, status: 'green' })
+    ).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const webhookPayload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(webhookPayload.event).toBe('model_status_recovered');
+    expect(webhookPayload.model.modelId).toBe(llmModelId);
+  });
+
+  it('skips reading previous probe status and persists directly when webhookUrl is unconfigured', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5
+    };
+
+    // 即便旧记录包含无效 status，未配置 Webhook 时也应直接写入本轮探测结果而不触发状态校验
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'corrupted-legacy-status',
+      attempts: 1.5,
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const findLatestSpy = vi.spyOn(modelStatusProbeRecordService, 'findLatestStatusByModelId');
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const res = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(res.skipped).toBe(false);
+    expect(res.records).toHaveLength(2);
+    expect(res.records.every((r) => r.status === 'green')).toBe(true);
+    expect(findLatestSpy).not.toHaveBeenCalled();
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ status: 'green' })
+    ).toBe(2);
   });
 });

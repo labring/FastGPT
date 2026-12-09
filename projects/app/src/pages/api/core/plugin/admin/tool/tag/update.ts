@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import {
@@ -16,20 +17,14 @@ async function handler(req: ApiRequestProps<UpdatePluginToolTagBody>): Promise<v
     bodySchema: UpdatePluginToolTagBodySchema
   }).body;
 
-  const tag = await MongoPluginToolTag.findOne({ tagId });
+  const { matchedCount } = await injectRepo(SystemPluginToolTagRepoToken).updateNameByTagId({
+    tagId,
+    data: { tagName: tagName.trim() }
+  });
 
-  if (!tag) {
+  if (matchedCount === 0) {
     return Promise.reject('Tag not found');
   }
-
-  await MongoPluginToolTag.updateOne(
-    { tagId },
-    {
-      $set: {
-        tagName: tagName.trim()
-      }
-    }
-  );
 }
 
 export default NextAPI(handler);

@@ -1,5 +1,3 @@
-import { S3Sources } from '../../contracts/type';
-import { encodeS3ObjectKey } from '../../keySanitizer';
 import { S3PrivateBucket } from '../../buckets/private';
 import streamConsumer from 'node:stream/consumers';
 import {
@@ -7,16 +5,14 @@ import {
   CreateGetDatasetFileURLParamsSchema,
   type CreateUploadDatasetFileParams,
   CreateUploadDatasetFileParamsSchema,
-  type DeleteDatasetFilesByPrefixParams,
-  DeleteDatasetFilesByPrefixParamsSchema,
   type GetDatasetFileContentParams,
   GetDatasetFileContentParamsSchema,
   type UploadParams,
   UploadParamsSchema
 } from './type';
-import { MongoS3TTL } from '../../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours } from 'date-fns';
-import { getLogger, LogCategories } from '../../../logger';
 import { readFileContentBySource } from '../../../file/read/utils';
 import { ensureTextContentTypeCharset, isTextLikeFile, resolveMimeType } from '../../utils/mime';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
@@ -28,8 +24,6 @@ import { getS3RawTextSource } from '../rawText';
 import { getS3UploadContentDisposition, encodeS3Filename } from '../../filename';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { createS3FileSource } from '../../../file/read/source';
-
-const logger = getLogger(LogCategories.INFRA.S3);
 
 export class S3DatasetSource extends S3PrivateBucket {
   private rawTextSource: S3RawTextSource;
@@ -101,42 +95,6 @@ export class S3DatasetSource extends S3PrivateBucket {
         uploadPolicy
       }
     );
-  }
-
-  // 单个键删除
-  deleteDatasetFileByKey(key?: string) {
-    return this.addDeleteJob({ key });
-  }
-
-  // 多个键删除
-  deleteDatasetFilesByKeys(keys: string[]) {
-    return this.addDeleteJob({ keys });
-  }
-
-  /**
-   * 清理尚未被 Collection 事务提升为永久对象的上传文件。必须先确认对象删除成功，再移除 TTL；
-   * 删除失败时保留 TTL，让生命周期任务继续兜底。
-   */
-  async cleanupPendingDatasetFile(key: string) {
-    try {
-      await this.removeObject(key);
-    } catch (error) {
-      logger.warn('Pending dataset file cleanup failed; keep TTL for retry', { key, error });
-      throw error;
-    }
-
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName });
-  }
-
-  /**
-   * 可以根据 datasetId 或者 prefix 删除文件
-   * 如果存在 rawPrefix 则优先使用 rawPrefix 去删除文件，否则使用 datasetId 拼接前缀去删除文件
-   * 比如根据被解析的文档前缀去删除解析出来的图片
-   **/
-  deleteDatasetFilesByPrefix(params: DeleteDatasetFilesByPrefixParams) {
-    const { datasetId } = DeleteDatasetFilesByPrefixParamsSchema.parse(params);
-    const prefix = encodeS3ObjectKey([S3Sources.dataset, datasetId].filter(Boolean).join('/'));
-    return this.addDeleteJob({ prefix });
   }
 
   async getDatasetBase64Image(key: string): Promise<string> {
@@ -249,7 +207,7 @@ export class S3DatasetSource extends S3PrivateBucket {
 
     const { fileKey: key } = getFileS3Key.dataset({ datasetId, filename });
 
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       minioKey: key,
       bucketName: this.bucketName,
       expiredTime: addHours(new Date(), 3)

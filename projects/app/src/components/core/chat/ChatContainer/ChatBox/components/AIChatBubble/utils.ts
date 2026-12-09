@@ -16,8 +16,7 @@ export const hasAiProcessingContent = (item: AIChatItemValueItemType) => {
     (item.reasoning?.content && !item.hideReason) ||
     tools?.length ||
     item.skills?.length ||
-    item.plan ||
-    item.planStatus?.status === 'generating'
+    item.plan
   );
 };
 
@@ -33,7 +32,7 @@ export const hasAiFoldableProcessingContent = (item: AIChatItemValueItemType) =>
 export const hasAiStandaloneProcessingContent = (item: AIChatItemValueItemType) => {
   if (item.hideInUI) return false;
 
-  return Boolean(item.skills?.length || item.plan || item.planStatus?.status === 'generating');
+  return Boolean(item.skills?.length || item.plan);
 };
 
 /**
@@ -102,7 +101,6 @@ export const shouldFilterAiValue = (item: AIChatItemValueItemType) => {
     item.skills?.length ||
     item.interactive ||
     item.plan ||
-    item.planStatus ||
     item.agentPlanUpdate ||
     item.agentAsk ||
     item.contextCheckpoint ||

@@ -1,28 +1,21 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import {
-  delDatasetRelevantData,
-  dispatchDatasetStorageCleanup
-} from '@fastgpt/service/core/dataset/controller';
+import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
+import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
-import {
-  getDatasetSynonymConfig,
+  datasetSynonymService,
   getDatasetSynonymMatcher
-} from '@fastgpt/service/core/dataset/synonym/entity';
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { normalizeSynonymTerm } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
@@ -47,14 +40,15 @@ const seedSynonymConfig = async ({
   datasetId: string;
   version?: number;
 }) => {
-  const config = await MongoDatasetSynonym.create({ teamId, datasetId, version, enabled: true });
-  await MongoDatasetSynonymMapping.create(
-    [version - 1, version].map((fileVersion) => ({
+  const config = await datasetSynonymService.createConfig({
+    data: { teamId, datasetId, version, enabled: true }
+  });
+  await datasetSynonymService.createMappings({
+    items: [version - 1, version].map((fileVersion) => ({
       teamId,
       datasetId,
       synonymFileId: config._id,
       fileVersion,
-      logicalMappingId: new Types.ObjectId(),
       standardizedTerm: '冬瓜',
       normalizedStandardizedTerm: normalizeSynonymTerm('冬瓜'),
       synonymTerms: ['枕瓜'],
@@ -62,7 +56,7 @@ const seedSynonymConfig = async ({
       allTerms: '冬瓜 枕瓜',
       fingerprint: `v${fileVersion}`
     }))
-  );
+  });
   return config;
 };
 
@@ -139,15 +133,18 @@ describe('delDatasetRelevantData synonym retention', () => {
     );
 
     // 配置仍可读取，且版本未变化（重建后的分块写入仍以该版本为准）。
-    const keptConfig = await getDatasetSynonymConfig({ teamId, datasetId });
+    const keptConfig = await datasetSynonymService.getConfig({ teamId, datasetId });
     expect(keptConfig?._id.toString()).toBe(config._id.toString());
     expect(keptConfig?.version).toBe(2);
 
     // 当前版本的映射原地保留，历史版本残留被顺手回收。
-    const remainingVersions = await MongoDatasetSynonymMapping.distinct('fileVersion', {
-      teamId,
-      datasetId
-    });
+    const [v1Mappings, v2Mappings] = await Promise.all([
+      datasetSynonymService.getMappings({ teamId, datasetId, fileVersion: 1 }),
+      datasetSynonymService.getMappings({ teamId, datasetId, fileVersion: 2 })
+    ]);
+    const remainingVersions = Array.from(
+      new Set([...v1Mappings, ...v2Mappings].map((item) => item.fileVersion))
+    );
     expect(remainingVersions).toEqual([2]);
 
     // 真实检索能力：matcher 仍能命中「枕瓜 → 冬瓜」。
@@ -158,21 +155,38 @@ describe('delDatasetRelevantData synonym retention', () => {
     ]);
   });
 
-  it('still cascades the vocabulary when the dataset itself is deleted', async () => {
+  it('still cascades the vocabulary when the dataset itself is deleted and preserves cache on rollback', async () => {
     const teamId = new Types.ObjectId().toString();
     const datasetId = new Types.ObjectId().toString();
     await seedSynonymConfig({ teamId, datasetId, version: 2 });
 
-    // 先预热 matcher 缓存：删除路径必须同时失效缓存，否则同一 key 会继续命中旧词表。
+    // 先预热 matcher 缓存：回滚不得提前失效缓存，提交后才失效。
     const warmMatcher = await getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: 2 });
     expect(warmMatcher.hasMappings).toBe(true);
+
+    const getMappingsSpy = vi.spyOn(datasetSynonymService, 'getMappings');
+    await expect(
+      mongoSessionRun(async (session) => {
+        await delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session });
+        throw new Error('rollback delete');
+      })
+    ).rejects.toThrow('rollback delete');
+    // 事务回滚后仍命中本地热缓存（未回库查询）。
+    const afterRollbackMatcher = await getDatasetSynonymMatcher({
+      teamId,
+      datasetId,
+      fileVersion: 2
+    });
+    expect(afterRollbackMatcher).toBe(warmMatcher);
+    expect(getMappingsSpy).not.toHaveBeenCalled();
+    getMappingsSpy.mockRestore();
 
     await mongoSessionRun((session) =>
       delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session })
     );
 
-    expect(await getDatasetSynonymConfig({ teamId, datasetId })).toBeNull();
-    expect(await MongoDatasetSynonymMapping.countDocuments({ teamId, datasetId })).toBe(0);
+    expect(await datasetSynonymService.getConfig({ teamId, datasetId })).toBeNull();
+    expect(await datasetSynonymService.countMappings({ teamId, datasetId })).toBe(0);
 
     const matcher = await getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: 2 });
     expect(matcher.hasMappings).toBe(false);
@@ -199,7 +213,7 @@ describe('delDatasetRelevantData', () => {
     ).rejects.toThrow('rollback');
     expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeTruthy();
     expect(await MongoDatasetData.findById(data._id)).toBeTruthy();
-    expect(await MongoS3TTL.countDocuments()).toBe(0);
+    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
   });
 
   it('retries clearing old resources without deleting new resources in the retained dataset', async () => {
@@ -232,19 +246,24 @@ describe('delDatasetRelevantData', () => {
       expect(
         (await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean())?.imageId
       ).toBe(oldKeys[3]);
-      const cleanup = await mongoSessionRun((session) =>
+      await mongoSessionRun((session) =>
         delDatasetRelevantData({
           datasets: [{ _id: scope.datasetId, teamId: scope.teamId }],
           session
         })
       );
-      await expect(dispatchDatasetStorageCleanup(cleanup)).rejects.toThrow('queue offline');
+      // 事务提交后即时冲刷遇队列离线：业务提交成功，两条 Outbox 记录（oldImagePrefix + old keys）保留在 s3_ttls 等待 Cron 重试。
       expect(await MongoDataset.findById(scope.datasetId)).toBeTruthy();
       expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
-      expect(cleanup).toEqual([
-        { bucketName: S3Buckets.private, prefix: oldImagePrefix },
-        { bucketName: S3Buckets.private, keys: [oldFile, oldKeys[3]] }
+      const pendingOutbox = await connectionMongo.connection
+        .db!.collection('s3_ttls')
+        .find({})
+        .toArray();
+      expect(pendingOutbox).toHaveLength(2);
+      expect(pendingOutbox.find((doc) => doc.prefixKey === oldImagePrefix)).toBeTruthy();
+      expect(pendingOutbox.find((doc) => Array.isArray(doc.keys))?.keys).toEqual([
+        oldFile,
+        oldKeys[3]
       ]);
 
       // 同库新集合可能在补投发生前已经写入。清空的删除范围不能扩大为整个 dataset/ 目录。
@@ -263,17 +282,21 @@ describe('delDatasetRelevantData', () => {
       ];
       for (const key of newKeys)
         await bucket.client.uploadObject({ key, body: Buffer.from('new') });
-      enqueue.mockClear().mockResolvedValue(undefined);
-      // 本次调用方保留旧范围进行重试，不从已删除集合重新计算，也不使用 TTL 意图。
-      await dispatchDatasetStorageCleanup(cleanup);
+
+      const dispatchedJobs: Parameters<typeof executeS3DeleteJob>[0][] = [];
+      enqueue.mockClear().mockImplementation(async (job) => {
+        dispatchedJobs.push(job);
+      });
+      // 队列恢复后，Cron 从 s3_ttls 捞起保留的旧范围记录并投递删除，不会误删新导入文件。
+      await clearExpiredMinioFiles();
       expect(enqueue).toHaveBeenCalledTimes(2);
-      for (const job of cleanup) await executeS3DeleteJob(job);
+      for (const job of dispatchedJobs) await executeS3DeleteJob(job);
       for (const key of oldKeys)
         await expect(bucket.client.getObjectMetadata({ key })).rejects.toThrow();
       for (const key of newKeys)
         expect(await bucket.client.getObjectMetadata({ key })).toBeTruthy();
       expect(await MongoDatasetCollection.findById(next._id)).toBeTruthy();
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     } finally {
       global.s3BucketMap = originalBuckets;
       enqueue.mockRestore();

@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
@@ -47,27 +48,30 @@ export async function handler(
 
   const pluginId = `${AppToolSourceEnum.commercial}-${getNanoid(12)}`;
 
-  const firstPlugin = await MongoSystemTool.findOne().sort({ pluginOrder: 1 }).lean();
-  const pluginOrder = firstPlugin ? (firstPlugin.pluginOrder ?? 0) - 1 : 0;
+  const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+  const minPluginOrder = await systemPluginToolRepo.findMinPluginOrder();
+  const pluginOrder = minPluginOrder !== null ? minPluginOrder - 1 : 0;
 
-  await MongoSystemTool.create({
-    pluginId,
-    status: status ?? PluginStatusEnum.Normal,
-    secretsVal,
-    originCost,
-    currentCost,
-    systemKeyCost,
-    hasTokenFee,
-    pluginOrder,
-    customConfig: {
-      name,
-      avatar,
-      intro,
-      version: getNanoid(),
-      tags,
-      associatedPluginId,
-      userGuide,
-      author
+  await systemPluginToolRepo.create({
+    data: {
+      pluginId,
+      status: status ?? PluginStatusEnum.Normal,
+      ...(secretsVal !== undefined ? { secretsVal } : {}),
+      ...(originCost !== undefined ? { originCost } : {}),
+      ...(currentCost !== undefined ? { currentCost } : {}),
+      ...(systemKeyCost !== undefined ? { systemKeyCost } : {}),
+      ...(hasTokenFee !== undefined ? { hasTokenFee } : {}),
+      pluginOrder,
+      customConfig: {
+        name,
+        ...(avatar !== undefined ? { avatar } : {}),
+        ...(intro !== undefined ? { intro } : {}),
+        version: getNanoid(),
+        ...(tags !== undefined ? { tags } : {}),
+        associatedPluginId,
+        ...(userGuide !== undefined && userGuide !== null ? { userGuide } : {}),
+        ...(author !== undefined ? { author } : {})
+      }
     }
   });
   return {};

@@ -1,8 +1,9 @@
 import fs from 'fs';
 import json5 from 'json5';
 import { defaultTemplateTypes } from '@fastgpt/web/core/workflow/constants';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
-import { MongoTemplateTypes } from '@fastgpt/service/core/app/templates/templateTypeSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import {
   postConcatUsage,
   postCreateUsage,
@@ -117,22 +118,16 @@ export async function initSystemPluginTags() {
     const tags = pluginTagList;
 
     if (tags.length > 0) {
-      const bulkOps = tags.map((tag, index) => ({
-        updateOne: {
-          filter: { tagId: tag.id },
-          update: {
-            $set: {
-              tagId: tag.id,
-              tagName: tag.name,
-              tagOrder: index,
-              isSystem: true
-            }
-          },
-          upsert: true
+      await injectRepo(SystemPluginToolTagRepoToken).upsertMany({
+        data: {
+          tags: tags.map((tag, index) => ({
+            tagId: tag.id,
+            tagName: tag.name,
+            tagOrder: index,
+            isSystem: true
+          }))
         }
-      }));
-
-      await MongoPluginToolTag.bulkWrite(bulkOps);
+      });
     }
   } catch (error) {
     logger.error('Error initializing system plugin tags:', { error });
@@ -141,23 +136,14 @@ export async function initSystemPluginTags() {
 
 export async function initAppTemplateTypes() {
   try {
+    const appTemplateTypeRepo = injectRepo(AppTemplateTypeRepoToken);
     await Promise.all(
-      defaultTemplateTypes.map((templateType) => {
-        return MongoTemplateTypes.updateOne(
-          {
-            typeId: templateType.typeId
-          },
-          {
-            $set: {
-              typeId: templateType.typeId,
-              typeName: templateType.typeName
-            }
-          },
-          {
-            upsert: true
-          }
-        );
-      })
+      defaultTemplateTypes.map((templateType) =>
+        appTemplateTypeRepo.upsert({
+          typeId: templateType.typeId,
+          typeName: templateType.typeName
+        })
+      )
     );
   } catch (error) {
     logger.error('Error initializing system templates:', { error });

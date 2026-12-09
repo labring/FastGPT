@@ -1,15 +1,17 @@
-import { Mongoose, Schema } from 'mongoose';
+import { mongo, Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import {
-  MongoRepositoryBase,
   extractMongoBsonBinary,
+  extractMongoBsonNumber,
   extractMongoProjectedNow,
-  isMongoUniqueConflictOnFields
-} from '@fastgpt/dal/db/mongo/base';
+  normalizeMongoNumericFields
+} from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';
 import {
@@ -30,7 +32,7 @@ import {
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -611,6 +613,25 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
         fields: ['teamId', 'pluginId']
       })
     ).toBe(false);
+    // 复合唯一索引的子集、附带多余非索引字段或重复声明字段均按集合精确判定
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1, pluginId: 1 } },
+        fields: ['teamId']
+      })
+    ).toBe(false);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1, pluginId: 1 } },
+        fields: ['teamId', 'pluginId', 'status']
+      })
+    ).toBe(false);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1 } },
+        fields: ['teamId', 'teamId']
+      })
+    ).toBe(true);
     // 无 keyPattern 元信息时保守返回 true，避免漏判真实业务键冲突
     expect(
       isMongoUniqueConflictOnFields({
@@ -658,6 +679,38 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
     expect(extractMongoBsonBinary(existingBuffer)).toBe(existingBuffer);
     expect(extractMongoBsonBinary('not-binary')).toBe('not-binary');
     expect(extractMongoBsonBinary(null)).toBeNull();
+  });
+
+  it('extracts BSON numeric wrappers (Decimal128/Long/Int32/Double) into JS numbers and preserves identity on no-op docs', () => {
+    const { Decimal128, Long, Int32, Double } = mongo.BSON;
+
+    expect(extractMongoBsonNumber(Decimal128.fromString('3'))).toBe(3);
+    expect(extractMongoBsonNumber(Decimal128.fromString('-7.5'))).toBe(-7.5);
+    expect(Object.is(extractMongoBsonNumber(Decimal128.fromString('-0')), 0)).toBe(true);
+    expect(Number.isNaN(extractMongoBsonNumber(Decimal128.fromString('NaN')))).toBe(true);
+    expect(extractMongoBsonNumber(Decimal128.fromString('1E+400'))).toBe(Number.POSITIVE_INFINITY);
+    expect(extractMongoBsonNumber(Decimal128.fromString('-1E+400'))).toBe(Number.NEGATIVE_INFINITY);
+    expect(extractMongoBsonNumber(Long.fromNumber(-9))).toBe(-9);
+    expect(extractMongoBsonNumber(new Int32(4))).toBe(4);
+    expect(extractMongoBsonNumber(new Double(2.5))).toBe(2.5);
+    expect(extractMongoBsonNumber('3.5')).toBe('3.5');
+    expect(extractMongoBsonNumber(null)).toBeNull();
+
+    const plainDoc = { a: 1, b: '2' };
+    expect(normalizeMongoNumericFields(plainDoc, ['a', 'b', 'missing'])).toBe(plainDoc);
+
+    const bsonDoc = {
+      status: Decimal128.fromString('3'),
+      pluginOrder: Decimal128.fromString('-7.5'),
+      untouched: Decimal128.fromString('9')
+    };
+    const normalized = normalizeMongoNumericFields(bsonDoc, ['status', 'pluginOrder']);
+    expect(normalized).not.toBe(bsonDoc);
+    expect(normalized).toEqual({
+      status: 3,
+      pluginOrder: -7.5,
+      untouched: bsonDoc.untouched
+    });
   });
 
   it('routes fallbackMongo, rejects OceanBase DbSession, runs mongo transactions, and drops isolated database on close in createHybridOceanBaseMongoTestHarness', async () => {

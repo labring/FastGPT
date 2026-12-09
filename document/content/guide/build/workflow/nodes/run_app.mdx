@@ -7,7 +7,7 @@ FastGPT 支持将已发布的应用或工作流工具嵌入其他工作流中复
 
 ## 一、应用调用节点（`appModule` / `runApp`）
 
-将团队内已有的对话 Agent、对话 Agent V2 或工作流作为当前画布上的一个步骤执行，或挂载到 [工具调用节点](/zh-CN/guide/build/workflow/nodes/tool) 供模型按需调用。
+将团队内已有的对话 Agent、对话 Agent V2 或工作流作为当前画布上的一个步骤执行，或挂载到 [工具调用节点](/guide/build/workflow/nodes/tool) 供模型按需调用。
 
 ### 输入、配置与输出
 
@@ -21,11 +21,11 @@ FastGPT 支持将已发布的应用或工作流工具嵌入其他工作流中复
 | **AI 回复内容**（`answerText`） | `String` | 子应用执行完成后返回的完整文本结果 |
 | **新的上下文**（`history`） | `ChatHistory` | 附加了子应用本轮问答后的更新上下文 |
 
-节点输出区标题右侧提供 **报错捕获** 开关，开启后可将子应用的运行错误引导至容错分支，见[调试与报错捕获](/zh-CN/guide/build/workflow/debug-and-error-handling)。
+节点输出区标题右侧提供 **报错捕获** 开关，开启后可将子应用的运行错误引导至容错分支，见[调试与报错捕获](/guide/build/workflow/debug-and-error-handling)。
 
 ## 二、工作流工具专用节点
 
-当你在“工作台 → 我的工具”中通过列表的“新建”卡片创建工作流工具时，画布默认包含 **插件开始**（`pluginInput`）和 **插件输出**（`pluginOutput`）两个节点，替代普通工作流的开始节点；两个节点内分别为 **自定义输入**、**自定义输出** 分区，详见 [创建与复用工作流工具](/zh-CN/guide/build/tools/workflow-tools)。
+当你在“工作台 → 我的工具”中通过列表的“新建”卡片创建工作流工具时，画布默认包含 **插件开始**（`pluginInput`）和 **插件输出**（`pluginOutput`）两个节点，替代普通工作流的开始节点；两个节点内分别为 **自定义输入**、**自定义输出** 分区，详见 [创建与复用工作流工具](/guide/build/tools/workflow-tools)。
 
 ![工作流工具中的参数变量配置](/imgs/optimized/current/tool-variables.png.webp)
 
@@ -42,7 +42,7 @@ FastGPT 支持将已发布的应用或工作流工具嵌入其他工作流中复
 
 ### 3. 自定义工具变量（`toolParams`）
 
-- **职责**：在通过工具连接线挂载到[工具调用节点](/zh-CN/guide/build/workflow/nodes/tool)的子工作流中，额外声明需要大模型在运行期动态生成并注入的参数字段。
+- **职责**：在通过工具连接线挂载到[工具调用节点](/guide/build/workflow/nodes/tool)的子工作流中，额外声明需要大模型在运行期动态生成并注入的参数字段。
 - **生效条件**：仅在画布中存在工具调用节点或连接在 `selectedTools` 工具连线路径上时可用；声明的字段会合并到工具调用的 Function Calling Schema 中，并在执行时作为该节点的输出供下游节点引用。
 
 ## 示例：封装并调用订单查询子流程

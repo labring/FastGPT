@@ -22,6 +22,17 @@ const SandboxGrepToolSchema = z.object({
   limit: z.number().int().positive().max(1000).optional()
 });
 
+const RipgrepEventSchema = z.object({
+  type: z.enum(['match', 'context']),
+  data: z
+    .object({
+      path: z.object({ text: z.string().optional() }).optional(),
+      lines: z.object({ text: z.string().optional() }).optional(),
+      line_number: z.number().optional()
+    })
+    .optional()
+});
+
 const truncateMatchLine = (line: string) => {
   const chars = Array.from(line);
   return chars.length > MAX_GREP_LINE_CHARS
@@ -53,9 +64,11 @@ export const sandboxGrepTool = defineTool({
     // awk 在第 N 个 match 事件后停止，避免 rg 在大量匹配时撑满 provider 输出缓冲区。
     const awkScript = `{ print } /\"type\":\"match\"/ { count++; if (count >= ${limit}) exit }`;
     const command = `${rgArgs.map(shellQuote).join(' ')} | awk ${shellQuote(awkScript)}`;
-    const result = signal
-      ? await sandboxInstance.exec(command, { signal })
-      : await sandboxInstance.exec(command);
+    // rg 内容检索为纯只读查询，允许在未决瞬时超时自愈后安全重放。
+    const result = await sandboxInstance.exec(command, {
+      idempotent: true,
+      ...(signal ? { signal } : {})
+    });
 
     const outputLines: string[] = [];
     let matchCount = 0;
@@ -63,15 +76,9 @@ export const sandboxGrepTool = defineTool({
     for (const line of result.stdout.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const event = JSON.parse(line) as {
-          type?: string;
-          data?: {
-            path?: { text?: string };
-            lines?: { text?: string };
-            line_number?: number;
-          };
-        };
-        if (event.type !== 'match' && event.type !== 'context') continue;
+        const parsed = RipgrepEventSchema.safeParse(JSON.parse(line) as unknown);
+        if (!parsed.success) continue;
+        const event = parsed.data;
         if (event.type === 'match') matchCount += 1;
         const filePath = event.data?.path?.text ?? '';
         const lineNumber = event.data?.line_number ?? 0;

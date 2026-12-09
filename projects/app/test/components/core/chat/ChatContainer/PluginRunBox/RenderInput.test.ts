@@ -3,7 +3,9 @@ import { JSDOM } from 'jsdom';
 import { createRoot, type Root } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { useForm } from 'react-hook-form';
+import { useContext } from 'use-context-selector';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -17,6 +19,7 @@ import type {
   ChatBoxInputFormType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { defaultChatData } from '@/global/core/chat/constants';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
@@ -25,7 +28,9 @@ import PluginRunContextProvider, {
 } from '@/components/core/chat/ChatContainer/PluginRunBox/context';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
 import FileSelector from '@/components/core/app/FileSelector';
-import RenderInput from '@/components/core/chat/ChatContainer/PluginRunBox/components/RenderInput';
+import RenderInput, {
+  resolvePluginInitialValue
+} from '@/components/core/chat/ChatContainer/PluginRunBox/components/RenderInput';
 
 const getPresignedChatFileGetUrlMock = vi.hoisted(() => vi.fn());
 
@@ -136,6 +141,50 @@ vi.mock('@/components/core/app/formRender', () => ({
         isDisabled,
         canSelectImg: true,
         canSelectFile: true
+      });
+    }
+
+    if (inputType === InputTypeEnum.switch) {
+      // 模拟真实 Chakra Switch：字符串 "false" 为 truthy 会导致误选中，因此直接按 Boolean(value) 渲染。
+      return React.createElement('input', {
+        type: 'checkbox',
+        'data-testid': fieldName,
+        'data-value-type': typeof value,
+        disabled: isDisabled,
+        checked: Boolean(value),
+        onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange?.(e.target.checked)
+      });
+    }
+
+    if (inputType === InputTypeEnum.multipleSelect) {
+      // 模拟真实 MultipleSelect：仅接受数组值，非数组回退为空数组。
+      const selected = Array.isArray(value) ? value : [];
+      return React.createElement('div', {
+        'data-testid': fieldName,
+        'data-is-array': String(Array.isArray(value)),
+        'data-values': selected.join(',')
+      });
+    }
+
+    if (inputType === InputTypeEnum.timeRangeSelect) {
+      // 模拟真实时间范围控件：按位置读取 [start, end]。
+      const range = Array.isArray(value) ? value : [null, null];
+      return React.createElement('div', {
+        'data-testid': fieldName,
+        'data-start': range[0] ?? '',
+        'data-end': range[1] ?? ''
+      });
+    }
+
+    if (inputType === InputTypeEnum.numberInput) {
+      return React.createElement('input', {
+        type: 'number',
+        'data-testid': fieldName,
+        'data-value-type': typeof value,
+        disabled: isDisabled,
+        value: value ?? '',
+        onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+          onChange?.(e.target.value === '' ? undefined : Number(e.target.value))
       });
     }
 
@@ -737,5 +786,339 @@ describe('PluginRunBox RenderInput clear input', () => {
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="variables.prompt"]')?.value
     ).toBe('');
+  });
+
+  it('applies and coerces non-empty share initialVariables for string, boolean, multipleSelect, number, and hidden custom inputs while keeping user edits', async () => {
+    const regionInput: FlowNodeInputItemType = {
+      key: 'region',
+      label: 'Region',
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'cn',
+      required: false
+    };
+    const emptyDefaultInput: FlowNodeInputItemType = {
+      key: 'emptyVar',
+      label: 'EmptyVar',
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'keep-default',
+      required: false
+    };
+    const enabledInput: FlowNodeInputItemType = {
+      key: 'enabled',
+      label: 'Enabled',
+      renderTypeList: [FlowNodeInputTypeEnum.switch],
+      valueType: WorkflowIOValueTypeEnum.boolean,
+      defaultValue: false,
+      required: false
+    };
+    const activeInput: FlowNodeInputItemType = {
+      key: 'active',
+      label: 'Active',
+      renderTypeList: [FlowNodeInputTypeEnum.switch],
+      valueType: WorkflowIOValueTypeEnum.boolean,
+      defaultValue: false,
+      required: false
+    };
+    const tagsInput: FlowNodeInputItemType = {
+      key: 'tags',
+      label: 'Tags',
+      renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: ['fallback'],
+      required: false
+    };
+    const multiTagsInput: FlowNodeInputItemType = {
+      key: 'multiTags',
+      label: 'MultiTags',
+      renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: [],
+      required: false
+    };
+    const limitInput: FlowNodeInputItemType = {
+      key: 'limit',
+      label: 'Limit',
+      renderTypeList: [FlowNodeInputTypeEnum.numberInput],
+      valueType: WorkflowIOValueTypeEnum.number,
+      defaultValue: 5,
+      required: false
+    };
+    const periodInput: FlowNodeInputItemType = {
+      key: 'period',
+      label: 'Period',
+      renderTypeList: [FlowNodeInputTypeEnum.timeRangeSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: undefined,
+      required: false
+    };
+    const hiddenCustomInput: FlowNodeInputItemType = {
+      key: 'tenantToken',
+      label: 'TenantToken',
+      renderTypeList: [FlowNodeInputTypeEnum.customVariable],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'default-token',
+      required: false
+    };
+
+    const submittedVariables: Array<Record<string, any>> = [];
+    const setPluginRunTab = vi.fn();
+
+    const Harness = () => {
+      const defaultChatItemContext = useContext(ChatItemContext);
+      const defaultChatRecordContext = useContext(ChatRecordContext);
+      const variablesForm = useForm<ChatBoxInputFormType>();
+      const [chatRecords, setChatRecords] = useState<ChatSiteItemType[]>([]);
+
+      return React.createElement(
+        ChatItemContext.Provider,
+        {
+          value: {
+            ...defaultChatItemContext,
+            chatBoxData: {
+              ...defaultChatData,
+              appId: 'app-share-plugin',
+              app: {
+                ...defaultChatData.app,
+                name: 'ShareTool',
+                avatar: '',
+                type: AppTypeEnum.workflowTool,
+                pluginInputs: [
+                  regionInput,
+                  emptyDefaultInput,
+                  enabledInput,
+                  activeInput,
+                  tagsInput,
+                  multiTagsInput,
+                  limitInput,
+                  periodInput,
+                  hiddenCustomInput
+                ],
+                chatConfig: {}
+              }
+            },
+            variablesForm,
+            resetVariables: vi.fn(),
+            setPluginRunTab
+          }
+        },
+        React.createElement(
+          ChatRecordContext.Provider,
+          {
+            value: {
+              ...defaultChatRecordContext,
+              chatRecords,
+              setChatRecords
+            }
+          },
+          React.createElement(
+            PluginRunContextProvider,
+            {
+              appId: 'app-share-plugin',
+              chatId: 'chat-share-plugin',
+              outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
+              initialVariables: {
+                region: 'us',
+                emptyVar: '',
+                enabled: 'false',
+                active: 'true',
+                tags: 'alpha',
+                multiTags: ['beta', 'gamma'],
+                limit: '12',
+                period: ['', '2026-12-02'],
+                tenantToken: 'url-token'
+              },
+              onNewChat: () => setChatRecords([]),
+              onStartChat: async ({ variables, generatingMessage }) => {
+                submittedVariables.push(variables ?? {});
+                generatingMessage({ event: SseResponseEventEnum.answer, text: 'ok' });
+                return { responseText: 'ok' };
+              }
+            },
+            React.createElement(RenderInput)
+          )
+        )
+      );
+    };
+
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+
+    const regionEl = container.querySelector<HTMLInputElement>('[data-testid="variables.region"]')!;
+    const emptyEl = container.querySelector<HTMLInputElement>(
+      '[data-testid="variables.emptyVar"]'
+    )!;
+    const enabledEl = container.querySelector<HTMLInputElement>(
+      '[data-testid="variables.enabled"]'
+    )!;
+    const activeEl = container.querySelector<HTMLInputElement>('[data-testid="variables.active"]')!;
+    const tagsEl = container.querySelector<HTMLDivElement>('[data-testid="variables.tags"]')!;
+    const multiTagsEl = container.querySelector<HTMLDivElement>(
+      '[data-testid="variables.multiTags"]'
+    )!;
+    const limitEl = container.querySelector<HTMLInputElement>('[data-testid="variables.limit"]')!;
+    const periodEl = container.querySelector<HTMLDivElement>('[data-testid="variables.period"]')!;
+
+    expect(regionEl.value).toBe('us');
+    expect(emptyEl.value).toBe('keep-default');
+    // 布尔开关：?enabled=false 渲染为未选中且初值为 boolean false；?active=true 渲染为选中且初值为 boolean true
+    expect(enabledEl.checked).toBe(false);
+    expect(enabledEl.getAttribute('data-value-type')).toBe('boolean');
+    expect(activeEl.checked).toBe(true);
+    expect(activeEl.getAttribute('data-value-type')).toBe('boolean');
+    // 多选控件：单个 URL 字符串自动转为数组，数组 URL 参数保持数组
+    expect(tagsEl.getAttribute('data-is-array')).toBe('true');
+    expect(tagsEl.getAttribute('data-values')).toBe('alpha');
+    expect(multiTagsEl.getAttribute('data-is-array')).toBe('true');
+    expect(multiTagsEl.getAttribute('data-values')).toBe('beta,gamma');
+    // 数字输入转换为真实 number
+    expect(limitEl.value).toBe('12');
+    expect(limitEl.getAttribute('data-value-type')).toBe('number');
+    // 时间范围：只指定结束日期时保留空起点位置，避免结束日期前移为开始日期
+    expect(periodEl.getAttribute('data-start')).toBe('');
+    expect(periodEl.getAttribute('data-end')).toBe('2026-12-02');
+    // 分享页中 customVariable 隐藏不渲染输入框，但表单仍应携带非空 URL 初值
+    expect(container.querySelector('[data-testid="variables.tenantToken"]')).toBeNull();
+
+    // 直接运行：带入类型转换后的预设值（含布尔、多选数组、数字、时间范围与隐藏 customVariable），空值回退 defaultValue
+    const runBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Run'
+    )!;
+    await act(async () => {
+      Simulate.click(runBtn);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(submittedVariables[0]).toMatchObject({
+      region: 'us',
+      emptyVar: 'keep-default',
+      enabled: false,
+      active: true,
+      tags: ['alpha'],
+      multiTags: ['beta', 'gamma'],
+      limit: 12,
+      period: ['', '2026-12-02'],
+      tenantToken: 'url-token'
+    });
+
+    // 重启后用户手动修改 region，提交以用户编辑值为准
+    const restartBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Restart'
+    )!;
+    await act(async () => {
+      Simulate.click(restartBtn);
+    });
+
+    const editedRegionEl = container.querySelector<HTMLInputElement>(
+      '[data-testid="variables.region"]'
+    )!;
+    await act(async () => {
+      editedRegionEl.value = 'jp';
+      Simulate.change(editedRegionEl);
+    });
+
+    const runAgainBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Run'
+    )!;
+    await act(async () => {
+      Simulate.click(runAgainBtn);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(submittedVariables[1]).toMatchObject({
+      region: 'jp',
+      emptyVar: 'keep-default',
+      enabled: false,
+      active: true,
+      tags: ['alpha'],
+      multiTags: ['beta', 'gamma'],
+      limit: 12,
+      tenantToken: 'url-token'
+    });
+  });
+});
+
+describe('resolvePluginInitialValue', () => {
+  it('coerces boolean, multipleSelect, number, password, JSONEditor, and array presets with safe default fallback', () => {
+    const switchInput: FlowNodeInputItemType = {
+      key: 'flag',
+      label: 'Flag',
+      renderTypeList: [FlowNodeInputTypeEnum.switch],
+      valueType: WorkflowIOValueTypeEnum.boolean,
+      defaultValue: true
+    };
+    expect(resolvePluginInitialValue(switchInput, 'false')).toBe(false);
+    expect(resolvePluginInitialValue(switchInput, '0')).toBe(false);
+    expect(resolvePluginInitialValue(switchInput, 'TRUE')).toBe(true);
+    expect(resolvePluginInitialValue(switchInput, 'invalid')).toBe(true);
+    expect(resolvePluginInitialValue(switchInput, '')).toBe(true);
+
+    const multiInput: FlowNodeInputItemType = {
+      key: 'tags',
+      label: 'Tags',
+      renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: ['defaultTag']
+    };
+    expect(resolvePluginInitialValue(multiInput, 'single')).toEqual(['single']);
+    expect(resolvePluginInitialValue(multiInput, '["a","b"]')).toEqual(['a', 'b']);
+    expect(resolvePluginInitialValue(multiInput, ['', ''])).toEqual(['defaultTag']);
+
+    const numberInput: FlowNodeInputItemType = {
+      key: 'count',
+      label: 'Count',
+      renderTypeList: [FlowNodeInputTypeEnum.numberInput],
+      valueType: WorkflowIOValueTypeEnum.number,
+      defaultValue: 3
+    };
+    expect(resolvePluginInitialValue(numberInput, '0')).toBe(0);
+    expect(resolvePluginInitialValue(numberInput, 'not-a-number')).toBe(3);
+
+    const passwordInput: FlowNodeInputItemType = {
+      key: 'secret',
+      label: 'Secret',
+      renderTypeList: [FlowNodeInputTypeEnum.password],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: undefined
+    };
+    expect(resolvePluginInitialValue(passwordInput, 'top-secret')).toEqual({
+      value: 'top-secret'
+    });
+
+    const jsonEditorInput: FlowNodeInputItemType = {
+      key: 'payload',
+      label: 'Payload',
+      renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: '[]'
+    };
+    expect(resolvePluginInitialValue(jsonEditorInput, '["raw"]')).toBe('["raw"]');
+
+    const timeRangeInput: FlowNodeInputItemType = {
+      key: 'period',
+      label: 'Period',
+      renderTypeList: [FlowNodeInputTypeEnum.timeRangeSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: ['2026-01-01', '2026-01-31']
+    };
+    expect(resolvePluginInitialValue(timeRangeInput, ['', '2026-12-02'])).toEqual([
+      '',
+      '2026-12-02'
+    ]);
+    expect(resolvePluginInitialValue(timeRangeInput, '["","2026-12-02"]')).toEqual([
+      '',
+      '2026-12-02'
+    ]);
+    expect(resolvePluginInitialValue(timeRangeInput, '2026-12-01')).toEqual(['2026-12-01', '']);
+    expect(resolvePluginInitialValue(timeRangeInput, ['', ''])).toEqual([
+      '2026-01-01',
+      '2026-01-31'
+    ]);
   });
 });

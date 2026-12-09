@@ -1,20 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SESSION_TTL_SECONDS } from '@fastgpt/dal/redis/caches';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreateRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import * as sessionService from '@fastgpt/service/support/user/session';
+import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
@@ -25,12 +24,23 @@ describe('getWhoamiDetail', () => {
     vi.restoreAllMocks();
   });
 
-  it('returns session identity, permissions, and TTL bounds from certificate sessionCreatedAt', async () => {
+  const makeLifecycle = (sessionId: string, createdAt: number): SessionLifecycle => ({
+    sessionId,
+    serverTime: createdAt,
+    createdAt,
+    accessExpiresAt: createdAt + 900_000,
+    refreshExpiresAt: createdAt + 7 * 24 * 60 * 60 * 1000,
+    absoluteExpiresAt: createdAt + 30 * 24 * 60 * 60 * 1000,
+    generation: 1,
+    contextVersion: 1
+  });
+
+  it('returns session identity, permissions, and lifecycle bounds from certificate session', async () => {
     const {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -38,6 +48,7 @@ describe('getWhoamiDetail', () => {
     });
 
     const createdAt = 1_762_752_000_000;
+    const ownerLifecycle = makeLifecycle(`${owner.userId}:sess-1`, createdAt);
     const ownerRes = await getWhoamiDetail({
       certificate: {
         userId: owner.userId,
@@ -45,8 +56,8 @@ describe('getWhoamiDetail', () => {
         tmbId: owner.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: false,
-        sessionId: `${owner.userId}:sess-1`,
-        sessionCreatedAt: createdAt
+        sessionId: ownerLifecycle.sessionId,
+        session: ownerLifecycle
       }
     });
 
@@ -69,13 +80,14 @@ describe('getWhoamiDetail', () => {
       },
       isRoot: false,
       session: {
-        createdAt,
-        expiresAt: createdAt + SESSION_TTL_SECONDS * 1000
+        ...ownerLifecycle,
+        expiresAt: ownerLifecycle.refreshExpiresAt
       }
     });
 
     // 历史遗留非 owner 角色字符串应被规范化为 null，同时保留真实权限位。
     await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { role: 'legacy-role' } });
+    const memberLifecycle = makeLifecycle(`${member.userId}:sess-2`, createdAt);
     const memberRes = await getWhoamiDetail({
       certificate: {
         userId: member.userId,
@@ -83,8 +95,8 @@ describe('getWhoamiDetail', () => {
         tmbId: member.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: false,
-        sessionId: `${member.userId}:sess-2`,
-        sessionCreatedAt: createdAt
+        sessionId: memberLifecycle.sessionId,
+        session: memberLifecycle
       }
     });
 
@@ -103,18 +115,12 @@ describe('getWhoamiDetail', () => {
     });
   });
 
-  it('upgrades permission summary to owner for root sessions and falls back to authUserSession when sessionCreatedAt is omitted', async () => {
+  it('upgrades permission summary to owner for root sessions', async () => {
     const {
       members: [member]
     } = await getFakeUsers(1);
     const createdAt = 1_762_752_111_000;
-    vi.spyOn(sessionService, 'authUserSession').mockResolvedValueOnce({
-      userId: member.userId,
-      teamId: member.teamId,
-      tmbId: member.tmbId,
-      isRoot: true,
-      createdAt
-    });
+    const rootLifecycle = makeLifecycle(`${member.userId}:sess-root`, createdAt);
 
     const result = await getWhoamiDetail({
       certificate: {
@@ -123,7 +129,8 @@ describe('getWhoamiDetail', () => {
         tmbId: member.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: true,
-        sessionId: `${member.userId}:sess-root`
+        sessionId: rootLifecycle.sessionId,
+        session: rootLifecycle
       }
     });
 
@@ -138,8 +145,8 @@ describe('getWhoamiDetail', () => {
         }
       },
       session: {
-        createdAt,
-        expiresAt: createdAt + SESSION_TTL_SECONDS * 1000
+        ...rootLifecycle,
+        expiresAt: rootLifecycle.refreshExpiresAt
       }
     });
   });
@@ -162,7 +169,6 @@ describe('getWhoamiDetail', () => {
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
-    vi.spyOn(sessionService, 'authUserSession').mockRejectedValueOnce(ERROR_ENUM.unAuthorization);
     await expect(
       getWhoamiDetail({
         certificate: {
@@ -197,7 +203,7 @@ describe('getWhoamiDetail', () => {
           tmbId: member.tmbId,
           authType: AuthUserTypeEnum.token,
           isRoot: false,
-          sessionCreatedAt: 1000
+          session: makeLifecycle(`${member.userId}:left`, 1000)
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
@@ -214,7 +220,7 @@ describe('getWhoamiDetail', () => {
           tmbId: owner.tmbId,
           authType: AuthUserTypeEnum.token,
           isRoot: false,
-          sessionCreatedAt: 1000
+          session: makeLifecycle(`${owner.userId}:forbidden`, 1000)
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
@@ -223,17 +229,20 @@ describe('getWhoamiDetail', () => {
   it('returns personal API Key details with masked secret, permissions, and quota calculations', async () => {
     const { owner } = await getFakeUsers(1);
     const expiredAt = new Date('2027-01-01T00:00:00.000Z');
-    const keyDoc = await MongoOpenApi.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      type: ApiKeyTypeEnum.personal,
-      apiKey: 'fastgpt-personal-secret-1234',
-      name: 'Personal CI',
-      authProxy: true,
-      usagePoints: 300,
-      limit: {
-        expiredTime: expiredAt,
-        maxUsagePoints: 1000
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const keyDoc = await openApiRepo.create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fastgpt-personal-secret-1234',
+        name: 'Personal CI',
+        authProxy: true,
+        usagePoints: 300,
+        limit: {
+          expiredTime: expiredAt,
+          maxUsagePoints: 1000
+        }
       }
     });
 
@@ -280,10 +289,17 @@ describe('getWhoamiDetail', () => {
     });
 
     // 超额与零上限场景均需正确截断或保留 0，不能回落为 null。
-    await MongoOpenApi.updateOne(
-      { _id: keyDoc._id },
-      { $set: { usagePoints: 1250, limit: { maxUsagePoints: 1000 } } }
-    );
+    await openApiRepo.incrementUsagePointsByApiKey({
+      apiKey: 'fastgpt-personal-secret-1234',
+      delta: 950
+    });
+    await openApiRepo.updateById({
+      id: keyDoc._id,
+      teamId: owner.teamId,
+      data: {
+        limit: { maxUsagePoints: 1000 }
+      }
+    });
     const overUsed = await getWhoamiDetail({
       certificate: {
         userId: owner.userId,
@@ -337,14 +353,16 @@ describe('getWhoamiDetail', () => {
       name: 'Support Bot',
       type: AppTypeEnum.simple
     });
-    const appKey = await MongoOpenApi.create({
-      teamId: owner.teamId,
-      tmbId: member.tmbId,
-      type: ApiKeyTypeEnum.app,
-      appId: String(app._id),
-      apiKey: 'fastgpt-app-secret-9876',
-      name: 'App Public Key',
-      authProxy: true
+    const appKey = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: member.tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: String(app._id),
+        apiKey: 'fastgpt-app-secret-9876',
+        name: 'App Public Key',
+        authProxy: true
+      }
     });
 
     // 应用 Key 创建者离职后，应用绑定 Key 仍可正常查询且不暴露成员权限。

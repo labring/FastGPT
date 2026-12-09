@@ -33,7 +33,7 @@ export const valToStr = (val: any) => {
       const res = JSON.stringify(val);
 
       if (Date.now() - start > 1000) {
-        console.warn('Slow JSON.stringify', {
+        logger.warn('Slow JSON.stringify', {
           duration: Date.now() - start,
           valLength: res.length
         });
@@ -41,7 +41,7 @@ export const valToStr = (val: any) => {
 
       return res;
     } catch (error) {
-      console.error('Failed to stringify value', { error });
+      logger.error('Failed to stringify value', { error });
       return `Failed to stringify value: ${getErrText(error)}`;
     }
   }

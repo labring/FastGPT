@@ -3,7 +3,12 @@ import JSZip from 'jszip';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import XLSX from 'xlsx';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { writeXlsxFixture } from '@test/utils/xlsx';
 import { anydocTestExtensions, createAnydocFixture } from './anydocFixtures';
+
+const workerTestLogger = getLogger(LogCategories.INFRA.WORKER);
 
 const { mockUploadImage2S3Bucket } = vi.hoisted(() => ({
   mockUploadImage2S3Bucket: vi.fn()
@@ -165,7 +170,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
   let availableMemorySpy: ReturnType<typeof vi.spyOn>;
 
   if (process.env.RUN_READ_FILE_WORKER_INTEGRATION === 'true' && !existsSync(REAL_WORKER_PATH)) {
-    console.warn(
+    workerTestLogger.warn(
       `[skipped] readFile worker integration requires RUN_READ_FILE_WORKER_INTEGRATION=true and worker bundle at ${REAL_WORKER_PATH}.`
     );
   }
@@ -362,6 +367,53 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     expect(result.formatText).toContain('| Alice\\|A | 保留｜字符 |');
   });
 
+  it('真实 worker 保留本地备份的稀疏列并执行实例回导上限', async () => {
+    const buffer = writeXlsxFixture([
+      {
+        name: 'Dataset',
+        rows: [
+          ['q', 'a', '', 'metadata'],
+          ['Q', 'A', '', 'JSON']
+        ]
+      }
+    ]);
+    const metadata = { filename: 'backup.xlsx' };
+    const restore = () =>
+      readRawContentFromSource({
+        sparseXlsxRows: true,
+        source: {
+          kind: 'localFile',
+          sizeBytes: buffer.length,
+          metadata,
+          materialize: async () => ({ buffer: Buffer.from(buffer), metadata })
+        }
+      });
+
+    expect(await restore()).toMatchObject({
+      rawText: '',
+      xlsxRows: [
+        new Map([
+          [0, 'q'],
+          [1, 'a'],
+          [3, 'metadata']
+        ]),
+        new Map([
+          [0, 'Q'],
+          [1, 'A'],
+          [3, 'JSON']
+        ])
+      ]
+    });
+    const parse = getTestInstanceConfig().performance.parse;
+    const previousMaxRows = parse.xlsxMaxRows;
+    try {
+      parse.xlsxMaxRows = 1;
+      await expect(restore()).rejects.toThrow(RangeError);
+    } finally {
+      parse.xlsxMaxRows = previousMaxRows;
+    }
+  });
+
   itIfXlsxFixture('通过真实 worker 解析指定的 XLSX 文件', async () => {
     const result = await readRawContentFromBuffer({
       extension: 'xlsx',
@@ -501,7 +553,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
       expect(pool.workerQueue.length).toBeLessThanOrEqual(pool.maxReservedThreads);
       const memoryUsage = process.memoryUsage();
 
-      console.info('pdf worker stress summary', {
+      workerTestLogger.info('pdf worker stress summary', {
         concurrency,
         rounds,
         totalTasks: concurrency * rounds,
@@ -521,7 +573,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
       await destroyReadFilePool();
       await new Promise((resolve) => setTimeout(resolve, 500));
       const memoryAfterPoolDestroy = process.memoryUsage();
-      console.info('pdf worker memory after pool destroy', {
+      workerTestLogger.info('pdf worker memory after pool destroy', {
         rssMiB: toMiB(memoryAfterPoolDestroy.rss),
         releasedRssMiB: toMiB(memoryUsage.rss - memoryAfterPoolDestroy.rss)
       });
@@ -557,7 +609,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
       expect(pool.waitQueue).toHaveLength(0);
       expect(pool.workerQueue.length).toBeLessThanOrEqual(pool.maxReservedThreads);
 
-      console.info('doc worker stress summary', {
+      workerTestLogger.info('doc worker stress summary', {
         concurrency,
         fileSizeMiB: toMiB(fileBuffer.length),
         wallMs: Date.now() - startedAt,

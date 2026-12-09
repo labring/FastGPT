@@ -1,11 +1,16 @@
 import { Readable } from 'node:stream';
 import { Agent } from 'undici';
-import z from 'zod';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
 import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
   SANDBOX_IDE_AGENT_HTTP_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  SandboxDiskUsageSnapshotSchema,
+  SandboxFilesystemUsageSchema,
+  type SandboxDiskUsageSnapshot,
+  type SandboxFilesystemUsage
+} from '@fastgpt/global/core/ai/sandbox/type';
 import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS } from '../constants';
 import {
@@ -15,7 +20,7 @@ import {
 } from '../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
 import { getSandboxStaticRuntimePaths } from '../infrastructure/opensandbox/runtimeProfile';
-import { withTimeoutSignal } from '../utils';
+import { raceSandboxWithAbortSignal, withTimeoutSignal } from '../utils';
 
 /** `fastgpt-ide-agent` 1318 WebSocket 与 1319 HTTP 监听共同校验的认证请求头。 */
 const IDE_AGENT_TOKEN_HEADER = 'x-fastgpt-agent-token';
@@ -24,7 +29,7 @@ const IDE_AGENT_TOKEN_HEADER = 'x-fastgpt-agent-token';
 const IDE_AGENT_PASSWORD_FILE_PATH = `${OPEN_SANDBOX_CONTAINER_RUNTIME_DIR}/.fastgpt-ide-agent-password`;
 
 const IDE_AGENT_PASSWORD_CACHE_MAX_SIZE = 512;
-const IDE_AGENT_PASSWORD_CACHE_TTL_MS = 30_000;
+const IDE_AGENT_PASSWORD_CACHE_TTL_MS = 15 * 60 * 1000;
 const IDE_AGENT_PASSWORD_READ_MAX_ATTEMPTS = 5;
 const IDE_AGENT_PASSWORD_READ_RETRY_DELAY_MS = 200;
 
@@ -33,7 +38,7 @@ type IdeAgentPasswordClient = Pick<OpenSandboxClient, 'id' | 'readFiles'>;
 export type IdeAgentEndpointClient = IdeAgentPasswordClient &
   Pick<OpenSandboxClient, 'getEndpoint'>;
 
-// 以 OpenSandbox 远端容器实例 id 为键缓存密码并设短 TTL；即使同容器内进程重启轮换了密码也能及时失效。
+// 以 OpenSandbox 远端容器实例 id 为键缓存密码（15min TTL + 401 主动刷新）。
 const passwordCache = new Map<string, { password: string; expiresAt: number }>();
 
 /**
@@ -82,7 +87,11 @@ async function readIdeAgentPassword(params: {
     }
     throwIfAborted(params.signal);
 
-    const [result] = await params.sandbox.readFiles([IDE_AGENT_PASSWORD_FILE_PATH]);
+    const [result] = await raceSandboxWithAbortSignal(
+      params.sandbox.readFiles([IDE_AGENT_PASSWORD_FILE_PATH]),
+      params.signal
+    );
+    throwIfAborted(params.signal);
     if (result && !result.error) {
       const password = Buffer.from(result.content).toString('utf8').trim();
       if (password) {
@@ -130,15 +139,18 @@ export async function getAuthenticatedIdeAgentEndpoint(params: {
   passwordMaxAttempts?: number;
   signal?: AbortSignal;
 }): Promise<IdeAgentEndpoint> {
+  const { signal } = params;
+  throwIfAborted(signal);
   const [endpoint, password] = await Promise.all([
-    params.sandbox.getEndpoint(params.port),
+    raceSandboxWithAbortSignal(params.sandbox.getEndpoint(params.port), signal),
     readIdeAgentPassword({
       sandbox: params.sandbox,
       forceRefresh: params.forceRefreshPassword,
       maxAttempts: params.passwordMaxAttempts,
-      signal: params.signal
+      signal
     })
   ]);
+  throwIfAborted(signal);
 
   return {
     ...endpoint,
@@ -161,25 +173,14 @@ type IdeAgentHttpRoute =
   | '/disk-usage?refresh=1'
   | '/filesystem-usage';
 
-const IdeAgentFilesystemUsageSchema = z.object({
-  totalBytes: z.number().nonnegative(),
-  availableBytes: z.number().nonnegative(),
-  usedBytes: z.number().nonnegative()
-});
-export type SandboxFilesystemUsage = z.infer<typeof IdeAgentFilesystemUsageSchema>;
-
-const IdeAgentDiskUsageResponseSchema = z.object({
-  usedBytes: z.number().nonnegative(),
-  limitBytes: z.number().nonnegative().nullable().optional()
-});
-type SandboxDiskUsageSnapshot = z.infer<typeof IdeAgentDiskUsageResponseSchema>;
-
 type RequestInitWithDuplex = RequestInit & { duplex?: 'half'; dispatcher?: Agent };
 
-// Node fetch 默认 headersTimeout 为 300s；大模型工作区与 Skill 包流式打包/解压需要覆盖整个归档命令超时窗口。
+// Node fetch 默认 headersTimeout 为 300s、keepAliveTimeout 为 4s；
+// 延长超时以覆盖归档流式传输，并保持 60s 长连接复用减少非内网握手开销。
 const ideAgentHttpDispatcher = new Agent({
   headersTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS + 30_000,
-  bodyTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS
+  bodyTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS,
+  keepAliveTimeout: 60_000
 });
 
 /** 判断 HTTP 状态码是否属于网关或容器刚拉起时的瞬时状态，用于 IDE Agent 连接建立阶段的退避重试。 */
@@ -329,6 +330,7 @@ async function fetchIdeAgentRoute(params: {
       response = await requestOnce(false);
       if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
+        throwIfAborted(signal);
         invalidateIdeAgentPasswordCache(params.sandbox.id);
         response = await requestOnce(true);
       }
@@ -444,7 +446,7 @@ export async function getSandboxDiskUsage(params: {
     maxAttempts: 1,
     signal: withTimeoutSignal(params.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
   });
-  return IdeAgentDiskUsageResponseSchema.parse(await response.json());
+  return SandboxDiskUsageSnapshotSchema.parse(await response.json());
 }
 
 /**
@@ -466,5 +468,5 @@ export async function getSandboxFilesystemUsage(
     signal: withTimeoutSignal(options?.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
   });
   if (response.status === 404) return null;
-  return IdeAgentFilesystemUsageSchema.parse(await response.json());
+  return SandboxFilesystemUsageSchema.parse(await response.json());
 }

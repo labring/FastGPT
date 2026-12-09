@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { getChatItems, updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -1197,7 +1197,7 @@ describe('getChatItems', () => {
         value: []
       });
 
-      await MongoChatItemResponse.create([
+      await insertChatItemResponseDocs([
         {
           teamId: testUser.teamId,
           sourceType: ChatSourceTypeEnum.app,
@@ -1277,19 +1277,21 @@ describe('getChatItems', () => {
         ]
       });
 
-      await MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        chatItemDataId: 'fallback-ai-data-id',
-        data: {
-          id: 'persisted-root',
-          nodeId: 'persisted-root',
-          moduleName: 'Persisted',
-          moduleType: FlowNodeTypeEnum.agent
+      await insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId,
+          chatItemDataId: 'fallback-ai-data-id',
+          data: {
+            id: 'persisted-root',
+            nodeId: 'persisted-root',
+            moduleName: 'Persisted',
+            moduleType: FlowNodeTypeEnum.agent
+          }
         }
-      });
+      ]);
 
       const result = await getChatItems({
         ...chatSource(),
@@ -1319,19 +1321,21 @@ describe('getChatItems', () => {
         responseData: []
       });
 
-      await MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        chatItemDataId: 'empty-inline-ai-data-id',
-        data: {
-          id: 'persisted-root',
-          nodeId: 'persisted-root',
-          moduleName: 'Persisted',
-          moduleType: FlowNodeTypeEnum.agent
+      await insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId,
+          chatItemDataId: 'empty-inline-ai-data-id',
+          data: {
+            id: 'persisted-root',
+            nodeId: 'persisted-root',
+            moduleName: 'Persisted',
+            moduleType: FlowNodeTypeEnum.agent
+          }
         }
-      });
+      ]);
 
       const result = await getChatItems({
         ...chatSource(),
@@ -1379,7 +1383,7 @@ describe('getChatItems', () => {
         ]
       });
 
-      await MongoChatItemResponse.create([
+      await insertChatItemResponseDocs([
         {
           teamId: testUser.teamId,
           sourceType: ChatSourceTypeEnum.app,
@@ -1476,6 +1480,7 @@ describe('getChatItems', () => {
         citedQuoteId,
         uncitedQuoteId
       ]);
+      expect(item.responseData?.[0].quoteList?.map((quote) => quote.score)).toEqual([0.9, 0.5]);
       expect(item.responseData?.[1].toolRes).toEqual({
         citeLinks: [
           {

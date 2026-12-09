@@ -1,10 +1,12 @@
 import { defineRepoToken } from '../../container';
 import type {
   DatasetCollectionApiSyncRepository,
-  DatasetTrainingErrorRepository
+  DatasetCollectionSearchRepository
 } from './repo.type';
-import { MongoDatasetCollectionApiSyncRepository } from './mongo/repo';
-import { MongoDatasetTrainingErrorRepository } from './mongo/trainingErrorRepo';
+import {
+  MongoDatasetCollectionApiSyncRepository,
+  MongoDatasetCollectionSearchRepository
+} from './mongo/repo';
 
 /** DatasetCollection API 同步仓储 DI Token（当前仅提供 MongoDB 实现）。 */
 export const DatasetCollectionApiSyncRepoToken =
@@ -12,8 +14,10 @@ export const DatasetCollectionApiSyncRepoToken =
     mongo: (runtime) => new MongoDatasetCollectionApiSyncRepository(runtime)
   });
 
-/** 训练异常聚合查询 DI Token（查询目前保存在 MongoDB 的训练状态）。 */
-export const DatasetTrainingErrorRepoToken = defineRepoToken<DatasetTrainingErrorRepository>(
-  'DatasetTrainingErrorRepository',
-  { mongo: (runtime) => new MongoDatasetTrainingErrorRepository(runtime) }
+/** DatasetCollection 检索只读仓储 DI Token（当前仅提供 MongoDB 实现）。 */
+export const DatasetCollectionSearchRepoToken = defineRepoToken<DatasetCollectionSearchRepository>(
+  'DatasetCollectionSearchRepository',
+  {
+    mongo: (runtime) => new MongoDatasetCollectionSearchRepository(runtime)
+  }
 );

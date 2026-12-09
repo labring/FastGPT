@@ -67,8 +67,29 @@ vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   Button: ({ children, onClick }: React.PropsWithChildren<{ onClick?: () => void }>) =>
     React.createElement('button', { onClick }, children),
-  Flex: ({ children, onClick }: React.PropsWithChildren<{ onClick?: () => void }>) =>
-    React.createElement('div', { onClick }, children),
+  Flex: ({
+    as,
+    type,
+    children,
+    onClick,
+    onKeyDown,
+    role,
+    tabIndex,
+    'aria-expanded': ariaExpanded
+  }: React.PropsWithChildren<{
+    as?: 'button';
+    type?: 'button' | 'submit' | 'reset';
+    onClick?: () => void;
+    onKeyDown?: React.KeyboardEventHandler<HTMLElement>;
+    role?: string;
+    tabIndex?: number;
+    'aria-expanded'?: boolean;
+  }>) =>
+    React.createElement(
+      as || 'div',
+      { type, onClick, onKeyDown, role, tabIndex, 'aria-expanded': ariaExpanded },
+      children
+    ),
   HStack: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   SimpleGrid: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   Text: ({ children }: React.PropsWithChildren) => React.createElement('span', null, children),
@@ -1199,6 +1220,120 @@ describe('ModerationPolicy page', () => {
     expect(mocks.toast).not.toHaveBeenCalledWith(
       expect.objectContaining({ status: 'success', title: 'admin:moderation.save_success' })
     );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('renders the active-service row as a native button that toggles the plugin list when plugins exist, and keeps chevron single-toggle', async () => {
+    const keywordPlugin: AdminModerationPluginItemType = {
+      pluginId: 'keyword',
+      source: 'system',
+      name: 'Keyword Moderation',
+      provider: 'keyword',
+      enabled: false,
+      hasConfiguredSecrets: false
+    };
+    mocks.policyData = {
+      ...DefaultSystemModerationPolicy,
+      enabled: true,
+      activePluginId: undefined
+    };
+    mocks.pluginsData = [keywordPlugin];
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(ModerationPolicy));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Initially expanded (no activePluginId)
+    expect(host.querySelector('[data-plugin-row="keyword"]')).not.toBeNull();
+    const activeServiceLabel = Array.from(host.querySelectorAll('span')).find(
+      (el) => el.textContent === 'admin:moderation.active_service'
+    ) as HTMLElement;
+    expect(activeServiceLabel).toBeTruthy();
+
+    const rowButton = activeServiceLabel.closest('button') as HTMLButtonElement;
+    expect(rowButton).not.toBeNull();
+    expect(rowButton.getAttribute('type')).toBe('button');
+    expect(rowButton.getAttribute('role')).toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking the left label collapses the list
+    await act(async () => {
+      activeServiceLabel.click();
+    });
+    expect(host.querySelector('[data-plugin-row="keyword"]')).toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('false');
+
+    // Clicking the chevron icon expands it cleanly (no double toggle)
+    const expandIcon = host.querySelector(
+      '[aria-label="admin:moderation.expand_list"]'
+    ) as HTMLElement;
+    await act(async () => {
+      expandIcon.click();
+    });
+    expect(host.querySelector('[data-plugin-row="keyword"]')).not.toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('true');
+
+    // Holding Space (repeated keydown) does not fire manual toggle handlers on a native button
+    await act(async () => {
+      rowButton.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true })
+      );
+    });
+    expect(host.querySelector('[data-plugin-row="keyword"]')).not.toBeNull();
+
+    // Activating the native button directly collapses the list
+    await act(async () => {
+      rowButton.click();
+    });
+    expect(host.querySelector('[data-plugin-row="keyword"]')).toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('renders a static row and does not collapse the empty state when no plugins exist', async () => {
+    mocks.policyData = {
+      ...DefaultSystemModerationPolicy,
+      enabled: true,
+      activePluginId: undefined
+    };
+    mocks.pluginsData = [];
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(ModerationPolicy));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const activeServiceLabel = Array.from(host.querySelectorAll('span')).find(
+      (el) => el.textContent === 'admin:moderation.active_service'
+    ) as HTMLElement;
+    expect(activeServiceLabel).toBeTruthy();
+    expect(activeServiceLabel.closest('button')).toBeNull();
+    expect(activeServiceLabel.closest('[role="button"]')).toBeNull();
+    expect(host.textContent).toContain('admin:moderation.empty_plugins');
+
+    await act(async () => {
+      activeServiceLabel.click();
+    });
+    expect(host.textContent).toContain('admin:moderation.empty_plugins');
 
     await act(async () => {
       root.unmount();

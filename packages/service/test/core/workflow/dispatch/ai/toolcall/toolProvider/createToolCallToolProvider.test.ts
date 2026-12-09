@@ -1,5 +1,8 @@
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -14,10 +17,6 @@ import {
   graphNode,
   graphEdge
 } from '@fastgpt/service/test/core/workflow/dispatch/testUtils/workflowGraph';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
 import { createToolCallToolProvider } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/toolProvider/createToolCallToolProvider';
 import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';

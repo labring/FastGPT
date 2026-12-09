@@ -1,11 +1,14 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import type { Types } from 'mongoose';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
+import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateDatasetQaTrainingWriteSchema,
+  DatasetQaTrainingCountsReadSchema,
   DatasetQaTrainingDomainReadSchema,
+  MAX_DATASET_QA_TRAINING_LIST_LIMIT,
   type CreateDatasetQaTrainingWriteInput,
   type DatasetQaTrainingCounts,
   type DatasetQaTrainingDeleteScope,
@@ -15,6 +18,21 @@ import {
   type DatasetQaTrainingStatus
 } from '../repo.type';
 import { datasetQaTrainingMongoCollection, type DatasetQaTrainingMongoDoc } from './schema';
+
+const DATASET_QA_TRAINING_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  tmbId: 1,
+  datasetId: 1,
+  collectionId: 1,
+  q: 1,
+  chunkIndex: 1,
+  dataMetadata: 1,
+  status: 1,
+  errorMsg: 1,
+  createTime: 1,
+  updateTime: 1
+} as const;
 
 /** DatasetQaTraining 仓储的 MongoDB 策略实现（Phase 1A Mongo-first）。 */
 export class MongoDatasetQaTrainingRepository
@@ -41,29 +59,34 @@ export class MongoDatasetQaTrainingRepository
     const filter: Record<string, unknown> = {};
 
     if (params.id !== undefined) {
-      if (!isValidEntityId(params.id)) return null;
-      filter._id = this.oid(params.id);
+      const idOid = this.tryOid(params.id);
+      if (idOid === null) return null;
+      filter._id = idOid;
     }
     if (params.teamId !== undefined) {
-      if (!isValidEntityId(params.teamId)) return null;
-      filter.teamId = this.oid(params.teamId);
+      const teamOid = this.tryOid(params.teamId);
+      if (teamOid === null) return null;
+      filter.teamId = teamOid;
     }
-    if (params.datasetId !== undefined) {
-      if (!isValidEntityId(params.datasetId)) return null;
-      filter.datasetId = this.oid(params.datasetId);
-    } else if (params.datasetIds !== undefined) {
-      const validIds = params.datasetIds.filter(isValidEntityId);
-      if (validIds.length === 0) return null;
-      filter.datasetId = { $in: this.oids(validIds) };
+
+    const datasetFilter = this.buildEntityScopeFilter({
+      singleId: params.datasetId,
+      multiIds: params.datasetIds
+    });
+    if (datasetFilter === null) return null;
+    if (datasetFilter !== undefined) {
+      filter.datasetId = datasetFilter;
     }
-    if (params.collectionId !== undefined) {
-      if (!isValidEntityId(params.collectionId)) return null;
-      filter.collectionId = this.oid(params.collectionId);
-    } else if (params.collectionIds !== undefined) {
-      const validIds = params.collectionIds.filter(isValidEntityId);
-      if (validIds.length === 0) return null;
-      filter.collectionId = { $in: this.oids(validIds) };
+
+    const collectionFilter = this.buildEntityScopeFilter({
+      singleId: params.collectionId,
+      multiIds: params.collectionIds
+    });
+    if (collectionFilter === null) return null;
+    if (collectionFilter !== undefined) {
+      filter.collectionId = collectionFilter;
     }
+
     if (params.status !== undefined) {
       filter.status = params.status;
     }
@@ -80,6 +103,7 @@ export class MongoDatasetQaTrainingRepository
     scope?: Partial<DatasetQaTrainingScope>;
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO | null> {
+    const readOpts = this.readOpts({ tx });
     const filter = this.buildFilter({
       id,
       teamId: scope?.teamId,
@@ -88,7 +112,7 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter) return null;
 
-    const doc = await this.model.findOne(filter, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model.findOne(filter, DATASET_QA_TRAINING_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
   }
 
@@ -107,6 +131,7 @@ export class MongoDatasetQaTrainingRepository
     includeActive?: boolean;
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO | null> {
+    const readOpts = this.readOpts({ tx });
     const filter = this.buildFilter({
       id: taskId,
       teamId,
@@ -116,7 +141,7 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter) return null;
 
-    const doc = await this.model.findOne(filter, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model.findOne(filter, DATASET_QA_TRAINING_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
   }
 
@@ -137,23 +162,27 @@ export class MongoDatasetQaTrainingRepository
     limit?: number;
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
+      return [];
+    }
     const filter = this.buildFilter({ teamId, datasetId, collectionId, status });
     if (!filter) return [];
 
-    const session = this.txOpts(tx).session;
-    const query = this.model
-      .find(filter)
-      .sort(sort === 'idAsc' ? { _id: 1 } : { chunkIndex: 1, _id: 1 });
-    if (limit !== undefined) {
-      query.limit(limit);
-    }
-    if (session !== undefined) {
-      query.session(session);
-    } else {
-      query.read('primary');
-    }
-
-    const docs = await query.lean();
+    const docs = await this.model
+      .find(filter, DATASET_QA_TRAINING_PROJECTION, {
+        ...readOpts,
+        sort: sort === 'idAsc' ? { _id: 1 } : { chunkIndex: 1, _id: 1 },
+        ...(limit !== undefined
+          ? {
+              limit: clampQueryLimit(limit, {
+                defaultLimit: 100,
+                maxLimit: MAX_DATASET_QA_TRAINING_LIST_LIMIT
+              })
+            }
+          : {})
+      })
+      .lean();
     return this.parseList(docs);
   }
 
@@ -174,6 +203,7 @@ export class MongoDatasetQaTrainingRepository
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const filter = this.buildFilter({
       id,
       teamId,
@@ -184,15 +214,7 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter) return false;
 
-    const session = this.txOpts(tx).session;
-    const query = this.model.exists(filter);
-    if (session !== undefined) {
-      query.session(session);
-    } else {
-      query.read('primary');
-    }
-
-    return Boolean(await query);
+    return Boolean(await this.model.exists(filter).setOptions(readOpts));
   }
 
   async count({
@@ -208,15 +230,11 @@ export class MongoDatasetQaTrainingRepository
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }): Promise<number> {
+    const readOpts = this.readOpts({ tx });
     const filter = this.buildFilter({ teamId, datasetId, collectionId, status });
     if (!filter) return 0;
 
-    const session = this.txOpts(tx).session;
-    const query = this.model.countDocuments(filter);
-    if (session !== undefined) {
-      query.session(session);
-    }
-    return query;
+    return this.model.countDocuments(filter, readOpts);
   }
 
   async countByCollections({
@@ -232,25 +250,24 @@ export class MongoDatasetQaTrainingRepository
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<DatasetQaTrainingCounts[]> {
-    if (!isValidEntityId(teamId) || !isValidEntityId(datasetId)) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (teamOid === null || datasetOid === null) {
       return [];
     }
-    const validCollectionIds = collectionIds.filter(isValidEntityId);
-    if (validCollectionIds.length === 0) {
+    const validCollectionOids = this.validUniqueOids(collectionIds);
+    if (validCollectionOids.length === 0) {
       return [];
     }
 
-    const rows = await this.model.aggregate<{
-      _id: Types.ObjectId;
-      activeCount: number;
-      finalErrorCount: number;
-    }>(
+    const rows = await this.model.aggregate(
       [
         {
           $match: {
-            teamId: this.oid(teamId),
-            datasetId: this.oid(datasetId),
-            collectionId: { $in: this.oids(validCollectionIds) }
+            teamId: teamOid,
+            datasetId: datasetOid,
+            collectionId: buildEqOrInFilter(validCollectionOids)
           }
         },
         {
@@ -259,16 +276,13 @@ export class MongoDatasetQaTrainingRepository
             activeCount: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
             finalErrorCount: { $sum: { $cond: [{ $eq: ['$status', 'error'] }, 1, 0] } }
           }
-        }
+        },
+        { $sort: { _id: 1 } }
       ],
-      this.readOpts({ tx, useReadReplica })
+      readOpts
     );
 
-    return rows.map((row) => ({
-      _id: String(row._id),
-      activeCount: row.activeCount,
-      finalErrorCount: row.finalErrorCount
-    }));
+    return this.parseList(rows, DatasetQaTrainingCountsReadSchema);
   }
 
   async createMany({
@@ -278,7 +292,7 @@ export class MongoDatasetQaTrainingRepository
     items: readonly CreateDatasetQaTrainingWriteInput[];
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
-    if (items.length === 0) return [];
+    const txOpts = this.txOpts(tx);
 
     const docsToInsert = items.map((item) => {
       const parsed = CreateDatasetQaTrainingWriteSchema.parse(item);
@@ -296,12 +310,10 @@ export class MongoDatasetQaTrainingRepository
       };
     });
 
-    const inserted = await this.model.insertMany(docsToInsert, {
-      ...this.txOpts(tx),
-      ordered: true
+    return this.insertChunked({
+      docs: docsToInsert,
+      txOpts
     });
-
-    return this.parseList(inserted.map((doc) => doc.toObject()));
   }
 
   async markFailed({
@@ -319,6 +331,7 @@ export class MongoDatasetQaTrainingRepository
     errorMsg: string;
     tx?: DbSession;
   }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
     const filter = this.buildFilter({
       id,
       teamId,
@@ -331,7 +344,7 @@ export class MongoDatasetQaTrainingRepository
     const { matchedCount } = await this.model.updateOne(
       filter,
       { $set: { status: 'error', errorMsg } },
-      this.txOpts(tx)
+      txOpts
     );
     return matchedCount > 0;
   }
@@ -353,6 +366,7 @@ export class MongoDatasetQaTrainingRepository
     edit?: { q?: string; chunkIndex?: number };
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     const filter = this.buildFilter({
       id: taskId,
       teamId,
@@ -372,7 +386,7 @@ export class MongoDatasetQaTrainingRepository
         },
         $unset: { errorMsg: '' }
       },
-      this.txOpts(tx)
+      txOpts
     );
     return res.matchedCount ?? 0;
   }
@@ -392,11 +406,11 @@ export class MongoDatasetQaTrainingRepository
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     const filter = this.buildFilter({ id, teamId, datasetId, collectionId, status });
     if (!filter) return 0;
 
-    const res = await this.model.deleteOne(filter, this.txOpts(tx));
-    return res.deletedCount ?? 0;
+    return this.deleteOneCount(filter, txOpts);
   }
 
   async deleteMany({
@@ -407,6 +421,7 @@ export class MongoDatasetQaTrainingRepository
     collectionIds,
     tx
   }: DatasetQaTrainingDeleteScope & { tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     const filter = this.buildFilter({
       teamId,
       datasetId,
@@ -416,7 +431,6 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter || Object.keys(filter).length === 0) return 0;
 
-    const res = await this.model.deleteMany(filter, this.txOpts(tx));
-    return res.deletedCount ?? 0;
+    return this.deleteManyCount(filter, txOpts);
   }
 }

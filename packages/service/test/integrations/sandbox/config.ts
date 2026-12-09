@@ -1,4 +1,4 @@
-import type { SandboxProviderType } from '../../../core/ai/sandbox/type';
+import type { SandboxProviderType } from '@fastgpt/global/core/ai/sandbox/type';
 
 const getPositiveIntegerEnv = (
   env: NodeJS.ProcessEnv,

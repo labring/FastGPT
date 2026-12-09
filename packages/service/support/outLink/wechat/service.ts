@@ -43,11 +43,22 @@ export async function generateWechatQrCode({
       );
     }
   })();
-  if (typeof qr.qrcode_img_content !== 'string' || qr.qrcode_img_content.length === 0) {
+  if (
+    typeof qr.qrcode !== 'string' ||
+    qr.qrcode.length === 0 ||
+    typeof qr.qrcode_img_content !== 'string' ||
+    qr.qrcode_img_content.length === 0
+  ) {
     throw new Error('iLink returned invalid QR image content');
   }
   await wechatQrLoginCache.set({ outLinkId, tmbId, attemptId, data: { qrcode: qr.qrcode } });
-  return { ...qr, attemptId, expireTime: WECHAT_QR_LOGIN_TTL_SECONDS };
+  return {
+    ...qr,
+    qrcode: qr.qrcode,
+    qrcode_img_content: qr.qrcode_img_content,
+    attemptId,
+    expireTime: WECHAT_QR_LOGIN_TTL_SECONDS
+  };
 }
 
 /** 只允许当前扫码会话生效，同一次确认重试只补调度，不重置已绑定的连接。 */

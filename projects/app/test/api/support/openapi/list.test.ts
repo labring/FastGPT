@@ -1,13 +1,24 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/support/openapi/list';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
+import {
+  createOpenApiKey,
+  createOpenApiKeys,
+  insertRawOpenApiDoc,
+  insertRawOpenApiDocs
+} from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
-import { MongoOpenApiTag } from '@fastgpt/service/support/openapi/tag/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+
+const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
+const openApiRepo = injectRepo(OpenApiRepoToken);
 
 describe('support/openapi/list', () => {
   it('团队级 APIKey 列表对有复制权限的记录返回脱敏值和复制权限', async () => {
@@ -18,7 +29,7 @@ describe('support/openapi/list', () => {
         $set: { name: '当前成员', avatar: '/imgs/member.png' }
       }
     );
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -47,7 +58,7 @@ describe('support/openapi/list', () => {
     const { manager, members } = await getFakeUsers(1);
     const [member] = members;
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.personal,
         teamId: manager.teamId,
@@ -91,35 +102,33 @@ describe('support/openapi/list', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.collection.insertMany(
-      [
-        {
-          teamId: owner.teamId,
-          tmbId: owner.tmbId,
-          createTime: new Date('2024-01-01T00:00:00.000Z'),
-          appId: String(app._id).toUpperCase(),
-          apiKey: 'fastgpt-app-secret',
-          name: 'legacy app key',
-          type: 'app'
-        },
-        {
-          teamId: owner.teamId,
-          tmbId: owner.tmbId,
-          createTime: new Date('2025-01-01T00:00:00.000Z'),
-          apiKey: 'fastgpt-new-global-secret',
-          name: 'new global key',
-          type: 'personal'
-        },
-        {
-          teamId: member.teamId,
-          tmbId: member.tmbId,
-          appId: String(app._id),
-          apiKey: 'fastgpt-member-app-secret',
-          name: 'member legacy app key',
-          type: 'app'
-        }
-      ].map((record) => new MongoOpenApi(record).toObject({ getters: false }))
-    );
+    await insertRawOpenApiDocs([
+      {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        createTime: new Date('2024-01-01T00:00:00.000Z'),
+        appId: new Types.ObjectId(String(app._id)),
+        apiKey: 'fastgpt-app-secret',
+        name: 'legacy app key',
+        type: 'app'
+      },
+      {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        createTime: new Date('2025-01-01T00:00:00.000Z'),
+        apiKey: 'fastgpt-new-global-secret',
+        name: 'new global key',
+        type: 'personal'
+      },
+      {
+        teamId: member.teamId,
+        tmbId: member.tmbId,
+        appId: new Types.ObjectId(String(app._id)),
+        apiKey: 'fastgpt-member-app-secret',
+        name: 'member legacy app key',
+        type: 'app'
+      }
+    ]);
 
     const result = await Call(handler, {
       auth: owner,
@@ -149,7 +158,7 @@ describe('support/openapi/list', () => {
 
   it('团队级 APIKey 列表返回 authProxy 状态', async () => {
     const user = await getRootUser();
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -178,10 +187,10 @@ describe('support/openapi/list', () => {
       name: 'app',
       type: AppTypeEnum.simple
     });
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       teamId: owner.teamId,
       tmbId: member.tmbId,
-      type: 'app',
+      type: ApiKeyTypeEnum.app,
       appId: String(app._id),
       apiKey: 'missing-member-key'
     });
@@ -198,25 +207,29 @@ describe('support/openapi/list', () => {
 
   it('returns tags and filters APIKeys by keyword and tags', async () => {
     const user = await getRootUser();
-    const [prodTag, customerTag] = await MongoOpenApiTag.create([
-      {
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        name: '生产环境',
-        normalizedName: '生产环境',
-        type: 'custom',
-        order: 100
-      },
-      {
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        name: '客户 A',
-        normalizedName: '客户 a',
-        type: 'custom',
-        order: 101
-      }
+    const [prodTag, customerTag] = await Promise.all([
+      openApiTagRepo.create({
+        data: {
+          teamId: user.teamId,
+          tmbId: user.tmbId,
+          name: '生产环境',
+          normalizedName: '生产环境',
+          type: 'custom',
+          order: 100
+        }
+      }),
+      openApiTagRepo.create({
+        data: {
+          teamId: user.teamId,
+          tmbId: user.tmbId,
+          name: '客户 A',
+          normalizedName: '客户 a',
+          type: 'custom',
+          order: 101
+        }
+      })
     ]);
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.personal,
         teamId: user.teamId,
@@ -261,7 +274,7 @@ describe('support/openapi/list', () => {
 
   it('filters APIKeys by key value keyword contains match', async () => {
     const user = await getRootUser();
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.personal,
         teamId: user.teamId,
@@ -320,7 +333,7 @@ describe('support/openapi/list', () => {
       name: '历史应用',
       type: AppTypeEnum.simple
     });
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.app,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -328,11 +341,11 @@ describe('support/openapi/list', () => {
       apiKey: 'fastgpt-legacy-appname-secret',
       name: 'legacy appName key'
     });
-    await MongoOpenApi.create({
+    await insertRawOpenApiDoc({
       type: ApiKeyTypeEnum.app,
       teamId: user.teamId,
       tmbId: user.tmbId,
-      appId: String(app._id),
+      appId: new Types.ObjectId(String(app._id)),
       appName: '已有快照',
       apiKey: 'fastgpt-existing-appname-secret',
       name: 'existing appName key'
@@ -349,7 +362,7 @@ describe('support/openapi/list', () => {
       '已有快照'
     );
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.appName).toBeUndefined();
   });
 
@@ -362,7 +375,7 @@ describe('support/openapi/list', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.app,
         teamId: user.teamId,
@@ -411,7 +424,7 @@ describe('support/openapi/list', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.app,
         teamId: user.teamId,
@@ -485,5 +498,41 @@ describe('support/openapi/list', () => {
       'high remaining',
       'unlimited remaining'
     ]);
+  });
+
+  it('returns disabled status and marks disabled keys as non-copyable', async () => {
+    const user = await getRootUser();
+    await createOpenApiKeys([
+      {
+        type: ApiKeyTypeEnum.personal,
+        teamId: user.teamId,
+        tmbId: user.tmbId,
+        apiKey: 'fastgpt-active-list-key',
+        name: 'active key'
+      },
+      {
+        type: ApiKeyTypeEnum.personal,
+        teamId: user.teamId,
+        tmbId: user.tmbId,
+        apiKey: 'fastgpt-disabled-list-key',
+        name: 'disabled key',
+        disabled: true
+      }
+    ]);
+
+    const result = await Call(handler, {
+      auth: user,
+      query: {}
+    });
+
+    expect(result.code).toBe(200);
+    expect(result.data.find((item) => item.name === 'active key')).toMatchObject({
+      disabled: false,
+      canCopy: true
+    });
+    expect(result.data.find((item) => item.name === 'disabled key')).toMatchObject({
+      disabled: true,
+      canCopy: false
+    });
   });
 });

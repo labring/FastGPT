@@ -483,7 +483,6 @@ describe('dispatchRunAppNode', () => {
       workflowRuntimeSummary: {
         responseIds: [],
         finishedNodeIds: [],
-        hasAgentSandbox: true,
         childResponseCount: 1
       }
     });
@@ -517,6 +516,5 @@ describe('dispatchRunAppNode', () => {
       'before ask | resumed turn bubble'
     );
     expect(result.assistantResponses).toEqual([{ text: { content: 'resumed turn bubble' } }]);
-    expect(nodeSummary.hasAgentSandbox).toBe(true);
   });
 });

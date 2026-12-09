@@ -1,5 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecret/repo';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -22,13 +25,11 @@ import type {
   SelectedPluginToolSecretStatusType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import {
   getClbsInfo,
   getResourceOwnedClbs,
   getResourceOwnedClbsByResourceIds
 } from '../../../support/permission/controller';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import {
   getSharedToolSecretIds,
   hasToolSecretReadAccess,
@@ -516,18 +517,18 @@ export const createPluginToolSecret = async ({
           });
 
           if (dedupedClbs.length > 0) {
-            await resourcePermissionRepo.replaceResource({
+            await injectRepo(ResourcePermissionRepoToken).replaceResource({
               teamId,
               resourceType: PerResourceTypeEnum.toolSecret,
               resourceId: doc._id,
               collaborators: dedupedClbs,
-              session: bridgeDbSessionToClientSession(tx)
+              tx
             });
           }
 
           return doc;
         },
-        { dialect: 'mongo' }
+        { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
       );
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
@@ -623,18 +624,18 @@ export const updatePluginToolSecret = async ({
           }
 
           if (dedupedClbs !== undefined) {
-            await resourcePermissionRepo.replaceResource({
+            await injectRepo(ResourcePermissionRepoToken).replaceResource({
               teamId,
               resourceType: PerResourceTypeEnum.toolSecret,
               resourceId: id,
               collaborators: dedupedClbs,
-              session: bridgeDbSessionToClientSession(tx)
+              tx
             });
           }
 
           return doc;
         },
-        { dialect: 'mongo' }
+        { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
       );
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
@@ -692,16 +693,16 @@ export const deletePluginToolSecret = async ({
     async (tx) => {
       const ok = await secretService.deleteByOwner({ id, teamId, tmbId, tx });
       if (ok) {
-        await resourcePermissionRepo.deleteByResource({
+        await injectRepo(ResourcePermissionRepoToken).deleteByResource({
           teamId,
           resourceType: PerResourceTypeEnum.toolSecret,
           resourceId: id,
-          session: bridgeDbSessionToClientSession(tx)
+          tx
         });
       }
       return ok;
     },
-    { dialect: 'mongo' }
+    { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
   );
 
   if (!deleted) {

@@ -1,31 +1,68 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ClientSession } from '../../../common/mongo';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
+} from '../../../common/mongo/sessionRun';
 import { normalizePagination } from '../../../common/api/pagination';
-import { MongoDatasetSynonym, MongoDatasetSynonymMapping } from './schema';
 import { MongoDatasetData } from '../data/schema';
 import { hasDatasetTrainingTask } from '../training/orchestration';
-import { assertDatasetSynonymEnabled, invalidateDatasetSynonymMatcherCache } from './entity';
+import {
+  assertDatasetSynonymEnabled,
+  datasetSynonymService,
+  invalidateDatasetSynonymMatcherCache
+} from './service';
 import { serviceEnv } from '../../../env';
 
 /** 所有数据追上当前词表后才回收历史版本；失败或在途数据仍需要旧快照重试。 */
 export const cleanupUnusedDatasetSynonymMappings = async (
-  { teamId, datasetId }: { teamId: string; datasetId: string },
+  { teamId, datasetId, tx }: { teamId: string; datasetId: string; tx?: DbSession },
   session?: ClientSession
 ) => {
+  // 无论同义词开关是否开启，入口契约校验必须先行：禁止同时传入不同底层会话的 session 与 tx。
+  const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
+  if (
+    session !== undefined &&
+    bridgedClientSession !== undefined &&
+    session !== bridgedClientSession
+  ) {
+    throw new DbConfigurationError(
+      'cleanupUnusedDatasetSynonymMappings received mismatched ClientSession and DbSession'
+    );
+  }
+
   if (!serviceEnv.DATASET_SYNONYM_ENABLED) return;
-  const config = await MongoDatasetSynonym.findOne({ teamId, datasetId }, null, { session }).lean();
+
+  const effectiveSession = session ?? bridgedClientSession;
+  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
+
+  const config = await datasetSynonymService.getConfig({
+    teamId,
+    datasetId,
+    tx: effectiveTx
+  });
   if (!config) return;
   const historicalData = await MongoDatasetData.exists({
     teamId,
     datasetId,
     synonymVersion: { $ne: config.version }
-  }).session(session ?? null);
+  }).session(effectiveSession ?? null);
   if (historicalData) return;
 
-  const { deletedCount } = await MongoDatasetSynonymMapping.deleteMany(
-    { teamId, datasetId, fileVersion: { $lt: config.version } },
-    { session }
-  );
-  if (deletedCount) invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+  const deletedCount = await datasetSynonymService.deleteMappingsBelowVersion({
+    teamId,
+    datasetId,
+    beforeVersion: config.version,
+    tx: effectiveTx
+  });
+  if (deletedCount) {
+    if (effectiveTx) {
+      effectiveTx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
+    } else {
+      invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+    }
+  }
 
   // 数据都已追上当前版本，更早的空词表版本不会再被引用，顺手回收。
   // 写入带读取时版本条件、且只 $pull 旧标记：清理与删除词表事务并发交错时
@@ -34,11 +71,14 @@ export const cleanupUnusedDatasetSynonymMappings = async (
   // 触发全量重算并刷新更新时间，抵消差量重建修复。
   const staleMarkers = (config.emptyVersions ?? []).filter((version) => version !== config.version);
   if (staleMarkers.length > 0) {
-    await MongoDatasetSynonym.updateOne(
-      { _id: config._id, version: config.version },
-      { $pull: { emptyVersions: { $in: staleMarkers } } },
-      { session }
-    );
+    await datasetSynonymService.pullEmptyVersions({
+      id: config._id,
+      teamId,
+      datasetId,
+      expectedVersion: config.version,
+      versions: staleMarkers,
+      tx: effectiveTx
+    });
   }
 };
 
@@ -57,7 +97,7 @@ export const getDatasetSynonymDetail = async ({
   assertDatasetSynonymEnabled();
 
   const [file, rebuilding] = await Promise.all([
-    MongoDatasetSynonym.findOne({ teamId, datasetId }).lean(),
+    datasetSynonymService.getConfig({ teamId, datasetId }),
     hasDatasetTrainingTask({ teamId, datasetId })
   ]);
   return {
@@ -85,22 +125,15 @@ export const searchDatasetSynonymMappings = async ({
   assertDatasetSynonymEnabled();
   const { offset: skip } = normalizePagination({ pageSize, pageNum, offset });
 
-  const config = await MongoDatasetSynonym.findOne({ teamId, datasetId }).lean();
+  const config = await datasetSynonymService.getConfig({ teamId, datasetId });
   if (!config?.enabled) return { total: 0, list: [] };
-  const escapedSearch = search?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = {
+
+  return datasetSynonymService.searchMappings({
     teamId,
     datasetId,
     fileVersion: config.version,
-    ...(escapedSearch ? { allTerms: { $regex: escapedSearch, $options: 'i' } } : {})
-  };
-  const [total, list] = await Promise.all([
-    MongoDatasetSynonymMapping.countDocuments(match),
-    MongoDatasetSynonymMapping.find(match)
-      .sort({ normalizedStandardizedTerm: 1 })
-      .skip(skip)
-      .limit(pageSize)
-      .lean()
-  ]);
-  return { total, list };
+    search,
+    offset: skip,
+    limit: pageSize
+  });
 };

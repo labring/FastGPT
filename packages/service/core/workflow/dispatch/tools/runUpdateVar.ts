@@ -11,6 +11,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { type TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
+import { ReferenceValueTypeSchema } from '@fastgpt/global/core/workflow/type/io';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { isValidReferenceValue } from '@fastgpt/global/common/workflow/reference';
 
@@ -119,12 +120,14 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
         // append 分支：用元素类型格式化单个输入值，避免被当成整个数组
         const formatType = isArrayAppend ? arrayElementType(item.valueType) : item.valueType;
-        return valueTypeFormat(val, formatType);
+        return valueTypeFormat({ value: val, valueType: formatType });
       }
 
       // reference
+      const parsedRef = ReferenceValueTypeSchema.safeParse(item.value);
+      if (!parsedRef.success) return item.value;
       return getReferenceVariableValue({
-        value: item.value!,
+        value: parsedRef.data,
         variables: runtimeVariables,
         nodesMap: runtimeNodesMap
       });

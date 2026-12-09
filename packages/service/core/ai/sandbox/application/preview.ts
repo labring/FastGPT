@@ -59,6 +59,10 @@ export class SandboxPreviewSessionLimitError extends Error {
   }
 }
 
+export class SandboxPreviewSessionInvalidError extends Error {
+  override name = 'SandboxPreviewSessionInvalidError';
+}
+
 /**
  * 创建短期 Preview session。
  *
@@ -112,26 +116,38 @@ export async function createSandboxPreviewSession(context: SandboxPreviewSession
 export async function resolveSandboxPreviewSession(
   credential: string
 ): Promise<SandboxPreviewSession> {
-  const { sessionKey, legacySandboxId } = credential.includes(':')
-    ? parseLegacySandboxPreviewCredential({
-        credential,
-        keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
-        sessionIdSchema: SandboxPreviewSessionIdSchema
-      })
-    : {
-        sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
-        legacySandboxId: undefined
-      };
-  const serializedContext = await redisCacheAdapter.get(sessionKey);
+  const { sessionKey, legacySandboxId } = (() => {
+    try {
+      return credential.includes(':')
+        ? parseLegacySandboxPreviewCredential({
+            credential,
+            keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
+            sessionIdSchema: SandboxPreviewSessionIdSchema
+          })
+        : {
+            sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
+            legacySandboxId: undefined
+          };
+    } catch {
+      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+    }
+  })();
 
+  // Redis 读取异常保持原样上抛，不与“会话不存在/已过期”混淆。
+  const serializedContext = await redisCacheAdapter.get(sessionKey);
   if (!serializedContext) {
-    throw new Error('Invalid or expired sandbox preview session');
+    throw new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session');
   }
-  const context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
-  if (legacySandboxId && context.sandboxId !== legacySandboxId) {
-    throw new Error('Invalid sandbox preview session');
+
+  try {
+    const context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
+    if (legacySandboxId && context.sandboxId !== legacySandboxId) {
+      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+    }
+    return context;
+  } catch {
+    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
   }
-  return context;
 }
 
 /**
@@ -149,17 +165,17 @@ export function resolveSandboxPreviewPath(filePath: string): {
   }
 
   const workDirectory = trimSandboxPathRight(getSandboxStaticRuntimePaths().workDirectory);
-  const providerPath = resolveSandboxRuntimePath(
-    filePath,
-    {
+  const providerPath = resolveSandboxRuntimePath({
+    path: filePath,
+    runtimePaths: {
       workspaceRoot: workDirectory,
       sessionWorkDirectory: workDirectory
     },
-    {
+    options: {
       allowAbsolutePath: true,
       allowOutsideWorkspace: false
     }
-  );
+  });
   const relativePath = providerPath.slice(workDirectory.length).replace(/^\/+/, '');
   const segments = relativePath.split('/');
   if (

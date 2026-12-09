@@ -63,7 +63,7 @@ export const DatasetSearchModeFilterValues = [
 
 export type DatasetSearchModeMetricValue = (typeof DatasetSearchModeFilterValues)[number];
 
-export const VectorEngineMetricValues = [
+export const SearchEngineMetricValues = [
   'pg',
   'milvus',
   'mongo',
@@ -73,7 +73,7 @@ export const VectorEngineMetricValues = [
   'unknown'
 ] as const;
 
-export type VectorEngineMetricValue = (typeof VectorEngineMetricValues)[number];
+export type SearchEngineMetricValue = (typeof SearchEngineMetricValues)[number];
 
 /**
  * 固定对数直方图上界（单位 ms）。
@@ -86,6 +86,13 @@ export const OPS_PERF_HISTOGRAM_BOUNDS_MS = [
 ] as const;
 
 export const OPS_PERF_HISTOGRAM_OVERFLOW_BUCKET = OPS_PERF_HISTOGRAM_BOUNDS_MS.length;
+
+/** 仅允许安全字段标识进入持久化的阶段/指标点路径（防路径注入与原型污染键）。 */
+export const OPS_PERF_SAFE_PATH_KEY_RE = /^[a-zA-Z0-9_]+$/;
+const FORBIDDEN_OPS_PERF_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export const isSafeOpsPerfPathKey = (key: string): boolean =>
+  OPS_PERF_SAFE_PATH_KEY_RE.test(key) && !FORBIDDEN_OPS_PERF_PATH_KEYS.has(key);
 
 /** 聚合桶默认保留天数（90 天），单点排查样本默认保留天数（7 天）。 */
 export const OPS_PERF_BUCKET_RETENTION_DAYS = 90;

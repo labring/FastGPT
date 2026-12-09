@@ -191,7 +191,9 @@ export function createSkillCommandSpecs(): CliCommandSpec[] {
         });
 
         const name = await (async () => {
-          const direct = (resolveStringOption(options, filePayload, 'name') ?? '').trim();
+          const direct = (
+            resolveStringOption({ options, filePayload, optionKey: 'name' }) ?? ''
+          ).trim();
           if (direct) return direct;
           if (container.prompter.isInteractive && options.format !== 'json') {
             return (await container.prompter.text({ message: 'Enter skill name:' })).trim();
@@ -488,7 +490,9 @@ export function createSkillCommandSpecs(): CliCommandSpec[] {
           fieldLabel: 'skill folder create payload'
         });
 
-        const name = (resolveStringOption(options, filePayload, 'name') ?? '').trim();
+        const name = (
+          resolveStringOption({ options, filePayload, optionKey: 'name' }) ?? ''
+        ).trim();
         if (!name) {
           throw new CliArgumentError(
             'Skill folder name is required.',
@@ -501,7 +505,7 @@ export function createSkillCommandSpecs(): CliCommandSpec[] {
           client: activeClient,
           input: {
             name,
-            description: resolveStringOption(options, filePayload, 'description'),
+            description: resolveStringOption({ options, filePayload, optionKey: 'description' }),
             parentId:
               options.parentId !== undefined
                 ? parseParentIdOption(options.parentId)

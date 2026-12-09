@@ -1,15 +1,15 @@
 import z from 'zod';
-import { ObjectIdSchema } from '../../../../common/type/mongo';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { IntSchema, NumSchema } from '../../../../common/zod';
 import { EvaluationStatusEnum } from '../../../../core/app/evaluation/constants';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 
-const EvaluationIdSchema = ObjectIdSchema.meta({
+const EvaluationIdSchema = EntityIdStringSchema.meta({
   example: '68ad85a7463006c963799a05',
   description: '评测任务 ID'
 });
 
-const EvaluationItemIdSchema = ObjectIdSchema.meta({
+const EvaluationItemIdSchema = EntityIdStringSchema.meta({
   example: '68ad85a7463006c963799a06',
   description: '评测项 ID'
 });
@@ -23,7 +23,7 @@ const EvaluationStatusSchema = z.nativeEnum(EvaluationStatusEnum).meta({
  * API: 创建应用评测
  * Route: POST /api/proApi/core/app/evaluation/create
  * Method: POST
- * Description: 上传 CSV 评测文件，创建应用评测任务并异步执行。
+ * Description: 上传 CSV 或 XLSX 评测文件，创建应用评测任务并异步执行。
  * Tags: ['应用评测']
  * ========================================================================== */
 
@@ -33,7 +33,7 @@ export const CreateEvaluationBodySchema = z
       example: '客服问答评测',
       description: '评测任务名称'
     }),
-    appId: ObjectIdSchema.meta({
+    appId: EntityIdStringSchema.meta({
       example: '68ad85a7463006c963799a05',
       description: '待评测应用 ID'
     }),
@@ -53,7 +53,8 @@ export type CreateEvaluationBodyType = z.infer<typeof CreateEvaluationBodySchema
 export const CreateEvaluationFormSchema = z.object({
   file: z.string().meta({
     format: 'binary',
-    description: 'CSV 评测文件，包含 *q 问题列和 *a 期望答案列'
+    description:
+      'CSV 或 XLSX 评测文件，包含 *q 问题列和 *a 期望答案列。XLSX 仅支持单工作表，且不能包含合并单元格'
   }),
   data: z.string().meta({
     description: '评测参数 JSON 字符串，内容见 CreateEvaluationBodySchema'
@@ -92,7 +93,7 @@ export type DeleteEvaluationItemQueryType = z.infer<typeof DeleteEvaluationItemQ
  * API: 导出应用评测项
  * Route: POST /api/proApi/core/app/evaluation/exportItems
  * Method: POST
- * Description: 将评测任务的评测项导出为 CSV 文件。
+ * Description: 将评测任务的评测项导出为 XLSX 文件。
  * Tags: ['应用评测']
  * ========================================================================== */
 
@@ -104,7 +105,7 @@ export type ExportEvaluationItemsQueryType = z.infer<typeof ExportEvaluationItem
 export const ExportEvaluationItemsBodySchema = z.object({
   title: z.string().min(1).meta({
     example: '问题,期望答案,实际答案,状态,得分',
-    description: 'CSV 固定列标题，使用英文逗号分隔'
+    description: '固定列标题，使用英文逗号分隔'
   }),
   statusMap: z.record(
     z.string(),
@@ -119,7 +120,8 @@ export const ExportEvaluationItemsBodySchema = z.object({
 export type ExportEvaluationItemsBodyType = z.infer<typeof ExportEvaluationItemsBodySchema>;
 
 export const ExportEvaluationItemsResponseSchema = z.string().meta({
-  description: '导出的 CSV 文件内容'
+  description: '导出的 XLSX 文件',
+  format: 'binary'
 });
 export type ExportEvaluationItemsResponseType = z.infer<typeof ExportEvaluationItemsResponseSchema>;
 
@@ -141,7 +143,7 @@ export type ListEvaluationsBodyType = z.infer<typeof ListEvaluationsBodySchema>;
 
 export const EvaluationListItemSchema = z.object({
   _id: EvaluationIdSchema.meta({ description: '评测任务 ID' }),
-  appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+  appId: EntityIdStringSchema.meta({ description: '应用 ID' }),
   name: z.string().meta({ example: '客服问答评测', description: '评测任务名称' }),
   createTime: z.coerce.date().meta({ description: '创建时间' }),
   finishTime: z.coerce.date().nullish().meta({ description: '完成时间' }),

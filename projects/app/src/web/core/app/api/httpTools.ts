@@ -15,22 +15,26 @@ export const getApiSchemaByUrl = (
   url: GetApiSchemaByUrlBodyType['url'],
   cancelToken?: AbortController
 ) =>
-  POST<GetApiSchemaByUrlResponseType>(
-    '/core/app/httpTools/getApiSchemaByUrl',
-    { url },
-    {
+  POST<GetApiSchemaByUrlResponseType>({
+    url: '/core/app/httpTools/getApiSchemaByUrl',
+    data: { url },
+    config: {
       timeout: 30000,
       cancelToken
     }
-  );
+  });
 
 export const postCreateHttpTools = (data: CreateHttpToolsBodyType) =>
-  POST<CreateAppResponseType>('/core/app/httpTools/create', data);
+  POST<CreateAppResponseType>({ url: '/core/app/httpTools/create', data });
 
 export const putUpdateHttpTool = (data: UpdateHttpToolsBodyType) =>
-  PUT<UpdateHttpToolsResponseType>('/core/app/httpTools/update', data);
+  PUT<UpdateHttpToolsResponseType>({ url: '/core/app/httpTools/update', data });
 
 export const postRunHTTPTool = (data: RunHttpToolBodyType) =>
-  POST<RunHttpToolResponseType>('/core/app/httpTools/runTool', data, {
-    timeout: 600000
+  POST<RunHttpToolResponseType>({
+    url: '/core/app/httpTools/runTool',
+    data,
+    config: {
+      timeout: 600000
+    }
   });

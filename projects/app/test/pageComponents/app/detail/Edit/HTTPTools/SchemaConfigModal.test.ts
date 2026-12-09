@@ -53,8 +53,6 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
     HStack: wrapper,
     IconButton: ({ onClick, 'aria-label': label }: any) =>
       react.createElement('button', { type: 'button', onClick, 'aria-label': label }),
-    ModalBody: wrapper,
-    ModalFooter: wrapper,
     Table: wrapper,
     Tbody: wrapper,
     Td: wrapper,
@@ -118,10 +116,11 @@ vi.mock('@fastgpt/web/components/common/FixedTable', async () => {
       react.createElement('div', null, children)
   };
 });
-vi.mock('@fastgpt/web/components/common/MyModal', async () => {
+vi.mock('@fastgpt/web/components/v2/common/MyModal', async () => {
   const react = await import('react');
   return {
-    default: ({ children }: { children?: ReactNode }) => react.createElement('div', null, children)
+    default: ({ children, footer }: { children?: ReactNode; footer?: ReactNode }) =>
+      react.createElement('div', null, children, footer)
   };
 });
 vi.mock('@fastgpt/web/components/common/Input/HttpInput', async () => {

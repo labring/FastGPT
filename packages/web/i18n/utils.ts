@@ -100,11 +100,15 @@ export const readLanguagePreference = (key = LANG_KEY, kind = getLanguageStorage
  * 写入语言偏好并立即读回校验。Cookie 作为权威存储时，localStorage 只做尽力镜像，
  * 镜像失败不会破坏已经成功提交的 Cookie。
  */
-export const persistLanguagePreference = (
-  value: string,
+export const persistLanguagePreference = ({
+  value,
   key = LANG_KEY,
   kind = getLanguageStorageKind(key)
-) => {
+}: {
+  value: string;
+  key?: string;
+  kind?: ReturnType<typeof getLanguageStorageKind>;
+}) => {
   const lang = getLangMapping(value);
 
   if (kind === 'cookie') {
@@ -182,7 +186,7 @@ export const restoreLanguagePreference = (snapshot: LanguageStorageSnapshot, key
     if (snapshot.value === undefined) {
       Cookies.remove(key, { path: '/' });
       memoryLanguage.delete(key);
-    } else persistLanguagePreference(snapshot.value, key, snapshot.kind);
+    } else persistLanguagePreference({ value: snapshot.value, key, kind: snapshot.kind });
     return;
   }
 
@@ -214,7 +218,7 @@ export const snapshotLanguagePreference = (
  * 普通页面写统一语言 Cookie；分享页使用专用 Cookie，避免覆盖平台登录态语言。
  */
 export const setLangToStorage = (value: string, key = LANG_KEY) => {
-  persistLanguagePreference(value, key);
+  persistLanguagePreference({ value, key });
 };
 
 /**

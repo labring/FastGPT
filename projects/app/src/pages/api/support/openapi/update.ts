@@ -1,14 +1,20 @@
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { authOpenApiKeyCrud } from '@fastgpt/service/support/permission/auth/openapi';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { AuditResourceTypeEnum, type AuditResourceType, buildAppAuditResource, buildEntityAuditResource } from '@fastgpt/global/support/user/audit/type';
+import {
+  AuditResourceTypeEnum,
+  type AuditResourceType,
+  buildAppAuditResource,
+  buildEntityAuditResource
+} from '@fastgpt/global/support/user/audit/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { validateOpenApiTags } from '@fastgpt/service/support/openapi/tag/service';
+import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import {
   UpdateApiKeyBodySchema,
   UpdateApiKeyResponseSchema,
@@ -32,6 +38,10 @@ async function handler(
     id: _id
   });
 
+  if (openapi.disabled) {
+    return Promise.reject(OpenApiErrEnum.unAuth);
+  }
+
   const scope = resolveApiKeyScope(openapi);
   if (scope.type === ApiKeyTypeEnum.app && (authProxy !== undefined || tags !== undefined)) {
     throw OpenApiErrEnum.unAuth;
@@ -48,7 +58,7 @@ async function handler(
 
   const tagIds =
     tags !== undefined
-      ? await validateOpenApiTags({
+      ? await openApiTagService.validateTags({
           teamId,
           tmbId,
           tags
@@ -84,12 +94,19 @@ async function handler(
     });
   })();
 
-  await MongoOpenApi.findByIdAndUpdate(_id, {
-    ...(name && { name }),
-    ...(limit && { limit }),
-    ...(authProxy !== undefined && { authProxy }),
-    ...(tagIds !== undefined && { tagIds })
-  });
+  const updateData = {
+    ...(name ? { name } : {}),
+    ...(limit ? { limit } : {}),
+    ...(authProxy !== undefined ? { authProxy } : {}),
+    ...(tagIds !== undefined ? { tagIds } : {})
+  };
+  if (Object.keys(updateData).length > 0) {
+    await injectRepo(OpenApiRepoToken).updateById({
+      id: _id,
+      teamId,
+      data: updateData
+    });
+  }
 
   return UpdateApiKeyResponseSchema.parse(undefined);
 }

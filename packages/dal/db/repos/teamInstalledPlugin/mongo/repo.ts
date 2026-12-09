@@ -1,11 +1,6 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamPluginPolicyStatusEnum } from '@fastgpt/global/core/plugin/schema/type';
-import {
-  DbTransactionConflictError,
-  DbUniqueConflictError,
-  isDbUniqueConflictError
-} from '../../../errors';
-import { isMongoUniqueConflictOnFields, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -19,8 +14,6 @@ import {
   type UpsertTeamInstalledPluginWriteInput
 } from '../repo.type';
 import { teamInstalledPluginMongoCollection, type TeamInstalledPluginMongoDoc } from './schema';
-
-const MAX_NON_TX_UPSERT_ATTEMPTS = 3;
 
 const TEAM_INSTALLED_PLUGIN_PROJECTION = {
   _id: 1,
@@ -44,10 +37,6 @@ const TEAM_INSTALLED_PLUGIN_PROJECTION = {
   updateTime: 1,
   installed: 1
 } as const;
-
-/** 区分业务复合唯一键 `(teamId, pluginId)` 竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为并发重试。 */
-const isTeamPluginUniqueConflict = (error: unknown): boolean =>
-  isMongoUniqueConflictOnFields({ error, fields: ['teamId', 'pluginId'] });
 
 const normalizePackageSourceInput = (
   packageSource?: TeamInstalledPluginPackageSourceInput
@@ -100,16 +89,15 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
-    if (!isValidEntityId(id) || !isValidEntityId(teamId)) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    const teamOid = this.tryOid(teamId);
+    if (idOid === null || teamOid === null) {
       return null;
     }
 
     const doc = await this.model
-      .findOne(
-        { _id: this.oid(id), teamId: this.oid(teamId) },
-        TEAM_INSTALLED_PLUGIN_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
+      .findOne({ _id: idOid, teamId: teamOid }, TEAM_INSTALLED_PLUGIN_PROJECTION, readOpts)
       .lean();
 
     return this.parseNullable(doc);
@@ -126,16 +114,14 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
-    if (!isValidEntityId(teamId) || pluginId.length === 0) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || pluginId.length === 0) {
       return null;
     }
 
     const doc = await this.model
-      .findOne(
-        { teamId: this.oid(teamId), pluginId },
-        TEAM_INSTALLED_PLUGIN_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
+      .findOne({ teamId: teamOid, pluginId }, TEAM_INSTALLED_PLUGIN_PROJECTION, readOpts)
       .lean();
 
     return this.parseNullable(doc);
@@ -150,14 +136,16 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO[]> {
-    if (!isValidEntityId(teamId)) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return [];
     }
 
     // 沿存量唯一索引 teamId_1_pluginId_1 按 pluginId 确定性排序返回全量记录（含仅写 installed 布尔值的历史文档），避免内存 SORT。
     const docs = await this.model
-      .find({ teamId: this.oid(teamId) }, TEAM_INSTALLED_PLUGIN_PROJECTION, {
-        ...this.readOpts({ tx, useReadReplica }),
+      .find({ teamId: teamOid }, TEAM_INSTALLED_PLUGIN_PROJECTION, {
+        ...readOpts,
         sort: { pluginId: 1 }
       })
       .lean();
@@ -172,11 +160,11 @@ export class MongoTeamInstalledPluginRepository
     data: UpsertTeamInstalledPluginWriteInput;
     tx?: DbSession;
   }): Promise<TeamInstalledPluginDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = UpsertTeamInstalledPluginWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = parsed.now ?? new Date();
     const cleanPackageSource = normalizePackageSourceInput(parsed.packageSource);
-    const txOpts = this.txOpts(tx);
 
     const setFields: Record<string, unknown> = {
       pluginType: 'tool',
@@ -212,67 +200,21 @@ export class MongoTeamInstalledPluginRepository
       unsetFields.packageSource = 1;
     }
 
-    const executeUpsert = async () =>
-      this.model
-        .findOneAndUpdate(
-          {
-            teamId: this.oid(parsed.teamId),
-            pluginId: parsed.pluginId
-          },
-          {
-            $set: setFields,
-            $unset: unsetFields,
-            // 仅在首次插入时写入 _id、teamId、pluginId 与 createTime，冲突更新时严禁覆写既有 _id。
-            $setOnInsert: {
-              _id: this.oid(id),
-              teamId: this.oid(parsed.teamId),
-              pluginId: parsed.pluginId,
-              createTime: now
-            }
-          },
-          {
-            ...txOpts,
-            upsert: true,
-            returnDocument: 'after',
-            projection: TEAM_INSTALLED_PLUGIN_PROJECTION
-          }
-        )
-        .lean();
-
-    // 仅显式活跃事务（session.inTransaction() === true）不重试；普通会话仍允许在唯一键竞争时重试
-    const inActiveTx = txOpts.session?.inTransaction() === true;
-    const maxAttempts = inActiveTx ? 1 : MAX_NON_TX_UPSERT_ATTEMPTS;
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      try {
-        const doc = await executeUpsert();
-        return this.parseRow(doc);
-      } catch (error) {
-        if (isTeamPluginUniqueConflict(error)) {
-          if (inActiveTx) {
-            throw new DbTransactionConflictError(
-              error,
-              'TeamInstalledPlugin concurrent upsert conflict inside transaction'
-            );
-          }
-          if (attempt + 1 < maxAttempts) {
-            continue;
-          }
-          throw new DbTransactionConflictError(
-            error,
-            'TeamInstalledPlugin concurrent upsert exceeded retry attempts'
-          );
-        }
-        if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-        }
-        throw error;
-      }
-    }
-
-    throw new DbTransactionConflictError(
-      undefined,
-      'TeamInstalledPlugin concurrent upsert exceeded retry attempts'
-    );
+    return this.upsertRow({
+      uniqueKey: {
+        teamId: this.oid(parsed.teamId),
+        pluginId: parsed.pluginId
+      },
+      set: setFields,
+      unset: unsetFields,
+      // 仅在首次插入时写入 createTime（唯一键 teamId/pluginId 由 uniqueKey 写入，_id 由 insertId 写入），冲突更新时严禁覆写既有 _id。
+      setOnInsert: {
+        createTime: now
+      },
+      insertId: id,
+      projection: TEAM_INSTALLED_PLUGIN_PROJECTION,
+      txOpts
+    });
   }
 
   async markDeleted({
@@ -282,6 +224,7 @@ export class MongoTeamInstalledPluginRepository
     data: MarkTeamInstalledPluginDeletedWriteInput;
     tx?: DbSession;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
+    const txOpts = this.txOpts(tx);
     const parsed = MarkTeamInstalledPluginDeletedWriteSchema.parse(data);
     const now = parsed.now ?? new Date();
 
@@ -303,7 +246,7 @@ export class MongoTeamInstalledPluginRepository
           }
         },
         {
-          ...this.txOpts(tx),
+          ...txOpts,
           returnDocument: 'after',
           projection: TEAM_INSTALLED_PLUGIN_PROJECTION
         }

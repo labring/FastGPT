@@ -9,7 +9,7 @@ description: '分页查询指定集合内的数据块（Chunk / QA）列表，�
 - **HTTP 方法**：`POST`
 - **请求路径**：`/api/core/dataset/data/v2/list`
 - **所属模块**：知识库 / 数据管理
-- **鉴权方式**：`Authorization: Bearer <apiKey>`—个人密钥（按归属团队成员资源权限校验）（详见 [API 入门：完成首次请求](/zh-CN/openapi/intro)）
+- **鉴权方式**：`Authorization: Bearer <apiKey>`—个人密钥（按归属团队成员资源权限校验）（详见 [API 入门：完成首次请求](/openapi/intro)）
 - **在线调试**：[在云服务 Scalar 调试台打开](https://cloud.fastgpt.cn/apidoc/systemopenapi#tag/%E6%95%B0%E6%8D%AE%E7%AE%A1%E7%90%86/POST/core/dataset/data/v2/list)（自部署实例请将域名替换为 `<instance>/apidoc/systemopenapi#tag/%E6%95%B0%E6%8D%AE%E7%AE%A1%E7%90%86/POST/core/dataset/data/v2/list`）
 
 ## 接口说明与注意事项
@@ -89,6 +89,7 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.cn/api/core/dataset/data/v2
 | `list[]._id`             | `string`        | 是   | -      | 数据 ID。正则：`^[0-9a-fA-F]{24}$`                                                                                                                                                                                                   |
 | `list[].datasetId`       | `string`        | 是   | -      | 数据集 ID。正则：`^[0-9a-fA-F]{24}$`                                                                                                                                                                                                 |
 | `list[].collectionId`    | `string`        | 是   | -      | 集合 ID。正则：`^[0-9a-fA-F]{24}$`                                                                                                                                                                                                   |
+| `list[].createTime`      | `string`        | 是   | -      | 数据创建时间；历史数据（无 createTime 字段）按 ObjectId 生成时间返回                                                                                                                                                                 |
 | `list[].q`               | `string`        | 否   | -      | 问题/主文本                                                                                                                                                                                                                          |
 | `list[].a`               | `string`        | 否   | -      | 回答/补充文本                                                                                                                                                                                                                        |
 | `list[].imageId`         | `string`        | 否   | -      | 图片 ID                                                                                                                                                                                                                              |

@@ -101,7 +101,7 @@ function MemberModal({
   const [editCollaborators, setCollaboratorList] = useState<CollaboratorItemDetailType[]>([]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync editable draft list when modal collaborator props refresh
     setCollaboratorList(collaboratorDetailList);
   }, [collaboratorDetailList]);
 

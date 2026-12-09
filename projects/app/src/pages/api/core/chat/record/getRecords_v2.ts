@@ -1,7 +1,6 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import {
-  chatItemResponsePreviewProjection,
   sanitizeOutLinkChatHistoryItem,
   transformPreviewHistories
 } from '@/global/core/chat/utils';
@@ -10,12 +9,15 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  ChatSourceTypeEnum,
+  GetChatTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import {
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
-import { GetChatTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -97,15 +99,14 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
     prevId,
     nextId,
     completeRound: true,
-    nodeResponseMode: isPlugin ? 'full' : 'preview',
-    nodeResponsePreviewProjection: chatItemResponsePreviewProjection
+    nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
   // Presign file urls
-  result.histories = await addPreviewUrlToChatItems(
-    result.histories,
-    isPlugin ? 'workflowTool' : 'chatFlow'
-  );
+  result.histories = await addPreviewUrlToChatItems({
+    histories: result.histories,
+    type: isPlugin ? 'workflowTool' : 'chatFlow'
+  });
 
   // Remove important information
   if (isOutLink && app?.type !== AppTypeEnum.workflowTool) {

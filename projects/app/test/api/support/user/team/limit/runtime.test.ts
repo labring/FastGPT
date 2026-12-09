@@ -55,21 +55,22 @@ describe('team cooldown APIs consume current resource configuration', () => {
   ] as const)(
     '%s drives the real check, including zero and the inclusive cooldown boundary',
     async (field, timestamp, handler) => {
-      const req = { query: { datasetId: 'owned-dataset' }, headers: {} } as never;
+      const req = { query: { datasetId: 'owned-dataset' }, headers: {} };
+      const invoke = async (): Promise<unknown> => Reflect.apply(handler, undefined, [req, {}]);
       const resource = global.systemInstanceConfig!.resource;
       for (const minutes of [0, 2, 5]) {
         resource[field] = minutes;
         fixture.last.set(timestamp, new Date(Date.now() - 60_000));
-        if (minutes === 0) await expect(handler(req, {} as never)).resolves.toBeUndefined();
-        else await expect(handler(req, {} as never)).rejects.toContain(`${minutes} 分钟`);
+        if (minutes === 0) await expect(invoke()).resolves.toBeUndefined();
+        else await expect(invoke()).rejects.toContain(`${minutes} 分钟`);
         const query = fixture.findOne.mock.calls.at(-1)![0];
         expect(query._id).toBe('team-owned');
         expect(query.$or[1][timestamp].$lte.getTime()).toBe(Date.now() - minutes * 60_000);
 
         fixture.last.set(timestamp, new Date(Date.now() - minutes * 60_000));
-        await expect(handler(req, {} as never)).resolves.toBeUndefined();
+        await expect(invoke()).resolves.toBeUndefined();
         fixture.last.set(timestamp, new Date(Date.now() - minutes * 60_000 + 1));
-        await expect(handler(req, {} as never)).rejects.toContain(`${minutes} 分钟`);
+        await expect(invoke()).rejects.toContain(`${minutes} 分钟`);
       }
       expect(fixture.update).not.toHaveBeenCalled();
     }

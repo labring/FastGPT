@@ -145,7 +145,7 @@ function List() {
 
       await downloadFetch({
         url: `/api/core/dataset/exportAll?datasetId=${_id}`,
-        filename: `${name}.csv`
+        filename: `${name}.xlsx`
       });
     },
     {
@@ -408,7 +408,7 @@ function List() {
                             : [])
                         ]
                       },
-                      ...(dataset.type != DatasetTypeEnum.folder
+                      ...(dataset.type !== DatasetTypeEnum.folder
                         ? [
                             {
                               children: [

@@ -3,7 +3,8 @@ import z from 'zod';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { UploadFileByBodySchema } from '../../contracts/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { UploadExtensionRuleSchema, UploadFileHintSchema } from '../../uploadPolicy/type';
+import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
+import { UploadExtensionRuleSchema } from '../../uploadPolicy/type';
 
 export const ChatS3SourceTypeSchema = z.enum(ChatSourceTypeEnum);
 export type ChatS3SourceType = z.infer<typeof ChatS3SourceTypeSchema>;
@@ -21,7 +22,8 @@ export const ChatFileUploadSchema = z.object({
   expiredTime: z.coerce.date().optional(),
   maxFileSize: z.number().positive().optional(),
   allowedExtensions: z.array(z.string().nonempty()).optional(),
-  extensionRules: z.array(UploadExtensionRuleSchema).optional()
+  extensionRules: z.array(UploadExtensionRuleSchema).optional(),
+  allowAnyFileType: z.boolean().optional()
 });
 export type CheckChatFileKeys = z.input<typeof ChatFileUploadSchema>;
 

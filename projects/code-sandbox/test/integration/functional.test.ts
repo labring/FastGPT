@@ -11,7 +11,7 @@ import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner'
 // ============================================================
 // 测试用例矩阵类型
 // ============================================================
-interface TestCase {
+type TestCase = {
   name: string;
   code: string;
   variables?: Record<string, any>;
@@ -23,7 +23,7 @@ interface TestCase {
     hasLog?: boolean; // 是否有日志输出
     logMatch?: RegExp; // 日志内容匹配
   };
-}
+};
 
 function runMatrix(getPool: () => ProcessPool | PythonIsolatedRunner, cases: TestCase[]) {
   for (const tc of cases) {

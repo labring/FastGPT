@@ -519,6 +519,65 @@ describe('dispatchFormInput', () => {
 
     spy.mockRestore();
   });
+
+  it('normalizes missing/invalid valueType and empty numeric limits while preserving 0', async () => {
+    const result = await dispatchFormInput({
+      histories: [],
+      runtimeNodesMap: new Map(),
+      node: { isEntry: false },
+      query: [],
+      params: {
+        description: 'Legacy form',
+        userInputForms: [
+          {
+            type: FlowNodeInputTypeEnum.numberInput,
+            key: 'age',
+            label: 'Age',
+            min: '',
+            max: 0,
+            required: false
+          },
+          {
+            type: FlowNodeInputTypeEnum.fileSelect,
+            key: 'files',
+            label: 'Files',
+            valueType: 'legacyInvalidType',
+            required: false
+          },
+          {
+            type: FlowNodeInputTypeEnum.input,
+            key: 'note',
+            label: 'Note',
+            valueType: undefined,
+            maxLength: '',
+            required: false
+          },
+          {
+            type: FlowNodeInputTypeEnum.password,
+            key: 'secret',
+            label: 'Secret',
+            valueType: WorkflowIOValueTypeEnum.string,
+            minLength: '',
+            required: false
+          }
+        ]
+      }
+    } as any);
+
+    const interactive = UserInputInteractiveSchema.parse(
+      result[DispatchNodeResponseKeyEnum.interactive]
+    );
+    expect(interactive.params.inputForm.map((item) => item.valueType)).toEqual([
+      WorkflowIOValueTypeEnum.number,
+      WorkflowIOValueTypeEnum.arrayString,
+      WorkflowIOValueTypeEnum.string,
+      WorkflowIOValueTypeEnum.string
+    ]);
+    expect(interactive.params.inputForm[0].min).toBeUndefined();
+    expect(interactive.params.inputForm[0].max).toBe(0);
+    expect(interactive.params.inputForm[2].maxLength).toBeUndefined();
+    expect(interactive.params.inputForm[3].minLength).toBeUndefined();
+  });
 });
 
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';

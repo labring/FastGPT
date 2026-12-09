@@ -46,16 +46,24 @@ const createContext = () => {
   return { context, failures: () => failures };
 };
 
-const seedStt = async (overrides: Record<string, unknown> = {}) => {
+const seedRawModel = async (
+  defaults: {
+    type: ModelTypeEnum;
+    prefix: string;
+    name: string;
+    config: Record<string, unknown>;
+  },
+  overrides: Record<string, unknown> = {}
+) => {
   const _id = new Types.ObjectId();
   const raw = {
     _id,
-    type: ModelTypeEnum.stt,
+    type: defaults.type,
     scope: ModelScopeEnum.system,
-    model: `stt-${_id}`,
-    name: 'STT',
+    model: `${defaults.prefix}-${_id}`,
+    name: defaults.name,
     provider: 'openai',
-    config: {},
+    config: defaults.config,
     requestAuth: 'fixture-secret',
     ...overrides
   };
@@ -63,22 +71,30 @@ const seedStt = async (overrides: Record<string, unknown> = {}) => {
   return raw;
 };
 
-const seedLlm = async (overrides: Record<string, unknown> = {}) => {
-  const _id = new Types.ObjectId();
-  const raw = {
-    _id,
-    type: ModelTypeEnum.llm,
-    scope: ModelScopeEnum.system,
-    model: `llm-${_id}`,
-    name: 'LLM',
-    provider: 'openai',
-    config: { maxContext: 128000, maxResponse: 8192, quoteMaxToken: 100000 },
-    requestAuth: 'fixture-secret',
-    ...overrides
-  };
-  await MongoAIModel.collection.insertOne(raw as any);
-  return raw;
-};
+const seedStt = (overrides: Record<string, unknown> = {}) =>
+  seedRawModel({ type: ModelTypeEnum.stt, prefix: 'stt', name: 'STT', config: {} }, overrides);
+
+const seedTts = (overrides: Record<string, unknown> = {}) =>
+  seedRawModel(
+    {
+      type: ModelTypeEnum.tts,
+      prefix: 'tts',
+      name: 'TTS',
+      config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
+    },
+    overrides
+  );
+
+const seedLlm = (overrides: Record<string, unknown> = {}) =>
+  seedRawModel(
+    {
+      type: ModelTypeEnum.llm,
+      prefix: 'llm',
+      name: 'LLM',
+      config: { maxContext: 128000, maxResponse: 8192, quoteMaxToken: 100000 }
+    },
+    overrides
+  );
 
 describe('migrateModelPricing', () => {
   it('runs STT backfill and leaves rates, explicit types, team isolation and catalogs intact', async () => {
@@ -105,6 +121,7 @@ describe('migrateModelPricing', () => {
 
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 8,
+      ttsModels: 0,
       llmModels: 0
     });
     for (const raw of records) {
@@ -118,9 +135,162 @@ describe('migrateModelPricing', () => {
     const catalogs = await MongoAIModelCatalog.find({}).lean();
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 8,
+      ttsModels: 0,
       llmModels: 0
     });
     expect(await MongoAIModelCatalog.find({}).lean()).toEqual(catalogs);
+  });
+
+  it('runs TTS backfill to characters while preserving explicit tokens, rates, team isolation, and idempotent retries', async () => {
+    const records = [];
+    for (const pricing of [
+      undefined,
+      null,
+      {},
+      { unitPrice: 15000 },
+      { unitPrice: 0 },
+      { type: 'tokens', inputPrice: 600, outputPrice: 12000 },
+      { type: 'characters', unitPrice: 3500 }
+    ]) {
+      records.push(await seedTts(pricing === undefined ? {} : { pricing }));
+    }
+    records.push(
+      await seedTts({
+        scope: ModelScopeEnum.team,
+        teamId: new Types.ObjectId(),
+        pricing: { unitPrice: 4000, retained: 'value' }
+      })
+    );
+
+    expect(await migrateModelPricing(createContext().context)).toEqual({
+      sttModels: 0,
+      ttsModels: 8,
+      llmModels: 0
+    });
+    for (const raw of records) {
+      const pricing = 'pricing' in raw ? (raw.pricing as Record<string, unknown>) : undefined;
+      expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual({
+        ...raw,
+        pricing: { ...pricing, type: pricing?.type ?? 'characters' }
+      });
+    }
+    const catalogs = await MongoAIModelCatalog.find({}).lean();
+    expect(await migrateModelPricing(createContext().context)).toEqual({
+      sttModels: 0,
+      ttsModels: 8,
+      llmModels: 0
+    });
+    expect(await MongoAIModelCatalog.find({}).lean()).toEqual(catalogs);
+  });
+
+  it('recovers simultaneous late STT and TTS validation failures on retry without losing either snapshot', async () => {
+    const stt = await seedStt({ pricing: { unitPrice: 0.2 } });
+    const tts = await seedTts({ pricing: { unitPrice: 15000 } });
+    const state = createContext();
+    state.context.reportProgress.mockImplementation(async ({ key, status }) => {
+      if (key === 'validation' && status === 'running') {
+        await MongoAIModel.collection.updateOne(
+          { _id: stt._id },
+          { $unset: { 'pricing.type': 1 } }
+        );
+        await MongoAIModel.collection.updateOne(
+          { _id: tts._id },
+          { $unset: { 'pricing.type': 1 } }
+        );
+      }
+    });
+
+    await expect(migrateModelPricing(state.context)).rejects.toThrow('validation failed');
+    expect(state.failures()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stageKey: 'validation',
+          data: { id: String(stt._id), modelType: ModelTypeEnum.stt }
+        }),
+        expect.objectContaining({
+          stageKey: 'validation',
+          data: { id: String(tts._id), modelType: ModelTypeEnum.tts }
+        })
+      ])
+    );
+
+    state.context.reportProgress.mockReset();
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 1,
+      ttsModels: 1,
+      llmModels: 0
+    });
+    expect((await MongoAIModel.collection.findOne({ _id: stt._id }))?.pricing).toEqual({
+      type: 'duration',
+      unitPrice: 0.2
+    });
+    expect((await MongoAIModel.collection.findOne({ _id: tts._id }))?.pricing).toEqual({
+      type: 'characters',
+      unitPrice: 15000
+    });
+    expect(state.failures()).toEqual([]);
+  });
+
+  it('preserves un-reverified LLM validation failures when a TTS retry fails again', async () => {
+    const tts = await seedTts({ pricing: { unitPrice: 15000 } });
+    const llm = await seedLlm({
+      pricing: { tiers: [{ maxInputTokens: 0.032, inputPrice: 10, outputPrice: 20 }] }
+    });
+    const state = createContext();
+
+    // 在首次 validation 阶段同时制造 TTS 坏数据与 LLM 坏阶梯，触发混合失败快照。
+    state.context.reportProgress.mockImplementation(async ({ key, status }) => {
+      if (key === 'validation' && status === 'running') {
+        await MongoAIModel.collection.updateOne(
+          { _id: tts._id },
+          { $set: { pricing: { unitPrice: -1 } } }
+        );
+        await MongoAIModel.collection.updateOne(
+          { _id: llm._id },
+          { $set: { 'pricing.tiers': [{ maxInputTokens: -0.5, inputPrice: 10, outputPrice: 20 }] } }
+        );
+      }
+    });
+
+    await expect(migrateModelPricing(state.context)).rejects.toThrow('validation failed');
+    expect(state.failures()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stageKey: 'validation',
+          data: { id: String(tts._id), modelType: ModelTypeEnum.tts }
+        }),
+        expect.objectContaining({
+          stageKey: 'validation',
+          data: { id: String(llm._id) }
+        })
+      ])
+    );
+
+    // 仅重试（未修复 TTS 与 LLM）：TTS 再次失败中止时，未重新核验的 LLM 失败记录必须保留。
+    state.context.reportProgress.mockReset();
+    await expect(migrateModelPricing(state.context)).rejects.toThrow('require repair');
+    expect(state.failures()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stageKey: 'tts', data: { id: String(tts._id) } }),
+        expect.objectContaining({ stageKey: 'validation', data: { id: String(llm._id) } })
+      ])
+    );
+
+    // 修复两条记录后重试：全流程通过且清空失败快照。
+    await MongoAIModel.collection.updateOne(
+      { _id: tts._id },
+      { $set: { pricing: { unitPrice: 15000 } } }
+    );
+    await MongoAIModel.collection.updateOne(
+      { _id: llm._id },
+      { $set: { 'pricing.tiers': [{ maxInputTokens: 0.032, inputPrice: 10, outputPrice: 20 }] } }
+    );
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 0,
+      ttsModels: 1,
+      llmModels: 2
+    });
+    expect(state.failures()).toEqual([]);
   });
 
   it('reports invalid STT prices without copying secrets and retries repaired failures behind the cursor', async () => {
@@ -142,7 +312,11 @@ describe('migrateModelPricing', () => {
       { _id: bad._id },
       { $set: { pricing: { unitPrice: 0 } } }
     );
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 2, llmModels: 0 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 2,
+      ttsModels: 0,
+      llmModels: 0
+    });
     expect(state.failures()).toEqual([]);
   });
 
@@ -155,7 +329,11 @@ describe('migrateModelPricing', () => {
       .mockRejectedValueOnce(new Error('checkpoint crash'));
     await expect(migrateModelPricing(state.context)).rejects.toThrow('checkpoint crash');
     state.context.saveCheckpoint.mockImplementation(save);
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 3, llmModels: 0 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 3,
+      ttsModels: 0,
+      llmModels: 0
+    });
     expect(await MongoAIModel.countDocuments({ 'pricing.type': 'duration' })).toBe(3);
   });
 
@@ -186,7 +364,11 @@ describe('migrateModelPricing', () => {
       ])
     );
     state.context.reportProgress.mockReset();
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 1, llmModels: 0 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 1,
+      ttsModels: 0,
+      llmModels: 0
+    });
     expect(await MongoAIModel.countDocuments({ 'pricing.type': 'duration' })).toBe(2);
     expect(state.failures()).toEqual([]);
   });
@@ -216,7 +398,11 @@ describe('migrateModelPricing', () => {
       { _id: invalid._id },
       { $set: { 'pricing.tiers': [{ maxInputTokens: 0.032, inputPrice: 10, outputPrice: 20 }] } }
     );
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 1, llmModels: 2 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 1,
+      ttsModels: 0,
+      llmModels: 2
+    });
     expect((await MongoAIModel.collection.findOne({ _id: valid._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.128, maxInputTokensK: 128, inputPrice: 100, outputPrice: 200 }]
     });
@@ -242,7 +428,11 @@ describe('migrateModelPricing', () => {
     ]);
 
     state.context.reportProgress.mockReset();
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 0, llmModels: 2 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 0,
+      ttsModels: 0,
+      llmModels: 2
+    });
     for (const _id of [existing._id, lateId]) {
       expect((await MongoAIModel.collection.findOne({ _id }))?.pricing).toEqual({
         tiers: [{ ...pricing.tiers[0], maxInputTokensK: 32 }]
@@ -253,6 +443,7 @@ describe('migrateModelPricing', () => {
   it('rolls back LLM transaction if catalog revision fails, skips empty collections, and keeps post-commit retries idempotent', async () => {
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 0,
+      ttsModels: 0,
       llmModels: 0
     });
     expect(await MongoAIModelCatalog.countDocuments({})).toBe(0);
@@ -293,7 +484,11 @@ describe('migrateModelPricing', () => {
       tiers: [{ maxInputTokens: 0.005, maxInputTokensK: 5, inputPrice: 10, outputPrice: 20 }]
     });
 
-    expect(await migrateModelPricing(state.context)).toEqual({ sttModels: 0, llmModels: 0 });
+    expect(await migrateModelPricing(state.context)).toEqual({
+      sttModels: 0,
+      ttsModels: 0,
+      llmModels: 0
+    });
     expect((await MongoAIModel.collection.findOne({ _id: model._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.272, maxInputTokensK: 272, inputPrice: 1680, outputPrice: 8400 }]
     });
@@ -425,6 +620,7 @@ describe('migrateModelPricing', () => {
 
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 2,
+      ttsModels: 0,
       llmModels: 7
     });
 

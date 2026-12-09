@@ -19,14 +19,14 @@ export async function handler(req: ApiRequestProps<BatchResourceMoveBody>) {
     bodySchema: BatchResourceMoveBodySchema
   });
 
-  const results = await batchRunSettled(
-    body.ids,
-    async (id) => {
+  const results = await batchRunSettled({
+    arr: body.ids,
+    fn: async (id) => {
       await moveDataset({ req, id, parentId: body.parentId });
       return id;
     },
-    BATCH_RESOURCE_ACTION_CONCURRENCY
-  );
+    batchSize: BATCH_RESOURCE_ACTION_CONCURRENCY
+  });
 
   const successIds: string[] = [];
   const failedIds: string[] = [];

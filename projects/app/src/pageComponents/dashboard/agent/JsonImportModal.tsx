@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { createAppTypeMap } from '@/pageComponents/app/constants';
 import ImportAppConfigEditor from '@/pageComponents/app/ImportAppConfigEditor';
 import {
@@ -27,7 +27,6 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useTranslation } from 'next-i18next';
 import { useRouter } from 'next/router';
-import { useCallback, useMemo } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { useContextSelector } from 'use-context-selector';
 import { AppListContext } from './context';

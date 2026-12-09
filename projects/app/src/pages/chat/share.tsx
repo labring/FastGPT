@@ -22,7 +22,11 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import NextHead from '@/components/common/NextHead';
 import { useContextSelector } from 'use-context-selector';
 import ChatContextProvider, { ChatContext } from '@/web/core/chat/context/chatContext';
-import { ChatSourceTypeEnum, GetChatTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatSourceTypeEnum,
+  GetChatTypeEnum,
+  ChatSourceEnum
+} from '@fastgpt/global/core/chat/constants';
 import { useMount } from 'ahooks';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -36,7 +40,6 @@ import ChatRecordContextProvider, {
 } from '@/web/core/chat/context/chatRecordContext';
 import { getDisplayHistoryTitle } from '@/web/core/chat/context/historyTitleUtils';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import ChatQuoteList from '@/pageComponents/chat/ChatQuoteList';
 import { useToast } from '@fastgpt/web/hooks/useToast';
@@ -56,6 +59,7 @@ import { postMarkChatRead } from '@/web/core/chat/history/api';
 import { useSandboxEditor, useSandboxStatus } from '@/pageComponents/chat/SandboxEditor/hook';
 import type { GetHistoriesBodyType } from '@fastgpt/global/openapi/core/chat/history/api';
 import type { OutLinkBrandingType } from '@fastgpt/global/support/outLink/branding';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
@@ -83,6 +87,35 @@ type BrandingPageProps = {
   brandSession: React.MutableRefObject<ShareBrandSession>;
 };
 
+/**
+ * 过滤分享链接 URL query 中的空值，避免 `?var=` 覆盖应用变量默认值或污染上下文。
+ */
+export const formatShareCustomVariables = (
+  customVariables: Record<string, string | string[] | undefined>
+) =>
+  Object.fromEntries(
+    Object.entries(customVariables).filter(([_, value]) => {
+      if (value === undefined || value === '') return false;
+      if (Array.isArray(value)) return value.some((item) => item !== '');
+      return true;
+    })
+  );
+
+/**
+ * 合并分享链接外部变量与规范化后的表单变量：
+ * 表单变量（含用户编辑、默认值回退和类型转换）优先，未声明的非空 URL 参数继续透传。
+ */
+export const mergeShareChatVariables = ({
+  customVariables,
+  formVariables
+}: {
+  customVariables: Record<string, string | string[] | undefined>;
+  formVariables?: Record<string, any>;
+}) => ({
+  ...formatShareCustomVariables(customVariables),
+  ...formVariables
+});
+
 const OutLink = (props: Props & BrandingPageProps) => {
   const { t } = useSafeTranslation();
   const router = useRouter();
@@ -108,8 +141,8 @@ const OutLink = (props: Props & BrandingPageProps) => {
   const { outLinkAuthData, appId, chatId } = useChatStore();
 
   // Remove empty value field
-  const formatedCustomVariables = useMemo(() => {
-    return Object.fromEntries(Object.entries(customVariables).filter(([_, value]) => value !== ''));
+  const formatedCustomVariables = useMemoEnhance(() => {
+    return formatShareCustomVariables(customVariables);
   }, [customVariables]);
 
   const forbidLoadChatRef = useContextSelector(ChatContext, (v) => v.forbidLoadChat);
@@ -140,6 +173,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
 
   const initSign = useRef(false);
   const [branding, setBranding] = useState<OutLinkBrandingType>();
+  const [uploadLimits, setUploadLimits] = useState<FileUploadLimitsType>();
   const { data, loading } = useRequest(
     async () => {
       const shareId = outLinkAuthData?.shareId;
@@ -174,8 +208,11 @@ const OutLink = (props: Props & BrandingPageProps) => {
       manual: false,
       refreshDeps: [shareId, outLinkAuthData, chatId],
       onSuccess(res) {
-        // 补写 chatId 时会跳过初始化；只用有效响应更新品牌，避免 undefined 清空展示状态。
-        if (res) setBranding(res.branding);
+        // 补写 chatId 时会跳过初始化；只用有效响应更新品牌和上传限制，避免 undefined 清空展示状态。
+        if (res) {
+          setBranding(res.branding);
+          setUploadLimits(res.uploadLimits);
+        }
       },
       onFinally() {
         forbidLoadChatRef.current = false;
@@ -247,10 +284,10 @@ const OutLink = (props: Props & BrandingPageProps) => {
       const { responseText } = await streamFetch({
         data: {
           messages: histories,
-          variables: {
-            ...variables,
-            ...customVariables
-          },
+          variables: mergeShareChatVariables({
+            customVariables: formatedCustomVariables,
+            formVariables: variables
+          }),
           responseChatItemId,
           chatId: completionChatId,
           outLinkAuthData,
@@ -285,7 +322,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
     },
     [
       chatId,
-      customVariables,
+      formatedCustomVariables,
       outLinkAuthData,
       isShowCite,
       props.showSkillReferences,
@@ -518,6 +555,8 @@ const OutLink = (props: Props & BrandingPageProps) => {
                       appId={appId}
                       chatId={chatId}
                       outLinkAuthData={outLinkAuthData}
+                      fileUploadLimits={uploadLimits}
+                      initialVariables={formatedCustomVariables}
                       onNewChat={() => {
                         clearChatRecords();
                         onChangeChatId(getNanoid());
@@ -533,6 +572,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
                       sourceTarget={{ sourceType: ChatSourceTypeEnum.app, sourceId: appId }}
                       chatId={chatId}
                       outLinkAuthData={outLinkAuthData}
+                      fileUploadLimits={uploadLimits}
                       features={{
                         autoResume: true,
                         fbTypes: ['user'],
@@ -762,9 +802,13 @@ export async function getServerSideProps(context: any) {
       authToken: authToken ?? '',
       customUid,
       // 分享页同样挂载全局 Layout，预加载强制成员名弹窗所需的 namespace。
-      ...(await serviceSideProps(context, ['file', 'app', 'chat', 'workflow', 'account_team'], {
-        langCookieKey: SHARE_LANG_KEY,
-        fallbackLangCookieKey: LANG_KEY
+      ...(await serviceSideProps({
+        content: context,
+        ns: ['file', 'app', 'chat', 'workflow', 'account_team'],
+        options: {
+          langCookieKey: SHARE_LANG_KEY,
+          fallbackLangCookieKey: LANG_KEY
+        }
       }))
     }
   };

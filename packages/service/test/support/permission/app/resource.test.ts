@@ -1,6 +1,7 @@
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppResource } from '@fastgpt/global/core/app/type';
 
@@ -147,7 +148,7 @@ describe('filterAuthorizedAppResources', () => {
 
   it('drops all resources to empty array when member cannot be found or is inactive', async () => {
     mocks.authAppByTmbId.mockRejectedValue('member not exist');
-    mocks.getTmbInfoByTmbId.mockRejectedValue('member not exist');
+    mocks.getTmbInfoByTmbId.mockRejectedValue(TeamErrEnum.unAuthTeam);
 
     const resources = [
       { type: 'agent' as const, id: '65f000000000000000000010' },

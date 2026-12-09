@@ -3,6 +3,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
@@ -10,7 +11,10 @@ import {
   datasetDataDocumentWorkStatuses,
   rebuildableDatasetDataMatch
 } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  getLLMMaxChunkSize,
+  isDatasetTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/training/utils';
 import type { DatasetTrainingAppendResultType } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
@@ -32,7 +36,7 @@ import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '..
 import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { MongoDataset } from '../schema';
-import { getDatasetSynonymTransformContext } from '../synonym/entity';
+import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
 import { enqueueDatasetTrainingBatch } from './runtime';
@@ -202,6 +206,7 @@ type DocumentTrainingAdmission = {
   agentModelId?: string;
   vlmModelId?: string;
   teamPoints?: TeamAIPointBalance;
+  hasDatasetCapacity?: boolean;
 };
 
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
@@ -224,6 +229,7 @@ export const ensureDatasetCollectionTraining = async (
     agentModelId,
     vlmModelId,
     teamPoints,
+    hasDatasetCapacity = false,
     hasWork = true,
     parse = false
   } = input;
@@ -251,11 +257,13 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
-    // 使用入口已读取的余额，恢复和追加一起提交。
-    const resume =
-      collection.training.status === 'paused_unpaid' && teamPoints && hasTeamAIPoints(teamPoints)
-        ? getDatasetTrainingResumeUpdate()
-        : undefined;
+    // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
+    const canResumePaused =
+      (collection.training.status === 'paused_unpaid' ||
+        (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
+      teamPoints &&
+      hasTeamAIPoints(teamPoints);
+    const resume = canResumePaused ? getDatasetTrainingResumeUpdate() : undefined;
     await MongoDatasetCollection.updateOne(
       collectionMatch,
       {
@@ -509,10 +517,9 @@ export const markDatasetDocumentRebuild = async (
           return {
             updateOne: {
               filter,
-              update:
-                training.status === 'paused_unpaid'
-                  ? getDatasetTrainingResumeUpdate()
-                  : { $inc: { 'training.revision': 1 } }
+              update: isDatasetTrainingPausedStatus(training.status)
+                ? getDatasetTrainingResumeUpdate()
+                : { $inc: { 'training.revision': 1 } }
             }
           };
         }
@@ -557,31 +564,57 @@ export const markDatasetDocumentRebuild = async (
   return { affectedDataCount, collectionIds };
 };
 
-/** 切换向量模型并按文档创建重建工作，提交后投递。 */
+export const datasetEmbeddingRebuildInProgress = '数据集正在训练或者重建中，请稍后再试';
+
+export class DatasetEmbeddingReferenceChangedError extends Error {}
+
+/** 切换向量模型并按文档创建重建工作，提交后投递。批量替换可绑定已匹配的旧引用。 */
 export const switchDatasetEmbeddingModel = async ({
   teamId,
   tmbId,
   datasetId,
   vectorModelId,
-  supportsImageEmbedding
+  supportsImageEmbedding,
+  expectedModelId
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   vectorModelId: string;
   supportsImageEmbedding: boolean;
+  expectedModelId?: string;
 }) => {
   return runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx);
-      const datasetMatch = { _id: datasetId, teamId, deleteTime: null };
-      const dataset = await MongoDataset.findOne(datasetMatch)
+      const isBatchReplacement = expectedModelId !== undefined;
+      const datasetMatch = {
+        _id: datasetId,
+        teamId,
+        deleteTime: null,
+        ...(isBatchReplacement && { type: { $ne: DatasetTypeEnum.folder } })
+      };
+      const dataset = await MongoDataset.findOne(datasetMatch, {
+        _id: 1,
+        name: 1,
+        avatar: 1,
+        vectorModelId: 1,
+        ...(!isBatchReplacement && { vectorModel: 1, vlmModel: 1 }),
+        vlmModelId: 1
+      })
         .session(session ?? null)
         .lean();
+      const modelId = dataset?.vectorModelId?.toString();
+      if (isBatchReplacement && modelId !== expectedModelId) {
+        throw new DatasetEmbeddingReferenceChangedError('Dataset index model changed');
+      }
       if (!dataset) throw DatasetErrEnum.unExist;
-      if (String(dataset.vectorModelId || '') === vectorModelId) throw 'vectorModel 不合法';
+      const oldModelReference = isBatchReplacement
+        ? { modelId }
+        : getDatasetModelReference(dataset, 'embedding');
+      if (oldModelReference.modelId === vectorModelId) throw 'vectorModel 不合法';
       if (await hasBlockingDatasetTrainingTask({ teamId, datasetId }, tx)) {
-        throw '数据集正在训练或者重建中，请稍后再试';
+        throw datasetEmbeddingRebuildInProgress;
       }
 
       const imageIndex = supportsImageEmbedding || !!(dataset.vlmModelId || dataset.vlmModel);
@@ -608,7 +641,7 @@ export const switchDatasetEmbeddingModel = async ({
         tx
       );
       tx.afterCommit(() => enqueueDatasetTrainingBatch({ teamId, collectionIds }));
-      return getDatasetModelReference(dataset, 'embedding');
+      return { dataset, oldModelReference };
     },
     { dialect: 'mongo' }
   );

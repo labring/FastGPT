@@ -10,8 +10,8 @@ const multerMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../../src/service/tool/upload', () => uploadMocks);
-vi.mock('@fastgpt/service/common/file/multer', () => ({
-  multer: multerMocks
+vi.mock('@fastgpt/service/common/file/multerCore', () => ({
+  createMulter: () => multerMocks
 }));
 vi.mock('../../../../../src/service/auth', () => ({
   AUTH_TOKEN: 'marketplace-token',
@@ -133,6 +133,31 @@ describe('/api/admin/pkg/upload', () => {
       data: expect.objectContaining({
         source: 'community'
       })
+    });
+  });
+
+  it('returns 503 when upload fails due to version lock timeout', async () => {
+    mockUploadForm();
+    const { MarketplaceVersionLockTimeoutError } =
+      await import('../../../../../src/service/plugin/versionLock');
+    uploadMocks.uploadMarketplacePkg.mockRejectedValue(
+      new MarketplaceVersionLockTimeoutError('Marketplace version lock busy for tool-a@1.0.0')
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toEqual({
+      code: 503,
+      message: 'Marketplace version lock busy for tool-a@1.0.0'
     });
   });
 

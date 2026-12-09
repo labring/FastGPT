@@ -43,15 +43,41 @@ describe('resolveOutLinkBranding', () => {
 });
 
 describe('getNewOutLinkBrandConfig', () => {
-  it('initializes only newly created share records while globally enabled', () => {
+  it('initializes newly created share records based on global toggle and hide entitlement', () => {
     expect(getNewOutLinkBrandConfig({ enabled: true, type: PublishChannelEnum.share })).toEqual({
       isShowBrand: true
     });
-    expect(getNewOutLinkBrandConfig({ enabled: false, type: PublishChannelEnum.share })).toEqual(
-      {}
-    );
-    expect(getNewOutLinkBrandConfig({ enabled: true, type: PublishChannelEnum.feishu })).toEqual(
-      {}
-    );
+    expect(
+      getNewOutLinkBrandConfig({
+        enabled: true,
+        type: PublishChannelEnum.share,
+        canHideShareBrand: false
+      })
+    ).toEqual({
+      isShowBrand: true
+    });
+    expect(
+      getNewOutLinkBrandConfig({
+        enabled: true,
+        type: PublishChannelEnum.share,
+        canHideShareBrand: true
+      })
+    ).toEqual({
+      isShowBrand: false
+    });
+    expect(
+      getNewOutLinkBrandConfig({
+        enabled: false,
+        type: PublishChannelEnum.share,
+        canHideShareBrand: true
+      })
+    ).toEqual({});
+    expect(
+      getNewOutLinkBrandConfig({
+        enabled: true,
+        type: PublishChannelEnum.feishu,
+        canHideShareBrand: true
+      })
+    ).toEqual({});
   });
 });

@@ -6,14 +6,14 @@ import {
 } from '@fastgpt/global/support/wallet/sub/constants';
 import { useLocalStorageState } from 'ahooks';
 import { useCallback, useMemo, useEffect, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { Box, Button, Flex } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import { webPushTrack } from '@/web/common/middle/tracks/utils';
 
 const TeamPlanStatusCard = () => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { teamPlanStatus, userInfo } = useUserStore();
   const { operationalAd, loadOperationalAd, feConfigs, subPlans } = useSystemStore();
   const router = useRouter();
@@ -205,7 +205,7 @@ const TeamPlanStatusCard = () => {
               router.push('/price');
             }}
           >
-            {t(planName as any)}
+            {t(planName)}
           </Box>
         </Flex>
         <Button

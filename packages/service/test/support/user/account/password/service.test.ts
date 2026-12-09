@@ -3,10 +3,12 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import {
   PASSWORD_CHANGE_SESSION_TTL_SECONDS,
   assertUserPasswordAvailable,
@@ -26,17 +28,32 @@ const setSsoPasswordPolicy = (enabled: boolean) => {
 };
 
 describe('password change session service', () => {
-  it('creates a short-lived session bound to the user and login session', async () => {
+  beforeEach(async () => {
+    await clearTmpDataCollection();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('creates a short-lived session bound to the user and login session with server-clock expiredAt', async () => {
+    const serverNow = await getMongoServerTime(connectionMongo);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(serverNow.getTime() - 40_000);
+
     const result = await createPasswordChangeSession({
       userId: 'user-1',
       loginSessionId: 'login-1'
     });
-    const record = await MongoTmpData.findOne({
+    const record = await getTmpDataCollection().findOne({
       data: { userId: 'user-1', loginSessionId: 'login-1' }
-    }).lean();
+    });
 
     expect(result.sessionId).toHaveLength(43);
-    expect(new Date(result.expiredAt).getTime()).toBeGreaterThan(Date.now());
+    expect(result.expiredAt).toBe(record!.expireAt.toISOString());
+    expect(new Date(result.expiredAt).getTime()).toBeGreaterThanOrEqual(
+      serverNow.getTime() + PASSWORD_CHANGE_SESSION_TTL_SECONDS * 1000
+    );
     expect(record).toMatchObject({ data: { userId: 'user-1', loginSessionId: 'login-1' } });
     expect(PASSWORD_CHANGE_SESSION_TTL_SECONDS).toBe(300);
   });

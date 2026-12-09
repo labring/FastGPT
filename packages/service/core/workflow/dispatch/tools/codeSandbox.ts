@@ -2,6 +2,7 @@ import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workfl
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { codeSandbox, isCodeSandboxConfigured } from '../../../../thirdProvider/codeSandbox';
 import { getNodeErrResponse } from '../utils';
 import { isWorkflowStopping, WorkflowContext } from '../context';
@@ -13,7 +14,7 @@ type RunCodeType = ModuleDispatchProps<{
 }>;
 type RunCodeResponse = DispatchNodeResultType<
   {
-    [NodeOutputKeyEnum.rawResponse]?: Record<string, any>;
+    [NodeOutputKeyEnum.rawResponse]?: unknown;
     [key: string]: any;
 
     /** @deprecated */
@@ -57,14 +58,16 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
       return {};
     }
 
+    const customOutputs = isPlainRecord(codeReturn) ? codeReturn : undefined;
+
     return {
       data: {
         [NodeOutputKeyEnum.rawResponse]: codeReturn,
-        ...codeReturn
+        ...(customOutputs ?? {})
       },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         customInputs: customVariables,
-        customOutputs: codeReturn,
+        ...(customOutputs ? { customOutputs } : {}),
         codeLog: log
       },
       [DispatchNodeResponseKeyEnum.toolResponse]: codeReturn

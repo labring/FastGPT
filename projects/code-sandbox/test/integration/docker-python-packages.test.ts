@@ -412,7 +412,7 @@ def main():
     expect(result.data?.codeReturn.blocked).toBe(true);
   });
 
-  it('GHSA-q6ww-4c5x-j2pg: fork_exec 在真实容器中被 seccomp 拒绝', async () => {
+  it('GHSA-q6ww-4c5x-j2pg: fork_exec 在真实容器中被拦截（导入白名单与 seccomp）', async () => {
     await expect(
       runPython(`
 def main():
@@ -424,6 +424,31 @@ def main():
     time.sleep(1.0)
     return {"child_pid": pid}
 `)
-    ).rejects.toThrow(/Operation not permitted|EPERM/);
+    ).rejects.toThrow(/not in the allowlist|Operation not permitted|EPERM/);
+  });
+
+  it('真实容器内任务临时目录使用 128-bit 随机路径并仅允许自身目录读写', async () => {
+    const result = await runPython(`
+import platform
+
+def main():
+    os_ref = getattr(platform, "os")
+    path = task_tmpdir + "/check.txt"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("ok")
+    with open(path, "r", encoding="utf-8") as f:
+        data = f.read()
+    list_blocked = False
+    try:
+        os_ref.listdir("/tmp")
+    except (PermissionError, RuntimeError):
+        list_blocked = True
+    return {"tmp": task_tmpdir, "data": data, "list_blocked": list_blocked}
+`);
+
+    expect(result.success).toBe(true);
+    expect(result.data?.codeReturn.tmp).toMatch(/^\/tmp\/task-[0-9a-f]{32}$/);
+    expect(result.data?.codeReturn.data).toBe('ok');
+    expect(result.data?.codeReturn.list_blocked).toBe(true);
   });
 });

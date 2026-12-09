@@ -1,5 +1,26 @@
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<
+    Pick<
+      SandboxInstanceRepository,
+      | 'advanceOperation'
+      | 'claimOperation'
+      | 'completeOperation'
+      | 'deleteClaimed'
+      | 'findStaleOperations'
+      | 'findBySandboxId'
+      | 'findOrphanReconcileSnapshotsBySandboxIds'
+      | 'findManyBySource'
+      | 'findBySkillIds'
+      | 'markOperationFailed'
+      | 'touchOperationHeartbeat'
+    >
+  > => ({})
+);
 
 const mocks = vi.hoisted(() => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
@@ -15,22 +36,23 @@ const mocks = vi.hoisted(() => ({
   getOrphanVolumeMarkerKey: vi.fn(),
   listSessionVolumes: vi.fn(),
   getVolumeManagerEnvConfig: vi.fn(),
-  deleteSandboxArchives: vi.fn(),
+  scheduleS3Deletion: vi.fn(),
   withSandboxLease: vi.fn(),
-  findSandboxInstanceBySandboxId: vi.fn(),
+  findSandboxInstanceBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
   findLegacySandboxInstanceBySandboxId: vi.fn(),
   findExistingSandboxVolumeClaimNames: vi.fn(),
-  findSandboxInstancesBySandboxIds: vi.fn(),
+  findSandboxInstancesBySandboxIds:
+    vi.fn<SandboxInstanceRepository['findOrphanReconcileSnapshotsBySandboxIds']>(),
   findLegacySandboxInstancesBySandboxIds: vi.fn(),
-  claimSandboxOperation: vi.fn(),
-  advanceSandboxOperation: vi.fn(),
-  completeSandboxOperation: vi.fn(),
-  deleteClaimedSandboxRecord: vi.fn(),
-  markSandboxOperationFailed: vi.fn(),
-  touchSandboxOperationHeartbeat: vi.fn(),
-  findStaleSandboxOperations: vi.fn(),
-  findSandboxResourcesBySource: vi.fn(),
-  findSkillRelatedSandboxResources: vi.fn()
+  claimSandboxOperation: vi.fn<SandboxInstanceRepository['claimOperation']>(),
+  advanceSandboxOperation: vi.fn<SandboxInstanceRepository['advanceOperation']>(),
+  completeSandboxOperation: vi.fn<SandboxInstanceRepository['completeOperation']>(),
+  deleteClaimedSandboxRecord: vi.fn<SandboxInstanceRepository['deleteClaimed']>(),
+  markSandboxOperationFailed: vi.fn<SandboxInstanceRepository['markOperationFailed']>(),
+  touchSandboxOperationHeartbeat: vi.fn<SandboxInstanceRepository['touchOperationHeartbeat']>(),
+  findStaleSandboxOperations: vi.fn<SandboxInstanceRepository['findStaleOperations']>(),
+  findSandboxResourcesBySource: vi.fn<SandboxInstanceRepository['findManyBySource']>(),
+  findSkillRelatedSandboxResources: vi.fn<SandboxInstanceRepository['findBySkillIds']>()
 }));
 
 vi.mock('@fastgpt/dal/redis/adapter', async (importOriginal) => ({
@@ -86,25 +108,33 @@ vi.mock(
 
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
-    `sandbox/${sandboxId}/${generation}.tar.zst`,
-  getS3SandboxSource: () => ({ deleteSandboxArchives: mocks.deleteSandboxArchives })
+    `sandbox/${sandboxId}/${generation}.tar.zst`
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  advanceSandboxOperation: mocks.advanceSandboxOperation,
-  claimSandboxOperation: mocks.claimSandboxOperation,
-  completeSandboxOperation: mocks.completeSandboxOperation,
-  deleteClaimedSandboxRecord: mocks.deleteClaimedSandboxRecord,
+vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/s3/utils')>();
+  return {
+    ...actual,
+    scheduleS3Deletion: mocks.scheduleS3Deletion
+  };
+});
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
+
+vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy', () => ({
   findExistingSandboxVolumeClaimNames: mocks.findExistingSandboxVolumeClaimNames,
-  findStaleSandboxOperations: mocks.findStaleSandboxOperations,
-  findSandboxInstanceBySandboxId: mocks.findSandboxInstanceBySandboxId,
   findLegacySandboxInstanceBySandboxId: mocks.findLegacySandboxInstanceBySandboxId,
-  findSandboxInstancesBySandboxIds: mocks.findSandboxInstancesBySandboxIds,
-  findLegacySandboxInstancesBySandboxIds: mocks.findLegacySandboxInstancesBySandboxIds,
-  findSandboxResourcesBySource: mocks.findSandboxResourcesBySource,
-  findSkillRelatedSandboxResources: mocks.findSkillRelatedSandboxResources,
-  markSandboxOperationFailed: mocks.markSandboxOperationFailed,
-  touchSandboxOperationHeartbeat: mocks.touchSandboxOperationHeartbeat
+  findLegacySandboxInstancesBySandboxIds: mocks.findLegacySandboxInstancesBySandboxIds
 }));
 
 import {
@@ -166,6 +196,19 @@ describe('sandbox resource lifecycle', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.advanceOperation = mocks.advanceSandboxOperation;
+    sandboxRepoOverrides.claimOperation = mocks.claimSandboxOperation;
+    sandboxRepoOverrides.completeOperation = mocks.completeSandboxOperation;
+    sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
+    sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
+    sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
+      mocks.findSandboxInstancesBySandboxIds;
+    sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
+    sandboxRepoOverrides.findBySkillIds = mocks.findSkillRelatedSandboxResources;
+    sandboxRepoOverrides.markOperationFailed = mocks.markSandboxOperationFailed;
+    sandboxRepoOverrides.touchOperationHeartbeat = mocks.touchSandboxOperationHeartbeat;
     mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });
     mocks.getOpenSandboxClientConfig.mockReturnValue({});
@@ -185,14 +228,14 @@ describe('sandbox resource lifecycle', () => {
     );
     mocks.advanceSandboxOperation.mockResolvedValue(createClaimed('stopping', 'stop'));
     mocks.completeSandboxOperation.mockResolvedValue(createResource({ status: 'stopped' }));
-    mocks.deleteClaimedSandboxRecord.mockResolvedValue({ deletedCount: 1 });
-    mocks.markSandboxOperationFailed.mockResolvedValue(undefined);
+    mocks.deleteClaimedSandboxRecord.mockResolvedValue(1);
+    mocks.markSandboxOperationFailed.mockResolvedValue(true);
     mocks.deleteSessionVolume.mockResolvedValue(undefined);
     mocks.getSessionVolumeClaimName.mockImplementation(
       (storage: any) =>
         storage?.volumes?.find((volume: any) => volume.name === 'workspace')?.claimName
     );
-    mocks.deleteSandboxArchives.mockResolvedValue(undefined);
+    mocks.scheduleS3Deletion.mockResolvedValue(undefined);
     mocks.findSandboxResourcesBySource.mockResolvedValue([]);
     mocks.findSkillRelatedSandboxResources.mockResolvedValue([]);
     mocks.findStaleSandboxOperations.mockResolvedValue([]);
@@ -318,37 +361,79 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.createOpenSandboxResourceClient).toHaveBeenCalledTimes(1);
   });
 
-  it('deletes container, volume and archives before token-guarded record cleanup', async () => {
+  it('deletes container and volume, then atomically deletes record and schedules committed archive objectKey in tx', async () => {
     await deleteSandboxResource(createResource());
 
     const client = await mocks.createOpenSandboxResourceClient.mock.results[0].value;
     expect(client.delete).toHaveBeenCalledTimes(1);
     expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('fastgpt-session-sandbox-1-current');
-    expect(mocks.deleteSandboxArchives).toHaveBeenCalledWith({
-      sandboxId: 'sandbox-1'
-    });
     expect(mocks.advanceSandboxOperation.mock.calls.map((call) => call[0].phase)).toEqual([
       'providerDeleted',
-      'volumeDeleted',
-      'archiveDeleted'
+      'volumeDeleted'
     ]);
     expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: 'operation-1' })
+      expect.objectContaining({ operationId: 'operation-1', tx: expect.anything() })
+    );
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
+        delayMs: 0,
+        tx: expect.anything()
+      })
     );
   });
 
-  it('does not delete the record after an archive deletion failure', async () => {
-    mocks.deleteSandboxArchives.mockRejectedValueOnce(new Error('archive delete failed'));
+  it('skips S3 Outbox scheduling when the deleted sandbox has no committed non-empty archive', async () => {
+    const noArchive = createResource({
+      storage: {
+        volumes: [
+          {
+            name: 'workspace',
+            claimName: 'fastgpt-session-sandbox-1-current',
+            mountPath: '/workspace'
+          }
+        ],
+        mountPath: '/workspace'
+      }
+    });
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(noArchive);
+    const claimedNoArchive = {
+      ...noArchive,
+      status: 'deleting',
+      operation: {
+        id: 'operation-no-archive',
+        type: 'delete',
+        phase: 'claimed',
+        startedAt: new Date(),
+        heartbeatAt: new Date()
+      }
+    };
+    mocks.claimSandboxOperation.mockResolvedValueOnce(claimedNoArchive);
+    mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+      ...claimedNoArchive,
+      operation: { ...claimedNoArchive.operation, phase }
+    }));
 
-    await expect(deleteSandboxResource(createResource())).rejects.toThrow('archive delete failed');
+    await deleteSandboxResource(noArchive);
 
-    expect(mocks.deleteClaimedSandboxRecord).not.toHaveBeenCalled();
+    expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'operation-no-archive', tx: expect.anything() })
+    );
+  });
+
+  it('aborts deletion and marks operation failed when archive key Outbox scheduling fails inside tx', async () => {
+    mocks.scheduleS3Deletion.mockRejectedValueOnce(new Error('outbox tx failed'));
+
+    await expect(deleteSandboxResource(createResource())).rejects.toThrow('outbox tx failed');
+
     expect(mocks.markSandboxOperationFailed).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'deleting', error: 'archive delete failed' })
+      expect.objectContaining({ status: 'deleting', error: 'outbox tx failed' })
     );
   });
 
-  it('finishes archiveDeleted delete phase without replaying remote side effects', async () => {
+  it('finishes legacy archiveDeleted delete phase without replaying remote side effects', async () => {
     const deleting = createClaimed('deleting', 'delete');
     deleting.operation.phase = 'archiveDeleted';
     deleting.operation.heartbeatAt = new Date(0);
@@ -362,14 +447,24 @@ describe('sandbox resource lifecycle', () => {
 
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
-    expect(mocks.deleteSandboxArchives).not.toHaveBeenCalled();
-    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith({
-      resource: reclaimed,
-      operationId: 'resumed-delete'
-    });
+    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: reclaimed,
+        operationId: 'resumed-delete',
+        tx: expect.anything()
+      })
+    );
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
+        delayMs: 0,
+        tx: expect.anything()
+      })
+    );
   });
 
-  it.each([ChatSourceTypeEnum.app, ChatSourceTypeEnum.workflowBuilder])(
+  it.each([ChatSourceTypeEnum.app, ChatSourceTypeEnum.workflowBuilder] as const)(
     'queries and deletes only the requested %s source',
     async (sourceType) => {
       mocks.findSandboxResourcesBySource.mockResolvedValueOnce([createResource({ sourceType })]);
@@ -405,7 +500,7 @@ describe('sandbox resource lifecycle', () => {
     await deleteSkillEditSandboxes(['skill-1']);
 
     expect(mocks.findSandboxResourcesBySource).not.toHaveBeenCalled();
-    expect(mocks.findSkillRelatedSandboxResources).toHaveBeenCalledWith(['skill-1']);
+    expect(mocks.findSkillRelatedSandboxResources).toHaveBeenCalledWith({ skillIds: ['skill-1'] });
     expect(mocks.withSandboxLease).toHaveBeenCalledTimes(1);
   });
 
@@ -612,12 +707,33 @@ describe('sandbox resource lifecycle', () => {
         metadata: { app: 'fastgpt', sessionId: 'sb-run', operationId: 'op-run' }
       }
     ]);
-    mocks.findSandboxInstancesBySandboxIds.mockResolvedValueOnce([
-      lateDoc,
-      activeProvisionDoc,
-      activeRunningDoc
-    ]);
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(lateDoc);
+    mocks.findSandboxInstancesBySandboxIds
+      .mockResolvedValueOnce([
+        {
+          sandboxId: lateDoc.sandboxId,
+          status: lateDoc.status,
+          instanceId: lateDoc.instanceId,
+          operation: lateDoc.operation
+        },
+        {
+          sandboxId: activeProvisionDoc.sandboxId,
+          status: activeProvisionDoc.status,
+          operation: activeProvisionDoc.operation
+        },
+        {
+          sandboxId: activeRunningDoc.sandboxId,
+          status: activeRunningDoc.status,
+          instanceId: activeRunningDoc.instanceId
+        }
+      ])
+      .mockResolvedValueOnce([
+        {
+          sandboxId: lateDoc.sandboxId,
+          status: lateDoc.status,
+          instanceId: lateDoc.instanceId,
+          operation: lateDoc.operation
+        }
+      ]);
 
     await reconcileOrphanSandboxResources(now);
 
@@ -655,8 +771,7 @@ describe('sandbox resource lifecycle', () => {
         metadata: { app: 'fastgpt' }
       }
     ]);
-    mocks.findSandboxInstancesBySandboxIds.mockResolvedValueOnce([]);
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(null);
+    mocks.findSandboxInstancesBySandboxIds.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
     // 仅传 sessionIds 时只清理目标会话，且不得扫描/修改未指定 claimNames 的持久卷
     await reconcileOrphanSandboxResources(now, {
@@ -664,7 +779,9 @@ describe('sandbox resource lifecycle', () => {
     });
 
     expect(mocks.listSessionVolumes).not.toHaveBeenCalled();
-    expect(mocks.findSandboxInstancesBySandboxIds).toHaveBeenCalledWith(['app-scoped']);
+    expect(mocks.findSandboxInstancesBySandboxIds).toHaveBeenCalledWith({
+      sandboxIds: ['app-scoped']
+    });
     expect(mocks.killManagedOpenSandboxById).toHaveBeenCalledTimes(1);
     expect(mocks.killManagedOpenSandboxById).toHaveBeenCalledWith(
       { sessionId: 'app-scoped', remoteSandboxId: 'c-scoped' },
@@ -672,6 +789,19 @@ describe('sandbox resource lifecycle', () => {
     );
 
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.advanceOperation = mocks.advanceSandboxOperation;
+    sandboxRepoOverrides.claimOperation = mocks.claimSandboxOperation;
+    sandboxRepoOverrides.completeOperation = mocks.completeSandboxOperation;
+    sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
+    sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
+    sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
+      mocks.findSandboxInstancesBySandboxIds;
+    sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
+    sandboxRepoOverrides.findBySkillIds = mocks.findSkillRelatedSandboxResources;
+    sandboxRepoOverrides.markOperationFailed = mocks.markSandboxOperationFailed;
+    sandboxRepoOverrides.touchOperationHeartbeat = mocks.touchSandboxOperationHeartbeat;
     mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
     mocks.getOpenSandboxClientConfig.mockReturnValue({});
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });
@@ -738,11 +868,16 @@ describe('sandbox resource lifecycle', () => {
     });
 
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
-    expect(mocks.deleteSandboxArchives).toHaveBeenCalledWith({
-      sandboxId: 'sandbox-1'
-    });
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
+        delayMs: 0,
+        tx: expect.anything()
+      })
+    );
     expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: 'operation-archived-del' })
+      expect.objectContaining({ operationId: 'operation-archived-del', tx: expect.anything() })
     );
   });
 
@@ -759,6 +894,19 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.listManagedOpenSandboxes).toHaveBeenCalledTimes(1);
 
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.advanceOperation = mocks.advanceSandboxOperation;
+    sandboxRepoOverrides.claimOperation = mocks.claimSandboxOperation;
+    sandboxRepoOverrides.completeOperation = mocks.completeSandboxOperation;
+    sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
+    sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
+    sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
+      mocks.findSandboxInstancesBySandboxIds;
+    sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
+    sandboxRepoOverrides.findBySkillIds = mocks.findSkillRelatedSandboxResources;
+    sandboxRepoOverrides.markOperationFailed = mocks.markSandboxOperationFailed;
+    sandboxRepoOverrides.touchOperationHeartbeat = mocks.touchSandboxOperationHeartbeat;
     mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
     mocks.getOpenSandboxClientConfig.mockReturnValue({});
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });

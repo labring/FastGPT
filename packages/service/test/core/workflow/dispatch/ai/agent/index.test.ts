@@ -3,7 +3,11 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
+import {
+  chats2GPTMessages,
+  GPTMessages2Chats,
+  runtimePrompt2ChatsValue
+} from '@fastgpt/global/core/chat/adapt';
 import {
   ChatFileTypeEnum,
   ChatRoleEnum,
@@ -15,8 +19,11 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
+import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
   createTestWorkflowFileContext,
@@ -62,6 +69,7 @@ const {
   serviceEnvMock,
   getSandboxClientMock,
   sandboxCreateDirectoriesMock,
+  sandboxListDirectoryMock,
   sandboxWriteFilesMock,
   sandboxGetFileInfoMock,
   sandboxClientExecMock,
@@ -70,7 +78,6 @@ const {
   getAgentSkillInfosMock,
   injectAgentSkillFilesToSandboxMock,
   checkTeamSandboxPermissionMock,
-  markChatSandboxEnabledMock,
   authSkillByTmbIdMock,
   getLLMModelDataMock
 } = vi.hoisted(() => ({
@@ -86,6 +93,7 @@ const {
   },
   getSandboxClientMock: vi.fn(),
   sandboxCreateDirectoriesMock: vi.fn(),
+  sandboxListDirectoryMock: vi.fn(),
   sandboxWriteFilesMock: vi.fn(),
   sandboxGetFileInfoMock: vi.fn(),
   sandboxClientExecMock: vi.fn(),
@@ -94,7 +102,6 @@ const {
   getAgentSkillInfosMock: vi.fn(),
   injectAgentSkillFilesToSandboxMock: vi.fn(),
   checkTeamSandboxPermissionMock: vi.fn(),
-  markChatSandboxEnabledMock: vi.fn(),
   authSkillByTmbIdMock: vi.fn(),
   getLLMModelDataMock: vi.fn()
 }));
@@ -174,9 +181,6 @@ vi.mock(
 
 vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
   checkTeamSandboxPermission: checkTeamSandboxPermissionMock
-}));
-vi.mock('@fastgpt/service/core/chat/sandbox/service', () => ({
-  markChatSandboxEnabled: markChatSandboxEnabledMock
 }));
 
 vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
@@ -361,9 +365,9 @@ describe('dispatchRunAgent user context', () => {
       }
     }));
     checkTeamSandboxPermissionMock.mockResolvedValue(undefined);
-    markChatSandboxEnabledMock.mockResolvedValue(undefined);
     getTestInstanceConfig().subservice.agentSandbox.enabled = true;
     sandboxCreateDirectoriesMock.mockResolvedValue(undefined);
+    sandboxListDirectoryMock.mockResolvedValue([]);
     sandboxWriteFilesMock.mockResolvedValue([]);
     sandboxGetFileInfoMock.mockResolvedValue(new Map());
     sandboxClientExecMock.mockResolvedValue({
@@ -379,6 +383,7 @@ describe('dispatchRunAgent user context', () => {
     getSandboxClientMock.mockResolvedValue({
       opensandbox: {
         createDirectories: sandboxCreateDirectoriesMock,
+        listDirectory: sandboxListDirectoryMock,
         writeFiles: sandboxWriteFilesMock,
         getFileInfo: sandboxGetFileInfoMock,
         readFiles: vi.fn(async () => []),
@@ -1061,6 +1066,147 @@ describe('dispatchRunAgent user context', () => {
     expect(currentText).toContain('<location>./SKILL.md</location>');
   });
 
+  it('injects uploaded archive and keyed image files into skill edit sandbox without overwriting existing workspace files', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+    const workDir = getSandboxWorkDirectory();
+    const opaqueImageKey =
+      'chat/skillEdit/edit_skill_1/user_1/chat_1/file/0123456789abcdef0123456789abcdef.png';
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const getObjectMetadataSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockResolvedValue({
+        bucket: S3Buckets.private,
+        key: opaqueImageKey,
+        contentLength: 4,
+        contentType: 'image/png',
+        metadata: { originFilename: 'logo.png' }
+      });
+    const downloadObjectSpy = vi.spyOn(privateBucket.client, 'downloadObject').mockResolvedValue({
+      bucket: S3Buckets.private,
+      key: opaqueImageKey,
+      body: Readable.from([Buffer.from([0x89, 0x50, 0x4e, 0x47])])
+    });
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    vi.spyOn(chatSource, 'createExternalUrl').mockImplementation(async ({ key }) => ({
+      bucket: S3Buckets.private,
+      key,
+      url: 'https://files.example.com/signed-logo.png'
+    }));
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    const createPreviewUrlGetterSpy = vi
+      .spyOn(chatS3SourceModule, 'createChatFilePreviewUrlGetter')
+      .mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    try {
+      // 模拟 ChatBox -> chats2GPTMessages -> GPTMessages2Chats -> prepareWorkflowFileContext 完整链路
+      const wireMessages = chats2GPTMessages({
+        messages: [
+          {
+            obj: ChatRoleEnum.Human,
+            value: runtimePrompt2ChatsValue({
+              text: '解压这个压缩包并检查图片',
+              files: [
+                {
+                  name: 'demo.zip',
+                  url: 'https://files.example.com/demo.zip',
+                  type: ChatFileTypeEnum.unknown
+                },
+                {
+                  name: 'logo.png',
+                  key: opaqueImageKey,
+                  url: 'https://files.example.com/uploading-logo',
+                  type: ChatFileTypeEnum.image
+                }
+              ]
+            })
+          }
+        ],
+        reserveId: false
+      });
+      const parsedQuery = GPTMessages2Chats({ messages: wireMessages })[0].value;
+      const prepared = await prepareWorkflowFileContext({
+        query: parsedQuery,
+        histories: [],
+        scope: {
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: 'edit_skill_1',
+          uid: 'user_1',
+          chatId: 'chat_1'
+        },
+        maxFileAmount: 20
+      });
+      // 预览签发与文件登记共享单次 S3 HEAD 读取
+      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(1);
+
+      // 模拟共享工作区已存在前一轮/编辑器留下的 user_files/demo.zip
+      sandboxListDirectoryMock.mockResolvedValueOnce([
+        {
+          name: 'demo.zip',
+          path: `${workDir}/user_files/demo.zip`,
+          isDirectory: false,
+          isFile: true
+        }
+      ]);
+
+      const props = createProps();
+      props.params.useAgentSandbox = false;
+      props.params.skills = [];
+      props.params.editSkillId = 'edit_skill_1';
+      props.runningAppInfo.sourceType = ChatSourceTypeEnum.skillEdit;
+      props.runningAppInfo.sourceId = 'edit_skill_1';
+      props.query = prepared.query;
+      props.params.fileUrlList = prepared.query
+        .map((item) => item.file?.url)
+        .filter((url): url is string => Boolean(url));
+
+      let result: any;
+      runWithContext(
+        {
+          mcpClientMemory: {},
+          fileContext: prepared.fileContext
+        },
+        () => {
+          result = dispatchRunAgent(props);
+        }
+      );
+      await result;
+
+      expect(sandboxListDirectoryMock).toHaveBeenCalledWith(`${workDir}/user_files`);
+      expect(sandboxCreateDirectoriesMock).toHaveBeenCalledWith([`${workDir}/user_files`]);
+      const writtenPaths = sandboxWriteFilesMock.mock.calls.flatMap(([files]) =>
+        files.map((file: { path: string }) => file.path)
+      );
+      expect(writtenPaths).toEqual([
+        `${workDir}/user_files/demo-1.zip`,
+        `${workDir}/user_files/logo.png`
+      ]);
+
+      const loopInput = runAgentLoopMock.mock.calls[0][0].input;
+      const currentText = getMessageTextForTest(loopInput.messages.at(-1)?.content);
+      expect(currentText).toContain('<name>demo-1.zip</name>');
+      expect(currentText).toContain('<sandboxPath>user_files/demo-1.zip</sandboxPath>');
+      expect(currentText).toContain('<name>logo.png</name>');
+      expect(currentText).toContain('<sandboxPath>user_files/logo.png</sandboxPath>');
+    } finally {
+      global.chatBucket = originalChatBucket;
+      createPreviewUrlGetterSpy.mockRestore();
+      getObjectMetadataSpy.mockRestore();
+      downloadObjectSpy.mockRestore();
+    }
+  });
+
   it('returns the full process text across tool-calling turns without duplicating answer_delta', async () => {
     runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
       runtime.emitEvent({
@@ -1176,7 +1322,6 @@ describe('dispatchRunAgent user context', () => {
     runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
       runtime.emitEvent({ type: 'reasoning_delta', text: 'hidden reasoning' });
       runtime.emitEvent({ type: 'answer_delta', text: 'hidden answer' });
-      runtime.emitEvent({ type: 'plan_status', status: 'generating' });
       runtime.emitEvent({
         type: 'plan_operation',
         operation: 'set_plan',
@@ -2017,7 +2162,7 @@ describe('dispatchRunAgent user context', () => {
     });
   });
 
-  it('reuses the parent conversation sandbox when running as a nested child agent', async () => {
+  it('reuses the parent conversation sandbox without emitting root sandboxStatus when running as a nested child agent', async () => {
     const props = createProps();
     props.params.useAgentSandbox = true;
     props.runningAppInfo = {
@@ -2033,6 +2178,7 @@ describe('dispatchRunAgent user context', () => {
     runWithContext(
       {
         mcpClientMemory: {},
+        workflowStreamResponse: props.workflowStreamResponse,
         sandboxContext: {
           sourceType: ChatSourceTypeEnum.app,
           sourceId: 'parent_app_id',
@@ -2056,13 +2202,11 @@ describe('dispatchRunAgent user context', () => {
       onUpgrade: expect.any(Function),
       onUpgradeComplete: expect.any(Function)
     });
-    expect(props.nodeSummary.hasAgentSandbox).toBe(true);
-    expect(markChatSandboxEnabledMock).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'parent_app_id',
-      chatId: 'chat_1',
-      teamId: 'team_1'
-    });
+    expect(
+      props.workflowStreamResponse.mock.calls.filter(
+        ([event]: [{ event?: string }]) => event?.event === 'sandboxStatus'
+      )
+    ).toEqual([]);
   });
 
   it('filters inherited tools against the Agent runtime', async () => {

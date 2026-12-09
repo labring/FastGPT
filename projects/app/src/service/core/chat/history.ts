@@ -1,4 +1,4 @@
-import { buildChatPublishSourceFilter } from '@fastgpt/service/core/chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { addMonths } from 'date-fns';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';

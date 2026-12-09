@@ -11,14 +11,9 @@ import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
 import { getFullTextStore } from './data/textStore';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { MongoDatasetSynonym, MongoDatasetSynonymMapping } from './synonym/schema';
-import { invalidateDatasetSynonymMatcherCache } from './synonym/entity';
-import {
-  s3FileDeleteMQService,
-  type S3MQJobData
-} from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
-import { S3Buckets } from '../../common/s3/config/constants';
-import { getChunkImageCleanupJobs, parseChunkImageKey } from './data/inlineImages/utils';
+import { datasetSynonymService, invalidateDatasetSynonymMatcherCache } from './synonym/service';
+import { scheduleS3Deletion } from '../../common/s3/utils';
+import { getChunkImageCleanupPrefixes, parseChunkImageKey } from './data/inlineImages/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
 
 /* ============= dataset ========== */
@@ -73,9 +68,8 @@ export async function getCollectionWithDataset(collectionId: string) {
 }
 
 /**
- * 清理同一团队的知识库内容，返回本次旧资源的 S3 删除范围。
- * 实际删库使用总目录；保留知识库的清空只处理旧资源，避免延迟任务误删后续导入。
- * 调用方在最外层事务提交后投递现有队列，不在 TTL 中保存目录或业务任务。
+ * 清理同一团队的知识库内容，并在当前事务内把待清理 S3 资源写入 `s3_ttls` Outbox（0s + 提交后即时冲刷）。
+ * 实际删库按 `dataset/<id>/` 前缀回收；保留知识库的清空仅按旧资源 `keys`/`chunkImagePrefix` 回收，避免误删后续导入。
  */
 export async function delDatasetRelevantData(
   {
@@ -89,8 +83,8 @@ export async function delDatasetRelevantData(
     deleteDataset?: boolean;
   },
   { keepSynonyms = false }: { keepSynonyms?: boolean } = {}
-) {
-  if (!datasets.length) return [];
+): Promise<void> {
+  if (!datasets.length) return;
 
   const teamId = datasets[0].teamId;
 
@@ -110,10 +104,16 @@ export async function delDatasetRelevantData(
   )
     .session(session)
     .lean();
-  const cleanupJobs: S3MQJobData[] = await (async () => {
-    if (deleteDataset)
+
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const cleanupTargets = await (async (): Promise<{ prefixes: string[]; keys: string[] }> => {
+    if (deleteDataset) {
       // datasetId 来自可信的知识库记录；尾部斜线防止目录范围扩大到相近 ID。
-      return datasetIds.map((id) => ({ bucketName: S3Buckets.private, prefix: `dataset/${id}/` }));
+      return {
+        prefixes: datasetIds.map((id) => `dataset/${id}/`),
+        keys: []
+      };
+    }
 
     // 保留知识库时需在删数据前保存旧独立图片和源文件范围，不能清理整个库目录。
     const images = await MongoDatasetData.find({
@@ -138,18 +138,20 @@ export async function delDatasetRelevantData(
         )
       )
     ];
-    return [
-      ...getChunkImageCleanupJobs(collections),
-      ...(keys.length ? [{ bucketName: S3Buckets.private, keys }] : [])
-    ];
+    return {
+      prefixes: getChunkImageCleanupPrefixes(collections),
+      keys
+    };
   })();
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetIds = datasetIds.map(String);
 
   // 集合先参与事务写入，阻止仍持有 runId 的 Worker 在清理期间提交新分块。
   await MongoDatasetCollection.deleteMany({ teamId, datasetId: { $in: datasetIds } }, { session });
   await datasetQaTrainingService.deleteMany({
-    teamId: String(teamId),
-    datasetIds: datasetIds.map(String),
-    tx: bridgeClientSessionToDbSession(session)
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    tx
   });
 
   // 同义词配置和映射属于 dataset 数据，即使功能关闭也必须随知识库删除。
@@ -157,27 +159,29 @@ export async function delDatasetRelevantData(
   // keepSynonyms: true——配置与当前生效版本的映射原地保留（重建后的分块仍需
   // 同义词对齐能力），仅顺手清理当前版本之前的历史残留映射，交给既有队列回收。
   if (!keepSynonyms) {
-    await MongoDatasetSynonymMapping.deleteMany({
-      teamId,
-      datasetId: { $in: datasetIds }
-    }).session(session);
-    await MongoDatasetSynonym.deleteMany({
-      teamId,
-      datasetId: { $in: datasetIds }
-    }).session(session);
+    await datasetSynonymService.deleteByDatasets({
+      teamId: normalizedTeamId,
+      datasetIds: normalizedDatasetIds,
+      tx
+    });
   } else if (datasets.length === 1) {
-    const config = await MongoDatasetSynonym.findOne({ teamId, datasetId: datasetIds[0] }, null, {
-      session
-    }).lean();
+    const targetDatasetId = normalizedDatasetIds[0];
+    const config = await datasetSynonymService.getConfig({
+      teamId: normalizedTeamId,
+      datasetId: targetDatasetId,
+      tx
+    });
     if (config) {
-      await MongoDatasetSynonymMapping.deleteMany(
-        { teamId, datasetId: datasetIds[0], fileVersion: { $lt: config.version } },
-        { session }
-      );
+      await datasetSynonymService.deleteMappingsBelowVersion({
+        teamId: normalizedTeamId,
+        datasetId: targetDatasetId,
+        beforeVersion: config.version,
+        tx
+      });
     }
   }
 
-  // Delete dataset_data_texts(store 分发:mongo 真实删除,milvus 空操作——全文随向量删除)
+  // Delete dataset_data_texts(兼容窗口内 SQL 向量库继续维护旧表;Milvus 空操作——全文随向量删除)
   await getFullTextStore().deleteByDatasetIds({ teamId, datasetIds }, session);
   // 与旧资源快照同事务删除，避免重试时数据已被事务外删除而丢失 imageId 清理范围。
   for (const datasetId of datasetIds) {
@@ -197,14 +201,35 @@ export async function delDatasetRelevantData(
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-  for (const datasetId of datasetIds) {
-    // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效。
-    if (!keepSynonyms) invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+  // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
+  if (cleanupTargets.prefixes.length > 0) {
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      prefixes: cleanupTargets.prefixes,
+      delayMs: 0,
+      tx
+    });
   }
-  return cleanupJobs;
-}
+  if (cleanupTargets.keys.length > 0) {
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      keys: cleanupTargets.keys,
+      delayMs: 0,
+      tx
+    });
+  }
 
-/** 最外层事务提交后投递业务层确定的资源范围；失败向上抛出，不能声称任务已提交。 */
-export const dispatchDatasetStorageCleanup = async (jobs: S3MQJobData[] = []) => {
-  for (const job of jobs) await s3FileDeleteMQService.addJob(job);
-};
+  // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效；删除时延后至事务提交后失效，避免回滚污染缓存。
+  if (!keepSynonyms) {
+    const invalidateCaches = () => {
+      for (const datasetId of normalizedDatasetIds) {
+        invalidateDatasetSynonymMatcherCache({ teamId: normalizedTeamId, datasetId });
+      }
+    };
+    if (tx) {
+      tx.afterCommit(invalidateCaches);
+    } else {
+      invalidateCaches();
+    }
+  }
+}

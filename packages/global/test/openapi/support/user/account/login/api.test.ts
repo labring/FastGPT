@@ -23,10 +23,10 @@ import {
 } from '../../../../../../support/user/account/verification/type';
 
 const captchaPath = '/support/user/account/captcha/getImgCaptcha';
-const ssoAuthorizationPath = '/proApi/support/user/account/login/getAuthURL';
-const wecomRedirectPath = '/proApi/support/user/account/login/wecom/getRedirectUrl';
+const ssoAuthorizationPath = '/proApi/support/user/account/session/login/getAuthURL';
+const wecomRedirectPath = '/proApi/support/user/account/session/login/wecom/getRedirectUrl';
 const updatePasswordByCodePath = '/proApi/support/user/account/password/updateByCode';
-const loginByCodePath = '/proApi/support/user/account/login/code';
+const loginByCodePath = '/proApi/support/user/account/session/login/code';
 const objectId = '68ad85a7463006c963799a05';
 const objectIdLike = { toString: () => objectId };
 
@@ -212,7 +212,17 @@ describe('user account OpenAPI contracts', () => {
           },
           permission: {}
         },
-        token: longToken
+        token: longToken,
+        session: {
+          sessionId: `${objectId}:device`,
+          serverTime: 1762752000000,
+          createdAt: 1762752000000,
+          accessExpiresAt: 1762752900000,
+          refreshExpiresAt: 1763356800000,
+          absoluteExpiresAt: 1765344000000,
+          generation: 1,
+          contextVersion: 1
+        }
       }).token
     ).toBe(longToken);
   });
@@ -313,7 +323,17 @@ describe('user account OpenAPI contracts', () => {
       expect(OpenAPIUserSchema.parse(userDetails).team.memberName).toBe(expected);
       const { user } = LoginSuccessResponseSchema.parse({
         user: userDetails,
-        token: 'login-token'
+        token: 'login-token',
+        session: {
+          sessionId: `${objectId}:device`,
+          serverTime: 1762752000000,
+          createdAt: 1762752000000,
+          accessExpiresAt: 1762752900000,
+          refreshExpiresAt: 1763356800000,
+          absoluteExpiresAt: 1765344000000,
+          generation: 1,
+          contextVersion: 1
+        }
       });
       expect(user.team.memberName).toBe(expected);
       expect(user.team.isSetMemberName).toBe(false);
@@ -322,7 +342,8 @@ describe('user account OpenAPI contracts', () => {
 
   it('documents the normalized OAuth member name as a string', () => {
     const response =
-      openAPIDocument.paths?.['/proApi/support/user/account/login/oauth']?.post?.responses?.['200'];
+      openAPIDocument.paths?.['/proApi/support/user/account/session/login/oauth']?.post
+        ?.responses?.['200'];
     const memberNamePath = [
       'content',
       'application/json',

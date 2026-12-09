@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import React from 'react';
-import { act } from 'react';
+import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -558,5 +557,105 @@ describe('MySelect remote search', () => {
     await act(async () => host.querySelector('button')?.click());
     expect(onSearchChange).toHaveBeenLastCalledWith('');
     await act(async () => root.unmount());
+  });
+});
+
+describe('MySelect trigger overflow tooltip', () => {
+  it('restores pointer events and shows overflow tooltip only when truncated, staying passive when disabled', async () => {
+    const longText = 'very-long-option-name-for-select-trigger-overflow';
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const scrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.textContent === longText ? 260 : 80;
+      });
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.textContent === longText ? 100 : 80;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              value: 'long',
+              list: [
+                { label: longText, value: 'long' },
+                { label: 'Short', value: 'short' }
+              ]
+            })
+          )
+        );
+      });
+
+      const hoverElement = async (el: HTMLElement) => {
+        await act(async () => {
+          el.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+          el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+
+      const trigger = host.querySelector<HTMLButtonElement>('button')!;
+      const labelEl = Array.from(trigger.querySelectorAll<HTMLElement>('div')).find(
+        (el) => el.textContent === longText && el.children.length === 0
+      )!;
+      expect(getComputedStyle(labelEl.parentElement!).pointerEvents).toBe('auto');
+
+      await hoverElement(labelEl);
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(longText);
+
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              key: 'short-select',
+              value: 'short',
+              list: [
+                { label: longText, value: 'long' },
+                { label: 'Short', value: 'short' }
+              ]
+            })
+          )
+        );
+      });
+      const shortTrigger = host.querySelector<HTMLButtonElement>('button')!;
+      const shortEl = Array.from(shortTrigger.querySelectorAll<HTMLElement>('div')).find(
+        (el) => el.textContent === 'Short' && el.children.length === 0
+      )!;
+      await hoverElement(shortEl);
+      expect(shortEl.getAttribute('aria-describedby')).toBeNull();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              value: 'long',
+              isDisabled: true,
+              list: [{ label: longText, value: 'long' }]
+            })
+          )
+        );
+      });
+      const disabledLabelEl = Array.from(host.querySelectorAll<HTMLElement>('button div')).find(
+        (el) => el.textContent === longText && el.children.length === 0
+      )!;
+      expect(getComputedStyle(disabledLabelEl.parentElement!).pointerEvents).not.toBe('auto');
+    } finally {
+      await act(async () => root.unmount());
+      scrollWidthSpy.mockRestore();
+      clientWidthSpy.mockRestore();
+    }
   });
 });

@@ -289,7 +289,7 @@ export const getInstallErrorReason = ({
     );
   }
 
-  return getErrText(error, fallback, language as localeType) || fallback;
+  return getErrText(error, { def: fallback, lang: language as localeType }) || fallback;
 };
 
 export type BatchUpdateSummary = {

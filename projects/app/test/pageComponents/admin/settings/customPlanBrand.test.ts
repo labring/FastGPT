@@ -51,19 +51,21 @@ describe('custom plan independent branding permission', () => {
   it('allows enabling and clearing the branding permission without dropping other custom plan fields', async () => {
     for (const enabled of [true, false]) {
       const onChange = vi.fn();
-      renderToStaticMarkup(
-        React.createElement(CustomPlanModal, {
+      const element: React.ReactElement = Reflect.apply(React.createElement, React, [
+        CustomPlanModal,
+        {
           planMap: {
             custom: {
               name: 'custom',
               customFormUrl: 'https://form.example.test',
               canHideShareBrand: !enabled
             }
-          } as never,
+          },
           onChange,
           onClose: vi.fn()
-        })
-      );
+        }
+      ]);
+      renderToStaticMarkup(element);
       expect(state.change).toBeDefined();
       state.change!({ target: { checked: enabled } });
       await state.submit!();

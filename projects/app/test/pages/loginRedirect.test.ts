@@ -146,6 +146,7 @@ vi.mock('@fastgpt/global/common/system/utils', () => ({
 }));
 
 vi.mock('@fastgpt/global/common/error/utils', () => ({
+  getErrResponse: (error: unknown) => error,
   getErrText: (error: unknown) => String(error)
 }));
 

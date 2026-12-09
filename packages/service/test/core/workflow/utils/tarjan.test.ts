@@ -148,26 +148,26 @@ describe('isNodeInCycle', () => {
       ['B', 0]
     ]);
     const sccSizes = new Map([[0, 2]]);
-    expect(isNodeInCycle('A', nodeToSCC, sccSizes)).toBe(true);
-    expect(isNodeInCycle('B', nodeToSCC, sccSizes)).toBe(true);
+    expect(isNodeInCycle({ nodeId: 'A', nodeToSCC, sccSizes })).toBe(true);
+    expect(isNodeInCycle({ nodeId: 'B', nodeToSCC, sccSizes })).toBe(true);
   });
 
   it('SCC 大小 == 1 → 节点不在循环中', () => {
     const nodeToSCC = new Map([['A', 0]]);
     const sccSizes = new Map([[0, 1]]);
-    expect(isNodeInCycle('A', nodeToSCC, sccSizes)).toBe(false);
+    expect(isNodeInCycle({ nodeId: 'A', nodeToSCC, sccSizes })).toBe(false);
   });
 
   it('节点不在 nodeToSCC 中 → 返回 false', () => {
     const nodeToSCC = new Map<string, number>();
     const sccSizes = new Map<number, number>();
-    expect(isNodeInCycle('X', nodeToSCC, sccSizes)).toBe(false);
+    expect(isNodeInCycle({ nodeId: 'X', nodeToSCC, sccSizes })).toBe(false);
   });
 
   it('sccSizes 中无对应 SCC ID → 视为大小 0，返回 false', () => {
     const nodeToSCC = new Map([['A', 99]]);
     const sccSizes = new Map<number, number>(); // 无 sccId=99
-    expect(isNodeInCycle('A', nodeToSCC, sccSizes)).toBe(false);
+    expect(isNodeInCycle({ nodeId: 'A', nodeToSCC, sccSizes })).toBe(false);
   });
 });
 
@@ -427,12 +427,14 @@ describe('安全边界检测', () => {
     it('nodeId 为空字符串 → 正常查找，不崩溃', () => {
       const nodeToSCC = new Map([['', 0]]);
       const sccSizes = new Map([[0, 2]]);
-      expect(() => isNodeInCycle('', nodeToSCC, sccSizes)).not.toThrow();
-      expect(isNodeInCycle('', nodeToSCC, sccSizes)).toBe(true);
+      expect(() => isNodeInCycle({ nodeId: '', nodeToSCC, sccSizes })).not.toThrow();
+      expect(isNodeInCycle({ nodeId: '', nodeToSCC, sccSizes })).toBe(true);
     });
 
     it('空的 map → 返回 false，不崩溃', () => {
-      expect(isNodeInCycle('anything', new Map(), new Map())).toBe(false);
+      expect(isNodeInCycle({ nodeId: 'anything', nodeToSCC: new Map(), sccSizes: new Map() })).toBe(
+        false
+      );
     });
   });
 });

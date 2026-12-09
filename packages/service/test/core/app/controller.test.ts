@@ -1,30 +1,58 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
-import { deleteAppDataProcessor } from '@fastgpt/service/core/app/controller';
+import {
+  countChatItemResponseDocs,
+  findChatItemResponseDocs,
+  insertChatItemResponseDocs,
+  updateChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  cleanupAppDirectRefs,
+  deleteAppDataProcessor,
+  deleteAppsImmediate,
+  getAppNameAndDeletedMap
+} from '@fastgpt/service/core/app/controller';
+
+vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const mocks = vi.hoisted(() => ({
-  deleteAppSandboxes: vi.fn(),
-  deleteChatFilesByPrefix: vi.fn(),
-  removeImageByPath: vi.fn()
+  deleteAppSandboxes: vi.fn<() => Promise<void>>(),
+  scheduleChatFilesDeletionByPrefix: vi.fn(),
+  removeImageByPath: vi.fn<() => Promise<void>>(),
+  removeEvaluationJob: vi.fn<(evalId: string) => Promise<void>>()
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup', () => ({
   deleteAppSandboxes: mocks.deleteAppSandboxes
 }));
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
-  getS3ChatSource: () => ({ deleteChatFilesByPrefix: mocks.deleteChatFilesByPrefix })
+  getS3ChatSource: () => ({
+    scheduleChatFilesDeletionByPrefix: mocks.scheduleChatFilesDeletionByPrefix
+  })
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
   removeImageByPath: mocks.removeImageByPath
+}));
+vi.mock('@fastgpt/service/core/app/evaluation/mq', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/app/evaluation/mq')>()),
+  removeEvaluationJob: mocks.removeEvaluationJob
 }));
 
 const teamId = '65f000000000000000000001';
@@ -51,17 +79,20 @@ const createChatTree = async ({
     obj: ChatRoleEnum.AI,
     value: [{ text: { content: 'answer' } }]
   });
-  await MongoChatItemResponse.create({
-    ...fields,
-    chatItemDataId: 'item',
-    data: { nodeId: 'node-1' }
-  });
+  await insertChatItemResponseDocs([
+    {
+      ...fields,
+      chatItemDataId: 'item',
+      data: { nodeId: 'node-1' }
+    }
+  ]);
   if (legacy) {
-    await Promise.all(
-      [MongoChat, MongoChatItem, MongoChatItemResponse].map((model) =>
+    await Promise.all([
+      ...[MongoChat, MongoChatItem].map((model) =>
         model.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
-      )
-    );
+      ),
+      updateChatItemResponseDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
+    ]);
   }
 };
 
@@ -69,8 +100,9 @@ describe('deleteAppDataProcessor', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.deleteAppSandboxes.mockResolvedValue(undefined);
-    mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
+    mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue([]);
     mocks.removeImageByPath.mockResolvedValue(undefined);
+    mocks.removeEvaluationJob.mockResolvedValue(undefined);
   });
 
   it.each([AppTypeEnum.workflow, AppTypeEnum.workflowTool])(
@@ -112,13 +144,18 @@ describe('deleteAppDataProcessor', () => {
         chatId: 'other-helper'
       });
       await createChatTree({ sourceId, sourceType: ChatSourceTypeEnum.skillEdit, chatId: 'skill' });
+      await chatInputGuideService.createMany({ appId: sourceId, textList: ['target-guide'] });
+      await chatInputGuideService.createMany({ appId: otherId, textList: ['other-guide'] });
 
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
+
+      expect(await chatInputGuideService.countTotal({ appId: sourceId })).toBe(0);
+      expect(await chatInputGuideService.countTotal({ appId: otherId })).toBe(1);
 
       const remaining = await Promise.all([
         MongoChat.find({}, 'chatId').lean(),
         MongoChatItem.find({}, 'chatId').lean(),
-        MongoChatItemResponse.find({}, 'chatId').lean()
+        findChatItemResponseDocs({})
       ]);
       for (const items of remaining)
         expect(items.map((item) => item.chatId).sort()).toEqual([
@@ -128,18 +165,21 @@ describe('deleteAppDataProcessor', () => {
         ]);
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
       expect(mocks.deleteAppSandboxes).toHaveBeenCalledExactlyOnceWith(sourceId);
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(3);
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(3);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.app,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
     }
   );
@@ -150,8 +190,10 @@ describe('deleteAppDataProcessor', () => {
   ])(
     'retries $failedSource file cleanup after an external deletion failure',
     async ({ failedSource, firstAttemptCalls }) => {
+      const avatar = `/api/system/img/avatar/${teamId}/retry-app.png`;
       const app = await MongoApp.create({
         name: 'target',
+        avatar,
         type: AppTypeEnum.workflow,
         teamId,
         tmbId
@@ -164,23 +206,177 @@ describe('deleteAppDataProcessor', () => {
       ]) {
         await createChatTree({ sourceId, sourceType, chatId: sourceType });
       }
-      mocks.deleteChatFilesByPrefix.mockImplementation(async ({ sourceType }) => {
+      mocks.scheduleChatFilesDeletionByPrefix.mockImplementation(async ({ sourceType }) => {
         if (sourceType === failedSource) throw new Error('file cleanup failed');
+        return [];
       });
 
       await expect(deleteAppDataProcessor({ app: app.toObject(), teamId })).rejects.toThrow(
         'file cleanup failed'
       );
       expect(await MongoApp.exists({ _id: sourceId })).not.toBeNull();
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
+      expect(mocks.removeImageByPath).not.toHaveBeenCalled();
 
-      mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
+      mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue([]);
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
+      expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);
-      expect(await MongoChatItemResponse.countDocuments({ appId: sourceId })).toBe(0);
+      expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     }
   );
+});
+
+describe('getAppNameAndDeletedMap', () => {
+  const createdAppIds: Types.ObjectId[] = [];
+
+  afterAll(async () => {
+    if (createdAppIds.length > 0) {
+      await MongoApp.deleteMany({ _id: { $in: createdAppIds } });
+    }
+  });
+
+  it('returns an empty map for empty or invalid ids', async () => {
+    expect(await getAppNameAndDeletedMap([])).toEqual(new Map());
+    expect(await getAppNameAndDeletedMap(['invalid-id', '123456789012'])).toEqual(new Map());
+  });
+
+  it('resolves active and soft-deleted apps across teams and ignores missing ids', async () => {
+    const activeApp = await MongoApp.create({
+      name: 'Active App',
+      type: AppTypeEnum.simple,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId()
+    });
+    const deletedApp = await MongoApp.create({
+      name: 'Soft Deleted App',
+      type: AppTypeEnum.workflow,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      deleteTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    createdAppIds.push(activeApp._id, deletedApp._id);
+
+    const activeId = String(activeApp._id);
+    const deletedId = String(deletedApp._id);
+    const missingId = new Types.ObjectId().toHexString();
+
+    const result = await getAppNameAndDeletedMap([
+      activeId.toUpperCase(),
+      activeId,
+      deletedId,
+      missingId,
+      'not-an-object-id'
+    ]);
+
+    expect(result).toEqual(
+      new Map([
+        [activeId, { name: 'Active App', deleted: false }],
+        [deletedId, { name: 'Soft Deleted App', deleted: true }]
+      ])
+    );
+  });
+});
+
+describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
+  it('removes deleted apps from mcp_keys inside mongoSessionRun and rolls back on tx error', async () => {
+    const localTeamId = new Types.ObjectId().toHexString();
+    const localTmbId = new Types.ObjectId().toHexString();
+    const targetAppId = new Types.ObjectId().toHexString();
+    const retainedAppId = new Types.ObjectId().toHexString();
+
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcp = await mcpKeyRepo.create({
+      data: {
+        name: 'Tx Bridge Key',
+        teamId: localTeamId,
+        tmbId: localTmbId,
+        apps: [
+          { appId: targetAppId, toolName: 'target_tool', description: 'target' },
+          { appId: retainedAppId, toolName: 'retained_tool', description: 'retained' }
+        ]
+      }
+    });
+
+    await expect(
+      mongoSessionRun(async (session) => {
+        await cleanupAppDirectRefs({
+          teamId: localTeamId,
+          appIds: [targetAppId],
+          session
+        });
+        throw new Error('force rollback');
+      })
+    ).rejects.toThrow('force rollback');
+
+    expect((await mcpKeyRepo.findById({ id: mcp._id }))?.apps.map((a) => a.appId)).toEqual([
+      targetAppId,
+      retainedAppId
+    ]);
+
+    await mongoSessionRun(async (session) => {
+      await cleanupAppDirectRefs({
+        teamId: localTeamId,
+        appIds: [targetAppId],
+        session
+      });
+    });
+
+    expect((await mcpKeyRepo.findById({ id: mcp._id }))?.apps.map((a) => a.appId)).toEqual([
+      retainedAppId
+    ]);
+  });
+});
+
+describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
+  it('removes queued evaluation jobs only for deleted apps using the bridged session', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const localTeamId = new Types.ObjectId().toHexString();
+    const localTmbId = new Types.ObjectId().toHexString();
+    const targetAppId = new Types.ObjectId().toHexString();
+    const retainedAppId = new Types.ObjectId().toHexString();
+    const usageId = new Types.ObjectId().toHexString();
+
+    const evaluationRepo = injectRepo(EvaluationRepoToken);
+    const committedEval = await evaluationRepo.create({
+      teamId: localTeamId,
+      tmbId: localTmbId,
+      appId: targetAppId,
+      usageId,
+      name: 'Committed Eval'
+    });
+    const retainedEval = await evaluationRepo.create({
+      teamId: localTeamId,
+      tmbId: localTmbId,
+      appId: retainedAppId,
+      usageId,
+      name: 'Retained Eval'
+    });
+
+    await mongoSessionRun(async (session) => {
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      const inTxEval = await evaluationRepo.create({
+        teamId: localTeamId,
+        tmbId: localTmbId,
+        appId: targetAppId,
+        usageId,
+        name: 'In-Tx Eval',
+        tx
+      });
+
+      await deleteAppsImmediate({
+        teamId: localTeamId,
+        appIds: [targetAppId],
+        session
+      });
+
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(committedEval._id);
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(inTxEval._id);
+      expect(mocks.removeEvaluationJob).not.toHaveBeenCalledWith(retainedEval._id);
+    });
+  });
 });

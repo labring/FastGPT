@@ -1,13 +1,15 @@
 /** 创建/恢复/归档失败的收敛流程；请求与 cron 共用同一套持久化回滚与续跑协议。 */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { batchRun } from '@fastgpt/global/common/system/utils';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { isAgentSandboxOpenSandboxConfigured } from '../../config';
 import {
-  findSandboxInstanceBySandboxId,
-  findStaleSandboxOperations,
-  type SandboxResourceDoc
-} from '../../infrastructure/instance/repository';
+  getAgentSandboxLifecycleConcurrency,
+  isAgentSandboxOpenSandboxConfigured
+} from '../../config';
 import {
   createOpenSandboxResourceClient,
   disconnectSandbox,
@@ -22,11 +24,9 @@ import { withSandboxLease } from '../lease';
 import { archiveSandboxResourceWithinLease } from '../archive';
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
-  SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_ARCHIVING_ROLLBACK_PHASES,
   SANDBOX_RESTORE_FORWARD_PHASES,
-  SANDBOX_STALE_OPERATION_TIMEOUT_MS,
-  SandboxInstanceStatusEnum
+  SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../../constants';
 import { SandboxLifecycleStateError } from './error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './runner';
@@ -45,7 +45,7 @@ async function withRollbackResourceClient<T>({
   lease,
   fn
 }: {
-  resource: Pick<SandboxResourceDoc, 'sandboxId' | 'instanceId'>;
+  resource: Pick<SandboxInstanceDTO, 'sandboxId' | 'instanceId'>;
   lease: RedisLeaseContext;
   fn: (ctx: {
     client: OpenSandboxClient;
@@ -100,10 +100,10 @@ async function withRollbackResourceClient<T>({
  * 清理或终态提交失败仍保留活跃过渡态，供下次幂等续跑。
  */
 export async function recoverSandboxActivationWithinLease(params: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   lease: RedisLeaseContext;
   now?: Date;
-}): Promise<SandboxResourceDoc> {
+}): Promise<SandboxInstanceDTO> {
   const { resource, lease } = params;
   lease.assertValid();
   if (!isSandboxActivationRecoverable(resource, params.now)) {
@@ -221,10 +221,10 @@ export async function recoverSandboxActivationWithinLease(params: {
  * - `archiveUploaded` 之后（新归档已落 S3）：继续走归档流水线完成删容器、删 PVC 并转入 `archived`。
  */
 export async function recoverArchivingSandboxWithinLease(params: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   lease: RedisLeaseContext;
   now?: Date;
-}): Promise<SandboxResourceDoc> {
+}): Promise<SandboxInstanceDTO> {
   const { resource, lease, now } = params;
   lease.assertValid();
   if (resource.status !== SandboxInstanceStatusEnum.archiving) {
@@ -286,7 +286,9 @@ export async function recoverSandboxActivation(params: {
   now?: Date;
   waitTimeoutMs?: number;
 }) {
-  const initial = await findSandboxInstanceBySandboxId({ sandboxId: params.sandboxId });
+  const initial = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+    sandboxId: params.sandboxId
+  });
   if (!initial || !isSandboxActivationRecoverable(initial, params.now)) return initial;
   try {
     return await withSandboxLease({
@@ -294,7 +296,9 @@ export async function recoverSandboxActivation(params: {
       label: `recover-sandbox-activation:${params.sandboxId}`,
       waitTimeoutMs: params.waitTimeoutMs,
       fn: async (lease) => {
-        const current = await findSandboxInstanceBySandboxId({ sandboxId: params.sandboxId });
+        const current = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+          sandboxId: params.sandboxId
+        });
         if (!current) return null;
         return recoverSandboxActivationWithinLease({
           resource: current,
@@ -315,33 +319,37 @@ export async function recoverSandboxActivation(params: {
 export async function retryStaleSandboxActivations(now = new Date()): Promise<void> {
   if (!isAgentSandboxOpenSandboxConfigured()) return;
 
-  const stale = await findStaleSandboxOperations({
+  const stale = await injectRepo(SandboxInstanceRepoToken).findStaleOperations({
     statuses: [SandboxInstanceStatusEnum.provisioning, SandboxInstanceStatusEnum.restoring],
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS),
     retryPhases: SANDBOX_ACTIVATION_ROLLBACK_PHASES
   });
-  await batchRun(stale, async (resource) => {
-    if (!isSandboxActivationRecoverable(resource, now)) return;
-    try {
-      await recoverSandboxActivation({
-        sandboxId: resource.sandboxId,
-        now,
-        waitTimeoutMs: 0
-      });
-    } catch (error) {
-      if (error instanceof SandboxLifecycleStateError) {
-        logger.debug('Skipped stale sandbox activation recovery', {
+  await batchRun({
+    arr: stale,
+    fn: async (resource) => {
+      if (!isSandboxActivationRecoverable(resource, now)) return;
+      try {
+        await recoverSandboxActivation({
           sandboxId: resource.sandboxId,
-          reason: error.message
+          now,
+          waitTimeoutMs: 0
         });
-        return;
+      } catch (error) {
+        if (error instanceof SandboxLifecycleStateError) {
+          logger.debug('Skipped stale sandbox activation recovery', {
+            sandboxId: resource.sandboxId,
+            reason: error.message
+          });
+          return;
+        }
+        logger.error('Failed to recover sandbox activation', {
+          sandboxId: resource.sandboxId,
+          error
+        });
       }
-      logger.error('Failed to recover sandbox activation', {
-        sandboxId: resource.sandboxId,
-        error
-      });
-    }
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -349,23 +357,25 @@ export async function retryStaleSandboxActivations(now = new Date()): Promise<vo
 export async function retryStaleArchivingSandboxes(now = new Date()): Promise<void> {
   if (!isAgentSandboxOpenSandboxConfigured()) return;
 
-  const stale = await findStaleSandboxOperations({
+  const stale = await injectRepo(SandboxInstanceRepoToken).findStaleOperations({
     statuses: [SandboxInstanceStatusEnum.archiving],
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS),
     retryPhases: [...ARCHIVING_ROLLBACK_RESUME_PHASES]
   });
 
-  await batchRun(
-    stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
-    async (resource) => {
+  await batchRun({
+    arr: stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
+    fn: async (resource) => {
       try {
         await withSandboxLease({
           sandboxId: resource.sandboxId,
           label: `recover-archiving-sandbox:${resource.sandboxId}`,
           waitTimeoutMs: 0,
           fn: async (lease) => {
-            const current = await findSandboxInstanceBySandboxId({ sandboxId: resource.sandboxId });
+            const current = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+              sandboxId: resource.sandboxId
+            });
             if (!current) return null;
             return recoverArchivingSandboxWithinLease({
               resource: current,
@@ -389,6 +399,6 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
         });
       }
     },
-    SANDBOX_ARCHIVE_CONCURRENCY
-  );
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
 }

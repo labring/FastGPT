@@ -16,17 +16,17 @@ import { AccountContactUsernameSchema } from '@fastgpt/global/support/user/accou
 
 type LoginSuccessHandler = (res: LoginSuccessResponseType) => void | Promise<void>;
 
-interface Props {
+type Props = {
   setPageType: Dispatch<`${LoginPageTypeEnum}`>;
   loginSuccess: LoginSuccessHandler;
-}
+};
 
-interface RegisterType {
+type RegisterType = {
   username: string;
   code: string;
   password: string;
   password2: string;
-}
+};
 
 const RegisterForm = ({ setPageType, loginSuccess }: Props) => {
   const { toast } = useToast();

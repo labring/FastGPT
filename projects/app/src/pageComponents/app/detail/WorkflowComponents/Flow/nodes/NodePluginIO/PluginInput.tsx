@@ -13,9 +13,9 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
   FlowNodeInputMap,
   FlowNodeInputTypeEnum,
-  FlowNodeOutputTypeEnum
+  FlowNodeOutputTypeEnum,
+  FlowValueTypeMap
 } from '@fastgpt/global/core/workflow/node/constant';
-import { FlowValueTypeMap } from '@fastgpt/global/core/workflow/node/constant';
 import VariableTable from './VariableTable';
 import IOTitle from '../../components/IOTitle';
 import dynamic from 'next/dynamic';
@@ -125,8 +125,8 @@ const NodePluginInput = ({ data, selected }: CanvasNodeProps) => {
               const inputType = input.renderTypeList[0];
               return {
                 icon: FlowNodeInputMap[inputType]?.icon as string,
-                label: t(input.label as any),
-                type: input.valueType ? t(FlowValueTypeMap[input.valueType]?.label as any) : '-',
+                label: t(input.label),
+                type: input.valueType ? t(FlowValueTypeMap[input.valueType]?.label) : '-',
                 key: input.key
               };
             })}
@@ -153,7 +153,7 @@ const NodePluginInput = ({ data, selected }: CanvasNodeProps) => {
             }}
           />
         </Container>
-        {outputs.length != inputs.length && (
+        {outputs.length !== inputs.length && (
           <Container>
             <IOTitle text={t('common:Output')} />
             <RenderOutput nodeId={nodeId} flowOutputList={outputs} />

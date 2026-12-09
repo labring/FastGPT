@@ -6,10 +6,10 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { mockVectorDelete, resetVectorMocks } from '@test/mocks/common/vector';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum,
@@ -78,10 +78,10 @@ describe('delete training data test', () => {
     // 清理训练记录审计详细到集合，便于从日志反查到具体集合。
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
+        const logs = await findTeamAuditDocs({
           teamId: root.teamId,
           event: 'dataset.training.record.delete'
-        }).lean();
+        });
         expect(logs).toHaveLength(1);
         expect(logs[0].resources).toEqual([
           {
@@ -189,13 +189,6 @@ describe('delete training data test', () => {
       });
       await collection.updateOne({ $set: { training: activeRound() } });
 
-      await MongoDatasetDataText.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        collectionId: collection._id,
-        dataId: data._id,
-        fullTextToken: 'saved index'
-      });
       // 清理失败时 Mongo 事务回滚，保留任务和数据供用户再次处理。
       mockVectorDelete.mockRejectedValue(new Error('vector cleanup failed'));
       const failed = await Call(handler, {
@@ -204,7 +197,6 @@ describe('delete training data test', () => {
       });
       expect(failed.code).not.toBe(200);
       expect(await MongoDatasetData.findById(data._id)).not.toBeNull();
-      expect(await MongoDatasetDataText.findOne({ dataId: data._id })).not.toBeNull();
       expect(mockVectorDelete).toHaveBeenCalled();
       mockVectorDelete.mockResolvedValue(undefined);
       resetVectorMocks();
@@ -220,7 +212,6 @@ describe('delete training data test', () => {
 
       expect(res.code).toBe(200);
       await expect(MongoDatasetData.findById(data._id)).resolves.toBeNull();
-      await expect(MongoDatasetDataText.findOne({ dataId: data._id })).resolves.toBeNull();
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(root.teamId),
         idList: ['old-vector']
@@ -305,7 +296,7 @@ describe('delete training data test', () => {
       $inc: { 'training.revision': 1 }
     });
     const beforeRepeat = await MongoDatasetCollection.findById(collection._id).lean();
-    const writeAudit = vi.spyOn(MongoTeamAudit, 'create');
+    const writeAudit = vi.spyOn(auditUtil, 'addAuditLog');
     try {
       expect(await cancel(String(data._id))).toMatchObject({ code: 200 });
       expect(await MongoDatasetCollection.findById(collection._id).lean()).toMatchObject({
@@ -322,6 +313,8 @@ describe('delete training data test', () => {
 
     // 取消最后一个待处理分块后，本轮训练状态关账清空。
     expect(await cancel(String(sibling._id))).toMatchObject({ code: 200 });
-    expect((await MongoDatasetCollection.findById(collection._id).lean())?.training).toBeUndefined();
+    expect(
+      (await MongoDatasetCollection.findById(collection._id).lean())?.training
+    ).toBeUndefined();
   });
 });

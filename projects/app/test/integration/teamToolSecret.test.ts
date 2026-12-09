@@ -1,3 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
 import {
@@ -21,18 +26,14 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import {
   assertHomeChatNodesTeamSecretAccess,
   assertSelectedToolsTeamSecretAccess
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { resolveSystemToolInputConfig } from '@fastgpt/service/core/plugin/secret/service';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -182,11 +183,10 @@ const buildWorkflowNodes = ({
 };
 
 const grantTeamRole = async (user: parseHeaderCertRet, role: number) => {
-  await MongoResourcePermission.create({
+  await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
     resourceType: PerResourceTypeEnum.team,
     teamId: user.teamId,
-    resourceId: null,
-    tmbId: user.tmbId,
+    collaborator: { tmbId: user.tmbId },
     permission: role
   });
 };
@@ -202,11 +202,11 @@ const grantAppRole = async ({
   tmbId: string;
   role: number;
 }) => {
-  await MongoResourcePermission.create({
+  await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
     resourceType: PerResourceTypeEnum.app,
     teamId,
     resourceId: appId,
-    tmbId,
+    collaborator: { tmbId },
     permission: role
   });
 };
@@ -370,13 +370,17 @@ describe('Team tool secret end-to-end integration', () => {
       });
 
       // 4. 创建群组（包含 memberC）与两级组织（parentOrg -> childOrg，memberD 在 childOrg）
-      const group = await MongoMemberGroupModel.create({
-        teamId: teamOwner.teamId,
-        name: '研发组'
+      const group = await injectRepo(MemberGroupRepoToken).create({
+        data: {
+          teamId: teamOwner.teamId,
+          name: '研发组'
+        }
       });
-      await MongoGroupMemberModel.create({
-        groupId: group._id,
-        tmbId: memberC.tmbId
+      await injectRepo(GroupMemberRepoToken).create({
+        data: {
+          groupId: group._id,
+          tmbId: memberC.tmbId
+        }
       });
 
       const parentOrg = await MongoOrgModel.create({
@@ -428,11 +432,11 @@ describe('Team tool secret end-to-end integration', () => {
       });
 
       // 验证 ResourcePermission 中仅写入 3 条 ReadRoleVal 记录，排除创建者自身与重复项
-      const aclRows = await MongoResourcePermission.find({
+      const aclRows = await injectRepo(ResourcePermissionRepoToken).findByResource({
         teamId: teamOwner.teamId,
         resourceType: PerResourceTypeEnum.toolSecret,
         resourceId: secretId
-      }).lean();
+      });
       expect(aclRows).toHaveLength(3);
       expect(aclRows.every((row) => row.permission === ReadRoleVal)).toBe(true);
       expect(aclRows.some((row) => String(row.tmbId) === memberA.tmbId)).toBe(false);
@@ -528,11 +532,11 @@ describe('Team tool secret end-to-end integration', () => {
         .findOne({ _id: new Types.ObjectId(secretId) });
       expect(docAfterDelete).toBeNull();
 
-      const aclAfterDelete = await MongoResourcePermission.find({
+      const aclAfterDelete = await injectRepo(ResourcePermissionRepoToken).findByResource({
         teamId: teamOwner.teamId,
         resourceType: PerResourceTypeEnum.toolSecret,
         resourceId: secretId
-      }).lean();
+      });
       expect(aclAfterDelete).toHaveLength(0);
     });
   });
@@ -1228,33 +1232,35 @@ describe('Team tool secret end-to-end integration', () => {
       expect(homeAppRes.code).toBe(200);
       const homeAppId = homeAppRes.data;
 
-      await MongoChatSetting.create({
-        teamId: teamOwner.teamId,
-        appId: homeAppId,
-        selectedTools: [
-          {
-            pluginId: 'systemTool-searxng/search',
-            source: 'system',
-            inputs: {
-              [NodeInputKeyEnum.systemInputConfig]: {
-                type: SystemToolSecretInputTypeEnum.team,
-                secretId: privSecretId,
-                boundByTmbId: memberA.tmbId
+      await injectRepo(ChatSettingRepoToken).create({
+        data: {
+          teamId: teamOwner.teamId,
+          appId: homeAppId,
+          selectedTools: [
+            {
+              pluginId: 'systemTool-searxng/search',
+              source: 'system',
+              inputs: {
+                [NodeInputKeyEnum.systemInputConfig]: {
+                  type: SystemToolSecretInputTypeEnum.team,
+                  secretId: privSecretId,
+                  boundByTmbId: memberA.tmbId
+                }
+              }
+            },
+            {
+              pluginId: 'systemTool-searxng',
+              source: 'system',
+              inputs: {
+                [NodeInputKeyEnum.systemInputConfig]: {
+                  type: SystemToolSecretInputTypeEnum.team,
+                  secretId: sharedSecretId,
+                  boundByTmbId: memberB.tmbId
+                }
               }
             }
-          },
-          {
-            pluginId: 'systemTool-searxng',
-            source: 'system',
-            inputs: {
-              [NodeInputKeyEnum.systemInputConfig]: {
-                type: SystemToolSecretInputTypeEnum.team,
-                secretId: sharedSecretId,
-                boundByTmbId: memberB.tmbId
-              }
-            }
-          }
-        ]
+          ]
+        }
       });
 
       // 团队管理员无 appId 时可查看已绑定到 ChatSetting 的他人私有密钥脱敏状态

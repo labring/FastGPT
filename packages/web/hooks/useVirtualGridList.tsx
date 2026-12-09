@@ -212,11 +212,11 @@ export function useVirtualGridList<T>({
         if (scrollContainer) {
           pendingScrollAnchorRef.current = {
             scrollTop: scrollContainer.scrollTop,
-            topPlaceholderHeight: getVirtualPlaceholderHeight(
-              windowRowsStateRef.current.startRow,
-              rowHeightRef.current,
-              rowGapRef.current
-            )
+            topPlaceholderHeight: getVirtualPlaceholderHeight({
+              itemCount: windowRowsStateRef.current.startRow,
+              itemHeight: rowHeightRef.current,
+              itemGap: rowGapRef.current
+            })
           };
         }
         return nextRowGap;
@@ -233,11 +233,11 @@ export function useVirtualGridList<T>({
           if (scrollContainer) {
             pendingScrollAnchorRef.current = {
               scrollTop: scrollContainer.scrollTop,
-              topPlaceholderHeight: getVirtualPlaceholderHeight(
-                windowRowsStateRef.current.startRow,
-                rowHeightRef.current,
-                rowGapRef.current
-              )
+              topPlaceholderHeight: getVirtualPlaceholderHeight({
+                itemCount: windowRowsStateRef.current.startRow,
+                itemHeight: rowHeightRef.current,
+                itemGap: rowGapRef.current
+              })
             };
           }
           return nextRowHeight;
@@ -257,11 +257,11 @@ export function useVirtualGridList<T>({
     const scrollContainer = scrollContainerRef.current;
     if (!anchor || !scrollContainer) return;
 
-    const nextTopPlaceholderHeight = getVirtualPlaceholderHeight(
-      windowRowsStateRef.current.startRow,
-      rowHeightRef.current,
-      rowGapRef.current
-    );
+    const nextTopPlaceholderHeight = getVirtualPlaceholderHeight({
+      itemCount: windowRowsStateRef.current.startRow,
+      itemHeight: rowHeightRef.current,
+      itemGap: rowGapRef.current
+    });
     const scrollDelta = nextTopPlaceholderHeight - anchor.topPlaceholderHeight;
 
     if (scrollDelta !== 0) {
@@ -543,12 +543,16 @@ export function useVirtualGridList<T>({
   const hasMore = endRow < totalVirtualRows;
 
   // 计算顶部和底部占位符高度
-  const topPlaceholderHeight = getVirtualPlaceholderHeight(startRow, rowHeight, rowGap);
-  const bottomPlaceholderHeight = getVirtualPlaceholderHeight(
-    Math.max(totalVirtualRows - endRow, 0),
-    rowHeight,
-    rowGap
-  );
+  const topPlaceholderHeight = getVirtualPlaceholderHeight({
+    itemCount: startRow,
+    itemHeight: rowHeight,
+    itemGap: rowGap
+  });
+  const bottomPlaceholderHeight = getVirtualPlaceholderHeight({
+    itemCount: Math.max(totalVirtualRows - endRow, 0),
+    itemHeight: rowHeight,
+    itemGap: rowGap
+  });
 
   // 聚合虚拟网格状态
   const virtualGridItemsState = useMemo<VirtualGridItemsState<T>>(

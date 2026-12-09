@@ -13,8 +13,8 @@ import type {
   PinAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
+import { countTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -65,7 +65,7 @@ const grantAppPer = ({
   tmbId: string;
   permission: number;
 }) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.app,
     teamId,
     resourceId,
@@ -82,7 +82,7 @@ describe('PUT /api/core/app/pin', () => {
       tmbId: user.tmbId,
       extra: { updateTime }
     });
-    const auditCountBefore = await MongoTeamAudit.countDocuments({ teamId: user.teamId });
+    const auditCountBefore = await countTeamAuditDocs({ teamId: user.teamId });
 
     const res = await callPin({ auth: user, appId: String(app._id), isPinned: true });
 
@@ -94,7 +94,7 @@ describe('PUT /api/core/app/pin', () => {
     expect(pinned?.pinnedAt).toBeInstanceOf(Date);
     // 置顶是排序行为，不能让应用在普通排序里换位置
     expect(pinned?.updateTime).toEqual(updateTime);
-    expect(await MongoTeamAudit.countDocuments({ teamId: user.teamId })).toBe(auditCountBefore);
+    expect(await countTeamAuditDocs({ teamId: user.teamId })).toBe(auditCountBefore);
   });
 
   it('keeps repeated pin requests idempotent', async () => {

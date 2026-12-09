@@ -28,18 +28,21 @@ const assertNode = (document: Pick<WorkflowDocument, 'nodes'>, nodeId: string) =
 
 /** 将语义出口编码为 StoreEdge 的 sourceHandle。 */
 export const getExecutionSourceHandle = (port: ExecutionSourcePortRef): string => {
-  if (port.kind === 'next') return getHandleId(port.nodeId, 'source', 'right');
-  if (port.kind === 'catch') return getHandleId(port.nodeId, 'source_catch', 'right');
+  if (port.kind === 'next')
+    return getHandleId({ nodeId: port.nodeId, type: 'source', key: 'right' });
+  if (port.kind === 'catch')
+    return getHandleId({ nodeId: port.nodeId, type: 'source_catch', key: 'right' });
   if (port.kind === 'selectedTools') return NodeOutputKeyEnum.selectedTools;
-  if (port.kind === 'branch') return getHandleId(port.nodeId, 'source', port.branchKey);
-  return getHandleId(port.nodeId, 'source', port.outputKey);
+  if (port.kind === 'branch')
+    return getHandleId({ nodeId: port.nodeId, type: 'source', key: port.branchKey });
+  return getHandleId({ nodeId: port.nodeId, type: 'source', key: port.outputKey });
 };
 
 /** 将语义入口编码为 StoreEdge 的 targetHandle。 */
 export const getExecutionTargetHandle = (port: ExecutionTargetPortRef): string =>
   port.kind === 'selectedTools'
     ? NodeOutputKeyEnum.selectedTools
-    : getHandleId(port.nodeId, 'target', 'left');
+    : getHandleId({ nodeId: port.nodeId, type: 'target', key: 'left' });
 
 /** 校验边涉及的节点和源端口，再将语义边编译为 StoreEdge。 */
 export const compileExecutionEdge = (
@@ -94,7 +97,9 @@ export const decompileStoreSourcePort = ({
   if (edge.sourceHandle === NodeOutputKeyEnum.selectedTools) {
     return { kind: 'selectedTools', nodeId: edge.source };
   }
-  if (edge.sourceHandle === getHandleId(edge.source, 'source_catch', 'right')) {
+  if (
+    edge.sourceHandle === getHandleId({ nodeId: edge.source, type: 'source_catch', key: 'right' })
+  ) {
     return { kind: 'catch', nodeId: edge.source };
   }
   const sourceNode = assertNode(document, edge.source);
@@ -103,12 +108,12 @@ export const decompileStoreSourcePort = ({
   if (
     !isBranchNode &&
     normalizeWorkflowSourceHandle(edge.sourceHandle, sourceNode) ===
-      getHandleId(edge.source, 'source', 'right')
+      getHandleId({ nodeId: edge.source, type: 'source', key: 'right' })
   ) {
     return { kind: 'next', nodeId: edge.source };
   }
 
-  const prefix = getHandleId(edge.source, 'source', '');
+  const prefix = getHandleId({ nodeId: edge.source, type: 'source', key: '' });
   if (!edge.sourceHandle.startsWith(prefix)) {
     throw new WorkflowCommandError([
       {
@@ -142,7 +147,7 @@ const parseTargetHandle = (edge: StoreEdgeItemType): ExecutionTargetPortRef => {
   }
   if (
     normalizeWorkflowTargetHandle(edge.targetHandle, edge.target) ===
-    getHandleId(edge.target, 'target', 'left')
+    getHandleId({ nodeId: edge.target, type: 'target', key: 'left' })
   ) {
     return { kind: 'target', nodeId: edge.target };
   }

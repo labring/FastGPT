@@ -222,7 +222,7 @@ type AppsLogsSearchResListItemSourceMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
 	Status string `json:"status"`
 }
 
@@ -232,7 +232,7 @@ type AppsLogsSearchResListItemAuthMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
 	Status string `json:"status"`
 }
 
@@ -5885,6 +5885,9 @@ type DatasetsCollectionsDetailRes struct {
 	// 最慢训练阶段状态
 	// Allowed values: "running", "error", "ready".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
+	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
+	// Allowed values: "paused_unpaid", "paused_capacity".
+	PausedStatus *string `json:"pausedStatus,omitempty"`
 }
 
 // DatasetsCollectionsGetDownloadTicketParams holds parameters for datasets.collections.getDownloadTicket (POST /core/dataset/collection/getDownloadTicket).
@@ -6018,6 +6021,9 @@ type DatasetsCollectionsListResListItem struct {
 	// 最慢训练阶段状态
 	// Allowed values: "running", "error", "ready".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
+	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
+	// Allowed values: "paused_unpaid", "paused_capacity".
+	PausedStatus *string `json:"pausedStatus,omitempty"`
 }
 
 // DatasetsCollectionsListRes represents the response payload for datasets.collections.list (POST /core/dataset/collection/listV2).
@@ -6411,7 +6417,7 @@ type DatasetsDetailParams struct {
 
 // 每固定计价单位的积分单价；缺省免费
 type DatasetsDetailResVectorModelPricing struct {
-	// 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒
+	// 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒
 	UnitPrice *float64 `json:"unitPrice,omitempty"`
 }
 
@@ -7507,6 +7513,100 @@ func (u ModelsCatalogResDataModelsItem) AsRerank() (*ModelsCatalogResDataModelsI
 	return &out, true
 }
 
+// TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
+type ModelsCatalogResDataModelsItemTTSPricing struct {
+	Type string `json:"type"`
+	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
+	RawJSON json.RawMessage `json:"-"`
+}
+
+func (u *ModelsCatalogResDataModelsItemTTSPricing) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ModelsCatalogResDataModelsItemTTSPricing: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type rawModelsCatalogResDataModelsItemTTSPricing ModelsCatalogResDataModelsItemTTSPricing
+	var plain rawModelsCatalogResDataModelsItemTTSPricing
+	if err := json.Unmarshal(data, &plain); err != nil {
+		if json.Valid(data) {
+			return nil
+		}
+		return err
+	}
+	plain.RawJSON = u.RawJSON
+	*u = ModelsCatalogResDataModelsItemTTSPricing(plain)
+	return nil
+}
+
+func (u ModelsCatalogResDataModelsItemTTSPricing) MarshalJSON() ([]byte, error) {
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	type rawModelsCatalogResDataModelsItemTTSPricing ModelsCatalogResDataModelsItemTTSPricing
+	return json.Marshal(rawModelsCatalogResDataModelsItemTTSPricing(u))
+}
+
+type ModelsCatalogResDataModelsItemTTSPricingCharacters struct {
+	// Fixed literal value: "characters".
+	Type string `json:"type"`
+	// 每百万字符的积分单价
+	UnitPrice *float64 `json:"unitPrice,omitempty"`
+}
+
+// AsCharacters decodes the payload as ModelsCatalogResDataModelsItemTTSPricingCharacters when it matches that variant.
+func (u ModelsCatalogResDataModelsItemTTSPricing) AsCharacters() (*ModelsCatalogResDataModelsItemTTSPricingCharacters, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawModelsCatalogResDataModelsItemTTSPricing ModelsCatalogResDataModelsItemTTSPricing
+		encoded, err := json.Marshal(rawModelsCatalogResDataModelsItemTTSPricing(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "characters") {
+		return nil, false
+	}
+	var out ModelsCatalogResDataModelsItemTTSPricingCharacters
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ModelsCatalogResDataModelsItemTTSPricingTokens struct {
+	// Fixed literal value: "tokens".
+	Type string `json:"type"`
+	// 每百万输入 Tokens 的积分单价
+	InputPrice *float64 `json:"inputPrice,omitempty"`
+	// 每百万输出 Tokens 的积分单价
+	OutputPrice *float64 `json:"outputPrice,omitempty"`
+}
+
+// AsTokens decodes the payload as ModelsCatalogResDataModelsItemTTSPricingTokens when it matches that variant.
+func (u ModelsCatalogResDataModelsItemTTSPricing) AsTokens() (*ModelsCatalogResDataModelsItemTTSPricingTokens, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawModelsCatalogResDataModelsItemTTSPricing ModelsCatalogResDataModelsItemTTSPricing
+		encoded, err := json.Marshal(rawModelsCatalogResDataModelsItemTTSPricing(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "tokens") {
+		return nil, false
+	}
+	var out ModelsCatalogResDataModelsItemTTSPricingTokens
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
 type ModelsCatalogResDataModelsItemTTSConfigVoicesItem struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
@@ -7542,8 +7642,8 @@ type ModelsCatalogResDataModelsItemTTS struct {
 	IsUpcomingDeprecation *bool `json:"isUpcomingDeprecation,omitempty"`
 	// 是否为测试模式
 	TestMode *bool `json:"testMode,omitempty"`
-	// 每固定计价单位的积分单价；缺省免费
-	Pricing *DatasetsDetailResVectorModelPricing `json:"pricing,omitempty"`
+	// TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
+	Pricing *ModelsCatalogResDataModelsItemTTSPricing `json:"pricing,omitempty"`
 	// Fixed literal value: "tts".
 	Type   string                                  `json:"type"`
 	Config ModelsCatalogResDataModelsItemTTSConfig `json:"config"`
@@ -7930,8 +8030,8 @@ type ModelsListResModelsItemTTS struct {
 	// 模型类型
 	// Fixed literal value: "tts".
 	Type string `json:"type"`
-	// 每固定计价单位的积分单价；缺省免费
-	Pricing *DatasetsDetailResVectorModelPricing `json:"pricing,omitempty"`
+	// TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
+	Pricing *ModelsCatalogResDataModelsItemTTSPricing `json:"pricing,omitempty"`
 }
 
 // AsTTS decodes the payload as ModelsListResModelsItemTTS when it matches that variant.

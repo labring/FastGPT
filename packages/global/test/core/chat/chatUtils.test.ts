@@ -6,7 +6,11 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type { ChatItemMiniType, ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatItemMiniType,
+  ChatHistoryItemResType,
+  AIChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import {
   concatHistories,
@@ -23,7 +27,6 @@ import {
   isToolExecutionResponse,
   findFailedResponseNode
 } from '@fastgpt/global/core/chat/utils';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 
 describe('concatHistories', () => {
   it('should concat two history arrays', () => {
@@ -95,9 +98,9 @@ describe('hasContextCheckpoint', () => {
     const history = {
       obj: ChatRoleEnum.Human,
       value: [{ contextCheckpoint: '<context_checkpoint>summary</context_checkpoint>' }]
-    } as any as ChatItemMiniType;
+    };
 
-    expect(hasContextCheckpoint(history)).toBe(false);
+    expect(Reflect.apply(hasContextCheckpoint, undefined, [history])).toBe(false);
   });
 
   it('should return false when AI history has no contextCheckpoint', () => {
@@ -117,7 +120,7 @@ describe('getHistoryPreview', () => {
       { obj: ChatRoleEnum.AI, value: [{ text: { content: 'Hi there' } }] }
     ];
 
-    const result = getHistoryPreview(messages);
+    const result = getHistoryPreview({ completeMessages: messages });
 
     expect(result).toHaveLength(2);
     expect(result[0].obj).toBe(ChatRoleEnum.Human);
@@ -129,7 +132,7 @@ describe('getHistoryPreview', () => {
       { obj: ChatRoleEnum.System, value: [{ text: { content: 'System prompt' } }] }
     ];
 
-    const result = getHistoryPreview(messages);
+    const result = getHistoryPreview({ completeMessages: messages });
 
     expect(result[0].obj).toBe(ChatRoleEnum.System);
     expect(result[0].value).toContain('System prompt');
@@ -137,13 +140,15 @@ describe('getHistoryPreview', () => {
 
   it('should preserve leading newline and full-width spaces in AI messages', () => {
     const content = '\n\u3000\u3000第一段正文\n\n\u3000\u3000第二段正文';
-    const result = getHistoryPreview([{ obj: ChatRoleEnum.AI, value: [{ text: { content } }] }]);
+    const result = getHistoryPreview({
+      completeMessages: [{ obj: ChatRoleEnum.AI, value: [{ text: { content } }] }]
+    });
 
     expect(result).toEqual([{ obj: ChatRoleEnum.AI, value: content }]);
   });
 
   it('should handle empty messages', () => {
-    const result = getHistoryPreview([]);
+    const result = getHistoryPreview({ completeMessages: [] });
 
     expect(result).toHaveLength(0);
   });

@@ -3,11 +3,11 @@ title: 内容审核升级与迁移指南
 description: 从旧版商业版百度文本审核或自定义审核 URL 迁移至新版内容审核插件体系
 ---
 
-本文介绍新版内容审核插件体系与旧版内容审核机制的差异，以及如何将旧版商业版中的「百度内容审核」和「自定义审核 URL（`customCensorURL`）」平滑迁移至新版本。关于全局策略、三大审查环节与自定义插件开发，请配合参阅[内容审核指南](/zh-CN/plugin/moderation)。
+本文介绍新版内容审核插件体系与旧版内容审核机制的差异，以及如何将旧版商业版中的「百度内容审核」和「自定义审核 URL（`customCensorURL`）」平滑迁移至新版本。关于全局策略、三大审查环节与自定义插件开发，请配合参阅[内容审核指南](/plugin/moderation)。
 
 ## 1. 旧版与新版的核心区别
 
-新版将原先内置在商业版 `fastgpt-pro` 中的文本审核重构为由 `fastgpt-plugin` 托管的 `moderation` 插件体系，完整架构与策略说明见[内容审核指南](/zh-CN/plugin/moderation)。迁移前需注意以下核心变化：
+新版将原先内置在商业版 `fastgpt-pro` 中的文本审核重构为由 `fastgpt-plugin` 托管的 `moderation` 插件体系，完整架构与策略说明见[内容审核指南](/plugin/moderation)。迁移前需注意以下核心变化：
 
 | 维度             | 旧版（Pro 内置 Censor）                                                    | 新版（Moderation 插件体系）                                                                                                             |
 | ---------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -33,7 +33,7 @@ description: 从旧版商业版百度文本审核或自定义审核 URL 迁移�
 
 ### 2.2 迁移步骤
 
-1. **安装并配置 `baidu` 插件**：在 **管理后台 → 内容审核 → 审核策略配置**（`/admin/moderation/policy`）安装「百度内容安全」插件，点击 **配置参数** 将原 `BAIDU_TEXT_CENSOR_CLIENTID` 和 `BAIDU_TEXT_CENSOR_CLIENTSECRET` 分别填入 **API Key** 与 **Secret Key**（可选填 **策略 ID**），保存时系统会自动完成连通性校验并设为当前生效服务。详细界面操作见[内容审核指南](/zh-CN/plugin/moderation)。
+1. **安装并配置 `baidu` 插件**：在 **管理后台 → 内容审核 → 审核策略配置**（`/admin/moderation/policy`）安装「百度内容安全」插件，点击 **配置参数** 将原 `BAIDU_TEXT_CENSOR_CLIENTID` 和 `BAIDU_TEXT_CENSOR_CLIENTSECRET` 分别填入 **API Key** 与 **Secret Key**（可选填 **策略 ID**），保存时系统会自动完成连通性校验并设为当前生效服务。详细界面操作见[内容审核指南](/plugin/moderation)。
 2. **对齐旧版行为策略（按需）**：
    - **生效环节**：新版默认同时开启用户输入、模型输入与最终输出。若只需贴近旧版仅审输入的行为，可关闭 **最终输出**；如需保留输出拦截，可按需调整 **流式审核间隔**（默认 `100` 字符/次）。
    - **疑似与异常**：新版将百度 `conclusionType = 3` 映射为 `suspected`（默认 **拦截并记录**，如需放行可切换为 **放行并记录**）；**服务异常** 默认为 **放行未审核内容**，与旧版一致。
@@ -89,7 +89,7 @@ Content-Type: application/json
 
 #### 配置与切换
 
-在 **审核策略配置**（`/admin/moderation/policy`）安装并启用 **旧版自定义审核兼容（`legacy-custom-censor`）** 插件（通用安装与策略操作参见[内容审核指南](/zh-CN/plugin/moderation)），配置以下两项参数并保存：
+在 **审核策略配置**（`/admin/moderation/policy`）安装并启用 **旧版自定义审核兼容（`legacy-custom-censor`）** 插件（通用安装与策略操作参见[内容审核指南](/plugin/moderation)），配置以下两项参数并保存：
 
 - **旧版自定义审核 URL（`endpoint`）**：必填，填入原 `customCensorURL`（仅支持 `http://` 或 `https://`，URL 中不得内嵌用户名或密码）。
 - **请求超时（`timeoutMs`）**：选填，范围 `100` 到 `60000` 毫秒，默认 `10000` 毫秒（单次响应体上限 64 KiB，不自动重试、不跟随 HTTP 重定向）。
@@ -102,4 +102,4 @@ Content-Type: application/json
 
 如果您的审核服务能返回风险分类标签（如涉政、色情、违禁、广告等）、命中的具体敏感词、置信度分数（`0–100`）或疑似风险状态，建议开发原生 `moderation` 插件，以便在 FastGPT 审核记录与对话详情中直接展示命中的敏感词与风险标签。
 
-开发脚手架（`npx @fastgpt-plugin/cli create my-moderation --type moderation`）、契约约定及可直接复制给 Coding Agent 使用的提示词，请参见[内容审核指南](/zh-CN/plugin/moderation#二自定义-moderation-插件开发)，通用插件打包与本地安装流程参见[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing)。
+开发脚手架（`npx @fastgpt-plugin/cli create my-moderation --type moderation`）、契约约定及可直接复制给 Coding Agent 使用的提示词，请参见[内容审核指南](/plugin/moderation#二自定义-moderation-插件开发)，通用插件打包与本地安装流程参见[调试、打包与发布](/plugin/debugging-and-publishing)。

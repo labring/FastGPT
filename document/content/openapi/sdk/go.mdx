@@ -14,7 +14,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-如果只需要以 OpenAI 兼容协议接入基础对话补全，可参考 [API 快速入门](/zh-CN/openapi/intro)；在 Go 后端中集成完整对话流、工作流交互、知识库文档处理、批量归档下载与应用日志时，推荐使用本官方 SDK。
+如果只需要以 OpenAI 兼容协议接入基础对话补全，可参考 [API 快速入门](/openapi/intro)；在 Go 后端中集成完整对话流、工作流交互、知识库文档处理、批量归档下载与应用日志时，推荐使用本官方 SDK。
 
 </Alert>
 
@@ -24,11 +24,10 @@ import { Alert } from '@/components/docs/Alert';
 - 第三方依赖：无（Zero third-party dependencies）
 - 模块路径：`github.com/fastgpt-apps/fastgpt-go`
 
-当前仓库已发布测试版 `v0.1.0-beta.1`（发布前默认最新伪版本为占位 `v0.0.1`，Beta 阶段请显式指定预发布 tag 安装）：
+安装最新正式版 `github.com/fastgpt-apps/fastgpt-go`（`v0.1.0`）：
 
 ```bash
-# 安装测试版（Beta 阶段请显式指定 tag）
-go get github.com/fastgpt-apps/fastgpt-go@v0.1.0-beta.1
+go get github.com/fastgpt-apps/fastgpt-go
 ```
 
 SDK 支持以下环境变量回退：
@@ -112,7 +111,7 @@ histories, err := userClient.Chat.Histories.List(ctx, fastgpt.ChatHistoriesListP
 memberClient := client.WithIdentity(fastgpt.IdentityAuthProxy(fastgpt.AuthProxyByUsername("alice")))
 ```
 
-`CustomUID` 与 `AuthProxy`（以及 `AuthProxy` 内的 `TmbID` 与 `Username`）严格互斥，违反互斥约束会在发请求前直接返回 `ErrBadRequest`。身份代理机制参见 [身份代理机制](/zh-CN/openapi/identity-proxy)。
+`CustomUID` 与 `AuthProxy`（以及 `AuthProxy` 内的 `TmbID` 与 `Username`）严格互斥，违反互斥约束会在发请求前直接返回 `ErrBadRequest`。身份代理机制参见 [身份代理机制](/openapi/identity-proxy)。
 
 ### 单次请求选项（`RequestOption`）
 
@@ -205,7 +204,7 @@ fmt.Printf("\nTitle=%q Quotes=%d\n", summary.ChatTitle, len(summary.Quotes))
 
 ## 工作流交互节点续跑
 
-`client.Chat.Interactive` 封装了工作流暂停节点的识别、嵌套解包与回复参数构建（详情参见 [交互与变量](/zh-CN/openapi/interactive-and-variables)）：
+`client.Chat.Interactive` 封装了工作流暂停节点的识别、嵌套解包与回复参数构建（详情参见 [交互与变量](/openapi/interactive-and-variables)）：
 
 ```go
 if userClient.Chat.Interactive.IsInteractivePending(completion) {

@@ -219,7 +219,8 @@ describe('listFiles', () => {
   });
 
   it('运行时错误父 ID 转为空字符串时不请求目录', async () => {
-    await expect(provider().listFiles({ parentId: [] as unknown as string })).resolves.toEqual([]);
+    const api = provider();
+    await expect(Reflect.apply(api.listFiles, api, [{ parentId: [] }])).resolves.toEqual([]);
     expect(mocks.request).not.toHaveBeenCalled();
   });
 

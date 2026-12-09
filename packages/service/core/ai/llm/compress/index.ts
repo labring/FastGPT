@@ -984,22 +984,25 @@ export const compressLargeContent = async ({
       requestIds: []
     };
 
-    const compressedChunks = await batchRun(chunks, async (chunk, index) => {
-      if (isStopped()) return chunk;
-      const result = await compressSingleChunk({
-        chunk,
-        model,
-        chunkTokenLimit,
-        chunkIndex: index
-      });
-      usage.inputTokens += result.usage.inputTokens;
-      usage.outputTokens += result.usage.outputTokens;
-      usage.cacheReadTokens += result.usage.cacheReadTokens;
-      usage.cacheCreationTokens += result.usage.cacheCreationTokens;
-      usage.totalPoints += result.usage.totalPoints;
-      usage.requestIds.push(...result.usage.requestIds);
+    const compressedChunks = await batchRun({
+      arr: chunks,
+      fn: async (chunk, index) => {
+        if (isStopped()) return chunk;
+        const result = await compressSingleChunk({
+          chunk,
+          model,
+          chunkTokenLimit,
+          chunkIndex: index
+        });
+        usage.inputTokens += result.usage.inputTokens;
+        usage.outputTokens += result.usage.outputTokens;
+        usage.cacheReadTokens += result.usage.cacheReadTokens;
+        usage.cacheCreationTokens += result.usage.cacheCreationTokens;
+        usage.totalPoints += result.usage.totalPoints;
+        usage.requestIds.push(...result.usage.requestIds);
 
-      return result.compressed;
+        return result.compressed;
+      }
     });
 
     if (isStopped()) {

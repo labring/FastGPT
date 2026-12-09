@@ -1,14 +1,18 @@
 import { authAppByTmbId } from '../app/auth';
 import type { AppWithPermissionType } from '@fastgpt/global/core/app/type';
 import {
+  AuthUserTypeEnum,
   ManagePermissionVal,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import type { EvaluationSchemaType } from '@fastgpt/global/core/app/evaluation/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import type { EvaluationAuthDTO } from '@fastgpt/dal/db/repos/evaluation/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AuthModeType } from '../type';
-import { MongoEvaluation } from '../../../core/app/evaluation/evalSchema';
 import { parseHeaderCert } from '../auth/common';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { getTmbInfoByTmbId } from '../../user/team/controller';
 
 export const authEval = async ({
   evalId,
@@ -17,25 +21,27 @@ export const authEval = async ({
 }: AuthModeType & {
   evalId: string;
 }): Promise<{
-  evaluation: EvaluationSchemaType;
+  evaluation: EvaluationAuthDTO;
   app?: AppWithPermissionType;
   tmbId: string;
   teamId: string;
 }> => {
-  const { teamId, tmbId, isRoot } = await parseHeaderCert(props);
+  const { teamId, tmbId, isRoot, authType } = await parseHeaderCert(props);
+  const allowPendingLeave = authType === AuthUserTypeEnum.apikey;
 
-  const evaluation = await MongoEvaluation.findOne(
-    {
-      _id: evalId,
+  const [evaluation, tmbInfo] = await Promise.all([
+    injectRepo(EvaluationRepoToken).findAuthByIdAndTeamId({
+      id: evalId,
       teamId
-    },
-    'tmbId appId name'
-  ).lean();
+    }),
+    // 创建者快路径与已删应用清理分支都必须先校验成员资格，防止 pendingLeave 的 Web 会话旁路。
+    getTmbInfoByTmbId({ tmbId, allowPendingLeave })
+  ]);
   if (!evaluation) {
     return Promise.reject('Evaluation not found');
   }
 
-  if (String(evaluation.tmbId) === tmbId) {
+  if (evaluation.tmbId === normalizeEntityId(tmbId)) {
     return {
       teamId,
       tmbId,
@@ -51,7 +57,8 @@ export const authEval = async ({
         tmbId,
         appId: evaluation.appId,
         per: ReadPermissionVal,
-        isRoot
+        isRoot,
+        tmbInfo
       }));
 
       return {
@@ -67,7 +74,8 @@ export const authEval = async ({
       tmbId,
       appId: evaluation.appId,
       per: ManagePermissionVal,
-      isRoot
+      isRoot,
+      tmbInfo
     }));
   } catch (error) {
     // If app does not exist, allow operation (app was deleted, allow eval cleanup)

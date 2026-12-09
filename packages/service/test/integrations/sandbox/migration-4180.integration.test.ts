@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { buffer } from 'node:stream/consumers';
 import zlib from 'node:zlib';
@@ -15,11 +16,8 @@ import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName
-} from '@fastgpt/global/migration/constants';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import { sandboxMigrationId } from '@fastgpt/global/migration/constants';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
 import { deleteSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/resource';
@@ -27,15 +25,19 @@ import {
   getSkillEditRuntimeContext,
   initSkillEditRuntimeSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/runtime';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+  findSandboxInstanceBySandboxId,
+  getSandboxInstanceCollection
+} from '@test/utils/sandboxInstanceFixture';
+import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { agentSkillsVersionCollectionName } from '@fastgpt/global/core/ai/skill/constants';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import {
   EDIT_DEBUG_SANDBOX_CHAT_ID,
   getEditDebugSandboxId
@@ -240,13 +242,17 @@ describe
     afterEach(async () => {
       vi.restoreAllMocks();
       for (const sandboxId of createdContainerRecords.splice(0)) {
-        const doc = await MongoSandboxInstance.findOne({ sandboxId }).lean();
+        const doc = await findSandboxInstanceBySandboxId(sandboxId);
         if (doc && doc.provider === 'opensandbox') {
           await deleteSandboxResource({ ...doc, provider: 'opensandbox' }).catch(() => undefined);
         }
       }
       for (const sandboxId of createdSandboxIds.splice(0)) {
-        await s3Sandbox.deleteSandboxArchives({ sandboxId }).catch(() => undefined);
+        await s3Sandbox.client
+          .deleteObjectsByPrefix({
+            prefix: `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`
+          })
+          .catch(() => undefined);
       }
       for (const key of createdS3SandboxKeys.splice(0)) {
         await s3Sandbox.removeObject(key).catch(() => undefined);
@@ -254,13 +260,13 @@ describe
       for (const key of createdS3SkillKeys.splice(0)) {
         await s3Skill.removeObject(key).catch(() => undefined);
       }
-      await MongoSandboxInstance.deleteMany({});
+      await getSandboxInstanceCollection().deleteMany({});
       await getLegacySandboxInstanceCollection().deleteMany({});
-      await MongoSandboxInstance.db
-        .collection(systemMigrationStateCollectionName)
-        .deleteMany({ _id: sandboxMigrationId as never });
+      await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
       await MongoAgentSkills.deleteMany({});
-      await MongoAgentSkillsVersion.deleteMany({});
+      await connectionMongo.connection.db
+        ?.collection(agentSkillsVersionCollectionName)
+        .deleteMany({});
       await MongoApp.deleteMany({});
     });
 
@@ -510,7 +516,7 @@ describe
         key: nativeTarKey,
         body: nativeTarBuf
       });
-      await MongoSandboxInstance.create({
+      await getSandboxInstanceCollection().insertOne({
         provider: 'opensandbox',
         sandboxId: nativeSandboxId,
         sourceType: ChatSourceTypeEnum.app,
@@ -525,6 +531,7 @@ describe
             uploadedAt: new Date()
           }
         },
+        createdAt: new Date(Date.now() - 30_000),
         lastActiveAt: new Date(Date.now() - 30_000)
       });
 
@@ -549,7 +556,12 @@ describe
         packageStream: Readable.from(skillZipBuf),
         contentLength: skillZipBuf.length
       });
-      const v1 = await MongoAgentSkillsVersion.findOne({ skillId }).lean();
+      const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+      expect(importedSkill?.currentVersionId).toBeTruthy();
+      const v1 = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+        id: String(importedSkill!.currentVersionId),
+        skillId
+      });
       expect(v1?.storageKey).toMatch(/\.zip$/);
       const skillZipKey = v1!.storageKey;
       createdS3SkillKeys.push(skillZipKey);
@@ -644,10 +656,9 @@ describe
 
       const migCtx = createRealMigrationContext('20261117_migrate_sandbox_to_opensandbox');
       const migResult = await migrateSandboxToOpenSandbox(migCtx.context);
-      console.info(
-        '[migration-4180] migrateSandboxToOpenSandbox result:',
-        JSON.stringify(migResult)
-      );
+      getLogger(LogCategories.SYSTEM).info('[migration-4180] migrateSandboxToOpenSandbox result', {
+        migResult
+      });
 
       // 校验 runningDevbox 静默冻结/打包流程与数据库转换结果
       const runState = devboxes.get(runningSandboxId)!;
@@ -656,9 +667,7 @@ describe
       const stopState = devboxes.get(stoppedDevboxSandboxId)!;
       expect(stopState.resumeCount).toBeGreaterThanOrEqual(1);
 
-      const migratedRunningDoc = await MongoSandboxInstance.findOne({
-        sandboxId: runningSandboxId
-      }).lean();
+      const migratedRunningDoc = await findSandboxInstanceBySandboxId(runningSandboxId);
       expect(migratedRunningDoc?.provider).toBe('opensandbox');
 
       // Route 1 双重隔离：迁移完成后 v2 记录、旧 package.zip 与暂停态 Devbox 均应原封不动保留以便零恢复回滚
@@ -695,9 +704,7 @@ describe
       expect(runModeOut.stdout.trim()).toBe('755');
       await restoredRunClient.opensandbox.close();
 
-      const migratedStoppedDevboxDoc = await MongoSandboxInstance.findOne({
-        sandboxId: stoppedDevboxSandboxId
-      }).lean();
+      const migratedStoppedDevboxDoc = await findSandboxInstanceBySandboxId(stoppedDevboxSandboxId);
       expect(migratedStoppedDevboxDoc?.provider).toBe('opensandbox');
       const restoredStopDevboxClient = await getSandboxClient({
         sandboxId: stoppedDevboxSandboxId,
@@ -715,9 +722,7 @@ describe
       await restoredStopDevboxClient.opensandbox.close();
 
       // 校验 stoppedZipDevbox 已从 .zip 转码到真实 RustFS .tar.zst
-      const migratedStoppedDoc = await MongoSandboxInstance.findOne({
-        sandboxId: stoppedZipSandboxId
-      }).lean();
+      const migratedStoppedDoc = await findSandboxInstanceBySandboxId(stoppedZipSandboxId);
       expect(migratedStoppedDoc?.provider).toBe('opensandbox');
       const migratedStoppedArchiveKey = migratedStoppedDoc?.storage?.archive?.objectKey as string;
       expect(migratedStoppedArchiveKey.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/`)).toBe(true);
@@ -749,13 +754,16 @@ describe
       await restoredStoppedClient.opensandbox.close();
 
       // 校验 emptyZip 与 native opensandbox 记录安全无损
-      const emptyDoc = await MongoSandboxInstance.findOne({ sandboxId: emptyZipSandboxId }).lean();
+      const emptyDoc = await findSandboxInstanceBySandboxId(emptyZipSandboxId);
       expect(emptyDoc?.provider).toBe('opensandbox');
-      const nativeDoc = await MongoSandboxInstance.findOne({ sandboxId: nativeSandboxId }).lean();
+      const nativeDoc = await findSandboxInstanceBySandboxId(nativeSandboxId);
       expect(nativeDoc?.storage?.archive?.objectKey).toBe(nativeTarKey);
 
       // 校验 Skill 版本包 (.zip) 仍完好保留，迁移后的 Skill Edit 解除 409 门禁并可在真实 OpenSandbox 启动还原
-      const updatedVersion = await MongoAgentSkillsVersion.findById(v1!._id).lean();
+      const updatedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+        id: v1!._id,
+        skillId
+      });
       expect(updatedVersion?.storageKey).toBe(skillZipKey);
       expect(await s3Skill.isObjectExists(skillZipKey)).toBe(true);
 
@@ -927,16 +935,14 @@ describe
         legacyArchives: { migrated: 0, done: true }
       });
 
-      const okDocAfterFirst = await MongoSandboxInstance.findOne({ sandboxId: okSandboxId }).lean();
+      const okDocAfterFirst = await findSandboxInstanceBySandboxId(okSandboxId);
       expect(okDocAfterFirst?.provider).toBe('opensandbox');
       expect(okDocAfterFirst?.status).toBe(SandboxInstanceStatusEnum.archived);
       const okArchiveKey = okDocAfterFirst?.storage?.archive?.objectKey as string;
       expect(await s3Sandbox.isObjectExists(okArchiveKey)).toBe(true);
       const okExecCount = devboxes.get(okSandboxId)!.execCalls.length;
 
-      const failDocAfterFirst = await MongoSandboxInstance.findOne({
-        sandboxId: failSandboxId
-      }).lean();
+      const failDocAfterFirst = await findSandboxInstanceBySandboxId(failSandboxId);
       expect(failDocAfterFirst).toBeNull();
       const legacyFailDocAfterFirst = await getLegacySandboxInstanceCollection().findOne({
         sandboxId: failSandboxId
@@ -958,13 +964,11 @@ describe
       expect(retryRun.failedRecords).toEqual([]);
 
       expect(devboxes.get(okSandboxId)!.execCalls.length).toBe(okExecCount);
-      const okDocAfterRetry = await MongoSandboxInstance.findOne({ sandboxId: okSandboxId }).lean();
+      const okDocAfterRetry = await findSandboxInstanceBySandboxId(okSandboxId);
       expect(okDocAfterRetry?.storage?.archive?.objectKey).toBe(okArchiveKey);
       expect(await s3Sandbox.isObjectExists(okArchiveKey)).toBe(true);
 
-      const failDocAfterRetry = await MongoSandboxInstance.findOne({
-        sandboxId: failSandboxId
-      }).lean();
+      const failDocAfterRetry = await findSandboxInstanceBySandboxId(failSandboxId);
       expect(failDocAfterRetry?.provider).toBe('opensandbox');
       expect(failDocAfterRetry?.status).toBe(SandboxInstanceStatusEnum.archived);
 

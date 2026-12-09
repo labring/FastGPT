@@ -751,11 +751,11 @@ data: {"sandboxId":"sandbox-1","phase":"failed","message":"Sandbox initializatio
 Error emitted after the SSE stream opens, including plain `message` errors or structured business errors with `code` , `statusText` , and `data` . Do not rely on HTTP 200 alone.
 
 ```text
-: 1. Generic error
+: 1. General error
 event: error
-data: {"message":"Model request failed. Please retry shortly."}
+data: {"message":"Model request failed, please try again later"}
 
 : 2. Business error
 event: error
-data: {"code":510003,"statusText":"runtimeUpgradeInProgress","message":"Sandbox upgrade in progress. Please retry shortly.","data":null,"httpStatus":409}
+data: {"code":510001,"statusText":"agentSandboxInitializing","message":"Sandbox is initializing, please try again later","data":null,"httpStatus":409}
 ```

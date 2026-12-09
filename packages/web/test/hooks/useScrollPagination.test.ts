@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { useEffect } from 'react';
-import { act } from 'react';
+import React, { useEffect, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaginationType, PaginationResponseType } from '@fastgpt/global/openapi/api';
@@ -62,8 +61,7 @@ vi.mock('../../hooks/useRequest', async () => {
         if (options.manual === false) {
           void service();
         }
-        // The mock intentionally models dependency refresh without service identity.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- The mock intentionally models dependency refresh without service identity.
       }, [options.manual, refreshDepsKey]);
 
       return {};

@@ -20,7 +20,6 @@ const logger = getLogger(LogCategories.MODULE.WORKFLOW.AI);
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.aiModelId]?: string;
-  [NodeInputKeyEnum.aiModel]?: string;
   [NodeInputKeyEnum.aiSystemPrompt]?: string;
   [NodeInputKeyEnum.history]?: ChatItemMiniType[] | number;
   [NodeInputKeyEnum.userChatInput]: string;
@@ -41,7 +40,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     runningUserInfo,
     node: { nodeId, name },
     histories,
-    params: { modelId, model, history = 6, agents, userChatInput }
+    params: { modelId, history = 6, agents, userChatInput }
   } = props as Props;
 
   if (!userChatInput) {
@@ -50,8 +49,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
   const cqModel = await loadWorkflowModelResource({
     appTeamId: runningAppInfo.teamId,
     userInfo: runningUserInfo,
-    modelId,
-    model
+    modelId
   });
 
   const workflowContext = getWorkflowContext();
@@ -116,7 +114,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     [DispatchNodeResponseKeyEnum.toolResponse]: result.value,
     [DispatchNodeResponseKeyEnum.skipHandleId]: agents
       .filter((item) => item.key !== result.key)
-      .map((item) => getHandleId(nodeId, 'source', item.key)),
+      .map((item) => getHandleId({ nodeId, type: 'source', key: item.key })),
     [DispatchNodeResponseKeyEnum.memories]: {
       [memoryKey]: result
     },

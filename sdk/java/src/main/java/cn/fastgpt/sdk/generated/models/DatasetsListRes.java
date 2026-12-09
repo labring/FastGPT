@@ -181,7 +181,7 @@ public final class DatasetsListRes {
     private DatasetsListResListItemVectorModelPricing() {}
 
     /**
-     * 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒
+     * 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒
      */
     @JsonProperty("unitPrice")
     public Double unitPrice() {
@@ -509,7 +509,7 @@ public final class DatasetsListRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
      */
     @JsonProperty("status")
     public String status() {

@@ -51,6 +51,11 @@ export const countLimitMongoCollection = defineMongoCollection<CountLimitMongoDo
     {
       key: { createTime: 1 },
       options: { expireAfterSeconds: COUNT_LIMIT_MONGO_TTL_SECONDS }
+    },
+    // 消除 findByKey（按 key 过滤 + type/_id 排序）与 deleteByKey 的 COLLSCAN 与内存 SORT
+    {
+      key: { key: 1, type: 1, _id: 1 },
+      options: { name: 'fg_count_limit_key_type' }
     }
   ]
 });

@@ -3,6 +3,7 @@ import { Box, Flex } from '@chakra-ui/react';
 import type { OpenApiTagType } from '@fastgpt/global/openapi/support/openapi/tag';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { useOverflowCount } from '@fastgpt/web/hooks/useOverflowCount';
 
 export type ApiKeyDisplayTag = Pick<OpenApiTagType, '_id' | 'name'> & {
   isAppName?: boolean;
@@ -10,14 +11,17 @@ export type ApiKeyDisplayTag = Pick<OpenApiTagType, '_id' | 'name'> & {
 
 const TAG_GAP_PX = 8;
 
-const TagPill = React.forwardRef<
-  HTMLDivElement,
-  {
-    tag: ApiKeyDisplayTag;
-    showFullName?: boolean;
-    showTooltip?: boolean;
-  }
->(({ tag, showFullName = false, showTooltip = false }, ref) => {
+const TagPill = ({
+  tag,
+  showFullName = false,
+  showTooltip = false,
+  isMeasure = false
+}: {
+  tag: ApiKeyDisplayTag;
+  showFullName?: boolean;
+  showTooltip?: boolean;
+  isMeasure?: boolean;
+}) => {
   const nameNode = (
     <Box
       minW={0}
@@ -31,7 +35,7 @@ const TagPill = React.forwardRef<
 
   return (
     <Flex
-      ref={ref}
+      data-overflow-item={isMeasure ? 'true' : undefined}
       alignItems={'center'}
       h={5}
       px={2}
@@ -55,13 +59,11 @@ const TagPill = React.forwardRef<
       )}
     </Flex>
   );
-});
+};
 
-TagPill.displayName = 'TagPill';
-
-const OverflowBadge = React.forwardRef<HTMLDivElement, { count: number }>(({ count }, ref) => (
+const OverflowBadge = ({ count, isMeasure = false }: { count: number; isMeasure?: boolean }) => (
   <Flex
-    ref={ref}
+    data-overflow-badge={isMeasure ? 'true' : undefined}
     alignItems={'center'}
     h={5}
     px={2}
@@ -73,9 +75,7 @@ const OverflowBadge = React.forwardRef<HTMLDivElement, { count: number }>(({ cou
   >
     {`+${count}`}
   </Flex>
-));
-
-OverflowBadge.displayName = 'OverflowBadge';
+);
 
 const ApiKeyTag = ({
   tag,
@@ -86,56 +86,12 @@ const ApiKeyTag = ({
 }) => <TagPill tag={tag} showFullName={showFullName} showTooltip />;
 
 const TagDisplayList = ({ tags }: { tags: ApiKeyDisplayTag[] }) => {
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const overflowMeasureRef = React.useRef<HTMLDivElement>(null);
-  const tagMeasureRefs = React.useRef<Array<HTMLDivElement | null>>([]);
-  const [visibleCount, setVisibleCount] = React.useState(tags.length);
-
-  const calculateVisibleCount = React.useCallback(() => {
-    const containerWidth = containerRef.current?.clientWidth || 0;
-    const overflowBadgeWidth = overflowMeasureRef.current?.offsetWidth || 0;
-    const tagWidths = tags.map((_, index) => tagMeasureRefs.current[index]?.offsetWidth || 0);
-
-    if (containerWidth <= 0 || tagWidths.some((width) => width <= 0)) {
-      setVisibleCount(tags.length);
-      return;
-    }
-
-    for (let count = tags.length; count >= 0; count--) {
-      const overflowCount = tags.length - count;
-      const visibleWidth =
-        tagWidths.slice(0, count).reduce((sum, width) => sum + width, 0) +
-        Math.max(count - 1, 0) * TAG_GAP_PX;
-      const totalWidth =
-        visibleWidth +
-        (overflowCount > 0 ? overflowBadgeWidth : 0) +
-        (overflowCount > 0 && count > 0 ? TAG_GAP_PX : 0);
-
-      if (totalWidth <= containerWidth) {
-        setVisibleCount((oldCount) => (oldCount === count ? oldCount : count));
-        return;
-      }
-    }
-
-    setVisibleCount(0);
-  }, [tags]);
-
-  React.useEffect(() => {
-    const frameId = requestAnimationFrame(calculateVisibleCount);
-
-    const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') {
-      return () => cancelAnimationFrame(frameId);
-    }
-
-    const resizeObserver = new ResizeObserver(calculateVisibleCount);
-    resizeObserver.observe(container);
-
-    return () => {
-      cancelAnimationFrame(frameId);
-      resizeObserver.disconnect();
-    };
-  }, [calculateVisibleCount]);
+  const { containerRef, measureRef, visibleCount } = useOverflowCount({
+    itemKey: tags,
+    itemCount: tags.length,
+    gapPx: TAG_GAP_PX,
+    minVisible: 0
+  });
 
   const safeVisibleCount = Math.min(visibleCount, tags.length);
   const visibleTags = tags.slice(0, safeVisibleCount);
@@ -181,6 +137,7 @@ const TagDisplayList = ({ tags }: { tags: ApiKeyDisplayTag[] }) => {
         )}
       </Flex>
       <Flex
+        ref={measureRef}
         position={'absolute'}
         visibility={'hidden'}
         pointerEvents={'none'}
@@ -188,16 +145,10 @@ const TagDisplayList = ({ tags }: { tags: ApiKeyDisplayTag[] }) => {
         overflow={'hidden'}
         gap={2}
       >
-        {tags.map((tag, index) => (
-          <TagPill
-            key={tag._id}
-            tag={tag}
-            ref={(element) => {
-              tagMeasureRefs.current[index] = element;
-            }}
-          />
+        {tags.map((tag) => (
+          <TagPill key={tag._id} tag={tag} isMeasure />
         ))}
-        <OverflowBadge ref={overflowMeasureRef} count={tags.length} />
+        <OverflowBadge count={tags.length} isMeasure />
       </Flex>
     </Box>
   );

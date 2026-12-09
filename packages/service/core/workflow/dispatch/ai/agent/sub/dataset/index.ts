@@ -283,7 +283,6 @@ export const dispatchAgentDatasetSearch = async ({
           appTeamId: effectiveAppTeamId,
           userInfo,
           modelId: datasetParams.rerankModelId,
-          model: datasetParams.rerankModel,
           type: 'rerank',
           fallbackToDefault: true,
           modelHandle
@@ -294,7 +293,6 @@ export const dispatchAgentDatasetSearch = async ({
           appTeamId: effectiveAppTeamId,
           userInfo,
           modelId: datasetParams.datasetSearchExtensionModelId,
-          model: datasetParams.datasetSearchExtensionModel,
           fallbackToDefault: true,
           modelHandle
         })

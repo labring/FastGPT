@@ -5,6 +5,7 @@ import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
 import { type UsageListItemType } from '@fastgpt/global/support/wallet/usage/type';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dayjs from 'dayjs';
 import React, { useRef, useState } from 'react';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
@@ -20,11 +21,13 @@ const UsageDetail = dynamic(() => import('./UsageDetail'));
 const UsageTableList = ({
   controller,
   Tabs,
-  Selectors
+  Selectors,
+  onClearFilters
 }: {
   Tabs: React.ReactNode;
   Selectors: React.ReactNode;
   controller: UsageFilterController;
+  onClearFilters?: () => void;
 }) => {
   const { t } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -112,9 +115,11 @@ const UsageTableList = ({
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>
-                <Td>{t(UsageSourceMap[item.source]?.label as any) || '-'}</Td>
-                <Td className="textEllipsis" maxW={'400px'} title={t(item.appName as any)}>
-                  {t(item.appName as any) || '-'}
+                <Td>{t(UsageSourceMap[item.source]?.label) || '-'}</Td>
+                <Td maxW={'400px'}>
+                  <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
+                    <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
+                  </MyTooltip>
                 </Td>
                 <Td>{formatNumber(item.totalPoints) || 0}</Td>
                 <Td>
@@ -129,12 +134,22 @@ const UsageTableList = ({
         {!isLoading && usages.length === 0 && (
           <EmptyTip
             text={
-              <Box color={'myGray.500'}>
-                {t('account_usage:no_matching_members')}
-                <Box as={'button'} type={'button'} color={'primary.700'} onClick={controller.clear}>
-                  {t('account_usage:clear_filters')}
+              onClearFilters ? (
+                <Box color={'myGray.500'}>
+                  {t('account_usage:no_matching_records')}
+                  <Box
+                    as={'button'}
+                    type={'button'}
+                    color={'primary.700'}
+                    cursor={'pointer'}
+                    onClick={onClearFilters}
+                  >
+                    {t('account_usage:clear_filters')}
+                  </Box>
                 </Box>
-              </Box>
+              ) : (
+                t('account_usage:no_usage_records')
+              )
             }
           />
         )}

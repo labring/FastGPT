@@ -39,7 +39,8 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
-  resolveAuthorizedInvokeModelIds,
+  isDebugInvokeToolId,
+  prepareSystemToolInvoke,
   resolveInvokeToolName
 } from '@fastgpt/service/support/invoke/invoke';
 
@@ -90,16 +91,10 @@ describe('InvokeProcessor.handleFileUpload', () => {
       filename: 'image.png',
       body,
       contentType: 'image/png',
-      expiredTime: addDays(
-        new Date('2026-01-01T00:00:00.000Z'),
-        getTestInstanceConfig().storage.fileUrlExpiredDays
-      )
+      expiredTime: null
     });
     expect(mockCreateUploadChatFileURL).not.toHaveBeenCalled();
-    expect(mockRemoveS3TTL).toHaveBeenCalledWith({
-      key: 'chat/app-1/user-1/chat-1/image.png',
-      bucketName: 'private'
-    });
+    expect(mockRemoveS3TTL).not.toHaveBeenCalled();
     expect(result).toEqual({
       url: 'https://example.com/api/system/file/download/token?filename=image.png',
       key: 'chat/app-1/user-1/chat-1/image.png',
@@ -349,32 +344,314 @@ describe('resolveInvokeToolName', () => {
   });
 });
 
-describe('resolveAuthorizedInvokeModelIds', () => {
-  it('使用规范化后的小写实体 ID 匹配工具绑定与快照授权集合', () => {
-    const lowerId = '68ad85a7463006c963799a05';
-    const upperId = lowerId.toUpperCase();
+describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
+  const datasetToolSchema = {
+    type: 'object',
+    properties: {
+      model: {
+        type: 'string',
+        format: 'modelId'
+      },
+      datasetIds: {
+        type: 'array',
+        items: { type: 'string' },
+        format: 'datasetIds'
+      },
+      extraDatasets: {
+        type: 'array',
+        items: { type: 'string' },
+        format: 'datasetIds',
+        default: ['507f1f77bcf86cd799439013']
+      },
+      query: {
+        type: 'string'
+      }
+    }
+  };
 
-    const authorized = resolveAuthorizedInvokeModelIds({
-      permissions: [PluginPermissionEnum['model:invoke']],
+  it('校验 dataset:read 权限并透传 authorizedDatasetIds 与 isRoot', () => {
+    const unauthorized = createProcessor();
+    expect(() => unauthorized.getDatasetReadSession()).toThrow(ERROR_ENUM.unAuthorization);
+
+    const processor = new InvokeProcessor({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
       teamId: 'team-1',
-      resourceContext: {
-        teamId: 'team-1',
-        resourceMap: new Map([[`model:${upperId}`, { type: 'model', id: ` ${upperId} ` }]])
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      isRoot: true,
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012']
+    });
+
+    const token = processor.generateToken();
+    const restored = InvokeProcessor.getInstanceFromToken(token);
+    expect(restored.getDatasetReadSession()).toMatchObject({
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      isRoot: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012']
+    });
+  });
+
+  it('prepareSystemToolInvoke 规范化大小写实体 ID 并按权限与同团队快照收窄模型和知识库授权', () => {
+    const lowerModelId = '68ad85a7463006c963799a05';
+    const upperModelId = lowerModelId.toUpperCase();
+    const lowerDatasetId = '507f1f77bcf86cd799439011';
+    const upperDatasetId = lowerDatasetId.toUpperCase();
+    const resourceContext = {
+      teamId: 'team-1',
+      resourceMap: new Map([
+        [`model:${upperModelId}`, { type: 'model', id: ` ${upperModelId} ` }],
+        [`dataset:${upperDatasetId}`, { type: 'dataset', id: ` ${upperDatasetId} ` }],
+        ['dataset:507f1f77bcf86cd799439013', { type: 'dataset', id: '507f1f77bcf86cd799439013' }],
+        ['dataset:507f1f77bcf86cd799439099', { type: 'dataset', id: '507f1f77bcf86cd799439099' }]
+      ])
+    };
+
+    // 仅声明 dataset:read：可同时继承显式绑定的 selectLLMModel 与 selectDataset 快照授权，且拒绝静态默认值、动态运行时入参与快照外/他节点资源
+    const boundToolInput = {
+      model: ` ${upperModelId} `,
+      datasetIds: [{ datasetId: ` ${upperDatasetId} `, name: 'KB 1' }, '507f1f77bcf86cd799439088'],
+      query: '507f1f77bcf86cd799439099'
+    };
+    const datasetReadPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      isAnonymousVisitor: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        ...boundToolInput,
+        // 运行时动态引用带入同应用其他节点已绑定的快照知识库，不得进入当前工具的预授权白名单
+        datasetIds: [
+          { datasetId: ` ${upperDatasetId} `, name: 'KB 1' },
+          '507f1f77bcf86cd799439099',
+          '507f1f77bcf86cd799439088'
+        ]
       },
-      inputSchema: {
-        type: 'object',
-        properties: {
-          model: {
-            type: 'string',
-            format: 'modelId'
-          }
-        }
+      boundToolInput
+    });
+    expect(
+      InvokeProcessor.getInstanceFromToken(datasetReadPrepared.invokeToken).getDatasetReadSession()
+    ).toMatchObject({
+      isAnonymousVisitor: true,
+      authorizedModelIds: [lowerModelId],
+      authorizedDatasetIds: [lowerDatasetId]
+    });
+
+    // 未提供 boundToolInput 时 fail-closed，不签发任何快照预授权
+    const dynamicOnlyPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        model: upperModelId,
+        datasetIds: [lowerDatasetId]
+      }
+    });
+    const dynamicOnlySession = InvokeProcessor.getInstanceFromToken(
+      dynamicOnlyPrepared.invokeToken
+    ).getDatasetReadSession();
+    expect(dynamicOnlySession.authorizedModelIds).toBeUndefined();
+    expect(dynamicOnlySession.authorizedDatasetIds).toBeUndefined();
+
+    // 仅声明 model:invoke：签发模型授权，不签发知识库授权
+    const modelOnlyPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['model:invoke']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        model: upperModelId,
+        datasetIds: [lowerDatasetId]
       },
-      toolInput: {
-        model: ` ${upperId} `
+      boundToolInput: {
+        model: upperModelId,
+        datasetIds: [lowerDatasetId]
+      }
+    });
+    const modelOnlySession = InvokeProcessor.getInstanceFromToken(
+      modelOnlyPrepared.invokeToken
+    ).getModelInvokeSession();
+    expect(modelOnlySession.authorizedModelIds).toEqual([lowerModelId]);
+    expect(modelOnlySession.authorizedDatasetIds).toBeUndefined();
+
+    // 跨团队快照或无关权限均不签发任何快照授权
+    const crossTeamPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext: { ...resourceContext, teamId: 'team-other' },
+      inputSchema: datasetToolSchema,
+      rawToolInput: { model: lowerModelId, datasetIds: [lowerDatasetId] }
+    });
+    const crossTeamSession = InvokeProcessor.getInstanceFromToken(
+      crossTeamPrepared.invokeToken
+    ).getDatasetReadSession();
+    expect(crossTeamSession.authorizedModelIds).toBeUndefined();
+    expect(crossTeamSession.authorizedDatasetIds).toBeUndefined();
+
+    const unrelatedPermPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['file-upload:allow']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: { model: lowerModelId, datasetIds: [lowerDatasetId] }
+    });
+    const unrelatedSession = InvokeProcessor.getInstanceFromToken(
+      unrelatedPermPrepared.invokeToken
+    ).getSessionWithPermission(PluginPermissionEnum['file-upload:allow']);
+    expect(unrelatedSession.authorizedModelIds).toBeUndefined();
+    expect(unrelatedSession.authorizedDatasetIds).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 统一完成 selectDataset 去重归一、未填可选字段清理与 invokeToken 签发', () => {
+    const resourceContext = {
+      teamId: 'team-1',
+      isRoot: true,
+      resourceMap: new Map([
+        ['dataset:507f1f77bcf86cd799439011', { type: 'dataset', id: '507f1f77bcf86cd799439011' }],
+        ['dataset:507f1f77bcf86cd799439099', { type: 'dataset', id: '507f1f77bcf86cd799439099' }]
+      ])
+    };
+
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      hasVerifiedMember: true,
+      usageId: 'usage-1',
+      toolId: 'systemTool-kbSearch',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        datasetIds: [
+          { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+          ' 507f1f77bcf86cd799439011 ',
+          '507f1f77bcf86cd799439088'
+        ],
+        extraDatasets: undefined,
+        query: 'hello'
+      },
+      boundToolInput: {
+        datasetIds: [
+          { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+          ' 507f1f77bcf86cd799439011 ',
+          '507f1f77bcf86cd799439088'
+        ]
       }
     });
 
-    expect(authorized).toEqual([lowerId]);
+    expect(prepared.toolInput).toEqual({
+      datasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439088'],
+      extraDatasets: undefined,
+      query: 'hello'
+    });
+    expect(prepared.pluginInput).toEqual({
+      datasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439088'],
+      query: 'hello'
+    });
+    expect(prepared.invokeToken).toBeDefined();
+
+    const session = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(session).toMatchObject({
+      appId: 'app-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      usageId: 'usage-1',
+      toolId: 'systemTool-kbSearch',
+      isRoot: true,
+      hasVerifiedMember: true,
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011']
+    });
+    expect(session.isAnonymousVisitor).toBeUndefined();
+
+    const withoutAppId = prepareSystemToolInvoke({
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
+    });
+    expect(withoutAppId.invokeToken).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 为匿名分享访客写入 isAnonymousVisitor 而不写入 hasVerifiedMember', () => {
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'share-visitor-1',
+      teamId: 'team-1',
+      tmbId: 'publisher-member-1',
+      isAnonymousVisitor: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      inputSchema: datasetToolSchema,
+      rawToolInput: { query: 'hello' }
+    });
+
+    const anonymousSession = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(anonymousSession.isAnonymousVisitor).toBe(true);
+    expect(anonymousSession.hasVerifiedMember).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 未显式传入 hasVerifiedMember 时不写入成员校验标记（应用 API Key 场景）', () => {
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'external-uid-1',
+      teamId: 'team-1',
+      tmbId: 'key-owner-member-1',
+      hasVerifiedMember: false,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      inputSchema: datasetToolSchema,
+      rawToolInput: { query: 'hello' }
+    });
+
+    const appKeySession = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(appKeySession.hasVerifiedMember).toBeUndefined();
+    expect(appKeySession.isAnonymousVisitor).toBeUndefined();
+  });
+
+  it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {
+    expect(isDebugInvokeToolId(undefined)).toBe(false);
+    expect(isDebugInvokeToolId('   ')).toBe(false);
+    expect(isDebugInvokeToolId('systemTool-kbSearch')).toBe(false);
+    expect(isDebugInvokeToolId(' debug:tmbId:123 ')).toBe(true);
+    expect(isDebugInvokeToolId('debug-local-tool')).toBe(true);
   });
 });

@@ -1,17 +1,16 @@
+import {
+  SESSION_ACCESS_HEADER_NAME,
+  SESSION_TRANSPORT_HEADER_NAME
+} from '@fastgpt/global/support/user/session/constants';
 import { readFile } from 'node:fs/promises';
 import ky from 'ky';
 import { CliApiError, CliAuthError, CliNetworkError } from '../../shared/errors';
 import { redactText } from '../../shared/redact';
-import type { CliFetchFn } from '../../shared/types';
+import type { CliFetchFn, HttpRequestAuth } from '../../shared/types';
 import { createNodeTlsFetch } from './tls-fetch';
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const LONG_OPERATION_TIMEOUT_MS = 120_000;
-
-export type HttpRequestAuth = {
-  authType: 'token' | 'apikey';
-  secret: string;
-};
 
 export type SseEvent = {
   event?: string;
@@ -87,6 +86,8 @@ export type HttpClientFactory = (params: {
   baseUrl: string;
   insecure: boolean;
   caCertPath?: string;
+  profileName?: string;
+  profileBaseUrl?: string;
 }) => FastGptHttpClient;
 
 function getRuntimeTag(): string {
@@ -98,7 +99,8 @@ function getRuntimeTag(): string {
 }
 
 /**
- * 构造 FastGPT 标准认证与追踪请求头；Session 模式下只传 `token` 不带 `Cookie`，避免触发 GET CSRF。
+ * 构造 FastGPT 标准认证与追踪请求头；CLI 统一走 Header 通道（不带 Cookie，避免触发 GET CSRF），
+ * Refresh Token 仅在 /session/refresh 与 /session/logout 请求中按需通过独立请求头附带。
  */
 export function buildAuthHeaders({
   auth,
@@ -112,12 +114,13 @@ export function buildAuthHeaders({
   const headers: Record<string, string> = {
     accept: 'application/json',
     'x-fastgpt-client': `fastgpt-cli/${cliVersion} (${process.platform}-${process.arch}; ${getRuntimeTag()})`,
+    [SESSION_TRANSPORT_HEADER_NAME]: 'header',
     ...extraHeaders
   };
 
   if (auth) {
     if (auth.authType === 'token') {
-      headers.token = auth.secret;
+      headers[SESSION_ACCESS_HEADER_NAME] = auth.secret;
     } else {
       headers.authorization = `Bearer ${auth.secret}`;
     }
@@ -190,7 +193,7 @@ function mapServerError({
       message: safeMessage || 'Authentication failed',
       hint: isApiKey
         ? 'Verify your API Key or check whether it has been deleted/restricted. Run "fastgpt doctor" for diagnostics.'
-        : 'Your session may be invalid or expired (7-day TTL). Run "fastgpt login" to re-authenticate.',
+        : 'Your session is invalid or cannot be renewed. Run "fastgpt login" to re-authenticate.',
       details: { httpStatus, serverCode, statusText, url: safeUrl }
     });
   }
@@ -806,11 +809,7 @@ export function createFastGptHttpClient({
 
       if (response.status >= 400) {
         const rawText = await readResponseTextOrThrow(response, finalUrl);
-        throw mapServerError({
-          httpStatus: response.status,
-          message: rawText.slice(0, 300) || `HTTP ${response.status}`,
-          url: finalUrl
-        });
+        unpackFastGptResponse<never>({ response, rawText, displayUrl: finalUrl });
       }
 
       return {
@@ -1019,11 +1018,7 @@ export function createFastGptHttpClient({
 
         if (response.status >= 400) {
           const rawText = await readResponseTextOrThrow(response, finalUrl);
-          throw mapServerError({
-            httpStatus: response.status,
-            message: rawText.slice(0, 300) || `HTTP ${response.status}`,
-            url: finalUrl
-          });
+          unpackFastGptResponse<never>({ response, rawText, displayUrl: finalUrl });
         }
 
         if (!response.body) {

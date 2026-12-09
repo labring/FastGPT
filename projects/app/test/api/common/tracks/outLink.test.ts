@@ -1,10 +1,15 @@
 import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/common/tracks/push';
+import type { ApiRequestProps } from '@fastgpt/next/type';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { TrackModel } from '@fastgpt/service/common/middle/tracks/schema';
-import mongoose from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import mongoose, { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -14,7 +19,10 @@ import {
   assertOutLinkBrandWriteRateLimit
 } from '@fastgpt/service/common/rateLimit/interface/outLinkBrand';
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), entitlement: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  auth: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  entitlement: vi.fn<(...args: unknown[]) => Promise<boolean>>()
+}));
 vi.mock('@fastgpt/service/support/permission/publish/authChat', () => ({
   authOutLink: mocks.auth
 }));
@@ -22,6 +30,16 @@ vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
   getTeamCanHideShareBrand: mocks.entitlement
 }));
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
+
+const TRACKS_COLLECTION_NAME = 'tracks';
+const tracksCollection = () => {
+  const db = connectionMongo.connection.db;
+  if (!db) {
+    throw new Error('MongoDB connection is not ready');
+  }
+  return db.collection(TRACKS_COLLECTION_NAME);
+};
+const getTracksModel = () => connectionMongo.models[TRACKS_COLLECTION_NAME];
 
 const originalEnabled = serviceEnv.SHOW_OUTLINK_BRAND;
 const link = {
@@ -31,8 +49,8 @@ const link = {
   type: PublishChannelEnum.share,
   isShowBrand: true as boolean | undefined
 };
-const request = (body: Record<string, unknown> = {}, ip: string | undefined = '192.0.2.1') =>
-  handler({
+const request = (body: Record<string, unknown> = {}, ip: string | undefined = '192.0.2.1') => {
+  const req: ApiRequestProps = {
     socket: { remoteAddress: ip },
     body: {
       event: TrackEnum.shareBrandExposure,
@@ -41,10 +59,18 @@ const request = (body: Record<string, unknown> = {}, ip: string | undefined = '1
       outLinkAuthData: { shareId: 'share', outLinkUid: 'anonymous-visitor' },
       ...body
     }
-  } as any);
+  } as ApiRequestProps;
+  return handler(req);
+};
 
 beforeAll(async () => {
-  await TrackModel.createIndexes();
+  const trackCollection = coreMongoCollections.find((col) => col.name === TRACKS_COLLECTION_NAME);
+  expect(trackCollection).toBeDefined();
+  await syncMongoCollectionIndexes({
+    client: connectionMongo,
+    collections: [trackCollection!]
+  });
+  await injectRepo(TrackRepoToken).flushCountBatch({ items: [] });
 });
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -74,7 +100,7 @@ describe('handler', () => {
     await expect(request({}, requestIp)).rejects.toBe(ERROR_ENUM.tooManyRequest);
     expect(mocks.auth).not.toHaveBeenCalled();
     expect(mocks.entitlement).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('checks the link write quota after authentication and before writing', async () => {
     await Promise.all(
@@ -86,7 +112,7 @@ describe('handler', () => {
       ERROR_ENUM.tooManyRequest
     );
     expect(mocks.auth).toHaveBeenCalledOnce();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('does not authenticate or write when the request rate limit cannot reach Redis', async () => {
     vi.mocked(getRedisRuntime().getCommandConnection().multi).mockImplementationOnce(() => {
@@ -94,7 +120,7 @@ describe('handler', () => {
     });
     await expect(request()).rejects.toBe(ERROR_ENUM.tooManyRequest);
     expect(mocks.auth).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('does not write when Redis fails after authentication', async () => {
     mocks.auth.mockImplementationOnce(async () => {
@@ -104,13 +130,13 @@ describe('handler', () => {
       return { appId: link.appId, outLinkConfig: { ...link } };
     });
     await expect(request()).rejects.toBe(ERROR_ENUM.tooManyRequest);
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it.each([TrackEnum.shareBrandExposure, TrackEnum.shareBrandClick])(
     'persists %s before returning without saving the anonymous visitor identity',
     async (event) => {
       expect(await request({ event })).toBeUndefined();
-      const stored = await TrackModel.findOne({ event }).lean();
+      const stored = await tracksCollection().findOne({ event });
       expect(stored).toMatchObject({
         event,
         teamId: link.teamId,
@@ -146,19 +172,19 @@ describe('handler', () => {
   ])('rejects an invalid event, identity or injected fields: %j', async (body) => {
     await expect(request(body)).rejects.toBeDefined();
     expect(mocks.auth).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('does not persist events when link access is denied', async () => {
     mocks.auth.mockRejectedValueOnce(new Error('link access denied'));
     await expect(request()).rejects.toThrow('link access denied');
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it.each(['edition', 'global'])('does not record when disabled by %s', async (disabledBy) => {
     if (disabledBy === 'edition') setTestLicenseActive(false);
     if (disabledBy === 'global') serviceEnv.SHOW_OUTLINK_BRAND = false;
     await request();
     expect(mocks.auth).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it.each([undefined, false])('ignores brands hidden by preference %s', async (isShowBrand) => {
     mocks.auth.mockResolvedValueOnce({
@@ -167,7 +193,7 @@ describe('handler', () => {
     });
     mocks.entitlement.mockResolvedValue(true);
     await request();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('records the restored brand after the hiding entitlement expires', async () => {
     mocks.auth.mockResolvedValueOnce({
@@ -176,26 +202,34 @@ describe('handler', () => {
     });
     await request();
     expect(mocks.entitlement).toHaveBeenCalledWith(link.teamId);
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(1);
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(
+      1
+    );
   });
   it('returns a write failure instead of reporting success', async () => {
-    vi.spyOn(TrackModel, 'create').mockRejectedValueOnce(new Error('database unavailable'));
+    vi.spyOn(getTracksModel(), 'create').mockRejectedValueOnce(new Error('database unavailable'));
     await expect(request()).rejects.toThrow('database unavailable');
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
   it('persists one exposure when the same request is retried concurrently', async () => {
     const results = await Promise.all(Array.from({ length: 8 }, () => request()));
     expect(results).toEqual(Array(8).fill(undefined));
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(1);
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(
+      1
+    );
   });
   it('does not duplicate an exposure when a successful write loses its response', async () => {
-    vi.spyOn(TrackModel, 'create').mockImplementationOnce(async (record: any) => {
-      await new TrackModel(record).save();
+    const tracksModel = getTracksModel();
+    vi.spyOn(tracksModel, 'create').mockImplementationOnce(async (docs: unknown) => {
+      const records = Array.isArray(docs) ? docs : [docs];
+      await tracksCollection().insertMany(records);
       throw new Error('response lost');
     });
     await expect(request()).rejects.toThrow('response lost');
     await expect(request()).resolves.toBeUndefined();
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(1);
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(
+      1
+    );
   });
   it('records separate pages and every click independently', async () => {
     await request();
@@ -203,53 +237,84 @@ describe('handler', () => {
     await request({ eventId: 'x'.repeat(64) });
     await request({ event: TrackEnum.shareBrandClick });
     await request({ event: TrackEnum.shareBrandClick });
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(3);
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandClick })).toBe(2);
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(
+      3
+    );
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandClick })).toBe(2);
   });
   it('keeps legacy exposures without event IDs and other events outside the unique constraint', async () => {
-    await TrackModel.create([
-      { event: TrackEnum.shareBrandExposure },
-      { event: TrackEnum.shareBrandExposure },
-      { event: TrackEnum.shareBrandClick, eventId: 'page-exposure-id' },
-      { event: TrackEnum.shareBrandClick, eventId: 'page-exposure-id' }
+    await tracksCollection().insertMany([
+      { event: TrackEnum.shareBrandExposure, createTime: new Date() },
+      { event: TrackEnum.shareBrandExposure, createTime: new Date() },
+      { event: TrackEnum.shareBrandClick, eventId: 'page-exposure-id', createTime: new Date() },
+      { event: TrackEnum.shareBrandClick, eventId: 'page-exposure-id', createTime: new Date() }
     ]);
     await request();
     await request();
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(3);
-    expect(await TrackModel.countDocuments({ event: TrackEnum.shareBrandClick })).toBe(2);
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandExposure })).toBe(
+      3
+    );
+    expect(await tracksCollection().countDocuments({ event: TrackEnum.shareBrandClick })).toBe(2);
   });
   it('still checks link access before accepting a duplicate exposure', async () => {
     await request();
     mocks.auth.mockRejectedValueOnce(new Error('link access denied'));
     await expect(request()).rejects.toThrow('link access denied');
-    expect(await TrackModel.countDocuments()).toBe(1);
+    expect(await tracksCollection().countDocuments()).toBe(1);
   });
   it.each([
-    new mongoose.mongo.MongoServerError({
-      message: 'unrelated unique index',
-      code: 11000,
-      keyPattern: { _id: 1 }
-    }),
-    new mongoose.mongo.MongoServerError({
-      message: 'write concern failed',
-      code: 64,
-      keyPattern: { event: 1, eventId: 1 }
-    }),
-    new mongoose.mongo.MongoServerError({ message: 'duplicate without key pattern', code: 11000 }),
-    new Error('database unavailable'),
-    null
-  ])('preserves failures unrelated to the exposure unique index: %s', async (error) => {
-    vi.spyOn(TrackModel, 'create').mockRejectedValueOnce(error);
-    await expect(request()).rejects.toBe(error);
-    expect(await TrackModel.countDocuments()).toBe(0);
-  });
+    {
+      error: new mongoose.mongo.MongoServerError({
+        message: 'unrelated unique index',
+        code: 11000,
+        keyPattern: { _id: 1 }
+      }),
+      expectUniqueConflict: true
+    },
+    {
+      error: new mongoose.mongo.MongoServerError({
+        message: 'write concern failed',
+        code: 64,
+        keyPattern: { event: 1, eventId: 1 }
+      }),
+      expectUniqueConflict: false
+    },
+    {
+      error: new mongoose.mongo.MongoServerError({
+        message: 'duplicate without key pattern',
+        code: 11000
+      }),
+      expectUniqueConflict: true
+    },
+    {
+      error: new Error('database unavailable'),
+      expectUniqueConflict: false
+    },
+    {
+      error: null,
+      expectUniqueConflict: false
+    }
+  ])(
+    'preserves failures unrelated to the exposure unique index: %s',
+    async ({ error, expectUniqueConflict }) => {
+      vi.spyOn(getTracksModel(), 'create').mockRejectedValueOnce(error);
+      if (expectUniqueConflict) {
+        await expect(request()).rejects.toBeInstanceOf(DbUniqueConflictError);
+      } else {
+        await expect(request()).rejects.toBe(error);
+      }
+      expect(await tracksCollection().countDocuments()).toBe(0);
+    }
+  );
   it('does not swallow duplicate-key errors when writing clicks', async () => {
     const error = new mongoose.mongo.MongoServerError({
       message: 'click write failed',
       code: 11000,
       keyPattern: { event: 1, eventId: 1 }
     });
-    vi.spyOn(TrackModel, 'create').mockRejectedValueOnce(error);
-    await expect(request({ event: TrackEnum.shareBrandClick })).rejects.toBe(error);
+    vi.spyOn(getTracksModel(), 'create').mockRejectedValueOnce(error);
+    await expect(request({ event: TrackEnum.shareBrandClick })).rejects.toBeInstanceOf(
+      DbUniqueConflictError
+    );
   });
 });

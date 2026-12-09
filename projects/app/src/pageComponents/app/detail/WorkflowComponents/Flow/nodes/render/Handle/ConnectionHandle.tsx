@@ -11,10 +11,6 @@ import { useWorkflowUIValue } from '../../../canvas/canvasState';
 import { WorkflowHandleRenderContext } from './handleRenderContext';
 import { getNodeShellHandleAnchor, type NodeShellHandleModel } from '../../../utils/nodeHandle';
 
-/** 保留稳定数组身份；左右额外偏移由 MySourceHandle/MyTargetHandle 按状态计算。 */
-const sourceTranslate = [9, 0] as [number, number];
-const targetTranslate = [-9, 0] as [number, number];
-
 export const ConnectionSourceHandle = ({
   nodeId,
   sourceType = 'source'
@@ -32,9 +28,8 @@ export const ConnectionSourceHandle = ({
   return (
     <MySourceHandle
       nodeId={nodeId}
-      handleId={getHandleId(nodeId, sourceType, Position.Right)}
+      handleId={getHandleId({ nodeId, type: sourceType, key: Position.Right })}
       position={Position.Right}
-      translate={sourceTranslate}
     />
   );
 };
@@ -53,7 +48,7 @@ export const NodeShellSourceHandles = ({
 }) => (
   <>
     {model.showDefaultSource && <ConnectionSourceHandle nodeId={nodeId} />}
-    {model.sourceHandles.map(({ handleId, translate }, index) => {
+    {model.sourceHandleIds.map((handleId, index) => {
       const anchor = getNodeShellHandleAnchor({ isFolded, center: centers?.get(handleId) });
       return (
         <MySourceHandle
@@ -61,7 +56,6 @@ export const NodeShellSourceHandles = ({
           nodeId={nodeId}
           handleId={handleId}
           position={Position.Right}
-          translate={anchor ? undefined : translate}
           anchor={anchor}
           showHandle={!isFolded || (!model.showDefaultSource && index === 0)}
         />
@@ -82,7 +76,7 @@ export const ConnectionTargetHandle = React.memo(function ConnectionTargetHandle
   const connectingNodeId = connectingEdge?.nodeId ?? nodeId;
   const targetNode = useNode(nodeId, (node) => node?.data);
   const sourceNode = useNode(connectingNodeId, (node) => node?.data);
-  const handleId = getHandleId(nodeId, 'target', Position.Left);
+  const handleId = getHandleId({ nodeId, type: 'target', key: Position.Left });
   const allowed = useMemo(() => {
     if (!connectingEdge) return true;
     if (!runtime || !connectingEdge.nodeId || !connectingEdge.handleId) return false;
@@ -110,7 +104,6 @@ export const ConnectionTargetHandle = React.memo(function ConnectionTargetHandle
       nodeId={nodeId}
       handleId={handleId}
       position={Position.Left}
-      translate={targetTranslate}
       showHandle={allowed}
     />
   );

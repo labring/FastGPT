@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/openapi/support/openapi/tag';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { listOpenApiTags } from '@fastgpt/service/support/openapi/tag/service';
+import { listOpenApiTags } from '@fastgpt/service/support/openapi/tag/orchestration';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 
 async function handler(

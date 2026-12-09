@@ -24,13 +24,17 @@ import { getSecretValue } from '@fastgpt/service/common/secret/utils';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { beforeUpdateAppFormat } from '@fastgpt/service/core/app/controller';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { checkAppResourceReadPermissions } from '@fastgpt/service/support/permission/app/resource';
 import { resolveAppResourcesByPermission } from '@fastgpt/service/core/app/resource/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { describe, expect, it, vi } from 'vitest';
@@ -57,15 +61,18 @@ describe('beforeUpdateAppFormat', () => {
       }
     }));
     const businessValue = { headerSecret: 'ordinary-business-value' };
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
+        nodeId: 'agent-1',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
-          { key: NodeInputKeyEnum.selectedTools, renderTypeList: [], value: tools },
-          { key: 'business', renderTypeList: [], value: businessValue }
-        ]
+          { key: NodeInputKeyEnum.selectedTools, label: '', renderTypeList: [], value: tools },
+          { key: 'business', label: '', renderTypeList: [], value: businessValue }
+        ],
+        outputs: []
       }
-    ] as unknown as StoreNodeItemType[];
+    ];
     tools.forEach(() => mocks.getClientToolPreviewNode.mockRejectedValueOnce(new Error('missing')));
 
     await beforeUpdateAppFormat({ nodes });
@@ -667,6 +674,24 @@ describe('beforeUpdateAppFormat', () => {
       }
     ]);
   });
+
+  it('保存前校验非法 skill source 时抛出 400 入参校验错误', async () => {
+    const invalidNodes = [
+      {
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.skills,
+            renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+            selectedType: FlowNodeInputTypeEnum.selectSkill,
+            value: [{ skillId: 'skill-bad', source: 'invalid-source' }]
+          }
+        ]
+      } as StoreNodeItemType
+    ];
+    const error = await beforeUpdateAppFormat({ nodes: invalidNodes }).catch((err) => err);
+    expect(getZodParseErrorInputSource(error)).toEqual({ inputSource: 'body' });
+  });
 });
 
 describe('checkAppResourceReadPermissions', () => {
@@ -748,7 +773,7 @@ describe('checkAppResourceReadPermissions', () => {
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(owner.tmbId)
       }),
-      MongoResourcePermission.create([
+      insertResourcePermissionDocs([
         {
           resourceType: PerResourceTypeEnum.app,
           resourceId: appFolder._id,
@@ -796,7 +821,7 @@ describe('checkAppResourceReadPermissions', () => {
     });
 
     try {
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
         resourceType: PerResourceTypeEnum.model,
@@ -1000,7 +1025,7 @@ describe('resolveAppResourcesByPermission', () => {
     });
 
     // 仅授权 owner 拥有该工具集的权限，member 无个人权限
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       resourceId: toolset._id,
       teamId: owner.teamId,

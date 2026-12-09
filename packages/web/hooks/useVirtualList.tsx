@@ -111,8 +111,15 @@ export const useVirtualScrollWindow = ({
 /**
  * 计算虚拟列表上下占位高度，支持带固定间距的网格行和无间距的普通列表。
  */
-export const getVirtualPlaceholderHeight = (itemCount: number, itemHeight: number, itemGap = 0) =>
-  itemCount > 0 ? itemCount * itemHeight + (itemCount - 1) * itemGap : 0;
+export const getVirtualPlaceholderHeight = ({
+  itemCount,
+  itemHeight,
+  itemGap = 0
+}: {
+  itemCount: number;
+  itemHeight: number;
+  itemGap?: number;
+}) => (itemCount > 0 ? itemCount * itemHeight + (itemCount - 1) * itemGap : 0);
 
 /**
  * 根据容器滚动位置计算虚拟列表窗口。
@@ -180,8 +187,14 @@ const useVirtualWindow = <T,>({
 
   return {
     list,
-    topPlaceholderHeight: getVirtualPlaceholderHeight(range.start, rowHeight),
-    bottomPlaceholderHeight: getVirtualPlaceholderHeight(data.length - range.end, rowHeight)
+    topPlaceholderHeight: getVirtualPlaceholderHeight({
+      itemCount: range.start,
+      itemHeight: rowHeight
+    }),
+    bottomPlaceholderHeight: getVirtualPlaceholderHeight({
+      itemCount: data.length - range.end,
+      itemHeight: rowHeight
+    })
   };
 };
 

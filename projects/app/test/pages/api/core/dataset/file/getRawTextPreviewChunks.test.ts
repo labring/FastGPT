@@ -2,13 +2,19 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  handler: undefined as ((req: ApiRequestProps) => Promise<unknown>) | undefined,
   authDataset: vi.fn(),
   rawText2Chunks: vi.fn(),
-  replaceS3KeysToPreviewUrls: vi.fn(async (values: string[]) => values)
+  replaceS3KeysToPreviewUrls: vi.fn(
+    async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+  )
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (handler: (req: ApiRequestProps) => Promise<unknown>) => {
+    mocks.handler = handler;
+    return handler;
+  }
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -54,15 +60,16 @@ vi.mock('@fastgpt/service/common/s3/utils/preview', () => ({
   replaceS3KeysToPreviewUrls: mocks.replaceS3KeysToPreviewUrls
 }));
 
-import handler from '@/pages/api/core/dataset/file/getRawTextPreviewChunks';
+import '@/pages/api/core/dataset/file/getRawTextPreviewChunks';
 
 const datasetId = '507f1f77bcf86cd799439011';
-const previewHandler = handler as unknown as (req: ApiRequestProps) => Promise<unknown>;
 
-const callHandler = (body: Record<string, unknown>) =>
-  previewHandler({
+const callHandler = (body: Record<string, unknown>) => {
+  if (!mocks.handler) throw new Error('API handler not registered');
+  return mocks.handler({
     body
   } as ApiRequestProps);
+};
 
 describe('getRawTextPreviewChunks', () => {
   beforeEach(() => {
@@ -114,11 +121,11 @@ describe('getRawTextPreviewChunks', () => {
         maxChunks: 50_000
       })
     );
-    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      ['hello', ''],
-      { ttlMs: 24 * 60 * 60 * 1000 },
-      expect.objectContaining({ filter: expect.any(Function) })
-    );
+    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: ['hello', ''],
+      expiry: { ttlMs: 24 * 60 * 60 * 1000 },
+      options: expect.objectContaining({ filter: expect.any(Function) })
+    });
   });
 
   // 预览必须和导入走同一条分块路径，否则智能分块的预览结果与实际入库结果不一致。

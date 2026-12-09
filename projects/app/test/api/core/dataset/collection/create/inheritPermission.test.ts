@@ -22,7 +22,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -42,7 +45,7 @@ const setupDataset = async () => {
     vectorModel: 'text-embedding-ada-002',
     collectionPermissionEnabled: true
   });
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.dataset,
     teamId,
     resourceId: dataset._id,
@@ -60,10 +63,11 @@ const collectionPermissions = async ({
   teamId: string;
   collectionId: string;
 }) => {
-  const rows = await MongoResourcePermission.find(
-    { resourceType: PerResourceTypeEnum.collection, teamId, resourceId: collectionId },
-    'tmbId permission'
-  ).lean();
+  const rows = await findResourcePermissionDocs({
+    resourceType: PerResourceTypeEnum.collection,
+    teamId,
+    resourceId: collectionId
+  });
   return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
 };
 

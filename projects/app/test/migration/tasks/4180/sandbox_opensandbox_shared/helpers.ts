@@ -11,11 +11,9 @@ import {
   SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
+import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import type { SystemMigrationContext } from '@/migration/registry';
 
 export type SandboxS3MockState = {
@@ -45,7 +43,7 @@ export const createSandboxS3SourceMock = (state: SandboxS3MockState) => ({
     }
     return state.objects.has(key);
   }),
-  deleteArchiveObject: vi.fn(async ({ key }: { key: string }) => {
+  removeObject: vi.fn(async (key: string) => {
     state.deleteArchiveObjectSpy?.(key);
     state.objects.delete(key);
   }),
@@ -185,6 +183,6 @@ export const insertLegacySandboxRow = async (overrides: Record<string, unknown> 
 /** 向 4.18.0 新集合 `agent_sandbox_instances_v3` 插入测试夹具文档。 */
 export const insertV3SandboxRow = async (overrides: Record<string, unknown> = {}) => {
   const doc = buildMigrationSandboxDoc(overrides);
-  await MongoSandboxInstance.collection.insertOne(doc as any);
+  await getSandboxInstanceCollection().insertOne(doc);
   return doc;
 };

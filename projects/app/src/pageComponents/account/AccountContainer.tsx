@@ -7,6 +7,8 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import SecondaryNavigationContainer, {
   type SecondaryNavigationTab
 } from '@/pageComponents/common/SecondaryNavigationContainer';
+import { usePendingLeaveCount } from '@/web/support/user/team/usePendingLeaveCount';
+import { clearToken } from '@/web/support/user/auth';
 
 export enum TabEnum {
   'info' = 'info',
@@ -34,6 +36,7 @@ const AccountContainer = ({
   const { userInfo, setUserInfo } = useUserStore();
   const { feConfigs } = useSystemStore();
   const router = useRouter();
+  const pendingLeaveCount = usePendingLeaveCount();
 
   const showThirdPartyTab =
     feConfigs?.show_openai_account === true ||
@@ -55,7 +58,8 @@ const AccountContainer = ({
           {
             icon: 'support/user/usersLight',
             label: t('account:team'),
-            value: TabEnum.team
+            value: TabEnum.team,
+            showDot: pendingLeaveCount > 0
           },
           {
             icon: 'support/usage/usageRecordLight',
@@ -148,8 +152,9 @@ const AccountContainer = ({
     (tab: string) => {
       if (tab === TabEnum.loginout) {
         openConfirm({
-          onConfirm: () => {
+          onConfirm: async () => {
             setUserInfo(null);
+            await clearToken({ revoke: true })?.catch(() => {});
             router.replace('/login');
           }
         })();

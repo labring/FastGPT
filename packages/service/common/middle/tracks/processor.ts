@@ -1,9 +1,15 @@
 import { delay } from '@fastgpt/global/common/system/utils';
-import { TrackModel } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import {
+  TrackCountBatchItemSchema,
+  type TrackCountBatchItem
+} from '@fastgpt/dal/db/repos/track/repo.type';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { getLogger, LogCategories } from '../../logger';
 
 const logger = getLogger(LogCategories.EVENT.TRACK);
+const trackRepo = injectRepo(TrackRepoToken);
 
 // 埋点计数批量写入统一使用固定间隔，单位为毫秒。
 const TRACK_BATCH_INTERVAL_MS = 5_000;
@@ -46,90 +52,49 @@ export const countTrackTimer = async () => {
     const currentTenMinuteBoundary = getCurrentTenMinuteBoundary();
     const currentMinuteBoundary = getCurrentMinuteBoundary();
 
-    const bulkOps = queuedItems
-      .map(({ event, count, data }) => {
-        if (event === TrackEnum.workflowBuilderClick) {
-          return [
-            {
-              updateOne: {
-                filter: { event, createTime: data.createTime },
-                update: {
-                  $setOnInsert: { event, createTime: data.createTime },
-                  $inc: { 'data.count': count }
-                },
-                upsert: true
-              }
-            }
-          ];
-        }
+    const batchItems: TrackCountBatchItem[] = [];
+    for (const { event, count, data } of queuedItems) {
+      let candidate: unknown;
+      if (event === TrackEnum.workflowBuilderClick) {
+        candidate = {
+          event,
+          count,
+          createTime: data.createTime
+        };
+      } else if (event === TrackEnum.datasetSearch) {
+        candidate = {
+          event,
+          count,
+          teamId: data.teamId,
+          datasetId: data.datasetId,
+          createTime: currentTenMinuteBoundary
+        };
+      } else if (event === TrackEnum.teamChatQPM) {
+        candidate = {
+          event,
+          count,
+          teamId: data.teamId,
+          createTime: currentMinuteBoundary
+        };
+      } else {
+        continue;
+      }
 
-        if (event === TrackEnum.datasetSearch) {
-          const { teamId, datasetId } = data;
+      // 按独立子项逐条校验并隔离畸形数据，避免单条异常项在整批刷盘时导致全平台 5s 窗口计数整体丢失。
+      const parsed = TrackCountBatchItemSchema.safeParse(candidate);
+      if (!parsed.success) {
+        logger.warn('Dropped invalid count track batch item', {
+          event,
+          issues: parsed.error.issues
+        });
+        continue;
+      }
+      batchItems.push(parsed.data);
+    }
 
-          return [
-            {
-              updateOne: {
-                filter: {
-                  event,
-                  teamId,
-                  createTime: currentTenMinuteBoundary,
-                  'data.datasetId': datasetId
-                },
-                update: [
-                  {
-                    $set: {
-                      event,
-                      teamId,
-                      createTime: { $ifNull: ['$createTime', currentTenMinuteBoundary] },
-                      data: {
-                        datasetId,
-                        count: { $add: [{ $ifNull: ['$data.count', 0] }, count] }
-                      }
-                    }
-                  }
-                ],
-                upsert: true
-              }
-            }
-          ];
-        }
-
-        if (event === TrackEnum.teamChatQPM) {
-          const { teamId } = data;
-
-          return [
-            {
-              updateOne: {
-                filter: {
-                  event,
-                  teamId,
-                  createTime: currentMinuteBoundary
-                },
-                update: [
-                  {
-                    $set: {
-                      event,
-                      teamId,
-                      createTime: { $ifNull: ['$createTime', currentMinuteBoundary] },
-                      data: {
-                        requestCount: { $add: [{ $ifNull: ['$data.requestCount', 0] }, count] }
-                      }
-                    }
-                  }
-                ],
-                upsert: true
-              }
-            }
-          ];
-        }
-
-        return [];
-      })
-      .flat();
-
-    if (bulkOps.length > 0) {
-      await TrackModel.bulkWrite(bulkOps);
-      logger.info('Track timer processing succeeded', { operations: bulkOps.length });
+    if (batchItems.length > 0) {
+      await trackRepo.flushCountBatch({ items: batchItems });
+      logger.info('Track timer processing succeeded', { operations: batchItems.length });
     }
   } catch (error) {
     logger.error('Track timer processing failed', { error });

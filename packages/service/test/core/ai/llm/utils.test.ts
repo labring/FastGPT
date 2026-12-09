@@ -20,6 +20,7 @@ import {
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { Readable } from 'node:stream';
 
 // Mock external dependencies
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -36,13 +37,6 @@ vi.mock('@fastgpt/service/common/file/image/utils', () => ({
   getImageBase64: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/common/system/log', () => ({
-  addLog: {
-    info: vi.fn(),
-    warn: vi.fn()
-  }
-}));
-
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   axios: {
     head: vi.fn(),
@@ -50,15 +44,21 @@ vi.mock('@fastgpt/service/common/api/axios', () => ({
   }
 }));
 
+vi.mock('@fastgpt/service/common/s3/download', () => ({
+  openS3DownloadAliasByUrl: vi.fn()
+}));
+
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
 import { getImageBase64 } from '@fastgpt/service/common/file/image/utils';
 import { axios } from '@fastgpt/service/common/api/axios';
+import { openS3DownloadAliasByUrl } from '@fastgpt/service/common/s3/download';
 import { createFileClassificationContext } from '@fastgpt/service/common/file/classification';
 
 const mockCountGptMessagesTokens = vi.mocked(countGptMessagesTokens);
 const mockGetImageBase64 = vi.mocked(getImageBase64);
 const mockAxiosHead = vi.mocked(axios.head);
 const mockAxiosGet = vi.mocked(axios.get);
+const mockOpenS3DownloadAliasByUrl = vi.mocked(openS3DownloadAliasByUrl);
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 const originalPreviewProxyUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
 
@@ -788,6 +788,60 @@ describe('loadRequestMessages function tests', () => {
       expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     });
 
+    it('强制 base64 时本实例音频短链直读存储，不走 HTTP 自取', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
+      const url = '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
+      const buffer = Buffer.from('audio bytes');
+      mockOpenS3DownloadAliasByUrl.mockResolvedValueOnce({
+        stream: Readable.from([buffer]),
+        filename: 'voice.mp3',
+        contentType: 'audio/mpeg',
+        contentLength: buffer.length
+      });
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url }]
+          }
+        ],
+        useAudio: true
+      });
+
+      expect(result[0].content).toEqual([
+        { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
+      ]);
+      expect(mockOpenS3DownloadAliasByUrl).toHaveBeenCalledWith({
+        url,
+        abortSignal: expect.any(AbortSignal)
+      });
+      expect(mockAxiosGet).not.toHaveBeenCalled();
+
+      // 已知 contentLength 超过响应体上限时，直接销毁流并拒绝，不再消费流数据。
+      const oversizedStream = new Readable({ read() {} });
+      const destroySpy = vi.spyOn(oversizedStream, 'destroy');
+      mockOpenS3DownloadAliasByUrl.mockResolvedValueOnce({
+        stream: oversizedStream,
+        filename: 'large.mp3',
+        contentType: 'audio/mpeg',
+        contentLength:
+          (getTestInstanceConfig().resource.serviceAxiosMaxContentLength + 1) * 1024 * 1024
+      });
+      await expect(
+        loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url }]
+            }
+          ],
+          useAudio: true
+        })
+      ).rejects.toThrow('exceeds maximum allowed size');
+      expect(destroySpy).toHaveBeenCalled();
+    });
+
     it.each(
       ([ChatFileTypeEnum.audio, ChatFileTypeEnum.video] as const).flatMap((fileType) =>
         [false, true].map((base64) => ({ fileType, base64 }))
@@ -1262,7 +1316,75 @@ describe('loadRequestMessages function tests', () => {
   });
 
   describe('Image processing', () => {
-    it('should load local image to base64', async () => {
+    it('should drop relative media URLs as invalid when multipleDataToBase64 is false', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      const attachedMediaUrls = new Map<string, any>();
+      const resolveFile = vi.fn();
+      const fileContext = {
+        ...createFileClassificationContext(),
+        resolveFile
+      };
+      const messages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [
+            { type: 'text', text: '分析附件' },
+            { type: 'image_url', image_url: { url: '/local/image.png' } },
+            {
+              type: 'input_audio',
+              input_audio: {
+                data: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B',
+                format: 'mp3'
+              }
+            },
+            {
+              type: 'video_url',
+              video_url: {
+                url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+              }
+            },
+            {
+              type: 'file_url',
+              url: '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A'
+            }
+          ]
+        }
+      ];
+
+      const result = await loadRequestMessages({
+        messages,
+        useVision: true,
+        useAudio: true,
+        useVideo: true,
+        fileContext,
+        attachedMediaUrls
+      });
+
+      expect(result).toHaveLength(1);
+      expect(result[0].content).toBe('分析附件');
+      expect(attachedMediaUrls.size).toBe(0);
+      expect(resolveFile).not.toHaveBeenCalled();
+
+      const onlyRelative = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [{ type: 'image_url', image_url: { url: '/local/image.png' } }]
+          }
+        ],
+        useVision: true
+      });
+      expect(onlyRelative).toEqual([
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'null' }
+      ]);
+      expect(mockGetImageBase64).not.toHaveBeenCalled();
+      expect(mockOpenS3DownloadAliasByUrl).not.toHaveBeenCalled();
+      expect(mockAxiosGet).not.toHaveBeenCalled();
+      expect(mockAxiosHead).not.toHaveBeenCalled();
+    });
+
+    it('should load relative image to base64 when multipleDataToBase64 is true', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
       const messages: ChatCompletionMessageParam[] = [
         {
           role: ChatCompletionRequestMessageRoleEnum.User,
@@ -2227,6 +2349,92 @@ describe('loadRequestMessages function tests', () => {
           image_url: { url: imageUrl }
         }
       ]);
+    });
+
+    it('records original URLs for short-text extracted media even when converted to base64', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
+      const extractedUrl = 'https://example.com/extracted.png';
+      mockGetImageBase64.mockResolvedValue({
+        completeBase64: 'data:image/png;base64,extracted',
+        base64: 'extracted',
+        mime: 'image/png'
+      });
+      const attachedMediaUrls = new Map<
+        string,
+        ChatFileTypeEnum.image | ChatFileTypeEnum.audio | ChatFileTypeEnum.video
+      >();
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: `Please check ${extractedUrl}`
+          }
+        ],
+        useVision: true,
+        extractFiles: true,
+        attachedMediaUrls
+      });
+
+      expect(result[0].content).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,extracted' } },
+        { type: 'text', text: `Please check ${extractedUrl}` }
+      ]);
+      expect(attachedMediaUrls).toEqual(new Map([[extractedUrl, ChatFileTypeEnum.image]]));
+    });
+
+    it('records tool images only when download succeeds and omits dropped tool images', async () => {
+      const okUrl = 'https://example.com/tool-ok.png';
+      const failedUrl = 'https://example.com/tool-failed.png';
+      mockGetImageBase64.mockImplementation(async (url: string) => {
+        if (url === okUrl) {
+          return {
+            completeBase64: 'data:image/png;base64,ok',
+            base64: 'ok',
+            mime: 'image/png'
+          };
+        }
+        throw new Error('404 Not Found');
+      });
+      const attachedMediaUrls = new Map<
+        string,
+        ChatFileTypeEnum.image | ChatFileTypeEnum.audio | ChatFileTypeEnum.video
+      >();
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_tool_img',
+                type: 'function',
+                function: { name: 'screenshot', arguments: '{}' }
+              }
+            ]
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Tool,
+            tool_call_id: 'call_tool_img',
+            content: [
+              { type: 'text', text: 'screenshots captured' },
+              { type: 'image_url', image_url: { url: okUrl } },
+              { type: 'image_url', image_url: { url: failedUrl } }
+            ]
+          }
+        ],
+        useVision: true,
+        attachedMediaUrls
+      });
+
+      expect(result).toHaveLength(3);
+      expect(result[2]).toEqual({
+        role: ChatCompletionRequestMessageRoleEnum.User,
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,ok' } }]
+      });
+      expect(attachedMediaUrls).toEqual(new Map([[okUrl, ChatFileTypeEnum.image]]));
+      expect(attachedMediaUrls.has(failedUrl)).toBe(false);
     });
   });
 });

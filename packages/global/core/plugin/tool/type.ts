@@ -12,23 +12,25 @@ export const SystemToolBasicConfigSchema = z.object({
   pluginOrder: z.number().optional()
 });
 
+/** SystemTool 自定义配置（工作流工具含完整元数据；系统插件覆盖标签时可仅存 tags） */
+export const SystemPluginToolCustomConfigSchema = z.object({
+  name: z.string().optional(),
+  avatar: z.string().optional(),
+  intro: z.string().optional(),
+  version: z.string().optional(),
+  tags: z.array(z.string()).nullish(),
+  associatedPluginId: z.string().optional(),
+  userGuide: z.string().optional(),
+  author: z.string().optional()
+});
+export type SystemPluginToolCustomConfigType = z.infer<typeof SystemPluginToolCustomConfigSchema>;
+
 /** SystemTool 配置数据库里面的存储结构 */
 export const SystemPluginToolCollectionSchema = SystemToolBasicConfigSchema.extend({
   pluginId: z.string(),
   promoteTags: z.array(UserTagsSchema).nullish(),
   hideTags: z.array(UserTagsSchema).nullish(),
-  customConfig: z
-    .object({
-      name: z.string(),
-      avatar: z.string().optional(),
-      intro: z.string().optional(),
-      version: z.string(),
-      tags: z.array(z.string()).nullish(),
-      associatedPluginId: z.string().optional(),
-      userGuide: z.string().optional(),
-      author: z.string().optional()
-    })
-    .optional(),
+  customConfig: SystemPluginToolCustomConfigSchema.optional(),
   secretsVal: z.record(z.string(), z.any()).nullish(),
 
   /** @deprecated */

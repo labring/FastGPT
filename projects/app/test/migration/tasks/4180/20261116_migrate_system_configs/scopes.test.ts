@@ -1,13 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
 } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  findOneSystemInstanceConfigDoc,
+  findSystemInstanceConfigDocs,
+  getSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
 import {
   migrateLegacyConfigScopes,
   verifyLegacyConfigScopes
@@ -18,6 +28,22 @@ import {
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/secrets';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
+afterEach(async () => {
+  await closeDbRuntime();
+  configureDalRuntime({
+    dialect: 'mongo',
+    mainWriteUrl: process.env.MONGODB_URI!,
+    logWriteUrl: process.env.MONGODB_LOG_URI
+  });
+});
 
 const objectId = (value: number) => new Types.ObjectId(value.toString(16).padStart(24, '0'));
 const scopeValues = {
@@ -77,8 +103,8 @@ const invalidValues = [
   ],
   ['activityAd', { activityAdLink: { private: 'private-invalid-value' } }, 'activityAdLink']
 ] as const;
-
-const readTargets = () => MongoSystemInstanceConfig.find({}).sort({ domain: 1 }).lean();
+const getCollection = () => getSystemInstanceConfigCollection();
+const readTargets = () => findSystemInstanceConfigDocs({}, { sort: { domain: 1 } });
 
 describe('migrateLegacyConfigScopes', () => {
   it('encrypts old model probe tokens on import and when rescanning existing scopes', async () => {
@@ -89,20 +115,18 @@ describe('migrateLegacyConfigScopes', () => {
 
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
-    const imported = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
-    expect(imported?.overrides.webhookToken).toEqual({ secret: expect.any(String) });
+    const imported = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
+    expect(asRecord(imported?.overrides).webhookToken).toEqual({ secret: expect.any(String) });
     expect(decryptDomainSecrets('modelStatusProbe', imported?.overrides)).toMatchObject({
       enabled: true,
       intervalMinutes: 10,
       webhookToken: 'old-webhook-token'
     });
     await migrateLegacyConfigScopes();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean()).toEqual(
-      imported
-    );
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' })).toEqual(imported);
 
     // 旧版本可能已创建目标 scope，补迁扫尾必须原地加密且复跑不改变密文或 revision。
-    await MongoSystemInstanceConfig.collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'modelStatusProbe' },
       { $set: { 'overrides.webhookToken': 'existing-webhook-token' }, $inc: { revision: 1 } }
     );
@@ -110,16 +134,14 @@ describe('migrateLegacyConfigScopes', () => {
     await encryptStoredConfigSecrets({ assertActive: async () => {} });
     await verifyStoredConfigSecrets();
     await verifyLegacyConfigScopes();
-    const migrated = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
-    expect(migrated?.overrides.webhookToken).toEqual({ secret: expect.any(String) });
-    expect(decryptDomainSecrets('modelStatusProbe', migrated?.overrides).webhookToken).toBe(
-      'existing-webhook-token'
-    );
+    const migrated = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
+    expect(asRecord(migrated?.overrides).webhookToken).toEqual({ secret: expect.any(String) });
+    expect(
+      asRecord(decryptDomainSecrets('modelStatusProbe', migrated?.overrides)).webhookToken
+    ).toBe('existing-webhook-token');
     expect(migrated?.revision).toBe((imported?.revision ?? 0) + 2);
     await encryptStoredConfigSecrets({ assertActive: async () => {} });
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean()).toEqual(
-      migrated
-    );
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' })).toEqual(migrated);
   });
 
   it('retains encrypted payment credentials while merging legacy plans', async () => {
@@ -129,7 +151,7 @@ describe('migrateLegacyConfigScopes', () => {
         payment: { alipay: { appPrivateKey: 'existing-private-key' } }
       }
     });
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'commercial',
       overrides: stored,
       revision: 4
@@ -138,10 +160,10 @@ describe('migrateLegacyConfigScopes', () => {
 
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
-    const commercial = await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean();
-    expect(commercial?.overrides.payment.alipay.appPrivateKey).toEqual(
-      stored.payment.alipay.appPrivateKey
-    );
+    const commercial = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
+    expect(
+      asRecord(asRecord(asRecord(commercial?.overrides).payment).alipay).appPrivateKey
+    ).toEqual(stored.payment.alipay.appPrivateKey);
     expect(decryptDomainSecrets('commercial', commercial?.overrides)).toMatchObject({
       payment: { alipay: { appPrivateKey: 'existing-private-key' } },
       subPlans: normalizedPlans
@@ -201,14 +223,14 @@ describe('migrateLegacyConfigScopes', () => {
       },
       { type: 'proEnv', value: { teamMode: 'multi' } }
     ]);
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'proEnv',
       overrides: { teamMode: 'single' },
       revision: 8,
       updatedBy: { actor: 'system' }
     });
     const beforeSources = await MongoSystemConfigs.find({}).sort({ _id: 1 }).lean();
-    const proBefore = await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean();
+    const proBefore = await findOneSystemInstanceConfigDoc({ domain: 'proEnv' });
 
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
@@ -243,9 +265,11 @@ describe('migrateLegacyConfigScopes', () => {
     }
     const license = targets.find((doc) => doc.domain === 'license');
     const instance = targets.find((doc) => doc.domain === 'instanceId');
-    expect(license?.overrides.data.instanceId).toBe(instance?.overrides.instanceId);
+    expect(asRecord(asRecord(license?.overrides).data).instanceId).toBe(
+      asRecord(instance?.overrides).instanceId
+    );
     expect(await MongoSystemConfigs.find({}).sort({ _id: 1 }).lean()).toEqual(beforeSources);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toEqual(proBefore);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toEqual(proBefore);
 
     await migrateLegacyConfigScopes();
     expect(await readTargets()).toEqual(targets);
@@ -256,19 +280,19 @@ describe('migrateLegacyConfigScopes', () => {
       { type: 'license', value: { license: 12345 } },
       { type: 'systemMsgModal', value: scopeValues.systemMsgModal }
     ]);
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'license',
       overrides: scopeValues.license,
       revision: 7,
       updatedBy: { actor: 'admin', username: 'test-admin' }
     });
-    const original = await MongoSystemInstanceConfig.findOne({ domain: 'license' }).lean();
+    const original = await findOneSystemInstanceConfigDoc({ domain: 'license' });
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
     await migrateLegacyConfigScopes();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'license' }).lean()).toEqual(original);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'license' })).toEqual(original);
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'operations' }).lean())?.overrides
+      asRecord((await findOneSystemInstanceConfigDoc({ domain: 'operations' }))?.overrides)
         .systemMsgModal
     ).toEqual(scopeValues.systemMsgModal);
   });
@@ -295,10 +319,10 @@ describe('migrateLegacyConfigScopes', () => {
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean())?.overrides.subPlans
+      asRecord((await findOneSystemInstanceConfigDoc({ domain: 'commercial' }))?.overrides).subPlans
     ).toEqual(normalizedPlans);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'langfuse' }).lean()).toBeNull();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toBeNull();
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'langfuse' })).toBeNull();
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toBeNull();
   });
 
   it('merges legacy instance scopes before old records while retaining existing commercial and operations fields', async () => {
@@ -307,7 +331,7 @@ describe('migrateLegacyConfigScopes', () => {
       { type: 'operationalAd', value: { id: 'older-record' } },
       { type: 'activityAd', value: scopeValues.activityAd }
     ]);
-    await MongoSystemInstanceConfig.create([
+    await seedSystemInstanceConfigDocs([
       {
         domain: 'commercial',
         overrides: { payment: { wx: { appId: 'existing-payment' } } },
@@ -321,7 +345,7 @@ describe('migrateLegacyConfigScopes', () => {
         updatedBy: { actor: 'admin' }
       }
     ]);
-    await MongoSystemInstanceConfig.collection.insertMany([
+    await getCollection().insertMany([
       {
         domain: 'subPlans',
         overrides: scopeValues.subPlans,
@@ -343,13 +367,13 @@ describe('migrateLegacyConfigScopes', () => {
         schemaVersion: 1,
         explicitDefaultPaths: []
       }
-    ] as any);
+    ]);
     const sources = await MongoSystemConfigs.find({}).sort({ _id: 1 }).lean();
 
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
-    const commercial = await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean();
-    const operations = await MongoSystemInstanceConfig.findOne({ domain: 'operations' }).lean();
+    const commercial = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
+    const operations = await findOneSystemInstanceConfigDoc({ domain: 'operations' });
     expect(commercial).toMatchObject({
       overrides: { payment: { wx: { appId: 'existing-payment' } }, subPlans: normalizedPlans },
       explicitDefaultPaths: ['subPlans.communitySupportTip'],
@@ -364,7 +388,7 @@ describe('migrateLegacyConfigScopes', () => {
       revision: 5
     });
     expect(
-      await MongoSystemInstanceConfig.collection.countDocuments({
+      await getCollection().countDocuments({
         domain: { $in: ['subPlans', 'systemMsgModal', 'operationalAd', 'activityAd'] }
       })
     ).toBe(0);
@@ -381,7 +405,7 @@ describe('migrateLegacyConfigScopes', () => {
       { type: 'operationalAd', value: { id: 'old-ad', operationalAdLink: 'https://old.test' } },
       { type: 'activityAd', value: { id: 'not-revived' } }
     ]);
-    await MongoSystemInstanceConfig.create([
+    await seedSystemInstanceConfigDocs([
       { domain: 'commercial', overrides: { subPlans: {} }, revision: 7 },
       {
         domain: 'operations',
@@ -390,13 +414,11 @@ describe('migrateLegacyConfigScopes', () => {
         revision: 3
       }
     ]);
-    const commercialBefore = await MongoSystemInstanceConfig.findOne({
-      domain: 'commercial'
-    }).lean();
+    const commercialBefore = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
-    const operations = await MongoSystemInstanceConfig.findOne({ domain: 'operations' }).lean();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean()).toEqual(
+    const operations = await findOneSystemInstanceConfigDoc({ domain: 'operations' });
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'commercial' })).toEqual(
       commercialBefore
     );
     expect(operations).toMatchObject({
@@ -414,59 +436,60 @@ describe('migrateLegacyConfigScopes', () => {
       type: 'subPlans',
       value: { ...scopeValues.subPlans, communitySupportTip: 'old tip' }
     });
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'commercial',
       overrides: { showCoupon: true },
       explicitDefaultPaths: ['subPlans.communitySupportTip'],
       revision: 2
     });
     await migrateLegacyConfigScopes();
-    const commercial = await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean();
+    const commercial = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
     expect(commercial).toMatchObject({
       overrides: { showCoupon: true, subPlans: { extraPoints: normalizedPlans.extraPoints } },
       explicitDefaultPaths: ['subPlans.communitySupportTip'],
       revision: 3
     });
-    expect(commercial?.overrides.subPlans).not.toHaveProperty('communitySupportTip');
+    expect(asRecord(commercial?.overrides).subPlans).not.toHaveProperty('communitySupportTip');
   });
 
   it('migrates selected invalid source fields without discarding valid sibling scopes', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'commercial',
       overrides: { showCoupon: true },
       revision: 3
     });
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       domain: 'subPlans',
       overrides: scopeValues.subPlans,
       revision: 1,
       schemaVersion: 1,
       explicitDefaultPaths: []
-    } as any);
+    });
     await MongoSystemConfigs.create({ type: 'activityAd', value: { activityAdLink: 123 } });
     await migrateLegacyConfigScopes();
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'operations' }).lean())?.overrides
-        .activityAd.activityAdLink
+      asRecord(
+        asRecord((await findOneSystemInstanceConfigDoc({ domain: 'operations' }))?.overrides)
+          .activityAd
+      ).activityAdLink
     ).toBe(123);
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean())?.overrides
+      asRecord((await findOneSystemInstanceConfigDoc({ domain: 'commercial' }))?.overrides)
         .showCoupon
     ).toBe(true);
   });
 
   it('retries a concurrent administrator update and never overwrites it with an older source', async () => {
-    await MongoSystemInstanceConfig.create({ domain: 'commercial', overrides: {}, revision: 4 });
+    await seedSystemInstanceConfigDocs({ domain: 'commercial', overrides: {}, revision: 4 });
     await MongoSystemConfigs.create({ type: 'subPlans', value: scopeValues.subPlans });
-    const collection = MongoSystemInstanceConfig.collection;
-    const originalUpdateOne = collection.updateOne.bind(collection);
+    const commercial = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
     let changed = false;
-    const spy = vi
-      .spyOn(collection, 'updateOne')
-      .mockImplementation(async (filter, update, options) => {
-        if (!changed && filter.domain === 'commercial') {
+    await withSystemInstanceConfigRepoOverride({
+      method: 'updateRawByCas',
+      override: async (params, original) => {
+        if (!changed && params.data.id === commercial?._id?.toString()) {
           changed = true;
-          await originalUpdateOne(
+          await getCollection().updateOne(
             { domain: 'commercial', revision: 4 },
             {
               $set: { 'overrides.subPlans': {}, updatedBy: { actor: 'admin' } },
@@ -474,21 +497,18 @@ describe('migrateLegacyConfigScopes', () => {
             }
           );
         }
-        return originalUpdateOne(filter, update, options);
-      });
-    try {
-      await migrateLegacyConfigScopes();
-      expect(changed).toBe(true);
-      expect(
-        await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean()
-      ).toMatchObject({
-        overrides: { subPlans: {} },
-        revision: 5,
-        updatedBy: { actor: 'admin' }
-      });
-    } finally {
-      spy.mockRestore();
-    }
+        return original(params);
+      },
+      run: async () => {
+        await migrateLegacyConfigScopes();
+      }
+    });
+    expect(changed).toBe(true);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'commercial' })).toMatchObject({
+      overrides: { subPlans: {} },
+      revision: 5,
+      updatedBy: { actor: 'admin' }
+    });
   });
 
   it('selects the latest instance identity deterministically when the historical fixed id is missing', async () => {
@@ -498,9 +518,9 @@ describe('migrateLegacyConfigScopes', () => {
       { _id: objectId(11), type: 'instanceId', value: scopeValues.instanceId, createTime }
     ]);
     await migrateLegacyConfigScopes();
-    expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'instanceId' }).lean())?.overrides
-    ).toEqual(scopeValues.instanceId);
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'instanceId' }))?.overrides).toEqual(
+      scopeValues.instanceId
+    );
   });
 
   it('does not create scopes when no relevant legacy data exists', async () => {
@@ -529,8 +549,9 @@ describe('migrateLegacyConfigScopes', () => {
             : ['systemMsgModal', 'operationalAd', 'activityAd'].includes(domain)
               ? 'operations'
               : domain;
-        const target = (await MongoSystemInstanceConfig.findOne({ domain: targetDomain }).lean())
-          ?.overrides;
+        const target = asRecord(
+          (await findOneSystemInstanceConfigDoc({ domain: targetDomain }))?.overrides
+        );
         expect(
           domain === 'subPlans'
             ? target.subPlans
@@ -555,7 +576,7 @@ describe('migrateLegacyConfigScopes', () => {
     await expect(
       mongoSessionRun(async (session) => {
         await migrateLegacyConfigScopes(session);
-        expect(await MongoSystemInstanceConfig.countDocuments().session(session)).toBe(3);
+        expect(await getCollection().countDocuments({}, { session })).toBe(3);
         throw new Error('rollback');
       })
     ).rejects.toThrow('rollback');
@@ -564,8 +585,8 @@ describe('migrateLegacyConfigScopes', () => {
   });
 
   it('merges plans into an existing commercial document keyed by legacy string _id without ObjectId cast failure', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
-      _id: 'commercial' as any,
+    await getCollection().insertOne({
+      _id: 'commercial',
       domain: 'commercial',
       schemaVersion: 1,
       revision: 3,
@@ -582,7 +603,7 @@ describe('migrateLegacyConfigScopes', () => {
     await migrateLegacyConfigScopes();
     await verifyLegacyConfigScopes();
 
-    const doc = await MongoSystemInstanceConfig.collection.findOne({ domain: 'commercial' });
+    const doc = await getCollection().findOne({ domain: 'commercial' });
     expect(doc).toMatchObject({
       _id: 'commercial',
       revision: 4,
@@ -591,6 +612,103 @@ describe('migrateLegacyConfigScopes', () => {
         subPlans: normalizedPlans
       }
     });
+  });
+
+  it('does not crash when existing merged-domain overrides are corrupted non-record values', async () => {
+    await getCollection().insertMany([
+      {
+        _id: 'operations',
+        domain: 'operations',
+        schemaVersion: 1,
+        revision: 2,
+        overrides: ['corrupt'],
+        explicitDefaultPaths: [],
+        createdAt: new Date(),
+        updatedAt: new Date()
+      },
+      {
+        _id: 'commercial',
+        domain: 'commercial',
+        schemaVersion: 1,
+        revision: 2,
+        overrides: 'corrupt-commercial',
+        explicitDefaultPaths: [],
+        createdAt: new Date(),
+        updatedAt: new Date()
+      }
+    ]);
+    await MongoSystemConfigs.create([
+      { type: 'systemMsgModal', value: scopeValues.systemMsgModal },
+      { type: 'fastgpt', value: { subPlans: scopeValues.subPlans } }
+    ]);
+
+    const warn = vi
+      .spyOn(getLogger(LogCategories.SYSTEM.UPGRADE), 'warn')
+      .mockImplementation(() => {});
+    try {
+      await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+      await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    const opsDoc = await getCollection().findOne({ domain: 'operations' });
+    const commercialDoc = await getCollection().findOne({ domain: 'commercial' });
+    expect(opsDoc).toMatchObject({
+      domain: 'operations',
+      revision: 3,
+      overrides: { systemMsgModal: scopeValues.systemMsgModal }
+    });
+    expect(commercialDoc).toMatchObject({
+      domain: 'commercial',
+      revision: 3,
+      overrides: { subPlans: normalizedPlans }
+    });
+    expect(Object.hasOwn(commercialDoc?.overrides ?? {}, '0')).toBe(false);
+  });
+
+  it('does not crash during verifyLegacyConfigScopes when operations overrides is null or array without legacy sources', async () => {
+    await getCollection().insertOne({
+      _id: 'operations',
+      domain: 'operations',
+      schemaVersion: 1,
+      revision: 1,
+      overrides: null,
+      explicitDefaultPaths: [],
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    const warn = vi
+      .spyOn(getLogger(LogCategories.SYSTEM.UPGRADE), 'warn')
+      .mockImplementation(() => {});
+    try {
+      await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+      await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('migrates and retains legacy non-record standalone scope values for administrator repair', async () => {
+    await MongoSystemConfigs.create({
+      type: 'moderationPolicy',
+      value: 'legacy-string-moderation-policy'
+    });
+
+    const warn = vi
+      .spyOn(getLogger(LogCategories.SYSTEM.UPGRADE), 'warn')
+      .mockImplementation(() => {});
+    try {
+      await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+      await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+      expect(JSON.stringify(warn.mock.calls)).toContain('moderationPolicy');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('legacy-string-moderation-policy');
+    } finally {
+      warn.mockRestore();
+    }
+
+    const migrated = await findOneSystemInstanceConfigDoc({ domain: 'moderationPolicy' });
+    expect(migrated?.overrides).toBe('legacy-string-moderation-policy');
   });
 });
 
@@ -634,7 +752,7 @@ describe('verifyLegacyConfigScopes', () => {
   ])(
     'accepts an invalid %s target without rejecting or rewriting it',
     async (domain, overrides, path) => {
-      await MongoSystemInstanceConfig.collection.insertOne({
+      await getCollection().insertOne({
         domain,
         overrides,
         revision: 1,
@@ -648,9 +766,7 @@ describe('verifyLegacyConfigScopes', () => {
         .mockImplementation(() => {});
       try {
         await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
-        expect((await MongoSystemInstanceConfig.collection.findOne({ domain }))?.overrides).toEqual(
-          overrides
-        );
+        expect((await getCollection().findOne({ domain }))?.overrides).toEqual(overrides);
         if (domain === 'commercial') {
           expect(warn).not.toHaveBeenCalled();
         } else {
@@ -662,4 +778,47 @@ describe('verifyLegacyConfigScopes', () => {
       }
     }
   );
+
+  it('migrates and verifies legacy MongoSystemConfigs in hybrid OceanBase mode with fallbackMongo', async () => {
+    await MongoSystemConfigs.create({
+      type: 'license',
+      value: scopeValues.license
+    });
+    await closeDbRuntime();
+    configureDalRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+
+    // Hybrid deployment must NOT pass verification while target license domain is still missing.
+    await expect(verifyLegacyConfigScopes()).rejects.toThrow('license');
+
+    await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+    await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'license' }))?.overrides).toMatchObject({
+      license: scopeValues.license.license
+    });
+  });
+
+  it('skips legacy MongoSystemConfigs queries in pure OceanBase mode without fallbackMongo', async () => {
+    await MongoSystemConfigs.create({
+      type: 'license',
+      value: scopeValues.license
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    try {
+      // Phase 1A 中 SystemInstanceConfig 仅提供 Mongo 实现；纯 OceanBase 模式保持 fail-closed 且不触发旧 Mongo 查询。
+      await expect(migrateLegacyConfigScopes()).rejects.toThrow(DbConfigurationError);
+      await expect(verifyLegacyConfigScopes()).rejects.toThrow(DbConfigurationError);
+      expect(findOneSpy).not.toHaveBeenCalled();
+      expect(await findOneSystemInstanceConfigDoc({ domain: 'license' })).toBeNull();
+    } finally {
+      findOneSpy.mockRestore();
+    }
+  });
 });

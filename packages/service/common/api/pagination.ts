@@ -5,7 +5,8 @@ import {
 } from '@fastgpt/global/openapi/api';
 import type { NodeApiRequest } from '../../types/http';
 import { parseApiInput } from '../zod/requestParseError';
-import { Types } from '../mongo';
+// 直接从 mongoose 引入 Types，避免公共分页工具加载时传递引入 common/mongo 与主应用 serviceEnv。
+import { Types } from 'mongoose';
 
 const PaginationRequestSchema = createPaginationSchema({
   pageSize: PaginationPageSizeSchema

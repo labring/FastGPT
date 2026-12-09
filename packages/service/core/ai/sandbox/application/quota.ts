@@ -1,42 +1,60 @@
 /**
- * 检查 Sandbox 激活配额与统一写前磁盘准备（Docker 软限制 / Kubernetes 动态 PVC 在线扩容）。
+ * 检查 Sandbox 激活配额与 Docker 运行时异步磁盘软限制（后台 MQ 同步 Redis，前台纯读 Redis 零 WAN RTT）。
  *
  * - 激活配额：Mongo 活跃实例数是唯一计数来源；检查与后续写入之间允许存在并发窗口。
- * - 写前磁盘准备：
- *   - Docker：以容器内 `fastgpt-ide-agent` `GET /disk-usage` 为单一真相源与缓存，超限拦截并降级 `RLIMIT_FSIZE`；
- *   - Kubernetes（开启动态 PVC 扩容）：按 `statvfs` 水位自动在线扩容至对应来源存储上限，达上限后退回原生 PVC `ENOSPC`；
- *   - Kubernetes（未开启动态 PVC 扩容）：零开销直接放行，完全交由原生 PVC 控制。
+ * - Docker 软限制（仅 `runtime === 'docker'` 生效）：
+ *   - 写操作与 keepalive 异步投递 10s 延迟去重 `sandboxDiskCheck` MQ，后台 Worker 调用 `syncDockerSandboxDiskQuota`
+ *     探测容器 `GET /disk-usage?refresh=1`（强制刷新绕过容器 15s 绿区缓存与 1s 超限防抖，确保一次性延迟任务读到写后真实用量），
+ *     超限时写入 Redis 键 `agent-sandbox:docker-disk-exceeded:${claimName}`（JSON `{ usedBytes, limitBytes }`，TTL 60s），
+ *     恢复正常后删除该键（绿区 Redis 0 key）；
+ *   - 前台热路径写前仅读 1 次 Redis，永不穿透容器（缺失或 Redis 异常 fail-open）；
+ * - Kubernetes 动态 PVC 在线扩容独立收敛在 `application/pvcResize/service.ts`。
  */
+import z from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import {
   GIB_BYTES,
+  isSandboxActiveStatus,
   MIB_BYTES,
   OPEN_SANDBOX_DEFAULT_HOME_PATH
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import {
   getAgentSandboxCommonConfig,
   getAgentSandboxDiskBytes,
-  getAgentSandboxOpenSandboxConfig,
-  isAgentSandboxDynamicPvcResizeEnabled
+  getAgentSandboxOpenSandboxConfig
 } from '../config';
-import {
-  countActiveSandboxInstances,
-  type SandboxResourceDoc
-} from '../infrastructure/instance/repository';
-import {
-  isRecoverableSandboxError,
-  isSandboxDiskFullError
-} from '../infrastructure/opensandbox/errors';
-import { isSandboxActiveStatus } from '../type';
+import { isSandboxDiskFullError } from '../infrastructure/opensandbox/errors';
 import {
   createAgentSandboxDiskQuotaExceededError,
   createAgentSandboxLimitReachedError,
   createAgentSandboxTeamLimitReachedError
 } from '../error';
-import { getSandboxDiskUsage } from './ideAgent';
-import { ensureSandboxPvcCapacity, type SandboxDiskProbeClient } from './pvcResize/service';
+import { getSandboxDiskUsage, type IdeAgentEndpointClient } from './ideAgent';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
+const DOCKER_DISK_EXCEEDED_KEY_PREFIX = 'agent-sandbox:docker-disk-exceeded';
+/** Docker 超限兜底过期 TTL（60s，覆盖 IDE 端外清理等未触发主站写入口的场景）；未超限不写 Redis（0 key）。 */
+const DOCKER_DISK_EXCEEDED_TTL_MS = 60_000;
+
+const DockerDiskExceededPayloadSchema = z.object({
+  usedBytes: z.number().nonnegative(),
+  limitBytes: z.number().positive()
+});
+
+const getDockerDiskExceededKey = (claimName: string) =>
+  asRedisLogicalKey(`${DOCKER_DISK_EXCEEDED_KEY_PREFIX}:${claimName}`);
+
+type DockerDiskQuotaTarget = {
+  workspaceClaimName?: string;
+  sourceType?: ChatSourceTypeEnum;
+};
+
+export type DockerDiskProbeClient = IdeAgentEndpointClient & DockerDiskQuotaTarget;
 
 export type SandboxDiskQuotaStatus = {
   enabled: boolean;
@@ -52,7 +70,7 @@ export type SandboxDiskQuotaStatus = {
  */
 export async function checkSandboxQuota(identity: {
   teamId: string;
-  current: SandboxResourceDoc | null;
+  current: SandboxInstanceDTO | null;
 }): Promise<void> {
   const current = identity.current;
   // 已占用配额的实例继续使用，不因当前配额已满而中断。
@@ -60,13 +78,14 @@ export async function checkSandboxQuota(identity: {
 
   // 系统和团队共用活跃状态口径，系统上限先于团队上限检查。
   const { maxEditDebug, maxPerTeam } = getAgentSandboxCommonConfig();
-  if ((await countActiveSandboxInstances()) >= maxEditDebug) {
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  if ((await sandboxRepo.countActive()) >= maxEditDebug) {
     throw createAgentSandboxLimitReachedError();
   }
   if (
     maxPerTeam !== null &&
     maxPerTeam !== undefined &&
-    (await countActiveSandboxInstances({ teamId: identity.teamId })) >= maxPerTeam
+    (await sandboxRepo.countActive({ teamId: identity.teamId })) >= maxPerTeam
   ) {
     throw createAgentSandboxTeamLimitReachedError();
   }
@@ -75,7 +94,7 @@ export async function checkSandboxQuota(identity: {
 /**
  * 构造面向 Agent 工具的磁盘容量超限提示。
  *
- * - 传入 `status`：Docker 卷软限制主动拦截/降级提示（含精确用量与 `RLIMIT_FSIZE=0` 说明）；
+ * - 传入 `status`：Docker 卷软限制拦截/降级提示（含精确用量与 `RLIMIT_FSIZE=0` 说明）；
  * - 省略 `status`：K8s PVC 写满或执行期触发 `ENOSPC`/`SIGXFSZ` 时的通用提示；
  * - 明确禁止 Agent 擅自删除文件，引导其先排查占用并询问/建议用户确认清理。
  */
@@ -83,11 +102,10 @@ export function formatAgentDiskQuotaNotice(
   status: Pick<SandboxDiskQuotaStatus, 'usedBytes' | 'limitBytes'> | undefined,
   mode: 'write' | 'shell' | 'fileSizeLimit'
 ): string {
-  const formatBytes = (bytes: number): string => {
-    return bytes >= GIB_BYTES
+  const formatBytes = (bytes: number): string =>
+    bytes >= GIB_BYTES
       ? `${(bytes / GIB_BYTES).toFixed(2)} GiB`
       : `${(bytes / MIB_BYTES).toFixed(1)} MiB`;
-  };
   const guidance = `Do NOT delete files automatically. You may inspect disk usage (e.g. \`du -sh ${OPEN_SANDBOX_DEFAULT_HOME_PATH}/* ${OPEN_SANDBOX_DEFAULT_HOME_PATH}/workspace/* 2>/dev/null\`), then inform the user and ask for their confirmation before deleting any files`;
 
   if (mode === 'fileSizeLimit') {
@@ -110,83 +128,99 @@ export function formatAgentDiskQuotaNotice(
   return `Sandbox disk quota exceeded (${usage}). Cannot create or modify files. sandbox_shell is currently in read/delete-only mode (RLIMIT_FSIZE=0; file writes are blocked by the kernel). ${guidance}.`;
 }
 
-/** 判断当前运行时配置是否需要在写入/命令执行前执行磁盘检查（Docker 软限制或 K8s 动态 PVC 扩容）。 */
-export function hasSandboxPreWriteDiskCheck(): boolean {
-  return (
-    getAgentSandboxOpenSandboxConfig().runtime === 'docker' ||
-    isAgentSandboxDynamicPvcResizeEnabled()
-  );
+/** 构造 Agent 工具撞 `ENOSPC` 且 K8s PVC 自动扩容成功后的提示（AI 工具绝不自动重放，交由模型自行决定是否重试）。 */
+export function formatAgentDiskExpandedNotice(): string {
+  return `[Sandbox ran out of disk space, and the disk volume (${OPEN_SANDBOX_DEFAULT_HOME_PATH}) has been automatically expanded. The operation was NOT automatically re-run. Inspect the current workspace state before deciding whether to continue or retry.]`;
+}
+
+/** 判断当前运行时配置是否启用 Docker 磁盘软限制（仅 `runtime === 'docker'` 生效）。 */
+export function isDockerSandboxDiskSoftLimitEnabled(): boolean {
+  return getAgentSandboxOpenSandboxConfig().runtime === 'docker';
 }
 
 /**
- * 统一的沙盒写前磁盘准备入口：
- * - Docker 运行时：通过容器内 `GET /disk-usage` 校验软限制配额并返回限额状态，探针异常默认 fail-open；
- * - Kubernetes 运行时且开启动态 PVC 扩容：按 `statvfs` 水位自动触发在线扩容并短等待生效，
- *   保持 `enabled: false`（不启用 Docker 软限制与 `RLIMIT_FSIZE`，达对应来源存储上限后仍以原生 PVC `ENOSPC` 为准）；
- * - Kubernetes 未开启动态 PVC 扩容：零开销直接返回。
- *
- * 当在 `SandboxClient.runWithRecovery` 内传入 `rethrowRecoverable: true` 时透传可恢复传输异常以便自愈重建。
+ * 供后台 `sandboxDiskCheck` Worker 调用：强制刷新探测 Docker 容器 `GET /disk-usage?refresh=1` 并将超限状态同步至 Redis；
+ * 探针或 Redis 异常向上抛出交由 BullMQ 执行退避重试。
  */
-export async function prepareSandboxDiskForWrite(
-  sandbox: SandboxDiskProbeClient,
+export async function syncDockerSandboxDiskQuota(
+  sandbox: DockerDiskProbeClient,
   options: {
-    refresh?: boolean;
-    signal?: AbortSignal;
-    rethrowRecoverable?: boolean;
-    incomingBytes?: number;
+    claimName?: string;
+    sourceType?: ChatSourceTypeEnum;
   } = {}
+): Promise<void> {
+  if (!isDockerSandboxDiskSoftLimitEnabled()) return;
+  const claimName = (options.claimName ?? sandbox.workspaceClaimName)?.trim();
+  if (!claimName) return;
+
+  const limitBytes = getAgentSandboxDiskBytes(options.sourceType ?? sandbox.sourceType);
+  // 延迟去重任务可能是写后唯一一次采样，必须传 refresh: true 绕过容器 15s 绿区缓存与 1s 超限防抖。
+  const usage = await getSandboxDiskUsage({ sandbox, refresh: true });
+  // 优先使用容器启动时注入的限额，保证主站与容器内 IDE 判定口径一致。
+  const effectiveLimitBytes =
+    typeof usage.limitBytes === 'number' && usage.limitBytes > 0 ? usage.limitBytes : limitBytes;
+  const key = getDockerDiskExceededKey(claimName);
+  if (usage.usedBytes >= effectiveLimitBytes) {
+    await redisCacheAdapter.set({
+      key,
+      value: JSON.stringify({ usedBytes: usage.usedBytes, limitBytes: effectiveLimitBytes }),
+      ttlMs: DOCKER_DISK_EXCEEDED_TTL_MS
+    });
+  } else {
+    await redisCacheAdapter.delete(key);
+  }
+}
+
+/**
+ * Docker 运行时写前软限检查（纯读 Redis，永不穿透容器，0 WAN RTT）：
+ * 非 Docker 零开销返回 `enabled: false`；Docker 缺失或 Redis 异常 fail-open 返回未超限。
+ */
+export async function checkDockerSandboxDiskQuota(
+  sandbox: DockerDiskQuotaTarget
 ): Promise<SandboxDiskQuotaStatus> {
   const limitBytes = getAgentSandboxDiskBytes(sandbox.sourceType);
-  const opensandbox = getAgentSandboxOpenSandboxConfig();
-  if (opensandbox.runtime !== 'docker') {
-    if (isAgentSandboxDynamicPvcResizeEnabled()) {
-      await ensureSandboxPvcCapacity({
-        sandbox,
-        incomingBytes: options.incomingBytes,
-        signal: options.signal,
-        rethrowRecoverable: options.rethrowRecoverable
-      });
-    }
+  if (!isDockerSandboxDiskSoftLimitEnabled()) {
     return { enabled: false, exceeded: false, usedBytes: 0, limitBytes };
   }
 
+  const claimName = sandbox.workspaceClaimName?.trim();
+  if (!claimName) {
+    return { enabled: true, exceeded: false, usedBytes: 0, limitBytes };
+  }
+
   try {
-    const usage = await getSandboxDiskUsage({
-      sandbox,
-      refresh: options.refresh,
-      signal: options.signal
-    });
-    // 优先使用容器启动时注入的限额，保证主站与容器内 IDE 判定口径一致。
-    const effectiveLimitBytes = usage.limitBytes || limitBytes;
-    return {
-      enabled: true,
-      exceeded: usage.usedBytes >= effectiveLimitBytes,
-      usedBytes: usage.usedBytes,
-      limitBytes: effectiveLimitBytes
-    };
-  } catch (error) {
-    if (options.rethrowRecoverable && isRecoverableSandboxError(error)) {
-      throw error;
+    const raw = await redisCacheAdapter.get(getDockerDiskExceededKey(claimName));
+    if (raw === null) {
+      return { enabled: true, exceeded: false, usedBytes: 0, limitBytes };
     }
-    logger.warn('[Sandbox DiskQuota] Failed to probe sandbox disk usage, failing open', {
-      sandboxId: sandbox.id,
+    try {
+      const parsed = DockerDiskExceededPayloadSchema.safeParse(JSON.parse(raw));
+      if (parsed.success) {
+        return {
+          enabled: true,
+          exceeded: true,
+          usedBytes: parsed.data.usedBytes,
+          limitBytes: parsed.data.limitBytes
+        };
+      }
+    } catch {
+      // 兼容旧版非 JSON 标记，按默认配额保守拦截。
+    }
+    return { enabled: true, exceeded: true, usedBytes: limitBytes, limitBytes };
+  } catch (error) {
+    logger.warn('[Sandbox DiskQuota] Failed to read Redis disk quota status, failing open', {
+      claimName,
       error
     });
     return { enabled: true, exceeded: false, usedBytes: 0, limitBytes };
   }
 }
 
-/** 校验用户态写入口（上传、附件注入）是否允许写入；Docker 超限时抛错，K8s 动态扩容开启时按需写前扩容。 */
-export async function assertSandboxWorkspaceWritable(
-  sandbox: SandboxDiskProbeClient,
-  options?: {
-    refresh?: boolean;
-    signal?: AbortSignal;
-    rethrowRecoverable?: boolean;
-    incomingBytes?: number;
-  }
+/** Docker 运行时写前校验（上传、附件注入）；超限抛业务错误，其余情况 0 WAN RTT 放行。 */
+export async function assertDockerSandboxWorkspaceWritable(
+  sandbox: DockerDiskQuotaTarget
 ): Promise<void> {
-  const status = await prepareSandboxDiskForWrite(sandbox, options);
+  const status = await checkDockerSandboxDiskQuota(sandbox);
   if (status.exceeded) {
     throw createAgentSandboxDiskQuotaExceededError();
   }

@@ -280,7 +280,7 @@ const NodeTemplateList = ({
 }: TemplateListProps) => {
   const { t, i18n } = useTranslation();
   const { toast } = useToast();
-  const { computedNewNodeName } = useWorkflowUtils();
+  const { createNodeNameAllocator } = useWorkflowUtils();
   const handleParams = useWorkflowModalValue((v) => v.handleParams);
   const isToolSelector = handleParams?.handleId === NodeOutputKeyEnum.selectedTools;
   const getCanvasNodes = useWorkflowCanvasRendererValue((v) => v.getNodes);
@@ -408,11 +408,7 @@ const NodeTemplateList = ({
           initialModelId: initialModel?.modelId,
           template: {
             ...templateNode,
-            name: computedNewNodeName({
-              templateName: t(selectPluginText(templateNode.name, i18n.language)),
-              flowNodeType: templateNode.flowNodeType,
-              pluginId: templateNode.pluginId
-            }),
+            name: selectPluginText(templateNode.name, i18n.language),
             intro: t(selectPluginText(templateNode.intro, i18n.language)),
             inputs: inputsWithAutoFill.map((input) =>
               normalizeFlowNodeInputType(input, {
@@ -434,12 +430,7 @@ const NodeTemplateList = ({
           selected: true,
           parentNodeId: effectiveParentNodeId,
           t,
-          formatName: (templateName) =>
-            computedNewNodeName({
-              templateName,
-              flowNodeType: templateNode.flowNodeType,
-              pluginId: templateNode.pluginId
-            })
+          formatName: createNodeNameAllocator()
         });
 
         const newNodes = [newNode];
@@ -486,7 +477,7 @@ const NodeTemplateList = ({
       }
     },
     [
-      computedNewNodeName,
+      createNodeNameAllocator,
       i18n.language,
       getNodeById,
       handleParams,

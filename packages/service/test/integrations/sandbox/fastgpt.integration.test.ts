@@ -1,6 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { z } from 'zod';
 import {
   SANDBOX_EDIT_FILE_TOOL_NAME,
   SANDBOX_FIND_TOOL_NAME,
@@ -17,9 +18,15 @@ import { asRedisLogicalKey } from '@fastgpt/dal/redis/runtime';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { LeaseCache } from '@fastgpt/dal/redis/caches';
 import { RedisLeaseWaitTimeoutError } from '@fastgpt/dal/redis/caches/lease';
-import { OPEN_SANDBOX_CONTAINER_RUNTIME_DIR } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
+  SandboxInstanceStatusEnum,
+  SandboxOperationTypeEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import * as s3Utils from '@fastgpt/service/common/s3/utils';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
   prepareSandboxToolRuntime,
@@ -40,8 +47,12 @@ import {
   getRuntimeStateValue,
   readSandboxRuntimeState
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/state';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
-import { countActiveSandboxInstances } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import {
+  findSandboxInstanceBySandboxId,
+  getSandboxInstanceCollection
+} from '@test/utils/sandboxInstanceFixture';
 import {
   recoverSandboxActivation,
   retryStaleSandboxActivations
@@ -52,11 +63,7 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { ConnectionError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { buildRuntimeHash, joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
-import { type SandboxProviderType } from '@fastgpt/service/core/ai/sandbox/type';
-import {
-  SandboxInstanceStatusEnum,
-  SandboxOperationTypeEnum
-} from '@fastgpt/service/core/ai/sandbox/constants';
+import { type SandboxProviderType } from '@fastgpt/global/core/ai/sandbox/type';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import type { ResourceLimits } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/type';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -65,27 +72,15 @@ import { getSandboxIntegrationProvider, getSandboxIntegrationTimingBudgets } fro
 import { keepaliveSandboxSession } from '@fastgpt/service/core/ai/sandbox/interface/session';
 
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
-import { SANDBOX_ARCHIVE_PREFIX } from '@fastgpt/service/common/s3/sources/sandbox';
+import {
+  SANDBOX_ARCHIVE_PREFIX,
+  S3SandboxSource
+} from '@fastgpt/service/common/s3/sources/sandbox';
 const { Types } = connectionMongo;
 const integrationProvider = getSandboxIntegrationProvider();
 const timingBudgets = getSandboxIntegrationTimingBudgets();
 const originalSandboxBucket = global.sandboxBucket;
 const workspaceArchives = new Map<string, Buffer>();
-const deleteWorkspaceArchiveNow = vi.fn(
-  async ({ sandboxId, currentObjectKey }: { sandboxId: string; currentObjectKey?: string }) => {
-    if (currentObjectKey) {
-      workspaceArchives.delete(currentObjectKey);
-    }
-    for (const key of Array.from(workspaceArchives.keys())) {
-      if (
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`) ||
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`)
-      ) {
-        workspaceArchives.delete(key);
-      }
-    }
-  }
-);
 const downloadWorkspaceArchive = vi.fn(async ({ key }: { key: string; sandboxId: string }) => {
   const body = workspaceArchives.get(key);
   if (!body) throw new Error('Integration archive missing');
@@ -223,7 +218,7 @@ const createAppSandboxQuery = async (label: string): Promise<SandboxClientQuery>
 
 /** 读取真实生命周期快照；记录缺失立即失败，避免可选链掩盖前置步骤未成功。 */
 const readSandboxInstance = async (query: SandboxClientQuery) => {
-  const instance = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+  const instance = await findSandboxInstanceBySandboxId(query.sandboxId);
   if (!instance) throw new Error('Integration sandbox record missing');
   return instance;
 };
@@ -254,7 +249,7 @@ const cleanupSandboxFixture = async (
   await sandbox?.opensandbox.close().catch(() => undefined);
 
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const instance = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const instance = await findSandboxInstanceBySandboxId(query.sandboxId);
     if (!instance) return;
     if (
       instance.provider !== provider ||
@@ -267,8 +262,8 @@ const cleanupSandboxFixture = async (
 
     // 测试请求均已 await 结束；仅对核对过归属的 fixture 解除故障隔离，避免失败用例泄漏资源。
     if (instance.operation) {
-      await MongoSandboxInstance.updateOne(
-        { _id: instance._id, 'operation.id': instance.operation.id },
+      await getSandboxInstanceCollection().updateOne(
+        { sandboxId: instance.sandboxId, 'operation.id': instance.operation.id },
         { $set: { 'operation.retryAfter': new Date(0) } }
       );
     }
@@ -335,25 +330,10 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
   let toolFixture: SandboxFixture;
 
   beforeAll(async () => {
-    global.sandboxBucket = {
-      deleteSandboxArchives: deleteWorkspaceArchiveNow,
-      deleteArchiveObject: async ({ key }: { key: string }) => {
-        workspaceArchives.delete(key);
-      },
-      deleteSupersededSandboxArchives: async ({
-        sandboxId,
-        keepObjectKey
-      }: {
-        sandboxId: string;
-        keepObjectKey?: string;
-      }) => {
-        const prefix = `${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`;
-        for (const key of Array.from(workspaceArchives.keys())) {
-          if (key.startsWith(prefix) && key !== keepObjectKey) {
-            workspaceArchives.delete(key);
-          }
-        }
-      },
+    const sandboxBucketStub: Pick<
+      S3SandboxSource,
+      'uploadArchiveStream' | 'downloadArchiveStream'
+    > = {
       // 对象存储使用内存替身；Mongo、Redis、Provider、PVC 和 tar.zst 均执行真实链路。
       uploadArchiveStream: async ({ key, body }: { key: string; body: Buffer | Readable }) => {
         const chunks: Buffer[] = [];
@@ -365,7 +345,11 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         return { sizeBytes: archivedBuffer.length };
       },
       downloadArchiveStream: downloadWorkspaceArchive
-    } as unknown as typeof global.sandboxBucket;
+    };
+    global.sandboxBucket = Object.assign(
+      Object.create(S3SandboxSource.prototype),
+      sandboxBucketStub
+    );
 
     toolFixture = await createSandboxFixture(provider, 'tool-runtime', resourceLimits);
     await toolFixture.sandbox.opensandbox.close();
@@ -400,7 +384,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
       ]);
     }
     global.sandboxBucket = originalSandboxBucket;
-    console.info('[FastGPT Sandbox Integration Timings]', JSON.stringify(timingRecords, null, 2));
+    getLogger(LogCategories.SYSTEM).info('[FastGPT Sandbox Integration Timings]', {
+      timingRecords
+    });
   });
 
   describe.sequential('Agent tool command timings', () => {
@@ -501,10 +487,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         input: { paths: ['docs/sample.txt'] },
         sandbox: toolFixture.sandbox
       });
-      const [file] = JSON.parse(assertToolSuccess(result).response) as {
-        fileUrl: string;
-        filename: string;
-      }[];
+      const [file] = z
+        .array(z.object({ fileUrl: z.string(), filename: z.string() }))
+        .parse(JSON.parse(assertToolSuccess(result).response) as unknown);
       expect(file.filename).toBe('sample.txt');
       const match = new URL(file.fileUrl).pathname.match(/\/preview\/([a-z][a-zA-Z0-9]{23})\//);
       expect(match).not.toBeNull();
@@ -664,9 +649,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         await withSandboxFixture(provider, 'missing-provider', async (fixture) => {
           const { query } = fixture;
           await fixture.sandbox.exec('printf persisted > recovery.txt');
-          const instance = await MongoSandboxInstance.findOne({
-            sandboxId: query.sandboxId
-          }).lean();
+          const instance = await findSandboxInstanceBySandboxId(query.sandboxId);
           expect(instance).toBeTruthy();
 
           const client = await createOpenSandboxResourceClient({
@@ -690,9 +673,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           expect(assertToolSuccess(repaired).response).toContain('persisted');
           const persisted = await fixture.sandbox.exec('cat recovery.txt');
           expect(persisted).toMatchObject({ stdout: 'persisted', exitCode: 0 });
-          const repairedInstance = await MongoSandboxInstance.findOne({
-            sandboxId: query.sandboxId
-          }).lean();
+          const repairedInstance = await findSandboxInstanceBySandboxId(query.sandboxId);
           expect(repairedInstance?.status).toBe(SandboxInstanceStatusEnum.running);
           expect(repairedInstance?.operation).toBeUndefined();
         });
@@ -712,8 +693,8 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
 
         // 模拟远端创建成功后进程退出：远端仍活着，Mongo 只有旧版 claimed checkpoint。
         const failedAt = new Date(0);
-        await MongoSandboxInstance.updateOne(
-          { _id: before._id },
+        await getSandboxInstanceCollection().updateOne(
+          { sandboxId: before.sandboxId },
           {
             $set: {
               status: SandboxInstanceStatusEnum.provisioning,
@@ -731,7 +712,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
             }
           }
         );
-        expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(1);
+        expect(
+          await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+        ).toBe(1);
 
         await measureOperation(
           'lifecycle.rollback-failed-provisioning',
@@ -747,7 +730,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         expect(stopped.operation).toBeUndefined();
         expect(stopped.storage).toEqual(before.storage);
         expect(stopped.image).toEqual(before.image);
-        expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(0);
+        expect(
+          await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+        ).toBe(0);
         const remote = await readSandboxProviderInfo({ provider, sandboxId: query.sandboxId });
         expect(remote?.status.state ?? 'UnExist').toBe(
           provider === 'opensandbox' ? 'UnExist' : 'Stopped'
@@ -764,7 +749,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           stdout: 'persisted',
           exitCode: 0
         });
-        expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(1);
+        expect(
+          await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+        ).toBe(1);
         expect((await readSandboxInstance(query)).storage).toEqual(before.storage);
       });
     });
@@ -817,8 +804,8 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           await fixture.sandbox.opensandbox.close();
 
           const operationId = randomUUID();
-          await MongoSandboxInstance.updateOne(
-            { _id: before._id },
+          await getSandboxInstanceCollection().updateOne(
+            { sandboxId: before.sandboxId },
             {
               $set: {
                 status,
@@ -922,11 +909,13 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           expect(
             (await readSandboxProviderInfo({ provider, sandboxId: query.sandboxId }))?.status.state
           ).toBe('Running');
-          expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(1);
+          expect(
+            await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+          ).toBe(1);
           await expect(getSandboxClient(contender)).rejects.toMatchObject({
             message: SandboxErrEnum.agentSandboxTeamLimitReached
           });
-          expect(await MongoSandboxInstance.exists({ sandboxId: contender.sandboxId })).toBeNull();
+          expect(await findSandboxInstanceBySandboxId(contender.sandboxId)).toBeNull();
           expect(
             await readSandboxProviderInfo({ provider, sandboxId: contender.sandboxId })
           ).toBeNull();
@@ -945,7 +934,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           expect(
             await readSandboxProviderInfo({ provider, sandboxId: query.sandboxId })
           ).toBeNull();
-          expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(0);
+          expect(
+            await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+          ).toBe(0);
           expect(workspaceArchives.get(archiveKey)).toEqual(originalArchive);
 
           competingSandbox = await getSandboxClient(contender);
@@ -969,7 +960,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           const restored = await readSandboxInstance(query);
           expect(restored.status).toBe('running');
           expect(restored.operation).toBeUndefined();
-          expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(1);
+          expect(
+            await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+          ).toBe(1);
           if (provider === 'opensandbox') {
             expect(restored.storage?.volumes?.[0].claimName).not.toBe(
               failed.storage?.volumes?.[0].claimName
@@ -1038,7 +1031,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
           expect(
             await readSandboxProviderInfo({ provider, sandboxId: query.sandboxId })
           ).toBeNull();
-          expect(await countActiveSandboxInstances({ teamId: before.teamId })).toBe(0);
+          expect(
+            await injectRepo(SandboxInstanceRepoToken).countActive({ teamId: before.teamId })
+          ).toBe(0);
 
           // 配额应已立即释放，其他会话无需等待即可准入。
           competingSandbox = await getSandboxClient(contender);
@@ -1076,9 +1071,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
       await withSandboxFixture(provider, 'connect-only-stop', async (fixture) => {
         await fixture.sandbox.stop();
         await keepaliveSandboxSession(fixture.query);
-        const record = await MongoSandboxInstance.findOne({
-          sandboxId: fixture.query.sandboxId
-        }).lean();
+        const record = await findSandboxInstanceBySandboxId(fixture.query.sandboxId);
         expect(record?.status).toBe('stopped');
         const client = await createOpenSandboxResourceClient({
           sandboxId: fixture.query.sandboxId,
@@ -1092,10 +1085,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         }
         const resumed = await getSandboxClient(fixture.query);
         fixture.sandbox = resumed;
-        expect(
-          (await MongoSandboxInstance.findOne({ sandboxId: fixture.query.sandboxId }).lean())
-            ?.status
-        ).toBe('running');
+        expect((await findSandboxInstanceBySandboxId(fixture.query.sandboxId))?.status).toBe(
+          'running'
+        );
       });
     });
 
@@ -1105,7 +1097,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         await fixture.sandbox.exec('printf persisted > failed-stop.txt');
         const now = new Date();
         const staleAt = new Date(now.getTime() - 20 * 60 * 1000);
-        await MongoSandboxInstance.updateOne(
+        await getSandboxInstanceCollection().updateOne(
           { sandboxId: query.sandboxId },
           {
             $set: {
@@ -1127,9 +1119,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         await measureOperation('lifecycle.retry-stale-stop', timingBudgets.lifecycleMs, () =>
           retryStaleStoppingSandboxes(now)
         );
-        const stoppedInstance = await MongoSandboxInstance.findOne({
-          sandboxId: query.sandboxId
-        }).lean();
+        const stoppedInstance = await findSandboxInstanceBySandboxId(query.sandboxId);
         expect(stoppedInstance?.status).toBe(SandboxInstanceStatusEnum.stopped);
         expect(stoppedInstance?.operation).toBeUndefined();
 
@@ -1156,21 +1146,22 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
             getSandboxClient(query)
           )
         ).value;
-        deleteWorkspaceArchiveNow.mockRejectedValueOnce(
-          new Error('injected archive cleanup error')
-        );
-
-        await expect(
-          measureOperation(
-            'lifecycle.delete.expected-error',
-            timingBudgets.cleanupMs,
-            () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
-            true
-          )
-        ).rejects.toThrow('injected archive cleanup error');
-        expect(
-          await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean()
-        ).toMatchObject({
+        const scheduleSpy = vi
+          .spyOn(s3Utils, 'scheduleS3Deletion')
+          .mockRejectedValueOnce(new Error('injected archive cleanup error'));
+        try {
+          await expect(
+            measureOperation(
+              'lifecycle.delete.expected-error',
+              timingBudgets.cleanupMs,
+              () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
+              true
+            )
+          ).rejects.toThrow('injected archive cleanup error');
+        } finally {
+          scheduleSpy.mockRestore();
+        }
+        expect(await findSandboxInstanceBySandboxId(query.sandboxId)).toMatchObject({
           status: SandboxInstanceStatusEnum.deleting,
           operation: { phase: 'volumeDeleted', error: 'injected archive cleanup error' }
         });
@@ -1178,7 +1169,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         await measureOperation('lifecycle.delete.retry', timingBudgets.cleanupMs, () =>
           deleteSandboxResource({ provider, sandboxId: query.sandboxId })
         );
-        expect(await MongoSandboxInstance.exists({ sandboxId: query.sandboxId })).toBeNull();
+        expect(await findSandboxInstanceBySandboxId(query.sandboxId)).toBeNull();
       } finally {
         await cleanupSandboxFixture(provider, query, sandbox);
       }
@@ -1208,7 +1199,7 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
       );
       expect(concurrent.value.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
       expect(
-        await MongoSandboxInstance.countDocuments({
+        await getSandboxInstanceCollection().countDocuments({
           sourceType: query.sourceType,
           sourceId: query.sourceId,
           userId: query.userId

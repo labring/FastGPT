@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { XLSX_CONTENT_TYPE } from '@fastgpt/global/common/file/constants';
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
 import {
@@ -25,6 +26,9 @@ import {
   UserSyncResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/api';
 import {
+  DeleteTeamMemberQuerySchema,
+  ForbidTeamMemberBodySchema,
+  LeaveTeamQuerySchema,
   ListTeamMembersBodySchema,
   ListTeamMembersResponseSchema,
   RestoreTeamMemberBodySchema,
@@ -54,8 +58,8 @@ describe('support user OpenAPI contracts', () => {
     expect(openAPIDocument.paths?.['/proApi/support/user/team/audit/list']?.post).toBeDefined();
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/audit/export']?.post?.responses?.[200]
-        ?.content?.['text/csv']
-    ).toBeDefined();
+        ?.content?.['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']?.schema
+    ).toMatchObject({ type: 'string', format: 'binary' });
     expect(openAPIDocument.paths?.['/proApi/support/user/inform/list']?.post).toBeDefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/inform/countUnread']?.get).toBeDefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/inform/read']?.get).toBeDefined();
@@ -111,9 +115,15 @@ describe('support user OpenAPI contracts', () => {
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/member/delete']?.delete?.tags
     ).toEqual([DevApiTagsMap.teamMember]);
-    expect(openAPIDocument.paths?.['/proApi/support/user/team/member/export']?.get?.tags).toEqual([
+    expect(openAPIDocument.paths?.['/proApi/support/user/team/member/forbid']?.post?.tags).toEqual([
       DevApiTagsMap.teamMember
     ]);
+    const memberExport = openAPIDocument.paths?.['/proApi/support/user/team/member/export']?.get;
+    expect(memberExport?.tags).toEqual([DevApiTagsMap.teamMember]);
+    expect(memberExport?.responses?.[200]?.content?.[XLSX_CONTENT_TYPE]?.schema).toMatchObject({
+      type: 'string',
+      format: 'binary'
+    });
     expect(openAPIDocument.paths?.['/proApi/support/user/team/member/leave']?.delete?.tags).toEqual(
       [DevApiTagsMap.teamMember]
     );
@@ -485,7 +495,29 @@ describe('support user OpenAPI contracts', () => {
     expect(GetTeamListQuerySchema.parse({ status: 'active' })).toEqual({ status: 'active' });
     expect(GetTeamListQuerySchema.parse({})).toEqual({});
     expect(SwitchTeamBodySchema.parse({ teamId: objectId })).toEqual({ teamId: objectId });
-    expect(SwitchTeamResponseSchema.parse('session-token')).toBe('session-token');
+    expect(
+      SwitchTeamResponseSchema.parse({
+        token: 'session-token',
+        session: {
+          sessionId: `${objectId}:device`,
+          serverTime: 1_762_752_000_000,
+          createdAt: 1_762_752_000_000,
+          accessExpiresAt: 1_762_752_900_000,
+          refreshExpiresAt: 1_763_356_800_000,
+          absoluteExpiresAt: 1_765_344_000_000,
+          generation: 2,
+          contextVersion: 2
+        }
+      })
+    ).toMatchObject({
+      token: 'session-token',
+      session: {
+        sessionId: `${objectId}:device`,
+        generation: 2,
+        contextVersion: 2
+      }
+    });
+    expect(() => SwitchTeamResponseSchema.parse('session-token')).toThrow();
     expect(
       UpdateNotificationAccountBodySchema.parse({
         account: 'team@example.com',
@@ -641,6 +673,15 @@ describe('support user OpenAPI contracts', () => {
     expect(ListTeamMembersBodySchema.safeParse({ tmbIds: ['not-an-id'] }).success).toBe(false);
   });
 
+  it('accepts statuses multi-status filter on team member list', () => {
+    expect(
+      ListTeamMembersBodySchema.parse({
+        statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]
+      }).statuses
+    ).toEqual([TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]);
+    expect(ListTeamMembersBodySchema.safeParse({ statuses: ['invalid'] }).success).toBe(false);
+  });
+
   it('requires a login username in team member responses', () => {
     const member = {
       userId: objectId,
@@ -713,5 +754,42 @@ describe('support user OpenAPI contracts', () => {
       status: 'waiting',
       contact: null
     });
+  });
+
+  it('requires transferTmbId on member delete/leave and parses forbid body contracts', () => {
+    for (const action of ['remove', 'confirmLeave'] as const) {
+      expect(
+        DeleteTeamMemberQuerySchema.parse({
+          tmbId: objectId.toUpperCase(),
+          transferTmbId: secondObjectId.toUpperCase(),
+          action
+        })
+      ).toEqual({ tmbId: objectId, transferTmbId: secondObjectId, action });
+    }
+    for (const bad of [
+      { tmbId: objectId },
+      { tmbId: objectId, transferTmbId: secondObjectId, action: 'forbid' },
+      { tmbId: objectId, transferTmbId: secondObjectId, action: 'invalid' },
+      { tmbId: objectId, transferTmbId: 'invalid' }
+    ]) {
+      expect(DeleteTeamMemberQuerySchema.safeParse(bad).success).toBe(false);
+    }
+
+    expect(ForbidTeamMemberBodySchema.parse({ tmbId: objectId.toUpperCase() })).toEqual({
+      tmbId: objectId
+    });
+    expect(ForbidTeamMemberBodySchema.safeParse({}).success).toBe(false);
+
+    expect(LeaveTeamQuerySchema.parse({ transferTmbId: secondObjectId.toUpperCase() })).toEqual({
+      transferTmbId: secondObjectId
+    });
+    for (const bad of [{}, { transferTmbId: 'invalid' }]) {
+      expect(LeaveTeamQuerySchema.safeParse(bad).success).toBe(false);
+    }
+    expect(
+      openAPIDocument.paths?.['/proApi/support/user/team/member/leave']?.delete?.parameters
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'transferTmbId', required: true })])
+    );
   });
 });

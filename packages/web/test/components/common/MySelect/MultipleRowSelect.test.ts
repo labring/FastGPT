@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import React from 'react';
-import { act } from 'react';
+import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
@@ -10,6 +9,7 @@ import {
   MultipleRowArraySelect,
   MultipleRowSelect
 } from '../../../../components/common/MySelect/MultipleRowSelect';
+import MyTooltip from '../../../../components/common/MyTooltip';
 import ReferenceRemoveButton from '../../../../../../projects/app/src/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/RenderInput/templates/ReferenceRemoveButton';
 
 vi.mock('next-i18next', () => ({
@@ -738,5 +738,140 @@ describe('MultipleRowSelect', () => {
     await act(async () => selectedTemplate.click());
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('restores pointer events on enabled triggers for nested and plain-text overflow tooltips, while keeping disabled triggers passive', async () => {
+    const longText = 'qwen-audio-3.1-tts-realtime-long-model / Cherry';
+    let overflowEnabled = true;
+    const scrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.textContent === longText && overflowEnabled ? 280 : 100;
+      });
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.textContent === longText ? 120 : 100;
+      });
+
+    try {
+      // 1) Custom ReactNode label with nested MyTooltip (e.g. ModelStatusLabel in TTSSelect / AIModelSelector)
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowSelect, {
+            label: React.createElement(
+              MyTooltip,
+              { label: longText, showOnlyWhenOverflow: true, shouldWrapChildren: false },
+              React.createElement('div', { 'data-testid': 'nested-label' }, longText)
+            ),
+            list: [{ label: 'Model', value: 'model' }],
+            onSelect: () => {}
+          })
+        )
+      );
+
+      const trigger = host.querySelector<HTMLButtonElement>('button')!;
+      const triggerContent = trigger.querySelector<HTMLElement>('[data-preserve-width]')!;
+      expect(getComputedStyle(triggerContent).pointerEvents).toBe('auto');
+
+      const hoverElement = async (el: HTMLElement) => {
+        await act(async () => {
+          el.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+          el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+
+      const nestedLabel = host.querySelector<HTMLElement>('[data-testid="nested-label"]')!;
+      await hoverElement(nestedLabel);
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(longText);
+
+      // Clicking the label inside MenuButton must still toggle the dropdown menu.
+      await act(async () => {
+        nestedLabel.click();
+      });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+      // 2) Plain-text label shows overflow tooltip only when truncated
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowSelect, {
+            label: longText,
+            list: [{ label: longText, value: 'model' }],
+            onSelect: () => {}
+          })
+        )
+      );
+      const plainLabel = Array.from(host.querySelectorAll<HTMLElement>('button div')).find(
+        (el) => el.textContent === longText && el.children.length === 0
+      )!;
+      await hoverElement(plainLabel);
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(longText);
+
+      overflowEnabled = false;
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowSelect, {
+            key: 'short-select',
+            label: 'Short label',
+            list: [{ label: 'Short label', value: 'short' }],
+            onSelect: () => {}
+          })
+        )
+      );
+      const shortLabel = Array.from(host.querySelectorAll<HTMLElement>('button div')).find(
+        (el) => el.textContent === 'Short label' && el.children.length === 0
+      )!;
+      await hoverElement(shortLabel);
+      expect(shortLabel.getAttribute('aria-describedby')).toBeNull();
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // 3) Disabled trigger keeps pointer-events inherited (none) so outer disabled tooltips remain intact
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowSelect, {
+            label: longText,
+            ButtonProps: { isDisabled: true },
+            list: [{ label: longText, value: 'model' }],
+            onSelect: () => {}
+          })
+        )
+      );
+      const disabledContent = host.querySelector<HTMLElement>('button [data-preserve-width]')!;
+      expect(getComputedStyle(disabledContent).pointerEvents).not.toBe('auto');
+
+      // 4) MultipleRowArraySelect follows the same enabled/disabled pointer-events rule
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowArraySelect, {
+            label: React.createElement('span', { 'data-testid': 'array-label' }, 'Array item'),
+            list: [{ label: 'Array item', value: 'item' }],
+            onSelect: () => {}
+          })
+        )
+      );
+      const arrayContent = host.querySelector<HTMLElement>(
+        '[data-testid="array-label"]'
+      )!.parentElement!;
+      expect(getComputedStyle(arrayContent).pointerEvents).toBe('auto');
+
+      await renderSelect(
+        inChakra(
+          React.createElement(MultipleRowArraySelect, {
+            label: React.createElement('span', { 'data-testid': 'array-label' }, 'Array item'),
+            ButtonProps: { isDisabled: true },
+            list: [{ label: 'Array item', value: 'item' }],
+            onSelect: () => {}
+          })
+        )
+      );
+      const disabledArrayContent = host.querySelector<HTMLElement>(
+        '[data-testid="array-label"]'
+      )!.parentElement!;
+      expect(getComputedStyle(disabledArrayContent).pointerEvents).not.toBe('auto');
+    } finally {
+      scrollWidthSpy.mockRestore();
+      clientWidthSpy.mockRestore();
+    }
   });
 });

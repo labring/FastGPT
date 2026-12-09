@@ -1,5 +1,5 @@
 import MyModal from '@fastgpt/web/components/common/MyModal';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { type UseFormReturn } from 'react-hook-form';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -18,14 +18,14 @@ import {
 } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import LeftRadio from '@fastgpt/web/components/common/Radio/LeftRadio';
-import { ParagraphChunkAIModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { ChunkTriggerConfigTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
+  ParagraphChunkAIModeEnum,
+  ChunkTriggerConfigTypeEnum,
   DataChunkSplitModeEnum,
   DatasetCollectionDataProcessModeEnum,
-  DatasetCollectionDataProcessModeMap
+  DatasetCollectionDataProcessModeMap,
+  ChunkSettingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { ChunkSettingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { Prompt_AgentQA } from '@fastgpt/global/core/ai/prompt/agent';
 import { useContextSelector } from 'use-context-selector';
@@ -55,7 +55,7 @@ const PromptTextarea = ({
   onClose: () => void;
 }) => {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <MyModal
@@ -116,7 +116,7 @@ export type CollectionChunkFormType = {
 };
 
 const CollectionChunkForm = ({ form }: { form: UseFormReturn<CollectionChunkFormType> }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
 
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
@@ -184,9 +184,9 @@ const CollectionChunkForm = ({ form }: { form: UseFormReturn<CollectionChunkForm
     };
 
     return Object.entries(list).map(([key, value]) => ({
-      title: t(value.label as any),
+      title: t(value.label),
       value: key as DatasetCollectionDataProcessModeEnum,
-      tooltip: t(value.tooltip as any)
+      tooltip: t(value.tooltip)
     }));
   }, [t]);
 

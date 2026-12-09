@@ -14,9 +14,6 @@ import { useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 import { getOutputDisconnectCommands } from '@/web/core/workflow/utils';
 
-/** 输出源柄的平移量：模块级常量，避免每次渲染换数组身份打穿 MySourceHandle 的 React.memo。 */
-const sourceTranslate = [9, 0] as [number, number];
-
 const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutputItemType }) => {
   const { t } = useSafeTranslation();
   const { label = '', description, valueType, valueDesc } = output;
@@ -43,9 +40,9 @@ const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutpu
           mr={1}
           ml={output.type === FlowNodeOutputTypeEnum.source ? 1 : 0}
         >
-          {t(label as any)}
+          {t(label)}
         </Box>
-        {description && <QuestionTip className="nodrag" ml={1} label={t(description as any)} />}
+        {description && <QuestionTip className="nodrag" ml={1} label={t(description)} />}
         <ValueTypeLabel className="nodrag" valueType={valueType} valueDesc={valueDesc} />
 
         {output.deprecated && (
@@ -90,8 +87,7 @@ const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutpu
       {output.type === FlowNodeOutputTypeEnum.source && (
         <MySourceHandle
           nodeId={nodeId}
-          handleId={getHandleId(nodeId, 'source', output.key)}
-          translate={sourceTranslate}
+          handleId={getHandleId({ nodeId, type: 'source', key: output.key })}
           position={Position.Right}
           nodeAnchored
         />

@@ -370,8 +370,10 @@ const RunStatus = ({
     terminated: t('config_model:model_deprecation.status_terminated'),
     skipped: t('config_model:model_deprecation.status_skipped')
   };
+  const isRunning = run.status === 'running';
+  const canShowFailures = isRunning || run.failureCount > 0;
   const statusLabel =
-    run.failureCount > 0
+    !isRunning && run.failureCount > 0
       ? t('config_model:model_deprecation.failure_count', { count: run.failureCount })
       : run.status === 'completed'
         ? t('config_model:model_deprecation.all_completed')
@@ -392,10 +394,10 @@ const RunStatus = ({
           lineHeight={'14px'}
           fontWeight={'500'}
           color={getStatusColor(run)}
-          textDecoration={run.failureCount > 0 ? 'underline' : undefined}
+          textDecoration={canShowFailures ? 'underline' : undefined}
           whiteSpace={'nowrap'}
-          cursor={run.failureCount > 0 ? 'pointer' : undefined}
-          onClick={run.failureCount > 0 ? onShowFailures : undefined}
+          cursor={canShowFailures ? 'pointer' : undefined}
+          onClick={canShowFailures ? onShowFailures : undefined}
         >
           {statusLabel}
         </Box>

@@ -1,6 +1,6 @@
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { WorkerNameEnum } from '@fastgpt/service/worker/utils';
+import { getWorkerResourceLimits, WorkerNameEnum } from '@fastgpt/service/worker/utils';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 import { availableParallelism } from 'node:os';
 
@@ -178,6 +178,7 @@ describe('worker/function', () => {
       expect(poolCfg.maxReservedThreads).toBe(availableParallelism());
       expect(poolCfg.taskTimeoutMs).toBe(5 * 60 * 1000);
       expect(poolCfg.maxTasksPerWorker).toBe(100);
+      expect(poolCfg.resourceLimits).toBeUndefined();
       expect(poolCfg.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);
       expect(poolCfg.idleWorkerTimeoutMs).toBe(60 * 1000);
       expect(poolCfg.minIdleWorkers).toBe(1);
@@ -426,12 +427,14 @@ describe('worker/function', () => {
   describe('readRawContentFromSource', () => {
     it('可信 S3 按 HEAD size 一次性预留物化与解析峰值的较大值', async () => {
       mockRun.mockResolvedValueOnce({ rawText: 'ok' });
+      const requestSignal = new AbortController().signal;
       const materialize = vi.fn(async () => ({
         buffer: Buffer.from('0123456789'),
         metadata: { filename: 'a.txt', extension: 'txt', encoding: 'utf-8' }
       }));
 
       await readRawContentFromSource({
+        signal: requestSignal,
         source: {
           kind: 's3',
           sizeBytes: 10,
@@ -450,6 +453,7 @@ describe('worker/function', () => {
       expect(runArg.buffer).toBeUndefined();
       expect(runArg.sharedBuffer).toBeUndefined();
       expect(transferList).toBeUndefined();
+      expect(handlers.signal).toBeUndefined();
       expect(materialize).not.toHaveBeenCalled();
 
       const updateResourceBytes = vi.fn();
@@ -461,6 +465,24 @@ describe('worker/function', () => {
         metadata: { extension: 'txt', encoding: 'utf-8' }
       });
       expect(Buffer.from(loaded.buffer).toString()).toBe('0123456789');
+    });
+
+    it('passes backup XLSX cancellation to the worker queue', async () => {
+      mockRun.mockResolvedValueOnce({ rawText: '' });
+      const signal = new AbortController().signal;
+      const materialize = vi.fn();
+      await readRawContentFromSource({
+        signal,
+        sparseXlsxRows: true,
+        source: {
+          kind: 'localFile',
+          sizeBytes: 10,
+          metadata: { extension: 'xlsx' },
+          materialize
+        }
+      });
+      expect(mockRun.mock.calls[0][2].signal).toBe(signal);
+      expect(materialize).not.toHaveBeenCalled();
     });
 
     it('未知 External 只按最大 base 启动，下载和最终格式只单调更新软预留', async () => {
@@ -602,7 +624,10 @@ describe('worker/function', () => {
 
       const poolCfg = mockGetWorkerController.mock.calls[0][0];
       expect(poolCfg.name).toBe(WorkerNameEnum.htmlStr2Md);
-      expect(poolCfg.maxReservedThreads).toBe(Math.min(availableParallelism(), 5));
+      expect(poolCfg.maxReservedThreads).toBe(Math.min(availableParallelism(), 8));
+      expect(poolCfg.resourceLimits()).toEqual(
+        getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
+      );
       expect(poolCfg.taskTimeoutMs).toBe(5 * 60 * 1000);
       expect(poolCfg.maxTasksPerWorker).toBe(100);
       expect(poolCfg.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);

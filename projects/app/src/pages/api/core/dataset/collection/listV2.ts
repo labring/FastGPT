@@ -8,6 +8,7 @@ import {
 import { NextAPI } from '@/service/middleware/entry';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import {
+  AuthUserTypeEnum,
   ManageRoleVal,
   NullRoleVal,
   OwnerRoleVal,
@@ -24,11 +25,11 @@ import {
   type CollectionTagLabelType
 } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import type { DatasetQaTrainingCounts } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { getCollectionTrainingStatusFromCounts } from '@fastgpt/service/core/dataset/training/query';
 import {
   datasetDataTrainingStatusCountFields,
@@ -181,7 +182,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
   const searchText = rawSearchText?.replace(/'/g, '');
 
   // auth dataset and get my role
-  const { teamId, tmbId, permission, isRoot, dataset } = await authDataset({
+  const { teamId, tmbId, permission, isRoot, dataset, authType } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
@@ -251,7 +252,10 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
   let groupIds: string[] = [];
   let orgIds: string[] = [];
   // 复用同一次 tmb 查询：短路判定与逐 Collection 返回权限都依赖是否团队 owner。
-  const tmbInfo = await getTmbInfoByTmbId({ tmbId });
+  const tmbInfo = await getTmbInfoByTmbId({
+    tmbId,
+    allowPendingLeave: authType === AuthUserTypeEnum.apikey
+  });
   // 全局开关 DISABLE_APIDATASET_SUPER_ADMIN 要求超管同样遵守文件 ACL：root 与团队 owner 的旁路全部关闭。
   const disableSuperAdmin = isDisableSuperAdmin(dataset.apiDatasetServer);
   const permissionSync = isPermissionSyncDataset(dataset.apiDatasetServer);
@@ -518,13 +522,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     collectionId: { $in: collectionIds.map((id) => new Types.ObjectId(id)) }
   };
 
-  const [dataAmount, dataTraining, qaAmount, collectionPermissionMap, tags]: [
-    { _id: string; count: number }[],
-    (DatasetDataTrainingStatusCounts & { _id: string })[],
-    DatasetQaTrainingCounts[],
-    Map<string, CollectionPermission> | undefined,
-    (CollectionTagLabelType[] | undefined)[]
-  ] = await Promise.all([
+  const [dataAmount, dataTraining, qaAmount, collectionPermissionMap, tags] = await Promise.all([
     MongoDatasetData.aggregate(
       [{ $match: trainingMatch }, { $group: { _id: '$collectionId', count: { $sum: 1 } } }],
       readFromSecondary
@@ -567,7 +565,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
         dataCounts: dataTrainingMap.get(collectionId),
         qaCounts: qaAmountMap.get(collectionId),
         parseStatus: item.training?.parse?.status,
-        pausedUnpaid: item.training?.status === 'paused_unpaid'
+        pausedStatus: getDatasetTrainingPausedStatus(item.training?.status)
       }),
       collectionPermissionMap
     });

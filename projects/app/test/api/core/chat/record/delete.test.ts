@@ -15,7 +15,7 @@ import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal
@@ -385,7 +385,7 @@ describe('delete chat record api', () => {
     const contentId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: testUser.teamId,
         resourceId: skillId,

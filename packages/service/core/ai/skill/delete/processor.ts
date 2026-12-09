@@ -6,11 +6,16 @@ import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
-import { deleteSkillAllPackages } from '../package/storage';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../common/mongo/sessionRun';
+import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { MongoAgentSkills } from '../model/schema';
-import { MongoAgentSkillsVersion } from '../version/schema';
 import { findSkillAndAllChildren } from '../manage/folder';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -18,38 +23,23 @@ import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourc
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
-const deleteSkillExternalData = async ({
-  teamId,
-  skills
-}: {
-  teamId: string;
-  skills: AgentSkillSchemaType[];
-}) => {
-  const nonFolderSkills = skills.filter((skill) => skill.type !== AgentSkillTypeEnum.folder);
+const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillSchemaType[] }) => {
+  const nonFolderSkillIds = skills
+    .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
+    .map((skill) => String(skill._id));
 
-  await batchRun(
-    nonFolderSkills,
-    async (skill) => {
-      const skillId = String(skill._id);
-      await deleteSkillAllPackages(teamId, skillId);
-      await removeImageByPath(skill.avatar);
-    },
-    3
-  );
-
-  const nonFolderSkillIds = nonFolderSkills.map((skill) => String(skill._id));
   if (nonFolderSkillIds.length > 0) {
     await deleteSkillEditSandboxes(nonFolderSkillIds);
-    await batchRun(
-      nonFolderSkillIds,
-      async (skillId) => {
+    await batchRun({
+      arr: nonFolderSkillIds,
+      fn: async (skillId) => {
         await deleteChatResourcesBySource({
           sourceType: ChatSourceTypeEnum.skillEdit,
           sourceId: skillId
         });
       },
-      3
-    );
+      batchSize: 3
+    });
   }
 };
 
@@ -107,16 +97,37 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       throw new Error('Agent skill delete safety check mismatch');
     }
 
-    await deleteSkillExternalData({ teamId, skills });
+    await deleteSkillExternalData({ skills });
 
     await mongoSessionRun(async (session) => {
-      await MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds } }, { session });
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）与 Skill 包前缀立即删除 Outbox 随最终硬删事务原子提交。
+      const skillPackagePrefixes: string[] = [];
+      for (const skill of skills) {
+        await removeImageByPath(skill.avatar, session);
+        if (skill.type !== AgentSkillTypeEnum.folder) {
+          skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: String(skill._id) }));
+        }
+      }
+      if (skillPackagePrefixes.length > 0) {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          prefixes: skillPackagePrefixes,
+          delayMs: 0,
+          tx
+        });
+      }
 
-      await resourcePermissionRepo.deleteByResources({
-        teamId,
+      await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds,
+        tx
+      });
+
+      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+        teamId: String(teamId),
         resourceType: PerResourceTypeEnum.agentSkill,
-        resourceIds: skillIds,
-        session
+        resourceIds: skillIds.map(String),
+        tx
       });
 
       await MongoAgentSkills.deleteMany(

@@ -1,3 +1,4 @@
+import { cloneDeep } from 'lodash-es';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
@@ -40,7 +41,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
 }): Promise<StoreNodeItemType[]> => {
   if (!Array.isArray(nodes) || nodes.length === 0) return nodes;
 
-  const clonedNodes = JSON.parse(JSON.stringify(nodes)) as StoreNodeItemType[];
+  const clonedNodes = cloneDeep(nodes);
   const slots: ImportedTeamSecretSlot[] = [];
 
   const inspectValue = ({

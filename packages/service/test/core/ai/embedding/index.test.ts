@@ -1004,7 +1004,7 @@ describe('getVectors function test', () => {
               indexScale: 's_10k',
               usingReRank: false,
               usingExtension: true,
-              vectorEngine: 'pg'
+              searchEngine: 'pg'
             },
             recordEvent: false
           },

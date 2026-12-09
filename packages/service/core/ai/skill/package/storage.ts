@@ -185,24 +185,6 @@ export async function openSkillPackageTarZstStream(params: {
 }
 
 /**
- * 删除单个版本的 Skill 包。
- */
-export async function deleteSkillPackage(storageKey: string): Promise<void> {
-  const bucket = getS3SkillSource();
-
-  await bucket.client.deleteObject({
-    key: storageKey
-  });
-}
-
-/**
- * 按前缀异步批量清理 Skill 的所有历史版本包。
- */
-export function deleteSkillAllPackages(teamId: string, skillId: string): Promise<void> {
-  return getS3SkillSource().deleteSkillPackagesByPrefix({ teamId, skillId });
-}
-
-/**
  * 通过 S3 服务端直拷复制 Skill 包到新的目标位置（保留源扩展名 `.tar.zst` 或 `.zip` 并写入临时 TTL），
  * 不经 Node 内存或 `/tmp` 中转。
  */

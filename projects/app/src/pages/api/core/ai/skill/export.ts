@@ -1,4 +1,4 @@
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
@@ -20,6 +20,14 @@ export const config = {
 };
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.EXPORT);
+
+const isWritableStream = (value: unknown): value is NodeJS.WritableStream =>
+  typeof value === 'object' &&
+  value !== null &&
+  'write' in value &&
+  typeof value.write === 'function' &&
+  'end' in value &&
+  typeof value.end === 'function';
 
 async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
   if (req.method !== 'GET') {
@@ -52,12 +60,15 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
   res.once('close', onResponseClose);
 
   try {
+    if (!isWritableStream(res)) {
+      throw new Error('Response is not a writable stream');
+    }
     await streamSkillEditWorkspaceZip({
       skillId,
       teamId,
       signal: abortController.signal,
-      outputStream: res as unknown as NodeJS.WritableStream,
-      createArchive: () => archiver('zip', { zlib: { level: 6 } }),
+      outputStream: res,
+      createArchive: () => new ZipArchive({ zlib: { level: 6 } }),
       onHeadersReady: () => {
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader(

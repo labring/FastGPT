@@ -10,13 +10,13 @@ const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
 
 const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppSchemaType[] }) => {
   // 每个 App 使用独立 Source Lease；任务内串行用于限制外部资源清理压力。
-  const results = await batchRun(
-    apps,
-    async (app) => {
+  const results = await batchRun({
+    arr: apps,
+    fn: async (app) => {
       await deleteAppDataProcessor({ app, teamId });
     },
-    1
-  );
+    batchSize: 1
+  });
 
   return results.flat();
 };

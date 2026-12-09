@@ -6,7 +6,19 @@ const mocks = vi.hoisted(() => ({
   loadModelProviders: vi.fn(),
   runCode: vi.fn(),
   isCodeSandboxConfigured: vi.fn(),
-  postHealth: vi.fn()
+  postHealth: vi.fn(),
+  loggerInfo: vi.fn(),
+  loggerWarn: vi.fn(),
+  loggerError: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
+  getLogger: () => ({
+    info: mocks.loggerInfo,
+    warn: mocks.loggerWarn,
+    error: mocks.loggerError
+  })
 }));
 
 vi.mock('@fastgpt/dal/redis', async (importOriginal) => ({
@@ -95,6 +107,24 @@ describe('instrumentationCheck', () => {
 
     await expect(instrumentationCheck()).rejects.toContain(`[${InitialErrorEnum.PRO_ERROR}]`);
     expect(mocks.postHealth).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs only sanitized text when Pro health check fails with an Axios-like error', async () => {
+    setTestLicenseActive(true);
+    const secretToken = 'pro-secret-token-value';
+    const axiosLikeError = Object.assign(new Error('connect ECONNREFUSED'), {
+      config: { headers: { rootkey: secretToken } }
+    });
+    mocks.postHealth.mockRejectedValueOnce(axiosLikeError);
+
+    await expect(instrumentationCheck()).rejects.toContain(`[${InitialErrorEnum.PRO_ERROR}]`);
+    expect(mocks.loggerError).toHaveBeenCalledTimes(1);
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      `[${InitialErrorEnum.PRO_ERROR}]: connect ECONNREFUSED`
+    );
+    const loggedJson = JSON.stringify(mocks.loggerError.mock.calls);
+    expect(loggedJson).not.toContain(secretToken);
+    expect(loggedJson).not.toContain('rootkey');
   });
 
   it('treats the sandbox health check as degraded instead of blocking startup', async () => {

@@ -1,13 +1,13 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { MemberGroupSchemaType } from '@fastgpt/global/support/permission/memberGroup/type';
-import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { TeamManagePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -97,10 +97,12 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
         role: 'owner'
       });
 
-      await MongoMemberGroupModel.create({
-        teamId: team._id,
-        name: DefaultGroupName,
-        avatar: team.avatar
+      await injectRepo(MemberGroupRepoToken).create({
+        data: {
+          teamId: String(team._id),
+          name: DefaultGroupName,
+          ...(team.avatar !== undefined ? { avatar: team.avatar } : {})
+        }
       });
 
       return tmb;
@@ -143,31 +145,13 @@ async function getFakeUser(username: string) {
   return fakeUsers[username];
 }
 
-async function addPermission({
-  user,
-  permission
-}: {
-  user: parseHeaderCertRet;
-  permission: PermissionValueType;
-}) {
-  const { teamId, tmbId } = user;
-  await MongoResourcePermission.updateOne({
-    resourceType: PerResourceTypeEnum.team,
-    teamId,
-    resourceId: null,
-    tmbId,
-    permission
-  });
-}
-
 export async function getFakeUsers(num: number = 10) {
   const owner = await getFakeUser('Owner');
   const manager = await getFakeUser('Manager');
-  await MongoResourcePermission.create({
+  await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
     resourceType: PerResourceTypeEnum.team,
     teamId: owner.teamId,
-    resourceId: null,
-    tmbId: manager.tmbId,
+    collaborator: { tmbId: manager.tmbId },
     permission: TeamManagePermissionVal
   });
   const members = (await Promise.all(
@@ -184,11 +168,16 @@ export async function getFakeUsers(num: number = 10) {
 export async function getFakeGroups(num: number = 5) {
   // create 5 groups
   const teamId = (await getFakeUser('Owner')).teamId;
-  return MongoMemberGroupModel.create(
-    [...Array(num).keys()].map((i) => ({
-      name: `group${i + 1}`,
-      teamId
-    }))
+  const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+  return Promise.all(
+    [...Array(num).keys()].map((i) =>
+      memberGroupRepo.create({
+        data: {
+          name: `group${i + 1}`,
+          teamId
+        }
+      })
+    )
   ) as Promise<MemberGroupSchemaType[]>;
 }
 

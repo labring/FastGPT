@@ -2,8 +2,10 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
-import { AppContext } from '@/pageComponents/app/detail/context';
+import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
+import { AppContext, type TabEnum } from '@/pageComponents/app/detail/context';
+import { defaultApp } from '@/web/core/app/constants';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import {
   readWorkflowLocalDraft,
   saveWorkflowLocalDraft
@@ -80,10 +82,9 @@ describe('workflow draft lifecycle', () => {
         referenceSnapshots: []
       };
       let disposed = false;
-      const runtime = {
-        isDisposed: () => disposed,
-        getSavepoint: () => ({ contentRevision: 5, isDirty: false })
-      } as unknown as WorkflowRuntimePort;
+      const runtime = hydrateWorkflowEditor(data);
+      vi.spyOn(runtime, 'isDisposed').mockImplementation(() => disposed);
+      vi.spyOn(runtime, 'getSavepoint').mockReturnValue({ contentRevision: 5, isDirty: false });
       const createSaveRequest = (appId: string): WorkflowSaveRequest => ({
         appId,
         runtime,
@@ -116,16 +117,31 @@ describe('workflow draft lifecycle', () => {
         completeSave = resolve;
       });
       const onSaveApp = vi.fn(() => promise);
-      const appContext = {
-        appDetail: { _id: scope.appId, permission: { hasWritePer: true } },
-        onSaveApp
+      const appContext: React.ComponentProps<typeof AppContext.Provider>['value'] = {
+        appId: scope.appId,
+        currentTab: 'appEdit' as TabEnum,
+        route2Tab: () => undefined,
+        appDetail: {
+          ...defaultApp,
+          _id: scope.appId,
+          permission: new AppPermission({ isOwner: true })
+        },
+        setAppDetail: () => undefined,
+        loadingApp: false,
+        updateAppDetail: async () => undefined,
+        onOpenInfoEdit: () => undefined,
+        onDelApp: () => undefined,
+        onSaveApp,
+        appLatestVersion: undefined,
+        reloadAppLatestVersion: () => undefined,
+        reloadApp: () => undefined
       };
       const render = async (isSaved: boolean) => {
         await act(async () =>
           root.render(
             React.createElement(
               AppContext.Provider,
-              { value: appContext as never },
+              { value: appContext },
               React.createElement(Probe, { isSaved })
             )
           )
@@ -158,6 +174,7 @@ describe('workflow draft lifecycle', () => {
         }
       });
       expect(readWorkflowLocalDraft(scope)).toEqual(laterDraft);
+      runtime.dispose();
     }
   );
 });

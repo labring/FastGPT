@@ -18,7 +18,6 @@ import {
 import RenderPaymentPauseInteractive from './RenderPaymentPauseInteractive';
 import RenderPlan from './RenderPlan';
 import RenderChatAgentBuilderVersion from './RenderChatAgentBuilderVersion';
-import RenderPlanStatus from './RenderPlanStatus';
 import RenderProcessingCollapse from './RenderProcessingCollapse';
 import type { ProcessingPreviewTarget } from './RenderProcessingPreview';
 import RenderReasoningContent from './RenderReasoningContent';
@@ -161,16 +160,6 @@ const AIResponseBox = ({
 
   if (showStandaloneProcessing && 'plan' in value && value.plan) {
     standaloneProcessingBlocks.push(<RenderPlan key="plan" plan={value.plan} />);
-  }
-
-  if (
-    showStandaloneProcessing &&
-    'planStatus' in value &&
-    value.planStatus?.status === 'generating'
-  ) {
-    standaloneProcessingBlocks.push(
-      <RenderPlanStatus key="planStatus" planStatus={value.planStatus} />
-    );
   }
 
   if (foldableProcessingBlocks.length > 0) {

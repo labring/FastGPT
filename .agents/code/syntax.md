@@ -1,6 +1,6 @@
 # 代码规范
 
-本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。方案取舍见[工程设计原则与质量把控](./design-principles.md)。
+本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。已由 [eslint.config.mjs](../../eslint.config.mjs)（`pnpm lint:diff`）强制校验的语法与导入边界红线不再在此重复；方案取舍见[工程设计原则与质量把控](./design-principles.md)。
 
 ## 模块边界与目录分层
 
@@ -23,7 +23,7 @@
 - **单向依赖**：只能向下依赖，禁止反向依赖上层；原子层与实例业务层禁止 import 其他实例的 `schema.ts`、`entity.ts`、`service.ts`。
 - **操作函数注入**：跨实例依赖优先传操作函数，不传其他实例的模块对象、Model 或整个 service；函数签名由使用方在本实例用 `type` 声明最小契约，不用 `typeof` 引用其他实例实现。单实例用例由 API 层直接调实例业务层，不新增纯透传编排函数。
 - **鉴权与事务归属**：`auth.ts` 仅由 API 层或编排层入口调用，实例业务层接收已确认的 `teamId`、`tmbId` 等可信参数；事务由发起组合的层通过 `runInTransaction` 开启并逐层显式传入 `tx?: DbSession`（见[数据写操作支持可选 `tx?: DbSession` 显式事务参数](#数据写操作支持可选-tx-dbsession-显式事务参数)）。
-- **包与持久化隔离**：`global/core/` 禁止引入 `mongoose`、`kysely`、`pg`、`mysql2`、服务端 SDK，严禁声明物理表名/集合名，实体 ID 统一用 `@fastgpt/global/common/string/entityId`；`service/core/` 禁止被 `packages/web/` 或前端页面直接引用；除 `**/mongo/**`、`**/oceanbase/**` 与 `packages/dal/db/**` 外，业务与 API 代码严禁直接引用数据库驱动或裸 `MongoXxx` Model。
+- **包与持久化隔离**：`global/core/` 严禁声明物理表名/集合名，实体 ID 统一用 `@fastgpt/global/common/string/entityId`；除 `**/mongo/**`、`**/oceanbase/**` 与 `packages/dal/db/**` 外，业务与 API 代码严禁直接引用数据库驱动或裸 `MongoXxx` Model。
 - **文件职责纯度**：`type.ts` 仅放类型声明与对应 Zod Schema，不塞入业务解析或通用工具函数；`utils.ts` 纯函数禁止原地修改（mutate）调用方传入的对象或数组；仅用于单次迁移的过渡 Schema 留在迁移目录，不污染 `packages/global`；不新增 `controller.ts`（存量按职责渐进迁入上述各层）。
 
 ### 目录结构
@@ -57,7 +57,7 @@ packages/
         └── utils.ts          # 无副作用纯函数工具
 ```
 
-> 架构设计详见 [多数据库适配与领域仓储重构设计](../design/common/dal/multi-db-repository-architecture.md)。新增与重构持久化模块一律采用上述领域仓储结构（`repo.type.ts` 严禁泄漏 `FilterQuery`、空格投影字符串等驱动类型；日志类仓储未配置 `logWriteUrl` 时透明回退复用主池）。
+> 架构设计详见 [多数据库适配与领域仓储重构设计](../design/common/dal/multi-db-repository-architecture.md)。新增与重构持久化模块一律采用上述领域仓储结构（日志类仓储未配置 `logWriteUrl` 时透明回退复用主池）。
 
 ```typescript
 // packages/dal/db/repos/app/repo.ts —— 注册方言工厂，模块加载期零副作用
@@ -165,16 +165,15 @@ import type { LLMResponse } from '@fastgpt/global/core/ai/llm/type';
 
 ### 类型声明与契约单一来源
 
-- **使用 `type`，不使用 `interface`**。
 - **Zod Schema 同时承担校验与类型，并跨层直接复用**：用 `z.infer` 从 Schema 推导类型；前端 API 客户端、服务层、CLI 与测试直接复用已导出的共享 Schema、`z.infer` 类型与公共校验器，禁止手写同构类型、重复枚举映射或重命名 alias（`export const A = B`）。仅当表单内部状态与传输契约确实不同构时，才独立定义表单类型。
 - **区分 `z.input` 与 `z.infer`**：含 `transform`、`default`、`catch` 或容错数值转换的 Schema，输入与输出类型不同。调用方入参、客户端请求参数用 `z.input<typeof Schema>`，解析后的结果用 `z.infer<typeof Schema>`；不手写目标类型，也不用 `as any` 把两者桥接起来。
 
 ```typescript
 // ❌ 不好的实践：重复手写与 Schema 同构的传输类型
-interface MessageParam {
+type MessageParam = {
   role: 'user' | 'assistant';
   content: string;
-}
+};
 const MessageParamSchema = z.object({ role: z.enum(['user', 'assistant']), content: z.string() });
 
 // ✅ 好的实践：Schema 单一来源推导类型，客户端与服务端直接复用
@@ -184,7 +183,7 @@ export type MessageParam = z.infer<typeof MessageParamSchema>;
 
 ### 类型守卫与 `unknown` 收窄
 
-- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用 `as T`、`as Record<string, unknown>`、`as never`、`as unknown as` 绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
+- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用类型断言绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
 - **读取 `unknown` 对象属性用 `in` 检查存在性**：对象判非空后以 `'code' in err` 或 `Object.hasOwn` 判定，不靠 `as { code?: string }` 扩充形状，避免 `null` 或非对象抛出新异常。
 - **禁止半截类型守卫**：守卫声明的目标类型所依赖的所有字段都须经过验证，不能仅查单个判别字段（如 `role`）即断言为完整复杂类型。
 
@@ -208,12 +207,12 @@ const isValidNumber = (value: unknown): value is number =>
 ### 空值、缺省与增量更新语义
 
 - **区分三态**：严格区分 `undefined`（未传/上游缺失，保留原值或模板默认值）、`null`（显式清空）与有效零值（`0`、`false`、`''`）。
-- **严格比较与空值合并**：所有相等比较必须使用 `===` / `!==`（禁止 `== null` / `!= null`）；同时判断空值写成 `value === null || value === undefined`；有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值。
+- **保留有效零值的空值合并**：有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值；需同时判 `null` 与 `undefined` 时显式写成 `value === null || value === undefined`。
 - **只写回用户修改的内容**：外部目录导入、配置解析或局部保存（patch）时，禁止将上游缺失值强转为 `0` 或 `''` 覆盖既有有效配置与模板默认值。保存只提交本次实际修改的字段，不把整份对象、整张表单或旧列表数据一并回传；读取或展示阶段产生的兜底值（`.catch()`、`.default()`、归一化或预览回退）只用于展示和运行，未被修改的字段按原值保留，不得写回持久化。
 
 ```typescript
-// ❌ 不好的实践：宽松比较与 || 误覆盖 0、''
-if (maxInputTokens == null) return tier;
+// ❌ 不好的实践：!value 与 || 误覆盖有效零值 0、''
+if (!maxInputTokens) return tier;
 const version = lastVersion?.version || 0;
 
 // ✅ 好的实践：显式空值判断与 ?? 保留有效零值
@@ -228,7 +227,7 @@ Zod schema 同时承担运行时校验、TypeScript 类型推导和 OpenAPI 生�
 - **业务结构归属业务目录**：通用结构放在 `packages/global/core/**/type.ts` 等业务归属目录；`packages/global/openapi/**` 只声明接口 query/body/response/path、接口专用兼容 wrapper（须在旁注释原因）与文档元信息，不复制通用业务类型。
 - **优先复用并就地补 `meta`**：OpenAPI schema 直接复用业务 schema；通用字段说明写在业务 schema 的 `meta`，单接口视角说明用 `SomeSchema.shape.field.meta(...)` 补充；每个对外字段补齐 `description`，关键入参与返回值补 `example`。
 - **不定义占位 Schema 与多余信封**：response schema 默认只声明业务 `data`，不重复声明统一响应 envelope（`code`、`statusText`），仅路由直接返回这些字段时才声明。无 query/body/params 时不建 `z.object({})` 且不调 `parseApiInput`；无业务返回数据时不建 `z.undefined()` / `z.null()` / `z.object({})`，handler 直接返回 `undefined`（统一中间件包成 `data: null`）。存在实际业务数据时仍须在 API 边界做 Zod 校验。
-- **容错数值与布尔**：API 入参、客户端传输结构与配置字段优先用 `@fastgpt/global/common/zod` 的 `BoolSchema`、`NumSchema`、`IntSchema`，禁止直接写 `z.coerce.number()`；普通数值用 `NumSchema`，非负整数/数量/分页用 `IntSchema`，布尔用 `BoolSchema`（仅明确拒绝字符串形态时保留 `z.number()` / `z.boolean()`）。仅客户端使用的 API 也须按客户端实际传参形态定义 schema。
+- **容错数值与布尔**：API 入参、客户端传输结构与配置字段优先用 `@fastgpt/global/common/zod` 的 `BoolSchema`、`NumSchema`、`IntSchema`；普通数值用 `NumSchema`，非负整数/数量/分页用 `IntSchema`，布尔用 `BoolSchema`（仅明确拒绝字符串形态时保留 `z.number()` / `z.boolean()`）。仅客户端使用的 API 也须按客户端实际传参形态定义 schema。
 - **废弃标记与 Tag 归属**：废弃字段用 `.meta({ deprecated: true })` 标记（不单靠 `@deprecated` 或文案，已发布字段的弃用流程见[契约兼容与跨仓联动](#契约兼容与跨仓联动)）；通用能力被业务复用时挂通用 + 业务双 tag，业务私有接口只挂业务 tag；仅实际开放接口加 apikey tag。
 
 ```typescript
@@ -269,18 +268,6 @@ const RequiredStoredStatusSchema = z.string().min(1).pipe(StoredStatusSchema);
 ```
 
 ## 写法惯例
-
-### 函数参数不超过 2 个，多参数用对象传递
-
-独立参数不超过 2 个，超过时改为对象参数，便于扩展且无需关心顺序。
-
-```typescript
-// ❌ 不好的实践
-function createVersion(skillId: string, teamId: string, tmbId: string, version: number) {}
-
-// ✅ 好的实践
-function createVersion(data: { skillId: string; teamId: string; tmbId: string; version: number }) {}
-```
 
 ### 局部表达惯例
 
@@ -328,7 +315,7 @@ await cleanupReplacedVectors(oldVectorIds);
 ### 错误分类与统一日志
 
 - **保留系统级异常分类**：捕获 `fetch`、代理或外部调用异常时，先按结构化 `code` / `cause`（如 `EMFILE`、`ENOSPC`、部署方配置的实例级代理故障）保留系统异常，禁止将通用 `'fetch failed'` 无条件降级为 `UserConfigError`（4xx）。
-- **统一日志入口与载荷脱敏**：服务端（`packages/service`、API 路由、后台任务）及被服务端调用的共享转换一律使用 `@fastgpt/service/common/logger`（`getLogger` + `LogCategories`，详见 [Logger 使用规范](../design/common/logger/index.md)），禁止 `console.*`（CLI 与独立构建脚本除外）；共享纯转换如需告警，返回诊断信息交由调用方记录。错误通过 `error` 字段传入完整对象；日志与 OTel 严禁写入密钥、Token、完整签名 URL、完整 `response.headers`、完整对话/用户输入及上游未脱敏错误原文。
+- **统一日志入口与载荷脱敏**：服务端及被服务端调用的共享转换统一使用 `@fastgpt/service/common/logger`（`getLogger` + `LogCategories`，详见 [Logger 使用规范](../design/common/logger/index.md)）；共享纯转换如需告警，返回诊断信息交由调用方记录。错误通过 `error` 字段传入完整对象；日志与 OTel 严禁写入密钥、Token、完整签名 URL、完整 `response.headers`、完整对话/用户输入及上游未脱敏错误原文。
 
 ### 权限、凭据与输入安全
 
@@ -373,10 +360,56 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 }
 ```
 
+### 对象存储（S3）与数据库事务一致性
+
+S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_ttls` 生命周期发件箱（写前挂 TTL → 事务内原子改/删/写 Outbox → 提交后即时冲刷或定时兜底 → 删除队列单出口物理执行）保证：
+- **数据库事务内严禁执行任何 S3 物理 I/O**（`fastgpt/no-s3-io-in-transaction` 静态拦截，跨函数调用链须同等遵守）；
+- **业务代码严禁直接物理删除 S3 或直投删除队列**（`fastgpt/no-direct-s3-delete` 静态拦截；`addS3DelJob` 唯一调用出口为 `common/s3/lifecycle/dispatcher.ts`，业务物理删除唯一出口为 `common/s3/queue/delete.ts`），且严禁引入「拷贝后立即删源对象」的 `move` 语义。
+
+| 操作类型 | 事务外（S3 物理操作） | 事务内（仅操作 `s3_ttls` Outbox） | 失败 / 回滚兜底 |
+| --- | --- | --- | --- |
+| **上传** | 先写 Write-Ahead 临时 TTL 再上传（`createUpload*URL` / `uploadFileByBody` 默认 1h TTL / `uploadSkillPackage` / 运行期 `uploadArchiveStream` 传 2h TTL） | `removeS3TTL` / `refreshAvatar` / `removePackageTTL` 转永久 | 未转正对象到期由 10 分钟 Cron（`clearExpiredMinioFiles`）回收 |
+| **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
+| **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`、沙盒旧归档） | 回滚后新对象自动过期、旧对象完好无损 |
+| **延迟删除（`delayMs > 0`）** | 无 | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 60_000, tx })` / `deleteAvatar` / `scheduleAvatarDeletion` 写入延迟 TTL（所有头像统一 60s） | 事务回滚则 TTL 写回滚，不误删线上文件；提交后到期由 Cron 清理 |
+| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片并带 `dedupeId`） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
+
+- **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
+- **`uploadFileByBody` 的 `expiredTime: null` 适用条件**：`expiredTime` 默认写入 1h 临时 TTL；仅当对象天然归属父资源前缀统一清理、且不依赖独立业务事务转正时（例如 `invoke.ts` 产出的会话附件归属会话前缀随 Chat/App 删除统一清理），才允许显式传 `expiredTime: null` 跳过写 TTL。
+- **前缀删除禁止用于可复用 ID**：仅当业务前缀对应不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/app/<appId>/`、`skill/<skillId>/`）时才可使用 `prefix`；若资源删除后会以同一 ID 重建（如沙盒 `sandboxId`、微信/外部固定 `chatId`），新设计必须绑定到不可复用的唯一代次 `objectKey`，防止延迟执行的旧删除任务误删重建后的新对象。
+- **默认值与历史 Mongo 头像区分**：`S3BaseBucket.copy({ from, to, options })` 与 `S3AvatarSource.copyAvatar({ key, teamId, filename, temporary })` 均默认 `temporary = true`（写入 24h 临时 TTL）；除已明确无事务回滚路径的场景外，禁止显式传 `temporary: false`。业务入口复制可能包含历史 Mongo 图片的头像时，统一在事务外调 `prepareS3AvatarCopy({ teamId, imageUrl })` 仅复制 S3 托管头像，在事务内调 `copyLegacyMongoAvatar({ teamId, imageUrl, session })` 复制历史 Mongo 二进制图片，确保两类后端回滚语义一致。
+- **区分省略与显式清空**：`refreshAvatar(undefined | '', old, session)` 视为本次不更新并直接返回；删除或清空旧头像必须显式调用 `deleteAvatar(old, session)` 或 `refreshAvatar(null, old, session)`。
+
+```typescript
+// ❌ 不好的实践：在事务内拷贝、直接物理删除 S3 对象，或在事务外直投删除队列
+await mongoSessionRun(async (session) => {
+  await MongoApp.updateOne({ _id: appId }, { avatar: newAvatar }, { session });
+  await getS3AvatarSource().copyAvatar({ key: sourceAvatar, teamId, filename: 'avatar.png' });
+  await getS3AvatarSource().removeObject(oldKey);
+});
+
+// ✅ 好的实践：事务外带临时 TTL 拷贝；事务内操作 s3_ttls Outbox（延迟 60s 或即时 0s）
+const preparedAvatar = await prepareS3AvatarCopy({ teamId, imageUrl: sourceAvatar });
+await mongoSessionRun(async (session) => {
+  const avatar = await copyLegacyMongoAvatar({ teamId, imageUrl: preparedAvatar, session });
+  await MongoApp.updateOne({ _id: appId }, { avatar }, { session });
+  await getS3AvatarSource().refreshAvatar(avatar, oldAvatar, session);
+});
+// 删库 / 删集合 / 删会话等批量或前缀清理：在业务删除的同一事务内写 0s Outbox，提交后自动即时冲刷
+await runInTransaction(async (tx) => {
+  await scheduleS3Deletion({
+    bucketName: 'private',
+    prefix: `dataset/${datasetId}/`,
+    delayMs: 0,
+    tx
+  });
+});
+```
+
 ### 显式投影与大字段过滤
 
 - 业务列表、检索与批量回表查询须显式指定投影，仅读取所需字段，避免无投影拉取 `content`、`vectorData`、`fileContent`、大二进制等大字段。
-- DAL 仓储读取出口统一经过 `parseRow` / `parseList` 归一化校验，不得用 `z.unknown()` 绕过仓储出口校验。
+- DAL 仓储读取出口统一经过 `parseRow` / `parseList` 归一化校验。
 
 ### 分页与列表查询
 
@@ -385,10 +418,7 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 
 ### MongoDB 4.4 `$lookup` 兼容
 
-数据库侧过滤、排序或分页必须保留 `$lookup` 时遵守：
-
-- 禁止在同一个 `$lookup` 中混用 `localField`/`foreignField` 与 `pipeline`（MongoDB 4.4 / FCV=4.4 会直接报错），必须改用 `let + pipeline + $match($expr)`。
-- 可缺省外键在 `let` 中必须用 `$ifNull: ['$field', null]` 归一化，防止 MongoDB 4.4/5.0 因 missing 字段跳过索引改写退化为全表扫描。
+数据库侧过滤、排序或分页必须保留 `$lookup` 时，可缺省外键在 `let` 中必须用 `$ifNull: ['$field', null]` 归一化，防止 MongoDB 4.4/5.0 因 missing 字段跳过索引改写退化为全表扫描。
 
 ### 跨集合补充字段优先应用层批量回表
 
@@ -430,7 +460,7 @@ const versionNameMap = new Map(
 
 下拉选项、选择器回显、侧栏标题、列表单元格，以及与右侧标签/操作按钮同行排列的文本等**单行展示且可能发生截断的文案**（尤其是团队名、应用名、知识库名、用户名、文件名等长度不可控内容），必须统一使用 `@fastgpt/web/components/common/MyTooltip` 并开启 `showOnlyWhenOverflow`：
 
-- **`label` 传完整原始文本，并启用 `showOnlyWhenOverflow`**：未溢出时不弹出多余提示，真正截断时 hover/focus 展示完整文案；禁止只加省略号不给提示、无条件弹出 Tooltip、仅用原生 `title`，或在业务组件里重复手写按字数估算 / `scrollWidth > clientWidth` 测量逻辑。
+- **`label` 传完整原始文本，并启用 `showOnlyWhenOverflow`**：未溢出时不弹出多余提示，真正截断时 hover/focus 展示完整文案；禁止只加省略号不给提示、无条件弹出 Tooltip，或在业务组件里重复手写按字数估算 / `scrollWidth > clientWidth` 测量逻辑。
 - **直接子节点为单个可转发 `ref` 的截断元素**：`showOnlyWhenOverflow` 会自动以 `shouldWrapChildren={false}` 向直接子节点注入测量 `ref`，因此直接子节点应为 Chakra `Box` / `Text` 或原生元素（不可包 Fragment 或非 `forwardRef` 组件）。
 - **单行截断与 Flex 布局约束**：单行文本优先使用 `overflow={'hidden'} textOverflow={'ellipsis'} whiteSpace={'nowrap'}`（或 `isTruncated` / `className={'textEllipsis'}`），在 Flex 容器内配合 `minW={0}`（占满剩余宽度时加 `flex={1}`），相邻图标或标签加 `flexShrink={0}`；避免在继承 `whiteSpace="pre-wrap"` 的菜单项中只用 `noOfLines={1}` 导致按空格提前折行截断。
 
@@ -460,7 +490,7 @@ import MyTag from '@fastgpt/web/components/common/Tag';
 
 ### i18n 文案
 
-- 每个用户可见文案 key 必须以完整静态字面量注册：前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`；禁止模板拼接、变量拼接或三元表达式拼出 key，避免清理脚本误删或界面裸显 key。新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
+- 每个用户可见文案 key 必须以完整静态字面量注册（前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`）；新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
 - 运行时从已静态注册的映射中选取完整 key（如工作流诊断按错误码选取 `i18nT` 注册的 key），或使用后端、配置下发的已注册完整 key 时，按[动态 i18n Key 收窄调用边界](#规避高开销类型实例化热点不以牺牲契约为代价)调用。
 
 ### 禁止在 UI 文案中硬编码品牌名
@@ -484,11 +514,6 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 ## TypeScript 编译性能与 Composite 规范
 
 `packages/{global,dal,web,service}` 通过 `tsconfig.composite.json` 接入 Project References（`tsc -b`），用于将 `projects/app` 的类型检查拆分为分层增量构建。日常开发须遵守以下约定：
-
-### 保持包间单向依赖，禁止反向 `import type`
-
-- 包依赖必须保持有向无环图（`global → dal / web → service → app`），底层包禁止引用上层包，即使只用 `import type` 也会破坏 `composite` 编译边界。
-- 共享数据结构与参数契约下沉至 `packages/global`，上层包（如 `packages/web` 的 UI 展示文案映射）单向引用底层契约，且不留过渡性 re-export。
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 
@@ -517,17 +542,17 @@ export const cleanCountLimit = async ({
 
 ### 规避高开销类型实例化热点，不以牺牲契约为代价
 
-- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，禁止对运行期动态字符串直接写 `t(dynamicKey as any)` 或 `t(dynamicKey as ParseKeys)`；应先将 `t` 收窄为 `(key: string, options?: Record<string, unknown>) => string` 或通过统一动态翻译 helper 调用。
+- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，运行期动态字符串在 React 组件/Hook 中统一使用 `useSafeTranslation()`（`@fastgpt/web/hooks/useSafeTranslation`），静态映射保留字面量联合类型（`as const`），避免触发全量重载分发。
 - **表单泛型剔除无关递归字段**：`useForm<T>()` 仅包含表单实际 `register` / `watch` 的字段，用 `Omit<...>` 排除深层递归字段（如 `workflow`），避免 `FieldPath<T>` 递归路径展开爆炸。
-- **严禁破坏公共类型契约的“伪优化”**：不得通过 `import('pkg' as string)` 绕过三方库类型检查，不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
+- **严禁破坏公共类型契约的“伪优化”**：不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
 
 ```typescript
 // ❌ 不好的实践：触发全量 6,000+ i18n key 重载分发
 const text = t(dynamicLabel as any);
 
-// ✅ 好的实践：在边界收窄动态翻译签名（静态字面量 key 仍直接调用 t('ns:key')）
-const translate = t as (key: string, options?: Record<string, unknown>) => string;
-const text = translate(dynamicLabel);
+// ✅ 好的实践：React 组件/Hook 使用 useSafeTranslation() 直接消费动态 key
+const { t } = useSafeTranslation();
+const text = t(dynamicLabel);
 ```
 
 ### `tsconfig.json` 与 `tsconfig.typecheck.json` 职责分离

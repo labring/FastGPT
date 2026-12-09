@@ -42,7 +42,10 @@ const SelectAppRender = ({ item, nodeId }: RenderInputProps) => {
     onError(error: unknown) {
       fieldActions.setValue(undefined);
       if (error instanceof ToastHandledError) return;
-      const errorText = getErrText(error, 'common:Error', parseLocale(i18n?.language));
+      const errorText = getErrText(error, {
+        def: 'common:Error',
+        lang: parseLocale(i18n?.language)
+      });
       if (errorText) toast({ title: errorText, status: 'error' });
     }
   });

@@ -13,6 +13,12 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: () => ({
     data: [
       {
+        type: ModelTypeEnum.tts,
+        name: 'token-tts',
+        provider: 'alibaba',
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
+      },
+      {
         type: ModelTypeEnum.stt,
         name: 'token-stt',
         provider: 'openai',
@@ -29,7 +35,11 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
         name: type,
         provider: 'openai',
         pricing:
-          type === ModelTypeEnum.stt ? { type: 'duration', unitPrice: 0.125 } : { unitPrice: 125 }
+          type === ModelTypeEnum.stt
+            ? { type: 'duration', unitPrice: 0.125 }
+            : type === ModelTypeEnum.tts
+              ? { type: 'characters', unitPrice: 125 }
+              : { unitPrice: 125 }
       }))
     ]
   })
@@ -50,6 +60,12 @@ describe('public model prices', () => {
       '125common:support.wallet.subscription.point / 1M common:unit.character'
     );
     expect(text).toContain('0.13common:support.wallet.subscription.point / 60common:unit.seconds');
+    expect(text).toContain(
+      'common:Input: 1.5 common:support.wallet.subscription.point / 1M Tokens'
+    );
+    expect(text).toContain(
+      'common:Output: 12 common:support.wallet.subscription.point / 1M Tokens'
+    );
     expect(text).toContain('common:Input: 10 common:support.wallet.subscription.point / 1M Tokens');
     expect(text).toContain(
       'common:Output: 20 common:support.wallet.subscription.point / 1M Tokens'

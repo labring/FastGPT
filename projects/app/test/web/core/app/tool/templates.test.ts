@@ -164,13 +164,19 @@ describe('getTeamAppTemplates', () => {
       flowNodeType: FlowNodeTypeEnum.tool,
       isTool: true
     });
-    expect(mocks.GET).toHaveBeenNthCalledWith(1, '/core/app/tool/getToolSetChildren', {
-      appId: 'mcp-set',
-      searchKey: undefined
+    expect(mocks.GET).toHaveBeenNthCalledWith(1, {
+      url: '/core/app/tool/getToolSetChildren',
+      params: {
+        appId: 'mcp-set',
+        searchKey: undefined
+      }
     });
-    expect(mocks.GET).toHaveBeenNthCalledWith(2, '/core/app/tool/getToolSetChildren', {
-      appId: 'http-set',
-      searchKey: undefined
+    expect(mocks.GET).toHaveBeenNthCalledWith(2, {
+      url: '/core/app/tool/getToolSetChildren',
+      params: {
+        appId: 'http-set',
+        searchKey: undefined
+      }
     });
     expect(mocks.getAppDetailById).not.toHaveBeenCalled();
     expect(mocks.getAllApps).not.toHaveBeenCalled();
@@ -213,9 +219,12 @@ describe('getTeamAppTemplates', () => {
     mocks.GET.mockResolvedValueOnce({ type: AppTypeEnum.mcpToolSet, tools: [] });
     await getTeamAppTemplates({ parentId: parent.id, parentType: parent.appType });
     expect(mocks.getAllApps).toHaveBeenCalledTimes(1);
-    expect(mocks.GET).toHaveBeenCalledExactlyOnceWith('/core/app/tool/getToolSetChildren', {
-      appId: 'mcp-set',
-      searchKey: undefined
+    expect(mocks.GET).toHaveBeenCalledExactlyOnceWith({
+      url: '/core/app/tool/getToolSetChildren',
+      params: {
+        appId: 'mcp-set',
+        searchKey: undefined
+      }
     });
     expect(mocks.getAppDetailById).not.toHaveBeenCalled();
   });
@@ -326,16 +335,16 @@ describe('getTeamAppTemplates', () => {
       cancelToken
     );
 
-    expect(mocks.post).toHaveBeenCalledWith(
-      '/core/app/toolSet/listV2',
-      {
+    expect(mocks.post).toHaveBeenCalledWith({
+      url: '/core/app/toolSet/listV2',
+      data: {
         parentId: 'mcp-set',
         searchKey: 'search',
         offset: 10,
         pageSize: 10
       },
-      { cancelToken }
-    );
+      config: { cancelToken }
+    });
     expect(result).toMatchObject({ total: 1, list: [{ id: 'mcp-set/search', isTool: true }] });
   });
 
@@ -402,7 +411,10 @@ describe('getNewToolPreviewNode', () => {
       source: 'system',
       getLatestVersion
     };
-    expect(mocks.GET).toHaveBeenCalledWith('/core/app/tool/getPreviewNode', expectedQuery);
+    expect(mocks.GET).toHaveBeenCalledWith({
+      url: '/core/app/tool/getPreviewNode',
+      params: expectedQuery
+    });
   });
 
   it('uses the returned tool type for a V2 child lookup containing hyphens', async () => {
@@ -416,9 +428,12 @@ describe('getNewToolPreviewNode', () => {
     mocks.GET.mockResolvedValueOnce(preview);
 
     await expect(getNewToolPreviewNode({ appId })).resolves.toBe(preview);
-    expect(mocks.GET).toHaveBeenCalledExactlyOnceWith('/core/app/tool/getPreviewNode', {
-      appId,
-      getLatestVersion: true
+    expect(mocks.GET).toHaveBeenCalledExactlyOnceWith({
+      url: '/core/app/tool/getPreviewNode',
+      params: {
+        appId,
+        getLatestVersion: true
+      }
     });
   });
 });
@@ -433,7 +448,10 @@ describe('getClientToolPreviewNode', () => {
     async (versionId) => {
       const data = { appId: '507f1f77bcf86cd799439011', versionId };
       await getClientToolPreviewNode(data);
-      expect(mocks.GET).toHaveBeenCalledWith('/core/app/tool/getPreviewNode', data);
+      expect(mocks.GET).toHaveBeenCalledWith({
+        url: '/core/app/tool/getPreviewNode',
+        params: data
+      });
     }
   );
 });

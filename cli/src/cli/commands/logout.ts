@@ -12,7 +12,7 @@ export function createLogoutCommandSpec(): CliCommandSpec {
         name: 'local',
         flags: '--local',
         takesValue: false,
-        description: 'Only clear local credentials without calling /loginout'
+        description: 'Only clear local credentials without calling /session/logout'
       },
       {
         name: 'purge',

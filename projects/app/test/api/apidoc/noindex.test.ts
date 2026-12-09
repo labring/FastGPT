@@ -1,4 +1,3 @@
-import type { AppProps } from 'next/app';
 import React, { type ReactNode } from 'react';
 import ReactDOMServer from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,7 +93,7 @@ describe('apidoc noindex hardening', () => {
   ])('$name returns 200 and sets X-Robots-Tag before sending JSON', ({ handler }) => {
     const res = createMockRes();
 
-    handler({} as never, res as never);
+    Reflect.apply(handler, undefined, [{}, res]);
 
     expect(res.statusCode).toBe(200);
     expect(res.status).toHaveBeenCalledWith(200);
@@ -150,20 +149,26 @@ describe('apidoc noindex hardening', () => {
     expect(withEmptyRobots).not.toContain('name="robots"');
   });
 
+  const renderAppShell = (Component: () => React.ReactElement) => {
+    const element: React.ReactElement = Reflect.apply(React.createElement, React, [
+      AppShell,
+      {
+        Component,
+        pageProps: {},
+        router: mocks.router,
+        clientOnly: false
+      }
+    ]);
+    return ReactDOMServer.renderToStaticMarkup(element);
+  };
+
   it.each(['/apidoc/systemopenapi', '/apidoc/devapi'])(
     'passes robots="noindex, nofollow" from AppShell to NextHead on %s',
     (pathname) => {
       mocks.router.pathname = pathname;
       const Page = () => React.createElement('div', null, 'scalar-docs');
 
-      const markup = ReactDOMServer.renderToStaticMarkup(
-        React.createElement(AppShell, {
-          Component: Page,
-          pageProps: {},
-          router: mocks.router as unknown as AppProps['router'],
-          clientOnly: false
-        })
-      );
+      const markup = renderAppShell(Page);
 
       expect(markup).toContain('<meta name="robots" content="noindex, nofollow"/>');
       expect(markup).toContain('scalar-docs');
@@ -174,14 +179,7 @@ describe('apidoc noindex hardening', () => {
     mocks.router.pathname = '/dashboard/agent';
     const Page = () => React.createElement('div', null, 'agent-page');
 
-    const markup = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(AppShell, {
-        Component: Page,
-        pageProps: {},
-        router: mocks.router as unknown as AppProps['router'],
-        clientOnly: false
-      })
-    );
+    const markup = renderAppShell(Page);
 
     expect(markup).not.toContain('name="robots"');
     expect(markup).toContain('agent-page');

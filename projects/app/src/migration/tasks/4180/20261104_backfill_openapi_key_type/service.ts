@@ -1,5 +1,4 @@
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 
@@ -8,7 +7,7 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
  * 先校验完整类型与绑定，空默认目标保持原状；CAS 同时核对两个源字段，避免覆盖并发修改。
  */
 export const backfillOpenApiKeyTypeRecord = async (id: string) => {
-  const collection = MongoOpenApi.collection;
+  const collection = connectionMongo.connection.collection('openapis');
   for (let attempt = 0; attempt < 3; attempt++) {
     const raw = await collection.findOne(
       { _id: new Types.ObjectId(id) },

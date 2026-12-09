@@ -139,7 +139,7 @@ describe('moderationRecordService (MongoDB integration)', () => {
       expect(list[0]?.content).toBe('text');
     });
 
-    it('swallows persistence and wrong-datasource tx errors silently without throwing to caller', async () => {
+    it('swallows non-transactional persistence errors silently while rethrowing transactional/wrong-datasource tx errors fail-closed', async () => {
       vi.spyOn(moderationRecordService, 'createRecord').mockRejectedValueOnce(
         new Error('MongoDB network connection lost')
       );
@@ -162,10 +162,10 @@ describe('moderationRecordService (MongoDB integration)', () => {
         logger: { error: loggerError }
       });
 
-      await runInTransaction(
-        async (logTx) => {
-          await expect(
-            serviceWithSpyLogger.recordEventSilently({
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await serviceWithSpyLogger.recordEventSilently({
               data: {
                 teamId: 'team_log_session_silent',
                 stage: ModerationStageEnum.output,
@@ -176,11 +176,11 @@ describe('moderationRecordService (MongoDB integration)', () => {
                 actionTaken: ModerationActionEnum.block
               },
               tx: logTx
-            })
-          ).resolves.toBeUndefined();
-        },
-        { datasource: 'log' }
-      );
+            });
+          },
+          { datasource: 'log' }
+        )
+      ).rejects.toThrow(DbConfigurationError);
 
       expect(loggerError).toHaveBeenCalledTimes(1);
       const loggedError = loggerError.mock.calls[0]?.[1]?.error;

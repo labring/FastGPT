@@ -5,7 +5,6 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { FastGPTSemType } from '@fastgpt/global/support/marketing/type';
 import {
   AccountContactUsernameSchema,
-  VerificationTtlSeconds,
   type AccountContactChannel,
   type VerificationMaterial
 } from '@fastgpt/global/support/user/account/verification/type';
@@ -64,9 +63,9 @@ export const isLoginVerificationEnabled = async () => {
   if (!FastGPTProUrl) return false;
 
   try {
-    const config = await GET<LoginVerificationConfigResponseType>(
-      '/support/user/account/login/verification/config'
-    );
+    const config = await GET<LoginVerificationConfigResponseType>({
+      url: '/support/user/account/session/login/verification/config'
+    });
     return LoginVerificationConfigResponseSchema.parse(config).enabled;
   } catch {
     // 网络异常可能包含服务间令牌，响应校验异常也可能包含服务端数据；禁止交给公共登录日志。
@@ -87,10 +86,10 @@ export const resolveLoginVerification = async ({
 }: {
   username: string;
 }): Promise<LoginVerificationResolveResponseType> => {
-  const result = await POST<LoginVerificationResolveResponseType>(
-    '/support/user/account/login/verification/resolve',
-    { username }
-  );
+  const result = await POST<LoginVerificationResolveResponseType>({
+    url: '/support/user/account/session/login/verification/resolve',
+    data: { username }
+  });
 
   return LoginVerificationResolveResponseSchema.parse(result);
 };
@@ -111,9 +110,6 @@ export const createLoginChallenge = async ({
   for (let attempt = 0; attempt < MAX_CHALLENGE_CREATION_ATTEMPTS; attempt += 1) {
     const challenge = randomBytes(32).toString('base64url');
     const challengeHash = hashStr(challenge);
-    const expiredAt = new Date(
-      Date.now() + VerificationTtlSeconds[LOGIN_CHALLENGE_TTL_PRESET] * 1000
-    );
     const created = await verification.createIfInactive({
       scene: 'login',
       type: 'loginChallenge',
@@ -139,7 +135,7 @@ export const createLoginChallenge = async ({
         channel,
         // 脱敏值由主服务基于 Challenge 材料里的 target 现算，只用于前端展示，不能作为验证依据
         maskedTarget: maskAccount(target),
-        expiredAt: expiredAt.toISOString()
+        expiredAt: created.expireAt.toISOString()
       };
     }
   }
@@ -178,10 +174,10 @@ export const createLoginVerificationCaptcha = async ({
 }): Promise<LoginVerificationCaptchaResponseType> => {
   await assertLoginVerificationEnabled();
   const { challengeHash } = await getLoginChallenge({ challenge });
-  const result = await POST<LoginVerificationCaptchaResponseType>(
-    '/support/user/account/login/verification/captcha',
-    { challengeHash }
-  );
+  const result = await POST<LoginVerificationCaptchaResponseType>({
+    url: '/support/user/account/session/login/verification/captcha',
+    data: { challengeHash }
+  });
 
   return LoginVerificationCaptchaResponseSchema.parse(result);
 };
@@ -196,16 +192,16 @@ export const sendLoginVerificationCode = async ({
 }): Promise<LoginVerificationSendCodeResponseType> => {
   await assertLoginVerificationEnabled();
   const { challengeHash, material } = await getLoginChallenge({ challenge });
-  const result = await POST<LoginVerificationSendCodeResponseType>(
-    '/support/user/account/login/verification/sendCode',
-    {
+  const result = await POST<LoginVerificationSendCodeResponseType>({
+    url: '/support/user/account/session/login/verification/sendCode',
+    data: {
       challengeHash,
       target: material.target,
       channel: material.channel,
       captcha,
       lang: material.language
     }
-  );
+  });
 
   return LoginVerificationSendCodeResponseSchema.parse(result);
 };

@@ -13,9 +13,9 @@ import {
   type DeprecatedMongoIndexMigrationEntry
 } from '@/migration/mongoIndexCleanup';
 import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
+  findSystemMigrationState,
+  getSystemMigrationFailedRecordCollection
+} from '@test/utils/systemMigrationFixture';
 import {
   systemMigrations,
   type SystemMigration,
@@ -845,16 +845,14 @@ describe('20261123_cleanup_mongo_indexes', () => {
       runner.startBackgroundMigrations();
       await runner.tick();
 
-      const deferredState = await MongoSystemMigrationState.findById(
-        '20261123_cleanup_mongo_indexes'
-      ).lean();
+      const deferredState = await findSystemMigrationState('20261123_cleanup_mongo_indexes');
       expect(deferredState?.status).toBe(SystemMigrationStatusEnum.failed);
 
-      const deferredRecords = await getSystemMigrationFailedRecords(
-        '20261123_cleanup_mongo_indexes',
-        'cleanup',
-        e2eRegistry
-      );
+      const deferredRecords = await getSystemMigrationFailedRecords({
+        migrationId: '20261123_cleanup_mongo_indexes',
+        stageKey: 'cleanup',
+        migrations: e2eRegistry
+      });
       expect(deferredRecords.failedRecords).toHaveLength(7);
       expect(await listIndexNames('chats')).toContain('appId_1_updateTime_-1');
       expect(await listIndexNames('systemConfigs')).toContain('runtime_scope_type_unique');
@@ -893,7 +891,7 @@ describe('20261123_cleanup_mongo_indexes', () => {
         }
       });
       expect(
-        await MongoSystemMigrationFailedRecord.countDocuments({
+        await getSystemMigrationFailedRecordCollection().countDocuments({
           migrationId: '20261123_cleanup_mongo_indexes'
         })
       ).toBe(0);
@@ -921,9 +919,9 @@ describe('20261123_cleanup_mongo_indexes', () => {
 
       // 已 succeeded 后再次 tick 不重跑
       await runner.tick();
-      expect(
-        (await MongoSystemMigrationState.findById('20261123_cleanup_mongo_indexes').lean())?.status
-      ).toBe(SystemMigrationStatusEnum.succeeded);
+      expect((await findSystemMigrationState('20261123_cleanup_mongo_indexes'))?.status).toBe(
+        SystemMigrationStatusEnum.succeeded
+      );
     } finally {
       runner.stop();
     }

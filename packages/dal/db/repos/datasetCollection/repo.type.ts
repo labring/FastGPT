@@ -1,7 +1,5 @@
-import { EntityIdSchema, type EntityId } from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { DatasetCollectionSchema } from '@fastgpt/global/core/dataset/type';
-import type { TrainingErrorItemType } from '@fastgpt/global/openapi/core/dataset/training/api';
 import z from 'zod';
 import type { DbSession } from '../../types';
 
@@ -86,54 +84,16 @@ export type DatasetCollectionApiSyncRepository = {
   }) => Promise<void>;
 };
 
-/** 训练异常列表的集合来源字段，兼容存量记录的 null。 */
-export const DatasetTrainingErrorCollectionReadSchema = DatasetCollectionSchema.pick({
-  _id: true,
-  name: true,
-  type: true
-}).extend({
-  fileId: optionalNullToUndefined(DatasetCollectionSchema.shape.fileId),
-  rawLink: optionalNullToUndefined(DatasetCollectionSchema.shape.rawLink),
-  externalFileId: optionalNullToUndefined(DatasetCollectionSchema.shape.externalFileId),
-  externalFileUrl: optionalNullToUndefined(DatasetCollectionSchema.shape.externalFileUrl),
-  apiFileId: optionalNullToUndefined(DatasetCollectionSchema.shape.apiFileId)
+/** 集合 ID 列表查询窄 Read Schema。 */
+export const DatasetCollectionIdReadSchema = z.object({
+  _id: EntityIdSchema
 });
 
-/** 调用方提供已授权的集合范围，同时传入单集合与集合列表时取交集。 */
-export type DatasetTrainingErrorScope = {
-  teamId: EntityId;
-  datasetId: EntityId;
-  collectionId?: EntityId;
-  collectionIds?: readonly EntityId[];
-};
-
-export type DatasetTrainingErrorPageInput = {
-  scope: DatasetTrainingErrorScope;
-  offset: number;
-  limit: number;
-};
-
-export type DatasetTrainingErrorCollectionPageInput = DatasetTrainingErrorPageInput & {
-  itemLimit: number;
-};
-
-export type DatasetTrainingErrorCollectionPage = {
-  list: {
-    collection: z.output<typeof DatasetTrainingErrorCollectionReadSchema>;
-    items: TrainingErrorItemType[];
-    errorCount: number;
-  }[];
-  total: number;
-};
-
-/** 查询最终失败或欠费阻塞的训练项，包括文档解析、QA 原文和分块。 */
-export type DatasetTrainingErrorRepository = {
-  hasErrors: (scope: DatasetTrainingErrorScope) => Promise<boolean>;
-  getItemPage: (input: DatasetTrainingErrorPageInput) => Promise<{
-    items: TrainingErrorItemType[];
-    total: number;
-  }>;
-  getCollectionPage: (
-    input: DatasetTrainingErrorCollectionPageInput
-  ) => Promise<DatasetTrainingErrorCollectionPage>;
+/** 知识库检索链路所需的 DatasetCollection 只读仓储契约。 */
+export type DatasetCollectionSearchRepository = {
+  findNonFolderIdsByDatasetIds: (params: {
+    teamId: string;
+    datasetIds: string[];
+    tx?: DbSession;
+  }) => Promise<string[]>;
 };

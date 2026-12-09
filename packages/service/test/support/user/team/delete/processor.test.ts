@@ -1,13 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
+import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
+import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
+import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
   findTeamById: vi.fn(),
+  deleteTeamOne: vi.fn(),
   deleteDatasets: vi.fn(),
   deleteApps: vi.fn(),
   deleteEvaluations: vi.fn(),
   deleteTeamImages: vi.fn(),
   deleteMany: vi.fn(),
+  deleteChatSettingByTeam: vi.fn<ChatSettingRepository['deleteByTeam']>(),
+  deleteChatFavouriteAppByTeam: vi.fn<ChatFavouriteAppRepository['deleteByTeam']>(),
+  deleteOpenApiByTeam: vi.fn<OpenApiRepository['deleteByTeam']>(),
+  deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
+  deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
+  deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
   countApps: vi.fn(),
   countDatasets: vi.fn(),
   loggerInfo: vi.fn(),
@@ -20,7 +39,10 @@ vi.mock('@fastgpt/service/support/user/lock', () => ({
 }));
 
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: { findById: mocks.findTeamById }
+  MongoTeam: {
+    findById: mocks.findTeamById,
+    deleteOne: mocks.deleteTeamOne
+  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/delete/processor', () => ({
@@ -47,33 +69,37 @@ vi.mock('@fastgpt/service/core/dataset/schema', () => ({
   MongoDataset: { countDocuments: mocks.countDatasets }
 }));
 
-vi.mock('@fastgpt/service/support/openapi/schema', () => ({
-  MongoOpenApi: { deleteMany: mocks.deleteMany }
-}));
-
-vi.mock('@fastgpt/service/core/chat/setting/schema', () => ({
-  MongoChatSetting: { deleteMany: mocks.deleteMany }
-}));
-
-vi.mock('@fastgpt/service/core/chat/favouriteApp/schema', () => ({
-  MongoChatFavouriteApp: { deleteMany: mocks.deleteMany }
-}));
-
-vi.mock('@fastgpt/service/support/wallet/discountCoupon/schema', () => ({
-  MongoDiscountCoupon: { deleteMany: mocks.deleteMany }
-}));
-
-vi.mock('@fastgpt/service/support/user/audit/schema', () => ({
-  MongoTeamAudit: { deleteMany: mocks.deleteMany }
-}));
-
 vi.mock('@fastgpt/service/support/wallet/sub/schema', () => ({
   MongoTeamSub: { deleteMany: mocks.deleteMany }
 }));
 
-vi.mock('@fastgpt/service/support/mcp/schema', () => ({
-  MongoMcpKey: { deleteMany: mocks.deleteMany }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token.name === 'ChatSettingRepository') {
+        return { deleteByTeam: mocks.deleteChatSettingByTeam };
+      }
+      if (token.name === 'ChatFavouriteAppRepository') {
+        return { deleteByTeam: mocks.deleteChatFavouriteAppByTeam };
+      }
+      if (token.name === 'OpenApiRepository') {
+        return { deleteByTeam: mocks.deleteOpenApiByTeam };
+      }
+      if (token.name === 'McpKeyRepository') {
+        return { deleteByTeam: mocks.deleteMcpByTeam };
+      }
+      if (token.name === 'TeamAuditRepository') {
+        return { deleteByTeam: mocks.deleteTeamAuditByTeam };
+      }
+      if (token.name === 'TeamDiscountCouponRepository') {
+        return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
+      }
+      return actual.injectRepo(token);
+    }
+  };
+});
 
 vi.mock('@fastgpt/service/support/outLink/schema', () => ({
   MongoOutLink: { deleteMany: mocks.deleteMany }
@@ -102,11 +128,18 @@ describe('teamDeleteProcessor failure logging', () => {
     vi.clearAllMocks();
     mocks.withTeamLock.mockImplementation(async (_teamId, callback) => callback());
     mocks.findTeamById.mockResolvedValue({});
+    mocks.deleteTeamOne.mockResolvedValue({ deletedCount: 1 });
     mocks.deleteDatasets.mockResolvedValue(undefined);
     mocks.deleteApps.mockResolvedValue(undefined);
     mocks.deleteEvaluations.mockResolvedValue(undefined);
     mocks.deleteTeamImages.mockResolvedValue(0);
     mocks.deleteMany.mockResolvedValue(undefined);
+    mocks.deleteChatSettingByTeam.mockResolvedValue(0);
+    mocks.deleteChatFavouriteAppByTeam.mockResolvedValue(0);
+    mocks.deleteOpenApiByTeam.mockResolvedValue(0);
+    mocks.deleteMcpByTeam.mockResolvedValue(0);
+    mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
+    mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
   });
@@ -119,6 +152,12 @@ describe('teamDeleteProcessor failure logging', () => {
     );
 
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteChatSettingByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteChatFavouriteAppByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteOpenApiByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteTeamAuditByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteTeamDiscountCouponByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();
@@ -167,5 +206,62 @@ describe('teamDeleteProcessor failure logging', () => {
       teamId: 'team-1',
       error
     });
+  });
+
+  it('cleans up group member relations for legacy default and normal groups with corrupted updateTime', async () => {
+    const teamObjectId = new Types.ObjectId();
+    const teamId = teamObjectId.toHexString();
+    const corruptedDefaultGroupId = new Types.ObjectId();
+    const corruptedNormalGroupId = new Types.ObjectId();
+    const memberA = new Types.ObjectId().toHexString();
+    const memberB = new Types.ObjectId().toHexString();
+
+    await connectionMongo.connection.collection('team_member_groups').insertMany([
+      {
+        _id: corruptedDefaultGroupId,
+        teamId: teamObjectId,
+        name: DefaultGroupName,
+        avatar: '/imgs/default.png',
+        updateTime: 'not-a-date'
+      },
+      {
+        _id: corruptedNormalGroupId,
+        teamId: teamObjectId,
+        name: 'Corrupted UpdateTime Group',
+        avatar: '/imgs/old.png',
+        updateTime: 'not-a-date'
+      }
+    ]);
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: corruptedDefaultGroupId.toHexString(),
+        tmbId: memberA,
+        role: GroupMemberRole.member
+      }
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: corruptedNormalGroupId.toHexString(),
+        tmbId: memberB,
+        role: GroupMemberRole.owner
+      }
+    });
+
+    mocks.findTeamById.mockResolvedValueOnce({ save: vi.fn().mockResolvedValue(undefined) });
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+
+    await teamDeleteProcessor({
+      data: { teamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+
+    expect(await injectRepo(MemberGroupRepoToken).listIdsByTeam({ teamId })).toEqual([]);
+    expect(
+      await injectRepo(GroupMemberRepoToken).listByGroupIds({
+        groupIds: [corruptedDefaultGroupId.toHexString(), corruptedNormalGroupId.toHexString()]
+      })
+    ).toEqual([]);
   });
 });

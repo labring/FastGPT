@@ -420,9 +420,6 @@ export const trainingModeRankMap: Record<TrainingModeEnum, number> = {
   [TrainingModeEnum.index]: 5
 };
 
-export const DatasetSynonymCollectionName = 'dataset_synonyms';
-export const DatasetSynonymMappingCollectionName = 'dataset_synonym_mappings';
-
 export enum CollectionTrainingStatusEnum {
   running = 'running',
   error = 'error',

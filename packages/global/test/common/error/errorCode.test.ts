@@ -13,7 +13,7 @@ import modelErr, { ModelErrEnum } from '@fastgpt/global/common/error/code/model'
 import openapiErr, { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import outLinkErr, { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import pluginErr, { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
-import s3Err from '@fastgpt/global/common/error/code/s3';
+import s3Err, { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import sandboxErr, { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import skillErr, { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import systemErr, { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -114,20 +114,22 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
     [UserErrEnum.notUser, 503000, 404],
     [UserErrEnum.account_psw_error, 503002, 401],
     [UserErrEnum.unAuthSso, 503003, 401],
+    [UserErrEnum.verifiedAccountMismatch, 503017, 403],
     [ChatErrEnum.chatIsGenerating, 504001, 409],
     [DatasetErrEnum.dataNotIndexed, 501016, 409],
     [EnterpriseAuthErrEnum.taskExpired, 500042, 410],
     [CouponErrEnum.invalid, 512000, 400],
     [CommonErrEnum.invalidParams, 507000, 400],
     [CommonErrEnum.pdfEncrypted, 507009, 422],
+    [S3ErrEnum.entityTooLarge, 510004, 413],
     [SkillErrEnum.noStorage, 509007, 422],
     [TeamErrEnum.tooManyInvitations, 500029, 429],
-    [SandboxErrEnum.agentSandboxPermissionDenied, 510000, 403],
-    [SandboxErrEnum.agentSandboxInitializing, 510001, 409],
-    [SandboxErrEnum.agentSandboxLimitReached, 510004, 409],
-    [SandboxErrEnum.agentSandboxTeamLimitReached, 510005, 409],
-    [SandboxErrEnum.agentSandboxMigrationInProgress, 510006, 409],
-    [SandboxErrEnum.agentSandboxDiskQuotaExceeded, 510007, 403],
+    [SandboxErrEnum.agentSandboxPermissionDenied, 511000, 403],
+    [SandboxErrEnum.agentSandboxInitializing, 511001, 409],
+    [SandboxErrEnum.agentSandboxLimitReached, 511002, 409],
+    [SandboxErrEnum.agentSandboxTeamLimitReached, 511003, 409],
+    [SandboxErrEnum.agentSandboxMigrationInProgress, 511004, 409],
+    [SandboxErrEnum.agentSandboxDiskQuotaExceeded, 511005, 403],
     [CommonErrEnum.pdfParseFailed, 507008, 500],
     [DatasetErrEnum.externalChunkFailed, 501013, 502],
     [DatasetErrEnum.externalChunkNotConfigured, 501015, 503],
@@ -143,4 +145,19 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
       });
     }
   );
+
+  it('keeps S3 (510xxx) and Sandbox (511xxx) business error codes disjoint', () => {
+    const s3Codes = new Set(Object.values(s3Err).map((entry) => entry.code));
+    const sandboxCodes = new Set(Object.values(sandboxErr).map((entry) => entry.code));
+
+    for (const code of s3Codes) {
+      expect(code).toBeGreaterThanOrEqual(510000);
+      expect(code).toBeLessThan(511000);
+      expect(sandboxCodes.has(code)).toBe(false);
+    }
+    for (const code of sandboxCodes) {
+      expect(code).toBeGreaterThanOrEqual(511000);
+      expect(code).toBeLessThan(512000);
+    }
+  });
 });

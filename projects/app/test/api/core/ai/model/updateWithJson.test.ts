@@ -355,9 +355,12 @@ describe('admin settings model updateWithJson api', () => {
 
   it('rejects non-canonical latest records instead of repairing them', async () => {
     const config = buildLlmConfig({ modelId: 'external-id' });
-    config.config.maxContext = '16000' as unknown as number;
+    const invalidConfig = {
+      ...config,
+      config: { ...config.config, maxContext: '16000' }
+    };
 
-    const res = await callUpdateWithJson(JSON.stringify([config]));
+    const res = await callUpdateWithJson(JSON.stringify([invalidConfig]));
 
     expect(res.error?.name).toBe('ApiRequestInputParseError');
     await expect(MongoAIModel.countDocuments()).resolves.toBe(0);

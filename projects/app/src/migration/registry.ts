@@ -21,6 +21,9 @@ import { cleanupAgentEngineConfig } from './tasks/4180/20261127_cleanup_agent_en
 import { backfillNameSortKey } from './tasks/4180/20261127_backfill_name_sort_key';
 import { migrateDatasetDocumentTraining } from './tasks/4180/20261125_migrate_dataset_document_training';
 
+import { migrateSqlFullTextMigration } from './tasks/4180/20261110_migrate_sql_fulltext';
+import { SQL_FULL_TEXT_MIGRATION_ID } from '@fastgpt/global/core/dataset/fullText/constants';
+
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
   warn: (message: string, metadata?: Record<string, unknown>) => void;
@@ -97,6 +100,8 @@ export type SystemMigration = {
   resumable?: boolean;
   /** 必须先成功的前置任务 ID；只能引用注册表中更早的任务，避免乱序执行和循环依赖。 */
   dependsOn?: readonly string[];
+  /** 是否依赖旧版 Mongo 数据源；纯 OceanBase 无旧 Mongo 时直接跳过并收敛为 succeeded。 */
+  requiresLegacyMongo?: boolean;
   /** 正常返回可选最终结果；Runner 会在提交 succeeded 时原子持久化。 */
   run: (context: SystemMigrationContext) => Promise<SystemMigrationResultData | void>;
 };
@@ -143,6 +148,7 @@ export const systemMigrations = [
   {
     id: '20261120_migrate_model_pricing',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 启动配置迁移完成后在后台独立执行，不阻塞业务启动或等待其他长任务。
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.name'),
@@ -152,6 +158,10 @@ export const systemMigrations = [
       {
         key: 'stt',
         labelKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.stt')
+      },
+      {
+        key: 'tts',
+        labelKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.tts')
       },
       {
         key: 'llmTiers',
@@ -167,6 +177,7 @@ export const systemMigrations = [
   {
     id: '20261022_initialize_dataset_vector_indexes',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     nameKey: i18nT('system_migration:migrations.20261022_initialize_dataset_vector_indexes.name'),
     descriptionKey: i18nT(
       'system_migration:migrations.20261022_initialize_dataset_vector_indexes.description'
@@ -194,6 +205,7 @@ export const systemMigrations = [
   {
     id: '20261104_backfill_chat_publish_source',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 仅追加历史来源且无迁移前置，独立调度避免等待普通后台长任务。
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261104_backfill_chat_publish_source.name'),
@@ -224,6 +236,7 @@ export const systemMigrations = [
   {
     id: '20261104_backfill_openapi_key_type',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261104_backfill_openapi_key_type.name'),
     descriptionKey: i18nT(
@@ -245,6 +258,7 @@ export const systemMigrations = [
   {
     id: '20261123_cleanup_mongo_indexes',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 独立后台清理历史废弃 Mongo 索引，不阻塞业务启动或等待其他长任务；遵循 MONGO_DEPRECATE_INDEX 开关。
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261123_cleanup_mongo_indexes.name'),
@@ -265,6 +279,7 @@ export const systemMigrations = [
   {
     id: sandboxMigrationId,
     version: '4.18.0',
+    requiresLegacyMongo: true,
     manual: true,
     blockStartup: false,
     nameKey: i18nT('system_migration:migrations.20261117_migrate_sandbox_to_opensandbox.name'),
@@ -309,6 +324,7 @@ export const systemMigrations = [
   {
     id: '20261117_cleanup_legacy_sandbox_resources',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     manual: true,
     blockStartup: false,
     dependsOn: [sandboxMigrationId],
@@ -350,6 +366,7 @@ export const systemMigrations = [
   {
     id: '20261125_backfill_model_reasoning_effort_list',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 须在所有 App 实例与 fastgpt-plugin 均升级完成后由管理员手动触发执行。
     manual: true,
     blockStartup: false,
@@ -387,6 +404,7 @@ export const systemMigrations = [
   {
     id: '20261120_clean_api_dataset_system_root',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     nameKey: i18nT('system_migration:migrations.20261120_clean_api_dataset_system_root.name'),
     descriptionKey: i18nT(
       'system_migration:migrations.20261120_clean_api_dataset_system_root.description'
@@ -414,6 +432,7 @@ export const systemMigrations = [
   {
     id: '20261127_cleanup_agent_engine_config',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 启动配置迁移完成后独立后台执行，覆盖 4.17 首次升级及已执行过 20261116 的 4.18 灰度/测试环境。
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261127_cleanup_agent_engine_config.name'),
@@ -438,6 +457,7 @@ export const systemMigrations = [
   {
     id: '20261127_backfill_name_sort_key',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     // 独立后台分批回填团队成员与知识库集合的拼音排序键，不阻塞业务启动；回填完成前查询自动兼容兜底。
     independent: true,
     nameKey: i18nT('system_migration:migrations.20261127_backfill_name_sort_key.name'),
@@ -464,6 +484,7 @@ export const systemMigrations = [
   {
     id: '20261125_migrate_dataset_document_training',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     manual: true,
     nameKey: i18nT('system_migration:migrations.20261125_migrate_dataset_document_training.name'),
     descriptionKey: i18nT(
@@ -492,6 +513,12 @@ export const systemMigrations = [
         )
       },
       {
+        key: 'verifyPrepared',
+        labelKey: i18nT(
+          'system_migration:migrations.20261125_migrate_dataset_document_training.verifyPrepared'
+        )
+      },
+      {
         key: 'validation',
         labelKey: i18nT(
           'system_migration:migrations.20261125_migrate_dataset_document_training.validation'
@@ -499,6 +526,31 @@ export const systemMigrations = [
       }
     ],
     run: migrateDatasetDocumentTraining
+  },
+  {
+    id: SQL_FULL_TEXT_MIGRATION_ID,
+    version: '4.18.0',
+    requiresLegacyMongo: true,
+    // 需待集群所有旧版 App/Pro 节点与旧训练消费者升级排空后再手动执行，防止切读后仍有旧写入方产生 NULL 词串。
+    manual: true,
+    nameKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.description'),
+    resultKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.result'),
+    progressSteps: [
+      {
+        key: 'prepare',
+        labelKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.prepare')
+      },
+      {
+        key: 'scan',
+        labelKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.scan')
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT('system_migration:migrations.20261110_migrate_sql_fulltext.validation')
+      }
+    ],
+    run: migrateSqlFullTextMigration
   }
 ] as const satisfies readonly SystemMigration[];
 

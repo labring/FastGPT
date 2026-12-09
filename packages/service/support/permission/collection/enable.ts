@@ -2,10 +2,11 @@ import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permi
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { MongoDataset } from '../../../core/dataset/schema';
-import { MongoResourcePermission } from '../schema';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import type { ClientSession } from '../../../common/mongo';
 import { getResourceOwnedClbs } from '../controller';
 import { syncRootCollections } from './controller';
@@ -34,7 +35,8 @@ type CollectionForEnable = {
   type: string;
 };
 
-const toId = (value: unknown) => (value == null ? undefined : String(value));
+const toId = (value: unknown) =>
+  value === null || value === undefined ? undefined : String(value);
 
 const isFolder = (collection: CollectionForEnable) =>
   collection.type === DatasetCollectionTypeEnum.folder;
@@ -116,27 +118,6 @@ const assertValidCollectionTree = (collections: CollectionForEnable[], datasetId
       `${cycles.length} cycle(s) [${cycles.join(', ')}]`
   );
 };
-
-/** owner 行 upsert：记录已清空或本就缺失时重建，保证 owner 唯一不变量成立。 */
-const buildOwnerUpserts = ({
-  teamId,
-  collections
-}: {
-  teamId: string;
-  collections: Array<{ _id: unknown; tmbId: unknown }>;
-}) =>
-  collections.map((collection) => ({
-    updateOne: {
-      filter: {
-        resourceType: PerResourceTypeEnum.collection,
-        teamId,
-        resourceId: String(collection._id),
-        tmbId: String(collection.tmbId)
-      },
-      update: { $set: { permission: OwnerRoleVal } },
-      upsert: true
-    }
-  }));
 
 export type EnableDatasetCollectionResult = {
   /** 该 dataset 下参与物化的 collection 数量。 */
@@ -220,20 +201,25 @@ const enableWithinSession = async ({
     );
 
     // 2. 旧 ACL 不能参与快照计算，否则会被误当成子级独有权限保留。
-    await MongoResourcePermission.deleteMany(
-      {
-        resourceType: PerResourceTypeEnum.collection,
-        teamId,
-        resourceId: { $in: collectionsToRefresh.map((collection) => String(collection._id)) }
-      },
-      { session }
-    );
+    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+      teamId: String(teamId),
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: collectionsToRefresh.map((collection) => String(collection._id)),
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
   }
 
   if (collections.length > 0) {
     // 3. 重建 owner 行（待刷新记录刚被清空；独立态记录补 owner，保证 owner 唯一不变量）。
-    await MongoResourcePermission.bulkWrite(buildOwnerUpserts({ teamId, collections }), {
-      session
+    await injectRepo(ResourcePermissionRepoToken).upsertResourceCollaborators({
+      teamId: String(teamId),
+      resourceType: PerResourceTypeEnum.collection,
+      entries: collections.map((collection) => ({
+        resourceId: String(collection._id),
+        collaborator: { tmbId: String(collection.tmbId) },
+        permission: OwnerRoleVal
+      })),
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
   }
 
@@ -313,14 +299,12 @@ export const disableDatasetCollectionPermissions = async ({
       await MongoDatasetCollection.distinct('_id', { teamId, datasetId }).session(session)
     ).map(String);
     if (collectionIds.length > 0) {
-      await MongoResourcePermission.deleteMany(
-        {
-          resourceType: PerResourceTypeEnum.collection,
-          teamId,
-          resourceId: { $in: collectionIds }
-        },
-        { session }
-      );
+      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+        teamId: String(teamId),
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: collectionIds,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
     }
 
     // 关闭即清理：collection 回到纯继承，避免重新启用时出现「独立态但无行」的悬空状态。

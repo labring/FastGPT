@@ -75,9 +75,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
   let parallelFailure: { rawError: unknown } | undefined;
   const taskResponseIdPrefix = props.nodeResponseParentId || node.nodeId;
 
-  const taskResults = await batchRun(
-    loopInputArray,
-    async (item: any, index: number) => {
+  const taskResults = await batchRun({
+    arr: loopInputArray,
+    fn: async (item: any, index: number) => {
       let lastResult: Awaited<ReturnType<typeof parseTaskResponse>> | undefined;
       // 业务汇总仍需要保留每次 retry 的积分，nodeResponse 本身不再缓存 child points。
       let accumulatedPoints = 0;
@@ -143,8 +143,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             llmInputTokens: response.workflowRuntimeSummary.llmInputTokens,
             llmOutputTokens: response.workflowRuntimeSummary.llmOutputTokens,
             totalPoints: attemptPoints,
-            citeCollectionIds: response.workflowRuntimeSummary.citeCollectionIds,
-            hasAgentSandbox: response.workflowRuntimeSummary.hasAgentSandbox
+            citeCollectionIds: response.workflowRuntimeSummary.citeCollectionIds
           });
 
           const result = parseTaskResponse({ index, response });
@@ -200,8 +199,8 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
 
       return lastResult;
     },
-    concurrency
-  );
+    batchSize: concurrency
+  });
 
   const {
     filteredArray,

@@ -46,6 +46,15 @@ export type RuntimeNodeItemType = {
   catchError?: boolean;
 };
 
+export const CompressTextAgentResponseSchema = z.object({
+  inputTokens: z.number().meta({ description: '输入 token' }),
+  cacheReadTokens: z.number().optional().meta({ description: '输入中缓存读取 token' }),
+  cacheCreationTokens: z.number().optional().meta({ description: '输入中缓存创建 token' }),
+  outputTokens: z.number().meta({ description: '输出 token' }),
+  totalPoints: z.number().meta({ description: '总积分' })
+});
+export type CompressTextAgentResponseType = z.infer<typeof CompressTextAgentResponseSchema>;
+
 // 知识库未 schema 改造，这里用不了
 export const DispatchNodeResponseSchema = z
   .object({
@@ -191,16 +200,9 @@ export const DispatchNodeResponseSchema = z
     stepQuery: z.string().optional().meta({ description: '步骤查询' }),
 
     // Compress chunk
-    compressTextAgent: z
-      .object({
-        inputTokens: z.number().meta({ description: '输入 token' }),
-        cacheReadTokens: z.number().optional().meta({ description: '输入中缓存读取 token' }),
-        cacheCreationTokens: z.number().optional().meta({ description: '输入中缓存创建 token' }),
-        outputTokens: z.number().meta({ description: '输出 token' }),
-        totalPoints: z.number().meta({ description: '总积分' })
-      })
-      .optional()
-      .meta({ description: '压缩文本Agent' }),
+    compressTextAgent: CompressTextAgentResponseSchema.optional().meta({
+      description: '压缩文本Agent'
+    }),
 
     // code
     codeLog: z.string().optional().meta({ description: '代码日志' }),

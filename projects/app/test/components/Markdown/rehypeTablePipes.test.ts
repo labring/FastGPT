@@ -69,8 +69,10 @@ describe('rehypeTablePipes', () => {
   });
 
   it('保留表格外公式及代码中的管道符实体字面量', () => {
-    const rendered = renderMarkdown('$&#124;$\n\n`&#124;`');
+    const rendered = renderMarkdown('$&#124;$\n\n\\(&#124;\\)\n\n`&#124;`');
 
+    expect(rendered).not.toContain('<math');
+    expect(rendered).toContain('<p>$&amp;#124;$</p>');
     expect(rendered).toContain('katex-error');
     expect(rendered).toContain('<code>&amp;#124;</code>');
   });

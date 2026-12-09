@@ -17,7 +17,7 @@ import { Alert } from '@/components/docs/Alert';
 
 ### AI 模型
 
-自部署可通过[模型配置](/zh-CN/self-host/config/model/intro) 配置可选的对话模型。
+自部署可通过[模型配置](/self-host/config/model/intro) 配置可选的对话模型。
 
 点击 **AI 模型** 后，可以配置模型的相关参数。
 
@@ -26,7 +26,7 @@ import { Alert } from '@/components/docs/Alert';
 ![AI模型：界面示例](/imgs/optimized/current/ai-settings-basic.png.webp)
 
 <Alert icon="🍅" context="success">
-  具体配置参数介绍可以参考: [AI参数配置说明](/zh-CN/guide/build/general/ai_settings)
+  具体配置参数介绍可以参考: [AI参数配置说明](/guide/build/general/ai_settings)
 </Alert>
 
 ## 输入与输出
@@ -39,7 +39,7 @@ AI 对话节点根据当前问题、提示词与所选上下文调用模型。�
 | 提示词 | 规定任务、回答格式和依据范围 |
 | 聊天记录 | 设置需要保留的上下文，或引用聊天记录类型的上游输出 |
 | 知识库引用 | 引用知识库搜索节点的“知识库引用”输出 |
-| 文件链接 | 引用可访问的文件 URL 列表；文档解析和多模态处理见[文件输入](/zh-CN/guide/build/general/fileInput) |
+| 文件链接 | 引用可访问的文件 URL 列表；文档解析和多模态处理见[文件输入](/guide/build/general/fileInput) |
 
 主要输出为字符串类型的 **AI 回复内容** 和聊天记录类型的 **新的上下文**。支持推理的模型还可提供 **思考过程**，具体取决于模型能力与思考配置。错误信息用于节点错误处理。下游通过变量选择器引用需要的输出。
 
@@ -52,4 +52,4 @@ AI 对话节点根据当前问题、提示词与所选上下文调用模型。�
 3. 调试输入 `评审会议将于 10:00 在 2 号会议室开始。`。核对回复保留 `10:00` 和 `2 号会议室`。
 4. 查看运行详情中的输入与 AI 回复内容。需要继续加工时，把该输出引用到文本拼接或指定回复节点。
 
-输入为空时检查引用来源；模型失败时检查权限、额度和请求错误；回答缺少事实时检查传入的知识库引用、文件内容和上下文长度。完整创建及发布步骤见[首个工作流](/zh-CN/guide/getting-started/first-workflow)。
+输入为空时检查引用来源；模型失败时检查权限、额度和请求错误；回答缺少事实时检查传入的知识库引用、文件内容和上下文长度。完整创建及发布步骤见[首个工作流](/guide/getting-started/first-workflow)。

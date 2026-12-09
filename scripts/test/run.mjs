@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCOPE_CONFIGS } from './affected.mjs';
 
 const workspaceFilters = {
   app: '@fastgpt/app',
@@ -19,6 +20,14 @@ const workspaceFilters = {
 const workspaceScopes = Object.keys(workspaceFilters);
 const optionalWorkspaceScopes = new Set(['workflow-core']);
 const supportedModes = ['unit', 'integration', 'sandbox', 'all'];
+
+const scopeRequiresMongo = (scope) => Boolean(SCOPE_CONFIGS[scope]?.needsMongo);
+
+const parseListValue = (raw) =>
+  (raw ?? '')
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 
 const parseUnitScopes = (scopeValue) => {
   const scopes = scopeValue
@@ -54,14 +63,91 @@ const parseUnitScopes = (scopeValue) => {
   return [...new Set(expandedScopes)];
 };
 
+const wrapWithMongoIfNeeded = ({ needsMongo, command, args }) => {
+  if (!needsMongo) {
+    return { command, args };
+  }
+  return {
+    command: 'node',
+    args: ['./scripts/test/withMongo.mjs', command, ...args]
+  };
+};
+
+/**
+ * 为单一 workspace 构造差量 Vitest 执行命令：
+ * - 有本包变更源码时，通过 `--coverage.include` 只统计本轮变更源码的 Diff 覆盖率；
+ * - 无本包变更源码（例如仅上游变动触发回归）时，关闭 coverage 避免产出 0% 误导报告。
+ */
+const buildIncrementalWorkspaceCommand = ({
+  scope,
+  selectedTests,
+  changedCoverageFiles,
+  disableCoverage = false
+}) => {
+  const config = SCOPE_CONFIGS[scope];
+  if (config === undefined) {
+    throw new Error(`Incremental execution is not supported for scope: ${scope}`);
+  }
+
+  const coverageArgs =
+    !disableCoverage && changedCoverageFiles.length > 0
+      ? changedCoverageFiles.map((file) => `--coverage.include=${file}`)
+      : ['--coverage.enabled=false'];
+
+  return wrapWithMongoIfNeeded({
+    needsMongo: config.needsMongo,
+    command: 'pnpm',
+    args: [
+      '--dir',
+      config.dir,
+      'exec',
+      'vitest',
+      'run',
+      '-c',
+      config.configFile,
+      '--passWithNoTests',
+      ...coverageArgs,
+      ...selectedTests
+    ]
+  });
+};
+
+const readScopePlanFromFile = ({ planFileValue, scope }) => {
+  const planPath = resolve(process.cwd(), planFileValue);
+  const parsed = JSON.parse(readFileSync(planPath, 'utf8'));
+  const scopePlan = parsed?.scopes?.[scope];
+  if (scopePlan === undefined) {
+    throw new Error(`Test plan file ${planFileValue} does not contain scope "${scope}"`);
+  }
+  return scopePlan;
+};
+
 /**
  * Resolve the root test mode and scope into an ordered execution plan.
- * @param {{ args?: string[], modeValue?: string, scopeValue?: string }} [options]
+ * @param {{
+ *   args?: string[];
+ *   modeValue?: string;
+ *   scopeValue?: string;
+ *   planFileValue?: string;
+ *   testFilesValue?: string;
+ *   coverageFilesValue?: string;
+ *   noCoverageValue?: string;
+ * }} [options]
  */
-export const resolveTestPlan = ({ args = [], modeValue, scopeValue } = {}) => {
+export const resolveTestPlan = ({
+  args = [],
+  modeValue,
+  scopeValue,
+  planFileValue,
+  testFilesValue,
+  coverageFilesValue,
+  noCoverageValue
+} = {}) => {
   if (args.length > 0) {
-    if (modeValue || scopeValue) {
-      throw new Error('Test paths cannot be combined with FASTGPT_TEST_MODE or FASTGPT_TEST_SCOPE');
+    if (modeValue || scopeValue || planFileValue || testFilesValue) {
+      throw new Error(
+        'Test paths cannot be combined with FASTGPT_TEST_MODE, FASTGPT_TEST_SCOPE, FASTGPT_TEST_PLAN_FILE, or FASTGPT_TEST_FILES'
+      );
     }
     return [{ command: 'node', args: ['./scripts/test/light.mjs', ...args] }];
   }
@@ -110,22 +196,76 @@ export const resolveTestPlan = ({ args = [], modeValue, scopeValue } = {}) => {
       (!optionalWorkspaceScopes.has(scope) ||
         existsSync(resolve(process.cwd(), 'packages', scope, 'package.json')))
   );
+
+  const disableCoverage = ['1', 'true', 'yes'].includes(
+    (noCoverageValue ?? '').trim().toLowerCase()
+  );
+
+  // 1. 若通过测试计划文件或显式测试文件清单进入差量模式，仅针对单个 workspace 精确执行。
+  const trimmedPlanFile = planFileValue?.trim();
+  const explicitTestFiles = parseListValue(testFilesValue);
+
+  if (trimmedPlanFile || explicitTestFiles.length > 0) {
+    if (selectedWorkspaces.length !== 1 || unitScopes.includes('repo') || mode !== 'unit') {
+      throw new Error(
+        'FASTGPT_TEST_PLAN_FILE / FASTGPT_TEST_FILES requires a single unit workspace FASTGPT_TEST_SCOPE'
+      );
+    }
+    const targetScope = selectedWorkspaces[0];
+
+    if (trimmedPlanFile) {
+      const scopePlan = readScopePlanFromFile({
+        planFileValue: trimmedPlanFile,
+        scope: targetScope
+      });
+      if (scopePlan.mode === 'skip') {
+        return [];
+      }
+      if (scopePlan.mode === 'incremental') {
+        if (!Array.isArray(scopePlan.selectedTests) || scopePlan.selectedTests.length === 0) {
+          return [];
+        }
+        return [
+          buildIncrementalWorkspaceCommand({
+            scope: targetScope,
+            selectedTests: scopePlan.selectedTests,
+            changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
+            disableCoverage
+          })
+        ];
+      }
+      // scopePlan.mode === 'full' 时继续沿下方全量分支执行。
+    } else {
+      return [
+        buildIncrementalWorkspaceCommand({
+          scope: targetScope,
+          selectedTests: explicitTestFiles,
+          changedCoverageFiles: parseListValue(coverageFilesValue),
+          disableCoverage
+        })
+      ];
+    }
+  }
+
   const plan = [];
 
+  // 2. 全量 workspace 测试仅在包含 Mongo 依赖包时启动共享 MongoMemoryReplSet。
   if (selectedWorkspaces.length > 0) {
-    plan.push({
-      command: 'node',
-      args: [
-        './scripts/test/withMongo.mjs',
-        'pnpm',
-        'exec',
-        'turbo',
-        'run',
-        'test',
-        '--concurrency=1',
-        ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`)
-      ]
-    });
+    const needsMongo = selectedWorkspaces.some(scopeRequiresMongo);
+    plan.push(
+      wrapWithMongoIfNeeded({
+        needsMongo,
+        command: 'pnpm',
+        args: [
+          'exec',
+          'turbo',
+          'run',
+          'test',
+          '--concurrency=1',
+          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`)
+        ]
+      })
+    );
   }
 
   if (unitScopes.includes('repo')) {
@@ -181,8 +321,19 @@ const run = async () => {
   const plan = resolveTestPlan({
     args: process.argv.slice(2),
     modeValue: process.env.FASTGPT_TEST_MODE,
-    scopeValue: process.env.FASTGPT_TEST_SCOPE
+    scopeValue: process.env.FASTGPT_TEST_SCOPE,
+    planFileValue: process.env.FASTGPT_TEST_PLAN_FILE,
+    testFilesValue: process.env.FASTGPT_TEST_FILES,
+    coverageFilesValue: process.env.FASTGPT_TEST_COVERAGE_FILES,
+    noCoverageValue: process.env.FASTGPT_TEST_NO_COVERAGE
   });
+
+  if (plan.length === 0) {
+    console.log(
+      `[fastgpt-test] No test commands to run for scope="${process.env.FASTGPT_TEST_SCOPE ?? 'all'}".`
+    );
+    return;
+  }
 
   for (const command of plan) {
     await runCommand(command);

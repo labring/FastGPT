@@ -1,7 +1,11 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
+import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import {
   createSkill,
@@ -12,8 +16,10 @@ import {
   canModifySkill,
   importSkill
 } from '@fastgpt/service/core/ai/skill/manage';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
+import { completePendingSkillCreation } from '@fastgpt/service/core/ai/skill/manage/creation';
+import { agentSkillDeleteProcessor } from '@fastgpt/service/core/ai/skill/delete/processor';
 import {
+  AgentSkillCreationStatusEnum,
   AgentSkillSourceEnum,
   AgentSkillCategoryEnum
 } from '@fastgpt/global/core/ai/skill/constants';
@@ -22,7 +28,12 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteResourcePermissionDocs,
+  findOneResourcePermissionDoc,
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import JSZip from 'jszip';
 import { Readable } from 'node:stream';
 
@@ -40,8 +51,10 @@ describe('AgentSkill Controller', () => {
     const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
     await Promise.all([
       MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-      MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds.map((skill) => skill._id) } }),
-      MongoResourcePermission.deleteMany({
+      injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds: skillIds.map((skill) => String(skill._id))
+      }),
+      deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
       })
@@ -53,8 +66,10 @@ describe('AgentSkill Controller', () => {
     const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
     await Promise.all([
       MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-      MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds.map((skill) => skill._id) } }),
-      MongoResourcePermission.deleteMany({
+      injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds: skillIds.map((skill) => String(skill._id))
+      }),
+      deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
       })
@@ -185,7 +200,7 @@ describe('AgentSkill Controller', () => {
 
       const skillId = await createSkill(skillData);
 
-      await updateSkill(skillId, { name: 'Updated Name' });
+      await updateSkill({ skillId, data: { name: 'Updated Name' } });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
       expect(updatedSkill?.name).toBe('Updated Name');
@@ -203,8 +218,11 @@ describe('AgentSkill Controller', () => {
 
       const skillId = await createSkill(skillData);
 
-      await updateSkill(skillId, {
-        description: 'Updated description'
+      await updateSkill({
+        skillId,
+        data: {
+          description: 'Updated description'
+        }
       });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
@@ -227,7 +245,7 @@ describe('AgentSkill Controller', () => {
       // Wait a bit to ensure time difference
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      await updateSkill(skillId, { name: 'Time Updated' });
+      await updateSkill({ skillId, data: { name: 'Time Updated' } });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
       expect(updatedSkill?.updateTime?.getTime()).toBeGreaterThan(
@@ -277,26 +295,28 @@ describe('AgentSkill Controller', () => {
         tmbId: testTmbId
       });
 
-      await MongoAgentSkillsVersion.create({
-        skillId: childSkillId,
-        versionName: 'v0',
-        storageKey: 'test-key',
-        tmbId: testTmbId,
-        createdAt: new Date()
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          skillId: childSkillId,
+          versionName: 'v0',
+          storageKey: 'test-key',
+          tmbId: testTmbId,
+          createdAt: new Date()
+        }
       });
 
       await deleteSkill(folder._id.toString());
 
-      const [deletedFolder, deletedChild, childVersion] = await Promise.all([
+      const [deletedFolder, deletedChild, childVersionsPage] = await Promise.all([
         MongoAgentSkills.findById(folder._id),
         MongoAgentSkills.findById(childSkillId),
-        MongoAgentSkillsVersion.findOne({ skillId: childSkillId })
+        injectRepo(AgentSkillsVersionRepoToken).findPageBySkillId({ skillId: childSkillId })
       ]);
 
       expect(deletedFolder?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime?.getTime()).toBe(deletedFolder?.deleteTime?.getTime());
-      expect(childVersion).toBeDefined();
+      expect(childVersionsPage.total).toBe(1);
     });
 
     it('should throw error when deleting non-existent skill', async () => {
@@ -415,12 +435,12 @@ describe('AgentSkill Controller', () => {
       expect(skill?.source).toBe(AgentSkillSourceEnum.personal);
       expect(skill?.currentRuntimeSkills).toHaveLength(0);
       await expect(
-        MongoResourcePermission.findOne({
+        findOneResourcePermissionDoc({
           teamId: testTeamId,
           resourceType: PerResourceTypeEnum.agentSkill,
           resourceId: skillId,
           tmbId: testTmbId
-        }).lean()
+        })
       ).resolves.toMatchObject({ permission: OwnerRoleVal });
     });
 
@@ -463,7 +483,7 @@ describe('AgentSkill Controller', () => {
         tmbId: testTmbId
       });
       const collaboratorTmbId = new Types.ObjectId();
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill,
         resourceId: folder._id,
@@ -484,11 +504,11 @@ describe('AgentSkill Controller', () => {
         contentLength: packageContent.length
       });
 
-      const permissions = await MongoResourcePermission.find({
+      const permissions = await findResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill,
         resourceId: skillId
-      }).lean();
+      });
       expect(
         new Map(permissions.map((permission) => [String(permission.tmbId), permission.permission]))
       ).toEqual(
@@ -504,13 +524,13 @@ describe('AgentSkill Controller', () => {
       const updateSpy = vi
         .spyOn(MongoAgentSkills, 'updateOne')
         .mockRejectedValueOnce(new Error('Simulated TransientTransactionError'));
-      vi.mocked(mongoSessionRun).mockImplementationOnce(async (fn) => {
+      vi.mocked(sessionRunModule.mongoSessionRun).mockImplementationOnce(async (fn) => {
         try {
           return await fn(null as any);
         } catch {
           await Promise.all([
             MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-            MongoResourcePermission.deleteMany({
+            deleteResourcePermissionDocs({
               teamId: testTeamId,
               resourceType: PerResourceTypeEnum.agentSkill
             })
@@ -538,6 +558,157 @@ describe('AgentSkill Controller', () => {
         expect(updateSpy).toHaveBeenCalledTimes(2);
       } finally {
         updateSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('completePendingSkillCreation & agentSkillDeleteProcessor', () => {
+    it('creates initial blank workspace version and hard-deletes skill versions and avatar in the final transaction', async () => {
+      const avatar = `/api/system/img/avatar/${testTeamId}/del-skill.png`;
+      const skillId = await createSkill({
+        name: 'Pending Lifecycle Skill',
+        description: 'Lifecycle test',
+        avatar,
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      await completePendingSkillCreation({
+        skillId,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+      const readySkill = await MongoAgentSkills.findById(skillId).lean();
+      expect(readySkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+      expect(readySkill?.currentVersionId).toBeTruthy();
+
+      const versionsAfterCreate = await versionRepo.findPageBySkillId({ skillId });
+      expect(versionsAfterCreate.total).toBe(1);
+      const createdVersion = await versionRepo.findByIdAndSkillId({
+        id: String(readySkill!.currentVersionId),
+        skillId
+      });
+      expect(createdVersion?.versionName).toBe('Initial blank workspace');
+      expect(createdVersion?.storageKey).toMatch(/\.tar\.zst$/);
+
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
+
+      try {
+        await deleteSkill(skillId);
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+
+        expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
+        expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+      } finally {
+        removeAvatarSpy.mockRestore();
+        sessionRunSpy.mockRestore();
+      }
+    });
+
+    it('preserves ready status and single initial version when ambiguous commit error occurs after commit', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Ambiguous Commit Skill',
+        description: 'Ambiguous commit test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementationOnce(async (fn, options) => {
+          await actualSessionRun.mongoSessionRun(fn, options);
+          throw new Error('ambiguous commit timeout');
+        });
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('ambiguous commit timeout');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+        const committedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(committedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(committedSkill?.currentVersionId).toBeTruthy();
+        expect(committedSkill?.creationError).toBeUndefined();
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+
+        // 重投同名任务应命中 ready && currentVersionId 幂等退出，不重复创建第二个初始版本
+        await completePendingSkillCreation({
+          skillId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+
+        const skillAfterRetry = await MongoAgentSkills.findById(skillId).lean();
+        expect(skillAfterRetry?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(String(skillAfterRetry?.currentVersionId)).toBe(
+          String(committedSkill?.currentVersionId)
+        );
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
+      }
+    });
+
+    it('marks skill failed without deleting S3 package when binding transaction fails before commit', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Failure Skill',
+        description: 'Binding failure test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockRejectedValueOnce(new Error('tx aborted before commit'));
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('tx aborted before commit');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const failedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(failedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.failed);
+        expect(failedSkill?.creationError).toBe('tx aborted before commit');
+        expect(failedSkill?.currentVersionId).toBeUndefined();
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
       }
     });
   });

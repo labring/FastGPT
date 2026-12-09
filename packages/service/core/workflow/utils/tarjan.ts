@@ -8,10 +8,10 @@ export type EdgeIndex = {
 
 export type EdgeType = 'tree' | 'back' | 'forward' | 'cross';
 
-export interface SCCResult {
+export type SCCResult = {
   nodeToSCC: Map<string, number>;
   sccSizes: Map<number, number>;
-}
+};
 
 /**
  * 使用 Tarjan 算法找出所有强连通分量（SCC）
@@ -76,11 +76,15 @@ export function findSCCs(runtimeNodes: RuntimeNodeItemType[], edgeIndex: EdgeInd
 /**
  * 判断节点是否在循环中
  */
-export function isNodeInCycle(
-  nodeId: string,
-  nodeToSCC: Map<string, number>,
-  sccSizes: Map<number, number>
-): boolean {
+export function isNodeInCycle({
+  nodeId,
+  nodeToSCC,
+  sccSizes
+}: {
+  nodeId: string;
+  nodeToSCC: Map<string, number>;
+  sccSizes: Map<number, number>;
+}): boolean {
   const sccId = nodeToSCC.get(nodeId);
   if (sccId === undefined) return false;
 

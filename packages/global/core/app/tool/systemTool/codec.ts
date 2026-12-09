@@ -75,7 +75,15 @@ export const SystemToolCodec = {
   },
 
   fromDBTypeToListItemType(item: SystemPluginToolCollectionType): SystemToolListItemType {
-    const { name, avatar, intro, version, userGuide, author = '', tags } = item.customConfig!;
+    const {
+      name = '',
+      avatar,
+      intro,
+      version = '',
+      userGuide,
+      author = '',
+      tags
+    } = item.customConfig ?? {};
 
     return {
       id: item.pluginId,

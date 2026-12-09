@@ -6,6 +6,7 @@ import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
+import { clearTestDalMongoModels, createMongoTestHarness } from '@fastgpt/dal/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -45,6 +46,23 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
       defineMongoCollection({
         name: 'bad_inline_unique',
         schema: new Schema({ code: { type: String, unique: true } })
+      })
+    ).toThrow(DbConfigurationError);
+
+    const manualIndexSchema = new Schema({ teamId: String });
+    manualIndexSchema.index({ teamId: 1 });
+    expect(() =>
+      defineMongoCollection({
+        name: 'bad_manual_schema_index',
+        schema: manualIndexSchema
+      })
+    ).toThrow(DbConfigurationError);
+
+    const childSchema = new Schema({ code: { type: String, index: true } });
+    expect(() =>
+      defineMongoCollection({
+        name: 'bad_nested_child_index',
+        schema: new Schema({ items: [childSchema] })
       })
     ).toThrow(DbConfigurationError);
 
@@ -156,5 +174,111 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     expect(readRepo.inspectReadOpts({ tx: session, useReadReplica: true })).toEqual({
       session: fakeSession
     });
+
+    // 5. closeDbRuntime() 后已构造仓储的 readOpts 必须 fail-closed
+    await closeDbRuntime();
+    expect(() => readRepo.inspectReadOpts()).toThrow(DbConfigurationError);
+  });
+
+  it('reuses DAL model idempotently across chunks for same collection, rejects collection mismatch or non-DAL collision', async () => {
+    const client = new Mongoose();
+    const firstSchema = new Schema({ a: String }, { versionKey: false });
+    const secondSchema = new Schema({ b: Number }, { versionKey: false });
+
+    const firstDef = defineMongoCollection({
+      name: 'shared_model_col_a',
+      modelName: 'conflict_model_name',
+      schema: firstSchema
+    });
+    const recreatedDef = defineMongoCollection({
+      name: 'shared_model_col_a',
+      modelName: 'conflict_model_name',
+      schema: secondSchema
+    });
+    const mismatchedColDef = defineMongoCollection({
+      name: 'shared_model_col_b',
+      modelName: 'conflict_model_name',
+      schema: firstSchema
+    });
+
+    const recordOperation = vi.fn();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: {
+        mainWriteUrl: 'mongodb://localhost:27017/main',
+        ...createMongoRuntimeDeps({ getMainClient: () => client }),
+        observability: { recordOperation }
+      }
+    });
+
+    const firstRepo = new DemoMongoRepo(firstDef);
+    expect(firstRepo.getBoundModel().schema).toBe(firstSchema);
+
+    // 1. 同一物理集合且均为 DAL 托管（模拟 Next.js 多服务端 chunk / HMR 重复求值）直接幂等复用既有 Model
+    expect(new DemoMongoRepo(firstDef).getBoundModel()).toBe(firstRepo.getBoundModel());
+    expect(new DemoMongoRepo(recreatedDef).getBoundModel()).toBe(firstRepo.getBoundModel());
+
+    // 2. 不同物理集合名占用同一 modelKey 必须立即 fail-closed
+    expect(() => new DemoMongoRepo(mismatchedColDef)).toThrow(DbConfigurationError);
+
+    // 3. 存量非 DAL Model 占用了同一 modelKey 时必须 fail-closed，且 clearTestDalMongoModels 不会误删存量非 DAL Model
+    const legacySchema = new Schema({ a: String }, { versionKey: false });
+    const legacyModel = client.model('legacy_non_dal_model', legacySchema, 'legacy_non_dal_col');
+    const collidingDalDef = defineMongoCollection({
+      name: 'legacy_non_dal_col',
+      modelName: 'legacy_non_dal_model',
+      schema: new Schema({ a: String }, { versionKey: false })
+    });
+    expect(() => new DemoMongoRepo(collidingDalDef)).toThrow(DbConfigurationError);
+
+    clearTestDalMongoModels([client]);
+    expect(client.models.legacy_non_dal_model).toBe(legacyModel);
+    expect(client.models.conflict_model_name).toBeUndefined();
+    expect(new DemoMongoRepo(recreatedDef).getBoundModel().schema).toBe(recreatedDef.schema);
+  });
+
+  it('persists new subdocument fields after clearTestDalMongoModels resets the DAL model', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const v1Def = defineMongoCollection({
+        name: 'subdoc_reload_col',
+        modelName: 'subdoc_reload_model',
+        schema: new Schema(
+          {
+            items: [{ label: String }]
+          },
+          { versionKey: false }
+        )
+      });
+      const v2Def = defineMongoCollection({
+        name: 'subdoc_reload_col',
+        modelName: 'subdoc_reload_model',
+        schema: new Schema(
+          {
+            items: [{ label: String, quantity: Number }]
+          },
+          { versionKey: false }
+        )
+      });
+
+      const v1Repo = new DemoMongoRepo(v1Def, harness.runtime);
+      expect(v1Repo.getBoundModel().schema).toBe(v1Def.schema);
+
+      // 显式统一清理 DAL 模型生命周期后，重新绑定新 Schema 可完整持久化子文档新字段 quantity
+      clearTestDalMongoModels([harness.client]);
+      const v2Repo = new DemoMongoRepo(v2Def, harness.runtime);
+      const created = await v2Repo.getBoundModel().create({
+        items: [{ label: 'widget', quantity: 7 }]
+      });
+      const rawDoc = await harness.client.connection
+        .db!.collection('subdoc_reload_col')
+        .findOne({ _id: created._id });
+      expect(rawDoc).toMatchObject({
+        items: [expect.objectContaining({ label: 'widget', quantity: 7 })]
+      });
+    } finally {
+      await harness.close();
+    }
   });
 });

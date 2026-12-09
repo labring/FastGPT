@@ -6,6 +6,9 @@ import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import {
   PersistedBinarySchema,
   PersistedDateSchema,
+  clampQueryLimit,
+  clampQueryOffset,
+  nullishToDefault,
   parseRepoRow,
   parseRepoRows
 } from '@fastgpt/dal/db/parse';
@@ -148,5 +151,32 @@ describe('@fastgpt/dal/db row parsers', () => {
     ]) {
       expect(PersistedBinarySchema.safeParse(invalidValue).success).toBe(false);
     }
+  });
+
+  it('normalizes nullish defaults and safely clamps query limits and offsets', () => {
+    const schema = z.object({
+      retries: nullishToDefault(z.number().int(), 3),
+      tags: nullishToDefault(z.array(z.string()), () => [])
+    });
+    expect(schema.parse({ retries: null, tags: undefined })).toEqual({ retries: 3, tags: [] });
+    expect(schema.parse({ retries: undefined, tags: null })).toEqual({ retries: 3, tags: [] });
+    expect(schema.parse({ retries: 5, tags: ['a'] })).toEqual({ retries: 5, tags: ['a'] });
+    // 工厂默认值避免多次解析共享可变引用
+    const first = schema.parse({});
+    const second = schema.parse({});
+    first.tags.push('mutated');
+    expect(second.tags).toEqual([]);
+
+    expect(clampQueryLimit(undefined, { defaultLimit: 50, maxLimit: 500 })).toBe(50);
+    expect(clampQueryLimit(-10, { defaultLimit: 50, maxLimit: 500, minLimit: 0 })).toBe(0);
+    expect(clampQueryLimit(0, { defaultLimit: 50, maxLimit: 500, minLimit: 1 })).toBe(1);
+    expect(clampQueryLimit(9999, { defaultLimit: 50, maxLimit: 500 })).toBe(500);
+    expect(clampQueryLimit(Number.NaN, { defaultLimit: 50, maxLimit: 500 })).toBe(50);
+    expect(clampQueryLimit(12.9, { defaultLimit: 50, maxLimit: 500 })).toBe(12);
+
+    expect(clampQueryOffset(undefined)).toBe(0);
+    expect(clampQueryOffset(-5)).toBe(0);
+    expect(clampQueryOffset(Number.NaN)).toBe(0);
+    expect(clampQueryOffset(14.7)).toBe(14);
   });
 });

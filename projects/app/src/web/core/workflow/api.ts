@@ -7,16 +7,20 @@ import type {
 
 /** 获取代码沙盒支持的依赖与内置全局变量，调用方通过 TanStack Query 缓存复用。 */
 export const getSandboxPackages = () =>
-  GET<GetSandboxPackagesResponse>('/core/workflow/getSandboxPackages', {}, { deduplicate: true });
+  GET<GetSandboxPackagesResponse>({
+    url: '/core/workflow/getSandboxPackages',
+    params: {},
+    config: { deduplicate: true }
+  });
 
 export const postWorkflowDebug = (data: WorkflowDebugBody) =>
-  POST<WorkflowDebugResponse>(
-    '/core/workflow/debug',
-    {
+  POST<WorkflowDebugResponse>({
+    url: '/core/workflow/debug',
+    data: {
       ...data,
       mode: 'debug'
     },
-    {
+    config: {
       timeout: 300000
     }
-  );
+  });
