@@ -12,13 +12,14 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { multer } from '@fastgpt/service/common/file/multer';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
@@ -31,7 +32,6 @@ import {
   checkDatasetIndexLimit,
   checkTeamAIPoints
 } from '@fastgpt/service/support/permission/teamLimit';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
@@ -371,10 +371,10 @@ it.skipIf(!redisUrl).each([
       ).lean();
       if (!paused?.training) throw new Error('Expected a paused round');
       const { usageId } = paused.training;
-      await MongoTeamSub.updateOne(
-        { teamId: scope.teamId, type: SubTypeEnum.standard },
-        { $set: { surplusPoints: paid ? 100 : 0 } }
-      );
+      await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
+        teamId: scope.teamId,
+        data: { surplusPoints: paid ? 100 : 0 }
+      });
 
       const queue = datasetTrainingMQService.getQueue();
       const addBulk = queue.addBulk.bind(queue);

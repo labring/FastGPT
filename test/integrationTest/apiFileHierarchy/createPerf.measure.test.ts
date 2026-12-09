@@ -6,7 +6,7 @@
  * - provider（getApiDatasetRequest）：真实延迟不可控，遍历段只计 listFiles 调用次数
  * - 知识库模型解析（dataset/model）：纯内存查表，非 I/O
  * - checkDatasetIndexLimit：套餐初始化依赖全局配置无法在测试环境走通；
- *   它内部那次 MongoTeamSub.find 由 measurePrimitives 单独微测量后补齐
+ *   它内部那次团队订阅查询由 measurePrimitives 单独微测量后补齐
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -81,13 +81,14 @@ vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => ({
   ...(await importOriginal<object>())
 }));
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { createRemoteTree, generateRemoteTree } from '@test/fixtures/apiDataset/tree';
 
@@ -229,18 +230,19 @@ const runCreate = async (shape: Shape) => {
 
 /** 微测量：非事务单次 Mongo 往返（用于补齐被 mock 掉的 checkDatasetIndexLimit 内部那次 find） */
 const measurePrimitives = async () => {
-  const teamId = new Types.ObjectId();
+  const teamId = new Types.ObjectId().toHexString();
+  const teamSubRepo = injectRepo(TeamSubscriptionRepoToken);
   const rounds = 200;
   const warmupRounds = 50;
 
   // 预热：首次访问该 collection 会触发建索引/连接，计入平均值会让单次往返虚高
   for (let i = 0; i < warmupRounds; i++) {
-    await MongoTeamSub.find({ teamId }).lean();
+    await teamSubRepo.listByTeam({ teamId });
   }
 
   const startedAt = Date.now();
   for (let i = 0; i < rounds; i++) {
-    await MongoTeamSub.find({ teamId }).lean();
+    await teamSubRepo.listByTeam({ teamId });
   }
   const totalMs = Date.now() - startedAt;
 

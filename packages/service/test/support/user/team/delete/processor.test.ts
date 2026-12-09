@@ -9,6 +9,7 @@ import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type'
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
+  deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn(),
   countDatasets: vi.fn(),
   loggerInfo: vi.fn(),
@@ -71,10 +73,6 @@ vi.mock('@fastgpt/service/core/dataset/schema', () => ({
   MongoDataset: { countDocuments: mocks.countDatasets }
 }));
 
-vi.mock('@fastgpt/service/support/wallet/sub/schema', () => ({
-  MongoTeamSub: { deleteMany: mocks.deleteMany }
-}));
-
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   return {
@@ -100,6 +98,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       }
       if (token.name === 'TeamDiscountCouponRepository') {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
+      }
+      if (token.name === 'TeamSubscriptionRepository') {
+        return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
       return actual.injectRepo(token);
     }
@@ -142,6 +143,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
+    mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
   });
@@ -161,6 +163,7 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamAuditByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamDiscountCouponByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteTeamSubscriptionByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();

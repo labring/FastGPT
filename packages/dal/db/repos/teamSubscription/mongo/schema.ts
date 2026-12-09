@@ -1,0 +1,158 @@
+import { Schema } from 'mongoose';
+import { TeamCollectionName } from '@fastgpt/global/support/user/team/constant';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  SubTypeEnum
+} from '@fastgpt/global/support/wallet/sub/constants';
+import { defineMongoCollection } from '../../../mongo/collection';
+
+export const TeamSubscriptionCollectionName = 'team_subscriptions';
+
+export type TeamSubscriptionMongoDoc = {
+  _id: unknown;
+  teamId: unknown;
+  type: string;
+  startTime: Date;
+  expiredTime: Date;
+
+  currentMode?: string | null;
+  nextMode?: string | null;
+  currentSubLevel?: string | null;
+  nextSubLevel?: string | null;
+
+  maxTeamMember?: number | null;
+  maxApp?: number | null;
+  maxDataset?: number | null;
+
+  requestsPerMinute?: number | null;
+  chatHistoryStoreDuration?: number | null;
+  maxDatasetSize?: number | null;
+  websiteSyncPerDataset?: number | null;
+  appRegistrationCount?: number | null;
+  auditLogStoreDuration?: number | null;
+  ticketResponseTime?: number | null;
+  customDomain?: number | null;
+
+  maxUploadFileSize?: number | null;
+  maxUploadFileCount?: number | null;
+
+  canHideShareBrandOverride?: boolean | null;
+  enableSandbox?: boolean | null;
+
+  totalPoints?: number | null;
+  surplusPoints?: number | null;
+
+  currentExtraDatasetSize?: number | null;
+};
+
+const TeamSubscriptionMongoSchema = new Schema<TeamSubscriptionMongoDoc>(
+  {
+    teamId: {
+      type: Schema.Types.ObjectId,
+      ref: TeamCollectionName,
+      required: true
+    },
+    type: {
+      type: String,
+      enum: Object.values(SubTypeEnum),
+      required: true
+    },
+    startTime: {
+      type: Date,
+      default: () => new Date()
+    },
+    expiredTime: {
+      type: Date,
+      required: true
+    },
+
+    // standard sub
+    currentMode: {
+      type: String,
+      enum: Object.values(SubModeEnum)
+    },
+    nextMode: {
+      type: String,
+      enum: Object.values(SubModeEnum)
+    },
+    currentSubLevel: {
+      type: String,
+      enum: Object.values(StandardSubLevelEnum)
+    },
+    nextSubLevel: {
+      type: String,
+      enum: Object.values(StandardSubLevelEnum)
+    },
+    maxTeamMember: Number,
+    maxApp: Number,
+    maxDataset: Number,
+
+    // custom level configurations
+    requestsPerMinute: Number,
+    chatHistoryStoreDuration: Number,
+    maxDatasetSize: Number,
+    websiteSyncPerDataset: Number,
+    appRegistrationCount: Number,
+    auditLogStoreDuration: Number,
+    ticketResponseTime: Number,
+    customDomain: Number,
+
+    maxUploadFileSize: Number,
+    maxUploadFileCount: Number,
+
+    canHideShareBrandOverride: Boolean,
+    enableSandbox: Boolean,
+
+    // stand sub and extra points sub. Plan total points
+    totalPoints: Number,
+    // plan surplus points
+    surplusPoints: Number,
+
+    // extra dataset size
+    currentExtraDatasetSize: Number
+  },
+  {
+    versionKey: false
+  }
+);
+
+/**
+ * 团队订阅 MongoDB 纯声明式集合定义（零导入副作用）：
+ * 原位冻结存量 5 个索引（含 `type: 'standard'` 部分唯一索引），保证旧库零漂移升级。
+ */
+export const teamSubscriptionMongoCollection = defineMongoCollection<TeamSubscriptionMongoDoc>({
+  name: TeamSubscriptionCollectionName,
+  datasource: 'main',
+  schema: TeamSubscriptionMongoSchema,
+  indexes: [
+    // Get plan by expiredTime
+    {
+      key: { expiredTime: -1, currentSubLevel: 1 }
+    },
+    // Admin plan list pagination.
+    {
+      key: { startTime: -1, _id: -1 }
+    },
+    // Get team plan
+    {
+      key: { teamId: 1, type: 1, expiredTime: -1 }
+    },
+    // timer task. Get standard plan; Get free plan; Clear expired extra plan
+    {
+      key: { type: 1, expiredTime: -1, currentSubLevel: 1 }
+    },
+    // Unique standard plan per (teamId, currentSubLevel)
+    {
+      key: {
+        teamId: 1,
+        type: 1,
+        currentSubLevel: 1
+      },
+      options: {
+        unique: true,
+        partialFilterExpression: { type: SubTypeEnum.standard }
+      }
+    }
+  ]
+});
