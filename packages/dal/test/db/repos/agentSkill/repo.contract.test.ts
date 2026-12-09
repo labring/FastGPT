@@ -52,6 +52,7 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.findActiveById({ id }),
         () => repo.findActiveTeamScopeById({ id }),
         () => repo.findNodeById({ id }),
+        () => repo.findFolderPathNodeById({ id, teamId: id }),
         () => repo.findTreeLinkById({ id }),
         () => repo.findSummariesByIds({ ids: [id] }),
         () => repo.findNameStatusesByIds({ ids: [id] }),
@@ -147,6 +148,8 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findActiveById({ id: createEntityId(), teamId: 'bad-team' })).toBeNull();
         expect(await repo.findActiveTeamScopeById({ id: 'bad-id' })).toBeNull();
         expect(await repo.findNodeById({ id: 'bad-id' })).toBeNull();
+        expect(await repo.findFolderPathNodeById({ id: 'bad-id', teamId: teamId1 })).toBeNull();
+        expect(await repo.findFolderPathNodeById({ id: teamId1, teamId: 'bad-team' })).toBeNull();
         expect(await repo.findTreeLinkById({ id: 'bad-id' })).toBeNull();
         expect(await repo.findSummariesByIds({ ids: [] })).toEqual([]);
         expect(await repo.findSummariesByIds({ ids: ['bad-id'] })).toEqual([]);
@@ -1142,10 +1145,184 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           expect.arrayContaining([dirtyAvatarFolderId, dirtyAvatarSkillId])
         );
 
-        // 3) 权威读（findSubtree / findChildrenLinksByParentIds / listTeamTransferItems）遇自身投影核心字段损坏时 Fail-Fast，
-        //    而纯 ID 读（findSubtree({ fields: ['_id'] }) / listTeamIds）不投影无关展示字段
+        // 2c) 个人文件夹列表与路径窄视图隔离未消费脏字段（tmbId / inheritPermission / source / avatar），
+        //     且展示回表（findSummariesByIds / findNameStatusesByIds / listTeamTransferItems）容错归一化非关键展示字段、绝不静默丢行
+        const dirtyDisplayTeamId = createEntityId();
+        const dirtyFolder1Id = createEntityId();
+        const dirtyFolder2Id = createEntityId();
+        const dirtyFolder3Id = createEntityId();
+        const dirtyTargetSkillId = createEntityId();
+        const dirtyNameSkillId = createEntityId();
+        const dirtyTypeSkillId = createEntityId();
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyFolder1Id),
+            parentId: null,
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Clean Folder',
+            avatar: '/img/folder.png',
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            inheritPermission: true,
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyFolder2Id),
+            parentId: new Types.ObjectId(dirtyFolder1Id),
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dirty Tmb Folder',
+            avatar: 12345,
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: 'legacy-bad-tmb-id',
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyFolder3Id),
+            parentId: new Types.ObjectId(dirtyFolder2Id),
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dirty Inherit Folder',
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            inheritPermission: 'true',
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyTargetSkillId),
+            parentId: new Types.ObjectId(dirtyFolder2Id),
+            type: AgentSkillTypeEnum.skill,
+            name: 'Missing Source Target',
+            avatar: 12345,
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: 'legacy-bad-tmb-id',
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyTypeSkillId),
+            parentId: null,
+            type: 'legacy_unknown',
+            source: AgentSkillSourceEnum.personal,
+            name: 'Legacy Unknown Type Skill',
+            avatar: 12345,
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyNameSkillId),
+            parentId: null,
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            name: 12345,
+            teamId: new Types.ObjectId(dirtyDisplayTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+
+        const personalFolders = await repo.listActivePersonalFolders({
+          teamId: dirtyDisplayTeamId
+        });
+        expect(personalFolders).toHaveLength(3);
+        expect(personalFolders.map((item) => item._id).sort()).toEqual(
+          [dirtyFolder1Id, dirtyFolder2Id, dirtyFolder3Id].sort()
+        );
+        expect(personalFolders.find((item) => item._id === dirtyFolder2Id)).toEqual({
+          _id: dirtyFolder2Id,
+          parentId: dirtyFolder1Id,
+          name: 'Dirty Tmb Folder',
+          avatar: undefined
+        });
+
+        expect(
+          await repo.findFolderPathNodeById({
+            id: dirtyTargetSkillId,
+            teamId: dirtyDisplayTeamId
+          })
+        ).toEqual({
+          _id: dirtyTargetSkillId,
+          parentId: dirtyFolder2Id,
+          name: 'Missing Source Target'
+        });
+        expect(
+          await repo.findFolderPathNodeById({
+            id: dirtyFolder2Id,
+            teamId: dirtyDisplayTeamId,
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal
+          })
+        ).toEqual({
+          _id: dirtyFolder2Id,
+          parentId: dirtyFolder1Id,
+          name: 'Dirty Tmb Folder'
+        });
+
+        const tolerantSummaries = await repo.findSummariesByIds({
+          ids: [dirtyTargetSkillId, dirtyTypeSkillId, dirtyNameSkillId],
+          teamId: dirtyDisplayTeamId,
+          includeDeleted: true
+        });
+        expect(tolerantSummaries).toHaveLength(3);
+        expect(tolerantSummaries).toEqual(
+          expect.arrayContaining([
+            {
+              _id: dirtyTargetSkillId,
+              name: 'Missing Source Target',
+              avatar: undefined,
+              type: AgentSkillTypeEnum.skill,
+              deleteTime: null
+            },
+            {
+              _id: dirtyTypeSkillId,
+              name: 'Legacy Unknown Type Skill',
+              avatar: undefined,
+              type: AgentSkillTypeEnum.skill,
+              deleteTime: null
+            },
+            {
+              _id: dirtyNameSkillId,
+              name: '',
+              avatar: undefined,
+              type: AgentSkillTypeEnum.skill,
+              deleteTime: null
+            }
+          ])
+        );
+        expect(
+          await repo.findNameStatusesByIds({
+            ids: [dirtyNameSkillId, dirtyTypeSkillId],
+            includeDeleted: true
+          })
+        ).toEqual(
+          expect.arrayContaining([
+            { _id: dirtyNameSkillId, name: undefined, deleteTime: null },
+            { _id: dirtyTypeSkillId, name: 'Legacy Unknown Type Skill', deleteTime: null }
+          ])
+        );
+
+        // 3) 权威读（findSubtree / findChildrenLinksByParentIds / findSummariesByIds / findNameStatusesByIds / listTeamTransferItems）
+        //    遇自身投影核心字段损坏时 Fail-Fast，避免静默丢行误标已删除；纯 ID 读不投影无关展示字段
         const corruptSubtreeRootId = createEntityId();
         const corruptSubtreeChildId = createEntityId();
+        const corruptDeleteTimeSkillId = createEntityId();
         await ctx.insertRawRow({
           table: AgentSkillCollectionName,
           row: {
@@ -1173,6 +1350,19 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             deleteTime: null
           }
         });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptDeleteTimeSkillId),
+            parentId: null,
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Corrupt DeleteTime Skill',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: 'not-a-date'
+          }
+        });
         expect(
           await repo.findSubtree({ teamId, skillId: corruptSubtreeRootId, fields: ['_id'] })
         ).toEqual([{ _id: corruptSubtreeRootId }, { _id: corruptSubtreeChildId }]);
@@ -1192,9 +1382,22 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         await expect(
           repo.findChildrenLinksByParentIds({ teamId, parentIds: [corruptSubtreeRootId] })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-        await expect(repo.listTeamTransferItems({ teamId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
+        await expect(
+          repo.findSummariesByIds({
+            ids: [corruptDeleteTimeSkillId],
+            teamId,
+            includeDeleted: true
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findNameStatusesByIds({
+            ids: [corruptDeleteTimeSkillId],
+            includeDeleted: true
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.listTeamTransferItems({ teamId, includeDeleted: true })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 环路保护：findSubtree 遇到异常自环或双节点环时不死循环
         const cycleA = createEntityId();

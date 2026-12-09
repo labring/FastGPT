@@ -302,7 +302,7 @@ export async function getSkillFolderPath({
   }
 
   const repo = injectRepo(AgentSkillRepoToken);
-  const skill = await repo.findNodeById({
+  const skill = await repo.findFolderPathNodeById({
     id: skillId,
     teamId
   });
@@ -314,7 +314,7 @@ export async function getSkillFolderPath({
   return getFolderParentPathItems({
     folderId: targetId,
     findFolder: (id) =>
-      repo.findNodeById({
+      repo.findFolderPathNodeById({
         id,
         teamId,
         type: AgentSkillTypeEnum.folder,

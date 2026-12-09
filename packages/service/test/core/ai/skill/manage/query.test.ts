@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSkillNameAndDeletedMap } from '@fastgpt/service/core/ai/skill/manage/query';
@@ -56,7 +57,7 @@ describe('getSkillNameAndDeletedMap', () => {
     );
   });
 
-  it('resolves active skill name and deleted=false even when legacy avatar or type is corrupted', async () => {
+  it('resolves active skill name and deleted=false even when legacy avatar, type, or name is corrupted', async () => {
     const dirtySkill = await insertAgentSkillDoc({
       teamId: new Types.ObjectId(),
       tmbId: new Types.ObjectId(),
@@ -64,15 +65,50 @@ describe('getSkillNameAndDeletedMap', () => {
       type: AgentSkillTypeEnum.skill,
       name: 'Legacy Avatar Skill'
     });
-    createdSkillIds.push(dirtySkill._id);
+    const dirtyNameSkill = await insertAgentSkillDoc({
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      name: 'Will Become Numeric'
+    });
+    createdSkillIds.push(dirtySkill._id, dirtyNameSkill._id);
+
+    const collection = connectionMongo.connection.db!.collection('agent_skills');
+    await collection.updateOne(
+      { _id: dirtySkill._id },
+      { $set: { avatar: 12345, type: 'legacy_corrupt_type' } }
+    );
+    await collection.updateOne({ _id: dirtyNameSkill._id }, { $set: { name: 12345 } });
+
+    const result = await getSkillNameAndDeletedMap([
+      String(dirtySkill._id),
+      String(dirtyNameSkill._id)
+    ]);
+    expect(result).toEqual(
+      new Map([
+        [String(dirtySkill._id), { name: 'Legacy Avatar Skill', deleted: false }],
+        [String(dirtyNameSkill._id), { name: '', deleted: false }]
+      ])
+    );
+  });
+
+  it('fails fast instead of silently dropping rows when deleteTime is corrupted', async () => {
+    const corruptDeleteTimeSkill = await insertAgentSkillDoc({
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      name: 'Corrupt DeleteTime Skill'
+    });
+    createdSkillIds.push(corruptDeleteTimeSkill._id);
 
     await connectionMongo.connection
       .db!.collection('agent_skills')
-      .updateOne({ _id: dirtySkill._id }, { $set: { avatar: 12345, type: 'legacy_corrupt_type' } });
+      .updateOne({ _id: corruptDeleteTimeSkill._id }, { $set: { deleteTime: 'not-a-date' } });
 
-    const result = await getSkillNameAndDeletedMap([String(dirtySkill._id)]);
-    expect(result).toEqual(
-      new Map([[String(dirtySkill._id), { name: 'Legacy Avatar Skill', deleted: false }]])
+    await expect(getSkillNameAndDeletedMap([String(corruptDeleteTimeSkill._id)])).rejects.toThrow(
+      DbRecordCorruptedError
     );
   });
 });

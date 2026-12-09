@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   createSkillFolder,
   findSkillAndAllChildren,
+  getSkillFolderListScope,
   getSkillFolderPath
 } from '@fastgpt/service/core/ai/skill/manage/folder';
 import {
@@ -390,5 +391,75 @@ describe('getSkillFolderPath', () => {
       teamId: scope.teamId
     });
     expect(paths.map(({ parentId }) => parentId)).toEqual(ids.slice(1));
+  });
+
+  it('isolates unprojected legacy dirty fields on target and ancestor folders', async () => {
+    const scope = fixture();
+    const ancestor = await createSkillFolder({ ...scope, name: 'legacy-ancestor' });
+    const target = await insertAgentSkillDoc({
+      ...scope,
+      parentId: ancestor._id,
+      name: 'legacy-target',
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill
+    });
+
+    const collection = connectionMongo.connection.db!.collection('agent_skills');
+    await collection.updateOne(
+      { _id: new Types.ObjectId(String(ancestor._id)) },
+      { $set: { avatar: 12345, tmbId: 'legacy-bad-tmb-id', inheritPermission: 'true' } }
+    );
+    await collection.updateOne(
+      { _id: new Types.ObjectId(String(target._id)) },
+      { $unset: { source: '' }, $set: { avatar: 12345, tmbId: 'legacy-bad-tmb-id' } }
+    );
+
+    await expect(
+      getSkillFolderPath({ skillId: String(target._id), type: 'parent', teamId: scope.teamId })
+    ).resolves.toEqual([{ parentId: String(ancestor._id), parentName: 'legacy-ancestor' }]);
+    await expect(
+      getSkillFolderPath({ skillId: String(ancestor._id), type: 'current', teamId: scope.teamId })
+    ).resolves.toEqual([{ parentId: String(ancestor._id), parentName: 'legacy-ancestor' }]);
+  });
+});
+
+describe('getSkillFolderListScope', () => {
+  it('retains all personal folders when unprojected tmbId/inheritPermission or avatar contain legacy dirty values', async () => {
+    const scope = fixture();
+    const root = await createSkillFolder({ ...scope, name: 'root-clean' });
+    const dirtyTmb = await createSkillFolder({
+      ...scope,
+      name: 'child-dirty-tmb',
+      parentId: String(root._id)
+    });
+    const dirtyInherit = await createSkillFolder({
+      ...scope,
+      name: 'child-dirty-inherit',
+      parentId: String(dirtyTmb._id)
+    });
+
+    const collection = connectionMongo.connection.db!.collection('agent_skills');
+    await collection.updateOne(
+      { _id: new Types.ObjectId(String(dirtyTmb._id)) },
+      { $set: { tmbId: 'legacy-bad-tmb-id', avatar: 12345 } }
+    );
+    await collection.updateOne(
+      { _id: new Types.ObjectId(String(dirtyInherit._id)) },
+      { $set: { inheritPermission: 'true' } }
+    );
+
+    const listScope = await getSkillFolderListScope({
+      teamId: scope.teamId,
+      currentFolderId: null
+    });
+    expect(listScope.folders).toHaveLength(3);
+    expect(listScope.folderIds.sort()).toEqual(
+      [String(root._id), String(dirtyTmb._id), String(dirtyInherit._id)].sort()
+    );
+    expect(listScope.folders.find((item) => item._id === String(dirtyTmb._id))).toMatchObject({
+      _id: String(dirtyTmb._id),
+      parentId: String(root._id),
+      name: 'child-dirty-tmb'
+    });
   });
 });

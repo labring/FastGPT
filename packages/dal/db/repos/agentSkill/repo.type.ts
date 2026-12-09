@@ -83,6 +83,27 @@ export const AgentSkillNodeReadSchema = AgentSkillReadSchema.pick({
 });
 export type AgentSkillNodeDTO = z.infer<typeof AgentSkillNodeReadSchema>;
 
+/** 展示/回表用可选字符串容错归一化：仅保留真实 `string`，缺失、`null` 或非字符串历史脏值降级为 `undefined`，防止存活记录被丢行或误标已删。 */
+const TolerantOptionalDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
+
+/** 展示/回表用必填名称容错归一化：仅保留真实 `string`，缺失、`null` 或非字符串历史脏值降级为 `''`。 */
+const TolerantDisplayNameSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string => (typeof value === 'string' ? value : ''));
+
+/** 展示/回表用技能类型容错归一化：合法枚举原样保留，缺失或未知历史值降级为 `AgentSkillTypeEnum.skill`，避免存活记录被丢弃。 */
+const TolerantDisplaySkillTypeSchema = z
+  .unknown()
+  .optional()
+  .transform((value): AgentSkillTypeEnum => {
+    const parsed = AgentSkillTypeSchema.safeParse(value);
+    return parsed.success ? parsed.data : AgentSkillTypeEnum.skill;
+  });
+
 /** 目录父链/深度校验与权限树级联共用的极窄结构边视图，不读取 `source`/`name`/`teamId`/`tmbId`/`deleteTime`。 */
 export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
   _id: true,
@@ -92,14 +113,33 @@ export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
 });
 export type AgentSkillTreeLinkDTO = z.infer<typeof AgentSkillTreeLinkReadSchema>;
 
-/** 审计补查使用的 5 字段展示摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
+/** 个人目录树加载窄视图（仅 `_id`/`parentId`/`name`/`avatar`），隔离 `tmbId`/`inheritPermission`/`source` 等未消费历史字段。 */
+export const AgentSkillFolderListItemReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  parentId: true
+}).extend({
+  name: TolerantDisplayNameSchema,
+  avatar: TolerantOptionalDisplayStringSchema
+});
+export type AgentSkillFolderListItemDTO = z.infer<typeof AgentSkillFolderListItemReadSchema>;
+
+/** 目录面包屑极窄路径节点视图（仅 `_id`/`parentId`/`name`），隔离 `avatar`/`tmbId`/`source`/`inheritPermission` 等未消费历史字段。 */
+export const AgentSkillFolderPathNodeReadSchema = AgentSkillFolderListItemReadSchema.omit({
+  avatar: true
+});
+export type AgentSkillFolderPathNodeDTO = z.infer<typeof AgentSkillFolderPathNodeReadSchema>;
+
+/**
+ * 审计补查使用的 5 字段展示摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段；
+ * 非关键展示字段（`name`/`avatar`/`type`）容错归一化，`_id`/`deleteTime` 严格校验，避免存活记录被丢行误标已删除。
+ */
 export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
   _id: true,
-  avatar: true,
-  type: true,
   deleteTime: true
 }).extend({
-  name: nullishToDefault(z.string(), '')
+  name: TolerantDisplayNameSchema,
+  avatar: TolerantOptionalDisplayStringSchema,
+  type: TolerantDisplaySkillTypeSchema
 });
 export type AgentSkillSummaryDTO = z.infer<typeof AgentSkillSummaryReadSchema>;
 
@@ -109,12 +149,15 @@ export const AgentSkillTransferItemReadSchema = AgentSkillSummaryReadSchema.omit
 });
 export type AgentSkillTransferItemDTO = z.infer<typeof AgentSkillTransferItemReadSchema>;
 
-/** 名称与删除态极窄回表视图（仅 `_id`/`name`/`deleteTime`），供运维名称映射与父目录名查询使用，隔离 `avatar`/`type` 历史脏值。 */
+/**
+ * 名称与删除态极窄回表视图（仅 `_id`/`name`/`deleteTime`），供运维名称映射与父目录名查询使用；
+ * 隔离 `avatar`/`type` 脏值并对 `name` 容错归一化，`_id`/`deleteTime` 严格校验，防止存活技能被丢行误判 `sourceDeleted: true`。
+ */
 export const AgentSkillNameStatusReadSchema = AgentSkillReadSchema.pick({
   _id: true,
   deleteTime: true
 }).extend({
-  name: optionalNullToUndefined(z.string())
+  name: TolerantOptionalDisplayStringSchema
 });
 export type AgentSkillNameStatusDTO = z.infer<typeof AgentSkillNameStatusReadSchema>;
 
@@ -236,11 +279,18 @@ export type AgentSkillRepository = {
   findNodeById: (
     params: {
       id: string;
-      teamId?: string;
+    } & DbReadOptions
+  ) => Promise<AgentSkillNodeDTO | null>;
+
+  /** 极窄目录面包屑节点读取（仅投影 `_id`/`parentId`/`name`），隔离 `source`/`avatar`/`tmbId`/`inheritPermission` 等未消费历史字段。 */
+  findFolderPathNodeById: (
+    params: {
+      id: string;
+      teamId: string;
       type?: AgentSkillTypeEnum;
       source?: AgentSkillSourceEnum;
     } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO | null>;
+  ) => Promise<AgentSkillFolderPathNodeDTO | null>;
 
   /** 极窄树结构单点读取（仅 `_id`/`parentId`/`type`/`inheritPermission`），用于父级类型与目录深度检查。 */
   findTreeLinkById: (
@@ -323,9 +373,10 @@ export type AgentSkillRepository = {
     ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   };
 
+  /** 极窄个人文件夹列表读取（仅投影 `_id`/`parentId`/`name`/`avatar`），隔离未消费的历史字段。 */
   listActivePersonalFolders: (
     params: { teamId: string } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO[]>;
+  ) => Promise<AgentSkillFolderListItemDTO[]>;
 
   /** 查询团队或指定成员的全部技能转移窄视图（仅 `_id`/`name`/`type`/`deleteTime`，含已软删记录），供成员离职转移使用。 */
   listTeamTransferItems: (

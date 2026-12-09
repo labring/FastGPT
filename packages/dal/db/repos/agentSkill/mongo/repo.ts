@@ -20,6 +20,8 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   AgentSkillAvatarSnapshotReadSchema,
+  AgentSkillFolderListItemReadSchema,
+  AgentSkillFolderPathNodeReadSchema,
   AgentSkillListItemReadSchema,
   AgentSkillNameStatusReadSchema,
   AgentSkillNodeReadSchema,
@@ -34,6 +36,8 @@ import {
   type AgentSkillAvatarSnapshotDTO,
   type AgentSkillDTO,
   type AgentSkillField,
+  type AgentSkillFolderListItemDTO,
+  type AgentSkillFolderPathNodeDTO,
   type AgentSkillListItemDTO,
   type AgentSkillNameStatusDTO,
   type AgentSkillNodeDTO,
@@ -112,6 +116,19 @@ const AGENT_SKILL_TREE_LINK_PROJECTION = {
   parentId: 1,
   type: 1,
   inheritPermission: 1
+} as const;
+
+const AGENT_SKILL_FOLDER_LIST_PROJECTION = {
+  _id: 1,
+  parentId: 1,
+  name: 1,
+  avatar: 1
+} as const;
+
+const AGENT_SKILL_FOLDER_PATH_NODE_PROJECTION = {
+  _id: 1,
+  parentId: 1,
+  name: 1
 } as const;
 
 const AGENT_SKILL_SUMMARY_PROJECTION = {
@@ -295,16 +312,10 @@ export class MongoAgentSkillRepository
 
   async findNodeById({
     id,
-    teamId,
-    type,
-    source,
     tx,
     useReadReplica
   }: {
     id: string;
-    teamId?: string;
-    type?: AgentSkillTypeEnum;
-    source?: AgentSkillSourceEnum;
   } & DbReadOptions): Promise<AgentSkillNodeDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const idOid = this.tryOid(id);
@@ -312,18 +323,37 @@ export class MongoAgentSkillRepository
       return null;
     }
 
+    const doc = await this.model
+      .findOne({ _id: idOid, deleteTime: null }, AGENT_SKILL_NODE_PROJECTION, readOpts)
+      .lean();
+    return this.parseNullable(doc, AgentSkillNodeReadSchema);
+  }
+
+  async findFolderPathNodeById({
+    id,
+    teamId,
+    type,
+    source,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    teamId: string;
+    type?: AgentSkillTypeEnum;
+    source?: AgentSkillSourceEnum;
+  } & DbReadOptions): Promise<AgentSkillFolderPathNodeDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    const teamOid = this.tryOid(teamId);
+    if (idOid === null || teamOid === null) {
+      return null;
+    }
+
     const filter: FilterQuery<AgentSkillMongoDoc> = {
       _id: idOid,
+      teamId: teamOid,
       deleteTime: null
     };
-
-    if (teamId !== undefined) {
-      const teamOid = this.tryOid(teamId);
-      if (teamOid === null) {
-        return null;
-      }
-      filter.teamId = teamOid;
-    }
     if (type !== undefined) {
       filter.type = type;
     }
@@ -331,8 +361,10 @@ export class MongoAgentSkillRepository
       filter.source = source;
     }
 
-    const doc = await this.model.findOne(filter, AGENT_SKILL_NODE_PROJECTION, readOpts).lean();
-    return this.parseNullable(doc, AgentSkillNodeReadSchema);
+    const doc = await this.model
+      .findOne(filter, AGENT_SKILL_FOLDER_PATH_NODE_PROJECTION, readOpts)
+      .lean();
+    return this.parseNullable(doc, AgentSkillFolderPathNodeReadSchema);
   }
 
   async findTreeLinkById({
@@ -396,7 +428,8 @@ export class MongoAgentSkillRepository
       ...(includeDeleted ? {} : { deleteTime: null })
     };
 
-    return this.findManyByInChunks({
+    // 审计回表按「查无即标已删」解释缺失项：必须走 Fail-Fast 严防静默丢行，非关键展示字段已在 Schema 内做容错归一化。
+    return this.findManyStrictByInChunks({
       values: idOids,
       buildFilter: (idFilter) => ({ ...scopeFilter, _id: idFilter }),
       projection: AGENT_SKILL_SUMMARY_PROJECTION,
@@ -422,7 +455,8 @@ export class MongoAgentSkillRepository
 
     const scopeFilter: FilterQuery<AgentSkillMongoDoc> = includeDeleted ? {} : { deleteTime: null };
 
-    return this.findManyByInChunks({
+    // 运维名称与存活状态回表按「缺失即 sourceDeleted: true」解释：走 Fail-Fast 保护 `_id`/`deleteTime`，`name` 在 Schema 内容错归一化。
+    return this.findManyStrictByInChunks({
       values: idOids,
       buildFilter: (idFilter) => ({ ...scopeFilter, _id: idFilter }),
       projection: AGENT_SKILL_NAME_STATUS_PROJECTION,
@@ -693,7 +727,7 @@ export class MongoAgentSkillRepository
     useReadReplica
   }: {
     teamId: string;
-  } & DbReadOptions): Promise<AgentSkillNodeDTO[]> {
+  } & DbReadOptions): Promise<AgentSkillFolderListItemDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {
@@ -708,11 +742,11 @@ export class MongoAgentSkillRepository
           type: AgentSkillTypeEnum.folder,
           deleteTime: null
         },
-        AGENT_SKILL_NODE_PROJECTION,
+        AGENT_SKILL_FOLDER_LIST_PROJECTION,
         readOpts
       )
       .lean();
-    return this.parseList(docs, AgentSkillNodeReadSchema);
+    return this.parseList(docs, AgentSkillFolderListItemReadSchema);
   }
 
   async listTeamTransferItems({
