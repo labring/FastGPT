@@ -175,6 +175,7 @@ describe('copy MCP OAuth transfer scope', () => {
     });
     expect(toolSet.oauth).not.toHaveProperty('token');
     expect(toolSet.oauth).not.toHaveProperty('client');
+    expect(toolSet.oauth).not.toHaveProperty('credentialOwner');
     expect(JSON.stringify(toolSet.oauth)).not.toContain('encrypted-');
   });
 
@@ -204,6 +205,7 @@ describe('copy MCP OAuth transfer scope', () => {
     const oauth = copiedToolSet().oauth;
     expect(oauth.client).toEqual({ clientId: 'client-id', tokenEndpointAuthMethod: 'none' });
     expect(oauth).not.toHaveProperty('token');
+    expect(oauth).not.toHaveProperty('credentialOwner');
     expect(JSON.stringify(oauth)).not.toContain('encrypted-');
   });
 });

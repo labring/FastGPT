@@ -58,7 +58,7 @@ const sanitizeMcpOAuthForCopy = ({
     };
   }
 
-  const { token, refreshLease, revokeLease, client, ...rest } = oauth;
+  const { token, refreshLease, revokeLease, client, credentialOwner, ...rest } = oauth;
   // clientId 只在 CIMD 场景可复用（公开文档标识，不含密钥）。
   const keepCimdClientId =
     oauth.clientSource === 'cimd' && isRecord(client) && typeof client.clientId === 'string';
