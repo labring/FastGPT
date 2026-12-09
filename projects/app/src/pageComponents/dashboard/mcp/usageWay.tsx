@@ -8,6 +8,8 @@ import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import CopyBox from '@fastgpt/web/components/common/String/CopyBox';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import LightRowTabs from '@fastgpt/web/components/common/Tabs/LightRowTabs';
+import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
+import { stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 
 type LinkWay = 'sse' | 'http';
 
@@ -15,40 +17,17 @@ const UsageWay = ({ mcp, onClose }: { mcp: McpKeyType; onClose: () => void }) =>
   const { t } = useTranslation();
   const { feConfigs } = useSystemStore();
   const [linkWay, setLinkWay] = useState<LinkWay>('http');
-  const sseBaseUrl = feConfigs?.mcpServerProxyEndpoint?.replace(/\/+$/, '') ?? '';
+  const sseBaseUrl = stripUrlTrailingSlash(feConfigs?.mcpServerProxyEndpoint);
   const currentLinkWay = linkWay === 'sse' && sseBaseUrl ? 'sse' : 'http';
-
-  const { url, jsonConfig } = (() => {
-    if (currentLinkWay === 'http') {
-      const baseUrl = feConfigs?.customApiDomain || `${location.origin}/api`;
-      const url = `${baseUrl}/mcp/app/${mcp.key}/mcp`;
-      const jsonConfig = `{
-  "mcpServers": {
-    "${feConfigs?.systemTitle}-mcp-${mcp._id}": {
-      "url": "${url}"
-    }
-  }
-}`;
-      return {
-        url,
-        jsonConfig
-      };
-    }
-
-    const url = `${sseBaseUrl}/${mcp.key}/sse`;
-    const jsonConfig = `{
-  "mcpServers": {
-    "${feConfigs?.systemTitle}-mcp-${mcp._id}": {
-      "url": "${url}"
-    }
-  }
-}`;
-
-    return {
-      url,
-      jsonConfig
-    };
-  })();
+  const url =
+    currentLinkWay === 'sse'
+      ? `${sseBaseUrl}/${mcp.key}/sse`
+      : `${feConfigs?.customApiDomain || `${location.origin}/api`}/mcp/app/${mcp.key}/mcp`;
+  const jsonConfig = stringifyMcpClientConfig({
+    systemTitle: feConfigs?.systemTitle,
+    id: mcp._id,
+    url
+  });
 
   return (
     <MyModal iconSrc="key" isOpen title={t('dashboard_mcp:usage_way')} onClose={onClose}>

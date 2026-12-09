@@ -5,7 +5,7 @@ import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
-  pluginInputs2InputSchema,
+  nodeInputs2McpInputSchema,
   workflow2InputSchema,
   getMcpServerTools,
   callMcpServerTool
@@ -147,9 +147,9 @@ afterEach(() => {
   resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
-describe('pluginInputs2InputSchema', () => {
+describe('nodeInputs2McpInputSchema', () => {
   it('should generate input schema from plugin inputs', () => {
-    const schema = pluginInputs2InputSchema([
+    const schema = nodeInputs2McpInputSchema([
       {
         key: 'testKey',
         label: 'Test input',
@@ -157,6 +157,7 @@ describe('pluginInputs2InputSchema', () => {
         valueType: WorkflowIOValueTypeEnum.string,
         description: 'test description',
         required: true,
+        defaultValue: 'a',
         enum: 'a\nb\nc'
       }
     ]);
@@ -166,6 +167,7 @@ describe('pluginInputs2InputSchema', () => {
       properties: {
         testKey: {
           type: 'string',
+          title: 'Test input',
           description: 'test description',
           enum: ['a', 'b', 'c']
         }
@@ -175,7 +177,7 @@ describe('pluginInputs2InputSchema', () => {
   });
 
   it('should handle empty plugin inputs', () => {
-    const schema = pluginInputs2InputSchema([]);
+    const schema = nodeInputs2McpInputSchema([]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -226,6 +228,7 @@ describe('workflow2InputSchema', () => {
         },
         var1: {
           type: 'string',
+          title: 'Variable 1',
           description: 'test var',
           enum: ['a', 'b']
         }
