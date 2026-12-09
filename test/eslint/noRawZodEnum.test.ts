@@ -85,21 +85,24 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     expect(implHits).toHaveLength(0);
   });
 
-  it('enforces gate on new projects/marketplace sources without enabling unrelated legacy rules', async () => {
+  it('applies unified repository ESLint rules and enum gate to projects/marketplace', async () => {
     const newApiMessages = await lintText(
       [
         "import z from 'zod';",
-        'export interface LegacyMarketplaceShape { a: number }',
+        'export interface MarketplaceShape { a: number }',
         'export var legacyVar = 1;',
         "export const s = z.enum(['a', 'b']);"
       ].join('\n'),
       'projects/marketplace/src/pages/api/demo/newRoute.ts'
     );
 
-    // 仅命中 fastgpt/no-raw-zod-enum（error），不误触发 prefer-type-over-interface / no-var 等仓库旧规则。
-    expect(newApiMessages).toHaveLength(1);
-    expect(newApiMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
-    expect(newApiMessages[0].severity).toBe(2);
+    // 市场源码与主仓遵守同一套 ESLint 规则：枚举门禁与全仓通用规则均按 error 生效。
+    expect(newApiMessages.map((m) => m.ruleId).sort()).toEqual([
+      'fastgpt/no-raw-zod-enum',
+      'fastgpt/prefer-type-over-interface',
+      'no-var'
+    ]);
+    expect(newApiMessages.every((m) => m.severity === 2)).toBe(true);
 
     const baselineMarketplace = legacyZodEnumFiles.find((file) =>
       file.startsWith('projects/marketplace/')
@@ -117,7 +120,7 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
       "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
       'projects/marketplace/test/demo.test.ts'
     );
-    expect(testMessages).toHaveLength(0);
+    expect(testMessages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum')).toHaveLength(0);
 
     // 验证仅新增单个市场 API 文件时，提交钩子、lint:diff 过滤与双轨 CI 触发入口均覆盖该路径。
     const newMarketplaceRoute = 'projects/marketplace/src/pages/api/demo/newRoute.ts';
