@@ -15,7 +15,7 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { recordModelUpdateAudit, type ModelAuditActor } from '../audit';
+import { writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
 const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 
@@ -282,7 +282,8 @@ export const updateModelChannelBindings = async ({
   onSettled?.(result);
 
   if (audit && auditModel && (addedChannels.length > 0 || removedChannels.length > 0)) {
-    await recordModelUpdateAudit({
+    await writeScopedModelAudit({
+      action: 'updateModel',
       channelType,
       audit,
       model: {

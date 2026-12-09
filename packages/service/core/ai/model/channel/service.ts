@@ -21,14 +21,7 @@ import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { getModelProviderMetadata } from '../provider/controller';
-import {
-  diffChannelUpdateAudit,
-  recordChannelCreateAudit,
-  recordChannelDeleteAudit,
-  recordChannelStatusAudit,
-  recordChannelUpdateAudit,
-  type ModelAuditActor
-} from '../audit';
+import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
 const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.getTypeMetas());
 
@@ -141,7 +134,8 @@ export const createChannel = async ({
   try {
     const created = await client.create(data);
     if (audit) {
-      await recordChannelCreateAudit({
+      await writeScopedModelAudit({
+        action: 'createChannel',
         channelType,
         audit,
         channel: { id: created.id, name: data.name },
@@ -298,7 +292,8 @@ export const updateChannel = async ({
   });
 
   if (audit && auditSnapshot) {
-    await recordChannelUpdateAudit({
+    await writeScopedModelAudit({
+      action: 'updateChannel',
       channelType,
       audit,
       channel: { id, name: auditSnapshot.channelName },
@@ -319,7 +314,8 @@ export const updateChannelStatus = async ({
   const channel = await resolveChannelForOperation({ id, channelType, tmbId });
   await getAiproxyClientByScope({ channelType, tmbId }).channels.updateStatus(id, status);
   if (audit && channel.status !== status) {
-    await recordChannelStatusAudit({
+    await writeScopedModelAudit({
+      action: 'updateChannelStatus',
       channelType,
       audit,
       channels: [{ id: channel.id, name: channel.name }],
@@ -351,7 +347,8 @@ export const deleteChannel = async ({
   });
   await getAiproxyClientByScope({ channelType, tmbId }).channels.delete(id);
   if (audit) {
-    await recordChannelDeleteAudit({
+    await writeScopedModelAudit({
+      action: 'deleteChannel',
       channelType,
       audit,
       channels: [{ id: channel.id, name: channel.name }],
@@ -388,7 +385,8 @@ export const batchOperateChannels = async ({
     });
     await client.batchDelete(body.ids);
     if (audit && channels.length > 0) {
-      await recordChannelDeleteAudit({
+      await writeScopedModelAudit({
+        action: 'deleteChannel',
         channelType,
         audit,
         channels: channels.map((item) => ({ id: item.id, name: item.name })),
@@ -406,7 +404,8 @@ export const batchOperateChannels = async ({
   await client.batchUpdateStatus(body.ids, body.status);
   const changedChannels = channels.filter((item) => item.status !== body.status);
   if (audit && changedChannels.length > 0) {
-    await recordChannelStatusAudit({
+    await writeScopedModelAudit({
+      action: 'updateChannelStatus',
       channelType,
       audit,
       channels: changedChannels.map((item) => ({ id: item.id, name: item.name })),

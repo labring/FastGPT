@@ -1,6 +1,7 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelDefaultIdsSchema, type ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
-import { recordDefaultModelUpdateAudit, type ModelAuditActor } from '../audit';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { writeSystemModelAudit, type ModelAuditActor } from '../audit';
 import { runModelTransaction } from '../catalog/transaction';
 import { MongoAIModelCatalog } from '../catalog/schema';
 import { MongoAIModel } from '../schema';
@@ -8,15 +9,15 @@ import { assertModelAvailable } from '../../utils';
 import { updatedReloadSystemModel } from '../catalog/service';
 import { upsertSystemDefaultModelIds } from '../catalog/entity';
 
-const DEFAULT_MODEL_SLOTS = [
-  'llm',
-  'embedding',
-  'tts',
-  'stt',
-  'rerank',
-  'datasetTextLLM',
-  'datasetImageLLM',
-  'chatTitleLLM'
+const DEFAULT_MODEL_FIELD_SPECS = [
+  { slot: 'llm', expectedType: ModelTypeEnum.llm },
+  { slot: 'embedding', expectedType: ModelTypeEnum.embedding },
+  { slot: 'tts', expectedType: ModelTypeEnum.tts },
+  { slot: 'stt', expectedType: ModelTypeEnum.stt },
+  { slot: 'rerank', expectedType: ModelTypeEnum.rerank },
+  { slot: 'datasetTextLLM', expectedType: ModelTypeEnum.llm },
+  { slot: 'datasetImageLLM', expectedType: ModelTypeEnum.llm, requiresVision: true },
+  { slot: 'chatTitleLLM', expectedType: ModelTypeEnum.llm }
 ] as const;
 
 /** 校验默认模型引用并提交配置，不接受失效或类型不匹配的引用。 */
@@ -27,43 +28,10 @@ export const updateSystemDefaultModels = async (
   const auditChanges = await runModelTransaction(
     { scope: ModelScopeEnum.system },
     async (session) => {
-      const defaultFields = [
-        {
-          modelId: defaults.llm,
-          expectedType: ModelTypeEnum.llm
-        },
-        {
-          modelId: defaults.embedding,
-          expectedType: ModelTypeEnum.embedding
-        },
-        {
-          modelId: defaults.tts,
-          expectedType: ModelTypeEnum.tts
-        },
-        {
-          modelId: defaults.stt,
-          expectedType: ModelTypeEnum.stt
-        },
-        {
-          modelId: defaults.rerank,
-          expectedType: ModelTypeEnum.rerank
-        },
-        {
-          modelId: defaults.datasetTextLLM,
-          expectedType: ModelTypeEnum.llm
-        },
-        {
-          modelId: defaults.datasetImageLLM,
-          expectedType: ModelTypeEnum.llm,
-          requiresVision: true
-        },
-        {
-          modelId: defaults.chatTitleLLM,
-          expectedType: ModelTypeEnum.llm
-        }
-      ].filter(
-        (item): item is typeof item & { modelId: string } => typeof item.modelId === 'string'
-      );
+      const defaultFields = DEFAULT_MODEL_FIELD_SPECS.flatMap((spec) => {
+        const modelId = defaults[spec.slot];
+        return typeof modelId === 'string' ? [{ ...spec, modelId }] : [];
+      });
 
       const existingCatalog = options?.audit
         ? await MongoAIModelCatalog.findOne({ scope: ModelScopeEnum.system })
@@ -75,25 +43,25 @@ export const updateSystemDefaultModels = async (
         ? ModelDefaultIdsSchema.parse(existingCatalog.defaultModelIds ?? {})
         : {};
 
-      const needModelMap = defaultFields.length > 0 || Boolean(options?.audit);
-      const modelMap = needModelMap
-        ? new Map(
-            (
-              await MongoAIModel.find(
-                { scope: ModelScopeEnum.system },
-                '_id name model type isActive config.vision'
-              )
-                .session(session)
-                .lean()
-            ).map((model) => [String(model._id), model])
-          )
-        : new Map();
+      const modelMap =
+        defaultFields.length > 0 || options?.audit
+          ? new Map(
+              (
+                await MongoAIModel.find(
+                  { scope: ModelScopeEnum.system },
+                  '_id name model type isActive config.vision'
+                )
+                  .session(session)
+                  .lean()
+              ).map((model) => [String(model._id), model])
+            )
+          : new Map();
 
-      for (const { modelId, expectedType, requiresVision } of defaultFields) {
+      for (const spec of defaultFields) {
         assertModelAvailable({
-          model: modelMap.get(modelId),
-          type: expectedType,
-          vision: requiresVision
+          model: modelMap.get(spec.modelId),
+          type: spec.expectedType,
+          vision: 'requiresVision' in spec ? spec.requiresVision : undefined
         });
       }
 
@@ -105,7 +73,7 @@ export const updateSystemDefaultModels = async (
         const found = modelMap.get(modelId);
         return found?.name?.trim() || found?.model?.trim() || modelId;
       };
-      return DEFAULT_MODEL_SLOTS.flatMap((slot) => {
+      return DEFAULT_MODEL_FIELD_SPECS.flatMap(({ slot }) => {
         const oldId = previousDefaults[slot];
         const newId = defaults[slot];
         if (oldId === newId) return [];
@@ -124,8 +92,9 @@ export const updateSystemDefaultModels = async (
 
   await updatedReloadSystemModel();
   if (options?.audit && auditChanges.length > 0) {
-    await recordDefaultModelUpdateAudit({
+    await writeSystemModelAudit({
       audit: options.audit,
+      event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
       params: { changes: auditChanges }
     });
   }

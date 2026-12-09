@@ -1,5 +1,6 @@
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ChannelStatusEnum } from '@fastgpt/global/core/ai/model/channel';
+import { AdminAuditEventEnum, AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { AuditListResourceType } from '@fastgpt/global/support/user/audit/type';
 import type { AuditTranslator } from './presenter';
 
@@ -88,8 +89,6 @@ const translateModelField = (field: string, t: AuditTranslator): string => {
 
 const translateChannelField = (field: string, t: AuditTranslator): string => {
   switch (field) {
-    case 'name':
-      return t('account_team:audit_channel_field_name');
     case 'type':
       return t('account_team:audit_channel_field_type');
     case 'key':
@@ -123,11 +122,7 @@ const translateChannelStatus = (status: unknown, t: AuditTranslator): string | u
   return undefined;
 };
 
-/** 格式化新增模型（手动、模板或渠道导入）的审计详情，系统与团队审计共用。 */
-export const formatModelCreateSummary = (
-  data: Record<string, unknown>,
-  t: AuditTranslator
-): string => {
+const formatModelCreateSummary = (data: Record<string, unknown>, t: AuditTranslator): string => {
   const lines: string[] = [];
   const source = asNonEmptyString(data.source);
   if (source) {
@@ -164,11 +159,7 @@ export const formatModelCreateSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化编辑模型（配置更新与渠道绑定调整）的审计详情，系统与团队审计共用。 */
-export const formatModelUpdateSummary = (
-  data: Record<string, unknown>,
-  t: AuditTranslator
-): string => {
+const formatModelUpdateSummary = (data: Record<string, unknown>, t: AuditTranslator): string => {
   const lines: string[] = [];
   const oldModel = asNonEmptyString(data.oldModel);
   const newModel = asNonEmptyString(data.newModel);
@@ -202,11 +193,7 @@ export const formatModelUpdateSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化启停模型的审计详情，系统与团队审计共用。 */
-export const formatModelStatusSummary = (
-  data: Record<string, unknown>,
-  t: AuditTranslator
-): string => {
+const formatModelStatusSummary = (data: Record<string, unknown>, t: AuditTranslator): string => {
   const lines: string[] = [];
   const isActive = asOptionalBoolean(data.isActive);
   if (isActive !== undefined) {
@@ -225,8 +212,7 @@ export const formatModelStatusSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化删除模型的审计详情：逐行输出已删除模型 ID，与删除类审计规范对齐。 */
-export const formatModelDeleteSummary = ({
+const formatModelDeleteSummary = ({
   data,
   resources,
   t
@@ -244,8 +230,7 @@ export const formatModelDeleteSummary = ({
   return ids.map((id) => t('account_team:audit_detail_model_id', { id })).join('\n');
 };
 
-/** 格式化新增渠道的审计详情，不含任何密钥或代理凭据。 */
-export const formatModelChannelCreateSummary = (
+const formatModelChannelCreateSummary = (
   data: Record<string, unknown>,
   t: AuditTranslator
 ): string => {
@@ -265,8 +250,7 @@ export const formatModelChannelCreateSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化编辑渠道的审计详情，仅展示改名与安全字段名列表。 */
-export const formatModelChannelUpdateSummary = (
+const formatModelChannelUpdateSummary = (
   data: Record<string, unknown>,
   t: AuditTranslator
 ): string => {
@@ -286,8 +270,7 @@ export const formatModelChannelUpdateSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化启停渠道的审计详情，支持单条与批量。 */
-export const formatModelChannelStatusSummary = (
+const formatModelChannelStatusSummary = (
   data: Record<string, unknown>,
   t: AuditTranslator
 ): string => {
@@ -303,8 +286,7 @@ export const formatModelChannelStatusSummary = (
   return lines.length > 0 ? lines.join('\n') : '-';
 };
 
-/** 格式化删除渠道的审计详情：逐行输出已删除渠道 ID 与受影响模型数。 */
-export const formatModelChannelDeleteSummary = ({
+const formatModelChannelDeleteSummary = ({
   data,
   resources,
   t
@@ -329,4 +311,49 @@ export const formatModelChannelDeleteSummary = ({
     );
   }
   return lines.length > 0 ? lines.join('\n') : '-';
+};
+
+/** 统一格式化系统与团队共用的模型/渠道双域审计详情；非双域模型事件返回 undefined。 */
+export const formatSharedModelAuditSummary = ({
+  event,
+  data,
+  resources,
+  t
+}: {
+  event: string;
+  data: Record<string, unknown>;
+  resources?: AuditListResourceType[];
+  t: AuditTranslator;
+}): string | undefined => {
+  switch (event) {
+    case AuditEventEnum.CREATE_MODEL:
+    case AdminAuditEventEnum.ADMIN_CREATE_MODEL:
+      return formatModelCreateSummary(data, t);
+    case AuditEventEnum.UPDATE_MODEL:
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL:
+      return formatModelUpdateSummary(data, t);
+    case AuditEventEnum.UPDATE_MODEL_STATUS:
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS:
+      return formatModelStatusSummary(data, t);
+    case AuditEventEnum.UPDATE_MODEL_ORDER:
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER:
+      return '-';
+    case AuditEventEnum.DELETE_MODEL:
+    case AdminAuditEventEnum.ADMIN_DELETE_MODEL:
+      return formatModelDeleteSummary({ data, resources, t });
+    case AuditEventEnum.CREATE_MODEL_CHANNEL:
+    case AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL:
+      return formatModelChannelCreateSummary(data, t);
+    case AuditEventEnum.UPDATE_MODEL_CHANNEL:
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL:
+      return formatModelChannelUpdateSummary(data, t);
+    case AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS:
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS:
+      return formatModelChannelStatusSummary(data, t);
+    case AuditEventEnum.DELETE_MODEL_CHANNEL:
+    case AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL:
+      return formatModelChannelDeleteSummary({ data, resources, t });
+    default:
+      return undefined;
+  }
 };

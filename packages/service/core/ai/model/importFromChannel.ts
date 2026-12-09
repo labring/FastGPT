@@ -6,7 +6,7 @@ import type {
   PreviewImportFromChannelQuery,
   PreviewImportFromChannelResponse
 } from '@fastgpt/global/openapi/core/ai/model/api';
-import { recordModelCreateAudit, type ModelAuditActor } from './audit';
+import { writeScopedModelAudit, type ModelAuditActor } from './audit';
 import { getSystemModelHandle, getTeamModelHandle } from './catalog/service';
 import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './channel/binding';
 import { resolveChannelForOperation } from './channel/resolve';
@@ -137,8 +137,9 @@ export const importFromChannel = async ({
     }
   }
 
-  if (audit) {
-    await recordModelCreateAudit({
+  if (audit && created.length > 0) {
+    await writeScopedModelAudit({
+      action: 'createModel',
       channelType,
       audit,
       models: created.map((item) => ({

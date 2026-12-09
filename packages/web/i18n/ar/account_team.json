@@ -664,7 +664,6 @@
   "audit_detail_channel_name_change": "اسم القناة: {{oldName}} → {{newName}}",
   "audit_detail_channel_priority": "الأولوية: {{priority}}",
   "audit_detail_channel_affected_models": "النماذج المتأثرة: {{count}}",
-  "audit_channel_field_name": "اسم القناة",
   "audit_channel_field_type": "نوع البروتوكول",
   "audit_channel_field_key": "مفتاح API",
   "audit_channel_field_base_url": "عنوان الوكيل",

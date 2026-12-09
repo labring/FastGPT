@@ -23,9 +23,9 @@ import {
 import { addAuditLog, resolvePersistentAdminAuditTmbId } from '../../../support/user/audit/util';
 import { getModelProvider } from './provider/controller';
 
-/** 模型与渠道写操作的审计操作人上下文。 */
+/** 模型与渠道写操作的审计操作人上下文（均来自已鉴权会话）。 */
 export type ModelAuditActor = {
-  userId?: string;
+  userId: string;
   teamId: string;
   tmbId: string;
 };
@@ -78,8 +78,7 @@ export const buildModelAuditResource = ({
     deleted
   });
 
-/** 构造模型渠道审计资源快照。 */
-export const buildModelChannelAuditResource = ({
+const buildModelChannelAuditResource = ({
   id,
   name,
   deleted
@@ -104,12 +103,10 @@ const resolveScopedAuditTarget = async ({
   if (channelType === 'team') {
     return { teamId: audit.teamId, tmbId: audit.tmbId };
   }
-  const tmbId = audit.userId
-    ? await resolvePersistentAdminAuditTmbId({
-        userId: audit.userId,
-        fallbackTmbId: audit.tmbId
-      })
-    : String(audit.tmbId);
+  const tmbId = await resolvePersistentAdminAuditTmbId({
+    userId: audit.userId,
+    fallbackTmbId: audit.tmbId
+  });
   return { teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID, tmbId };
 };
 
@@ -151,23 +148,19 @@ export const diffModelUpdateAudit = ({
 
   // 与 getModelConfigUpdate 语义对齐：非 optionalModelConfigFields 缺省时数据库保留原值，不计为变更；
   // optionalModelConfigFields（testMode/pricing/requestUrl/requestAuth）缺省或空白会被 $unset 清除。
-  const nextProvider =
-    next.provider !== undefined
-      ? normalizeOptionalString(next.provider)
-      : normalizeOptionalString(existing.provider);
-  if (normalizeOptionalString(existing.provider) !== nextProvider) {
+  if (
+    next.provider !== undefined &&
+    normalizeOptionalString(existing.provider) !== normalizeOptionalString(next.provider)
+  ) {
     changedFields.push('provider');
   }
-  const nextIsActive =
-    next.isActive !== undefined ? Boolean(next.isActive) : Boolean(existing.isActive);
-  if (Boolean(existing.isActive) !== nextIsActive) {
+  if (next.isActive !== undefined && Boolean(existing.isActive) !== Boolean(next.isActive)) {
     changedFields.push('isActive');
   }
-  const nextIsUpcomingDeprecation =
-    next.isUpcomingDeprecation !== undefined
-      ? Boolean(next.isUpcomingDeprecation)
-      : Boolean(existing.isUpcomingDeprecation);
-  if (Boolean(existing.isUpcomingDeprecation) !== nextIsUpcomingDeprecation) {
+  if (
+    next.isUpcomingDeprecation !== undefined &&
+    Boolean(existing.isUpcomingDeprecation) !== Boolean(next.isUpcomingDeprecation)
+  ) {
     changedFields.push('isUpcomingDeprecation');
   }
   if (Boolean(existing.testMode) !== Boolean(next.testMode)) {
@@ -268,361 +261,193 @@ export const diffChannelUpdateAudit = ({
   };
 };
 
-/** 按作用域记录新增模型审计（手动、模板或渠道导入）。 */
-export const recordModelCreateAudit = async ({
+type ScopedModelAuditInput = {
+  channelType: ChannelType;
+  audit?: ModelAuditActor;
+} & (
+  | { action: 'createModel'; models: ModelAuditResourceInput[]; params: ModelCreateAuditParams }
+  | { action: 'updateModel'; model: ModelAuditResourceInput; params: ModelUpdateAuditParams }
+  | {
+      action: 'updateModelStatus';
+      models: ModelAuditResourceInput[];
+      params: ModelStatusAuditParams;
+    }
+  | { action: 'updateModelOrder' }
+  | { action: 'deleteModel'; models: ModelAuditResourceInput[]; params: ModelDeleteAuditParams }
+  | {
+      action: 'createChannel';
+      channel: ModelChannelAuditResourceInput;
+      params: ModelChannelCreateAuditParams;
+    }
+  | {
+      action: 'updateChannel';
+      channel: ModelChannelAuditResourceInput;
+      params: ModelChannelUpdateAuditParams;
+    }
+  | {
+      action: 'updateChannelStatus';
+      channels: ModelChannelAuditResourceInput[];
+      params: ModelChannelStatusAuditParams;
+    }
+  | {
+      action: 'deleteChannel';
+      channels: ModelChannelAuditResourceInput[];
+      params: ModelChannelDeleteAuditParams;
+    }
+);
+
+const dispatchScopedAudit = async <
+  TTeamEvent extends AuditEventEnum,
+  TAdminEvent extends AdminAuditEventEnum
+>({
   channelType,
   audit,
-  models,
+  teamEvent,
+  adminEvent,
+  resources,
   params
 }: {
   channelType: ChannelType;
-  audit?: ModelAuditActor;
-  models: ModelAuditResourceInput[];
-  params: ModelCreateAuditParams;
-}): Promise<void> => {
-  if (!audit || models.length === 0) return;
+  audit: ModelAuditActor;
+  teamEvent: TTeamEvent;
+  adminEvent: TAdminEvent;
+  resources?: AuditResourceType[];
+  params: AuditEventParamsType[TTeamEvent] & AdminAuditEventParamsType[TAdminEvent];
+}) => {
   const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources(models.map(buildModelAuditResource));
   if (channelType === 'team') {
     await addAuditLog({
       ...target,
-      event: AuditEventEnum.CREATE_MODEL,
-      resources,
+      event: teamEvent,
+      ...(resources ? { resources } : {}),
       params
     });
     return;
   }
   await addAuditLog({
     ...target,
-    event: AdminAuditEventEnum.ADMIN_CREATE_MODEL,
-    resources,
+    event: adminEvent,
+    ...(resources ? { resources } : {}),
     params
   });
 };
 
-/** 按作用域记录编辑模型（含配置更新与渠道绑定调整）审计。 */
-export const recordModelUpdateAudit = async ({
-  channelType,
-  audit,
-  model,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  model: ModelAuditResourceInput;
-  params: ModelUpdateAuditParams;
-}): Promise<void> => {
-  if (!audit) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources([buildModelAuditResource(model)]);
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.UPDATE_MODEL,
-      resources,
-      params
-    });
-    return;
+/** 统一按作用域（system -> 管理员审计，team -> 团队审计）写入模型与渠道双域审计日志。 */
+export const writeScopedModelAudit = async (input: ScopedModelAuditInput): Promise<void> => {
+  if (!input.audit) return;
+  const { channelType, audit } = input;
+
+  switch (input.action) {
+    case 'createModel':
+      if (input.models.length === 0) return;
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.CREATE_MODEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_CREATE_MODEL,
+        resources: compactResources(input.models.map(buildModelAuditResource)),
+        params: input.params
+      });
+    case 'updateModel':
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.UPDATE_MODEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+        resources: compactResources([buildModelAuditResource(input.model)]),
+        params: input.params
+      });
+    case 'updateModelStatus':
+      if (input.models.length === 0) return;
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.UPDATE_MODEL_STATUS,
+        adminEvent: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
+        resources: compactResources(input.models.map(buildModelAuditResource)),
+        params: input.params
+      });
+    case 'updateModelOrder':
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.UPDATE_MODEL_ORDER,
+        adminEvent: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER,
+        params: {}
+      });
+    case 'deleteModel':
+      if (input.models.length === 0) return;
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.DELETE_MODEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_DELETE_MODEL,
+        resources: compactResources(
+          input.models.map((item) => buildModelAuditResource({ ...item, deleted: true }))
+        ),
+        params: input.params
+      });
+    case 'createChannel':
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.CREATE_MODEL_CHANNEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL,
+        resources: compactResources([buildModelChannelAuditResource(input.channel)]),
+        params: input.params
+      });
+    case 'updateChannel':
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.UPDATE_MODEL_CHANNEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL,
+        resources: compactResources([buildModelChannelAuditResource(input.channel)]),
+        params: input.params
+      });
+    case 'updateChannelStatus':
+      if (input.channels.length === 0) return;
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS,
+        adminEvent: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS,
+        resources: compactResources(input.channels.map(buildModelChannelAuditResource)),
+        params: input.params
+      });
+    case 'deleteChannel':
+      if (input.channels.length === 0) return;
+      return dispatchScopedAudit({
+        channelType,
+        audit,
+        teamEvent: AuditEventEnum.DELETE_MODEL_CHANNEL,
+        adminEvent: AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL,
+        resources: compactResources(
+          input.channels.map((item) => buildModelChannelAuditResource({ ...item, deleted: true }))
+        ),
+        params: input.params
+      });
   }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
-    resources,
-    params
-  });
 };
 
-/** 按作用域记录模型启停审计。 */
-export const recordModelStatusAudit = async ({
-  channelType,
+/** 写入系统级模型管理员审计（默认模型、JSON 覆盖导入、巡检配置、模型下线通知等共用）。 */
+export const writeSystemModelAudit = async <TEvent extends AdminAuditEventEnum>({
   audit,
-  models,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  models: ModelAuditResourceInput[];
-  params: ModelStatusAuditParams;
-}): Promise<void> => {
-  if (!audit || models.length === 0) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources(models.map(buildModelAuditResource));
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.UPDATE_MODEL_STATUS,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
-    resources,
-    params
-  });
-};
-
-/** 按作用域记录调整模型排序审计（不记录排序详情）。 */
-export const recordModelOrderAudit = async ({
-  channelType,
-  audit
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-}): Promise<void> => {
-  if (!audit) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.UPDATE_MODEL_ORDER,
-      params: {}
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER,
-    params: {}
-  });
-};
-
-/** 按作用域记录删除模型审计。 */
-export const recordModelDeleteAudit = async ({
-  channelType,
-  audit,
-  models,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  models: ModelAuditResourceInput[];
-  params: ModelDeleteAuditParams;
-}): Promise<void> => {
-  if (!audit || models.length === 0) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources(
-    models.map((item) => buildModelAuditResource({ ...item, deleted: true }))
-  );
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.DELETE_MODEL,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_DELETE_MODEL,
-    resources,
-    params
-  });
-};
-
-/** 记录系统默认模型配置变更审计。 */
-export const recordDefaultModelUpdateAudit = async ({
-  audit,
+  event,
+  resources,
   params
 }: {
   audit?: ModelAuditActor;
-  params: AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL];
-}): Promise<void> => {
-  if (!audit || params.changes.length === 0) return;
-  const target = await resolveScopedAuditTarget({ channelType: 'system', audit });
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
-    params
-  });
-};
-
-/** 记录系统模型 JSON 配置文件覆盖导入审计（不记录配置原文）。 */
-export const recordImportModelsJsonAudit = async ({
-  audit,
-  params
-}: {
-  audit?: ModelAuditActor;
-  params: AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON];
-}): Promise<void> => {
-  if (!audit) return;
-  const target = await resolveScopedAuditTarget({ channelType: 'system', audit });
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
-    params
-  });
-};
-
-/** 按作用域记录新增模型渠道审计。 */
-export const recordChannelCreateAudit = async ({
-  channelType,
-  audit,
-  channel,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  channel: ModelChannelAuditResourceInput;
-  params: ModelChannelCreateAuditParams;
-}): Promise<void> => {
-  if (!audit) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources([buildModelChannelAuditResource(channel)]);
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.CREATE_MODEL_CHANNEL,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL,
-    resources,
-    params
-  });
-};
-
-/** 按作用域记录编辑模型渠道审计（仅记录改名与安全字段名）。 */
-export const recordChannelUpdateAudit = async ({
-  channelType,
-  audit,
-  channel,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  channel: ModelChannelAuditResourceInput;
-  params: ModelChannelUpdateAuditParams;
-}): Promise<void> => {
-  if (!audit) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources([buildModelChannelAuditResource(channel)]);
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.UPDATE_MODEL_CHANNEL,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL,
-    resources,
-    params
-  });
-};
-
-/** 按作用域记录启停模型渠道审计（支持单条与批量）。 */
-export const recordChannelStatusAudit = async ({
-  channelType,
-  audit,
-  channels,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  channels: ModelChannelAuditResourceInput[];
-  params: ModelChannelStatusAuditParams;
-}): Promise<void> => {
-  if (!audit || channels.length === 0) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources(channels.map(buildModelChannelAuditResource));
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS,
-    resources,
-    params
-  });
-};
-
-/** 按作用域记录删除模型渠道审计（支持单条与批量）。 */
-export const recordChannelDeleteAudit = async ({
-  channelType,
-  audit,
-  channels,
-  params
-}: {
-  channelType: ChannelType;
-  audit?: ModelAuditActor;
-  channels: ModelChannelAuditResourceInput[];
-  params: ModelChannelDeleteAuditParams;
-}): Promise<void> => {
-  if (!audit || channels.length === 0) return;
-  const target = await resolveScopedAuditTarget({ channelType, audit });
-  const resources = compactResources(
-    channels.map((item) => buildModelChannelAuditResource({ ...item, deleted: true }))
-  );
-  if (channelType === 'team') {
-    await addAuditLog({
-      ...target,
-      event: AuditEventEnum.DELETE_MODEL_CHANNEL,
-      resources,
-      params
-    });
-    return;
-  }
-  await addAuditLog({
-    ...target,
-    event: AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL,
-    resources,
-    params
-  });
-};
-
-/** 记录系统模型探测配置变更审计（永不记录 Webhook 地址与 Token 原文）。 */
-export const recordModelStatusConfigAudit = async ({
-  audit,
-  params
-}: {
-  audit?: ModelAuditActor;
-  params: AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG];
+  event: TEvent;
+  resources?: AuditResourceType[];
+  params: AdminAuditEventParamsType[TEvent];
 }): Promise<void> => {
   if (!audit) return;
   const target = await resolveScopedAuditTarget({ channelType: 'system', audit });
   await addAuditLog({
     ...target,
-    event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
-    params
-  });
-};
-
-/** 记录团队模型协作者变更审计。 */
-export const recordModelCollaboratorAudit = async ({
-  teamId,
-  tmbId,
-  models,
-  params
-}: {
-  teamId: string;
-  tmbId: string;
-  models: ModelAuditResourceInput[];
-  params: AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_COLLABORATOR];
-}): Promise<void> => {
-  if (models.length === 0) return;
-  const resources = compactResources(models.map(buildModelAuditResource));
-  await addAuditLog({
-    teamId,
-    tmbId,
-    event: AuditEventEnum.UPDATE_MODEL_COLLABORATOR,
-    resources,
+    event,
+    ...(resources?.length ? { resources } : {}),
     params
   });
 };

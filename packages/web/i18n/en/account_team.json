@@ -664,7 +664,6 @@
   "audit_detail_channel_name_change": "Channel Name: {{oldName}} → {{newName}}",
   "audit_detail_channel_priority": "Priority: {{priority}}",
   "audit_detail_channel_affected_models": "Affected Models: {{count}}",
-  "audit_channel_field_name": "Channel Name",
   "audit_channel_field_type": "Protocol Type",
   "audit_channel_field_key": "API Key",
   "audit_channel_field_base_url": "Proxy URL",

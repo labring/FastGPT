@@ -12,14 +12,11 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   diffModelUpdateAudit,
-  recordImportModelsJsonAudit,
-  recordModelCreateAudit,
-  recordModelDeleteAudit,
-  recordModelOrderAudit,
-  recordModelStatusAudit,
-  recordModelUpdateAudit,
+  writeScopedModelAudit,
+  writeSystemModelAudit,
   type ModelAuditActor
 } from './audit';
 import { invalidateTeamModelCatalog } from './catalog/cache';
@@ -149,7 +146,8 @@ export const updateModel = async ({
       next: { ...persistedSnapshot, model: effectiveModel }
     });
     if (effectiveAuditDiff) {
-      await recordModelUpdateAudit({
+      await writeScopedModelAudit({
+        action: 'updateModel',
         channelType: owner.channelType ?? 'system',
         audit,
         model: { ...auditModel, model: effectiveModel },
@@ -213,9 +211,10 @@ export const updateModelStatus = async ({
     return existing.filter((item) => Boolean(item.isActive) !== isActive);
   });
   await refreshMutationCatalog(context);
-  if (audit && changedModels.length > 0 && !('allTeamMembers' in owner)) {
-    await recordModelStatusAudit({
-      channelType: owner.channelType ?? 'system',
+  if (audit && changedModels.length > 0) {
+    await writeScopedModelAudit({
+      action: 'updateModelStatus',
+      channelType: 'allTeamMembers' in owner ? 'team' : (owner.channelType ?? 'system'),
       audit,
       models: changedModels.map((item) => ({
         modelId: String(item._id),
@@ -287,7 +286,8 @@ export const updateModelOrder = async ({
   if (changed) {
     await refreshMutationCatalog(context);
     if (audit) {
-      await recordModelOrderAudit({
+      await writeScopedModelAudit({
+        action: 'updateModelOrder',
         channelType: owner.channelType ?? 'system',
         audit
       });
@@ -343,7 +343,8 @@ export const createModel = async ({
   });
   const modelId = String(model._id);
   if (audit) {
-    await recordModelCreateAudit({
+    await writeScopedModelAudit({
+      action: 'createModel',
       channelType: owner.channelType ?? 'system',
       audit,
       models: [
@@ -446,7 +447,8 @@ export const createModelsFromTemplates = async ({
     audit
   });
   if (audit && models.length > 0) {
-    await recordModelCreateAudit({
+    await writeScopedModelAudit({
+      action: 'createModel',
       channelType: owner.channelType ?? 'system',
       audit,
       models: models.map((item) => ({
@@ -496,7 +498,8 @@ export const deleteModels = async ({
   const names = models.map(({ model }) => model);
   await cleanDeletedModelChannels({ models: names, owner });
   if (audit && models.length > 0) {
-    await recordModelDeleteAudit({
+    await writeScopedModelAudit({
+      action: 'deleteModel',
       channelType: owner.channelType ?? 'system',
       audit,
       models: models.map((item) => ({
@@ -639,27 +642,21 @@ export const importSystemModels = async ({
   ...props
 }: Parameters<typeof importSystemModelRecords>[0] & { audit?: ModelAuditActor }) => {
   const changes = await importSystemModelRecords(props);
-  let renameResult: { revertedModelIds: Set<string>; failures: unknown[] } = {
-    revertedModelIds: new Set(),
-    failures: []
-  };
-  try {
-    renameResult = await synchronizeModelRenames({
-      changes: changes.renamedModels,
-      owner: { channelType: 'system' }
-    });
-  } finally {
-    await cleanDeletedModelChannels({
-      models: changes.removedModels,
-      owner: { channelType: 'system' }
-    });
-  }
+  const renameResult = await synchronizeModelRenames({
+    changes: changes.renamedModels,
+    owner: { channelType: 'system' }
+  });
+  await cleanDeletedModelChannels({
+    models: changes.removedModels,
+    owner: { channelType: 'system' }
+  });
   if (audit) {
     const effectiveRenamedCount = changes.renamedModels.filter(
       (item) => !renameResult.revertedModelIds.has(item.modelId)
     ).length;
-    await recordImportModelsJsonAudit({
+    await writeSystemModelAudit({
       audit,
+      event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
       params: {
         totalCount: changes.totalCount,
         createdCount: changes.createdCount,

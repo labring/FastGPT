@@ -38,7 +38,8 @@ import {
 import { validateSystemInstanceConfigOverrides } from '../../../common/system/systemInstanceConfig/validation';
 import { MongoUser } from '../../../support/user/schema';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
-import { recordModelStatusConfigAudit, type ModelAuditActor } from '../model/audit';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { writeSystemModelAudit, type ModelAuditActor } from '../model/audit';
 import { getSystemModelHandle } from '../model/catalog/service';
 import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
 import type { ModelStatusProbeRecordDomainDTO } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
@@ -182,8 +183,9 @@ export const updateModelStatusProbeConfig = async (
       webhookUrlAction !== undefined ||
       webhookTokenAction !== undefined;
     if (changed) {
-      await recordModelStatusConfigAudit({
+      await writeSystemModelAudit({
         audit: options.audit,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
         params: {
           enabled: value.enabled,
           intervalMinutes: value.intervalMinutes,

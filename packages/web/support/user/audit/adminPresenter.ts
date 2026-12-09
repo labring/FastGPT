@@ -8,16 +8,7 @@ import {
   type AuditListResourceType
 } from '@fastgpt/global/support/user/audit/type';
 import { adminAuditLogMap } from './constants';
-import {
-  formatModelChannelCreateSummary,
-  formatModelChannelDeleteSummary,
-  formatModelChannelStatusSummary,
-  formatModelChannelUpdateSummary,
-  formatModelCreateSummary,
-  formatModelDeleteSummary,
-  formatModelStatusSummary,
-  formatModelUpdateSummary
-} from './modelAuditPresenter';
+import { formatSharedModelAuditSummary } from './modelAuditPresenter';
 import {
   resolveAuditResourceAvatar,
   type AuditTranslator,
@@ -631,21 +622,6 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
-    case AdminAuditEventEnum.ADMIN_CREATE_MODEL:
-      return formatModelCreateSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL:
-      return formatModelUpdateSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS:
-      return formatModelStatusSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER:
-      return '-';
-
-    case AdminAuditEventEnum.ADMIN_DELETE_MODEL:
-      return formatModelDeleteSummary({ data, resources: normalizedResources, t });
-
     case AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL: {
       const changes = Array.isArray(data.changes) ? data.changes : [];
       const lines = changes.flatMap((entry) => {
@@ -697,18 +673,6 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
-    case AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL:
-      return formatModelChannelCreateSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL:
-      return formatModelChannelUpdateSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS:
-      return formatModelChannelStatusSummary(data, t);
-
-    case AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL:
-      return formatModelChannelDeleteSummary({ data, resources: normalizedResources, t });
-
     case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG: {
       const lines: string[] = [];
       if (typeof data.enabled === 'boolean') {
@@ -748,73 +712,59 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
-    case AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM: {
-      const lines: string[] = [];
-      const campaignId = asNonEmptyString(data.campaignId);
-      if (campaignId) {
-        lines.push(t('account_team:audit_detail_deprecation_plan_id', { id: campaignId }));
-      }
-      const plannedAt = formatOptionalDate(data.plannedDeprecationAt, formatTime);
-      if (plannedAt) {
-        lines.push(t('account_team:audit_detail_deprecation_planned_at', { time: plannedAt }));
-      }
-      if (Array.isArray(data.channels)) {
-        const channelLabels = data.channels
-          .map((item) => asNonEmptyString(item))
-          .filter((item): item is string => Boolean(item))
-          .map((channel) => translateDeprecationChannel(channel, t));
-        if (channelLabels.length > 0) {
-          lines.push(
-            t('account_team:audit_detail_deprecation_channels', {
-              channels: channelLabels.join(', ')
-            })
-          );
-        }
-      }
-      return lines.length > 0 ? lines.join('\n') : '-';
-    }
-
-    case AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM: {
-      const lines: string[] = [];
-      const campaignId = asNonEmptyString(data.campaignId);
-      if (campaignId) {
-        lines.push(t('account_team:audit_detail_deprecation_plan_id', { id: campaignId }));
-      }
-      if (typeof data.terminatedCount === 'number' && typeof data.skippedCount === 'number') {
-        lines.push(
-          t('account_team:audit_detail_deprecation_terminate_result', {
-            terminatedCount: data.terminatedCount,
-            skippedCount: data.skippedCount
-          })
-        );
-      }
-      return lines.length > 0 ? lines.join('\n') : '-';
-    }
-
-    case AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM: {
-      const lines: string[] = [];
-      const campaignId = asNonEmptyString(data.campaignId);
-      if (campaignId) {
-        lines.push(t('account_team:audit_detail_deprecation_plan_id', { id: campaignId }));
-      }
-      if (typeof data.sourceRunIndex === 'number' && typeof data.runIndex === 'number') {
-        lines.push(
-          t('account_team:audit_detail_deprecation_retry_round', {
-            sourceRound: data.sourceRunIndex + 1,
-            round: data.runIndex + 1
-          })
-        );
-      }
-      return lines.length > 0 ? lines.join('\n') : '-';
-    }
-
+    case AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM:
+    case AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM:
+    case AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM:
     case AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM: {
       const lines: string[] = [];
       const campaignId = asNonEmptyString(data.campaignId);
       if (campaignId) {
         lines.push(t('account_team:audit_detail_deprecation_plan_id', { id: campaignId }));
       }
-      if (typeof data.runIndex === 'number') {
+      if (event === AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM) {
+        const plannedAt = formatOptionalDate(data.plannedDeprecationAt, formatTime);
+        if (plannedAt) {
+          lines.push(t('account_team:audit_detail_deprecation_planned_at', { time: plannedAt }));
+        }
+        if (Array.isArray(data.channels)) {
+          const channelLabels = data.channels
+            .map((item) => asNonEmptyString(item))
+            .filter((item): item is string => Boolean(item))
+            .map((channel) => translateDeprecationChannel(channel, t));
+          if (channelLabels.length > 0) {
+            lines.push(
+              t('account_team:audit_detail_deprecation_channels', {
+                channels: channelLabels.join(', ')
+              })
+            );
+          }
+        }
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM &&
+        typeof data.terminatedCount === 'number' &&
+        typeof data.skippedCount === 'number'
+      ) {
+        lines.push(
+          t('account_team:audit_detail_deprecation_terminate_result', {
+            terminatedCount: data.terminatedCount,
+            skippedCount: data.skippedCount
+          })
+        );
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM &&
+        typeof data.sourceRunIndex === 'number' &&
+        typeof data.runIndex === 'number'
+      ) {
+        lines.push(
+          t('account_team:audit_detail_deprecation_retry_round', {
+            sourceRound: data.sourceRunIndex + 1,
+            round: data.runIndex + 1
+          })
+        );
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM &&
+        typeof data.runIndex === 'number'
+      ) {
         lines.push(
           t('account_team:audit_detail_deprecation_run_index', { round: data.runIndex + 1 })
         );
@@ -823,6 +773,13 @@ export const formatAdminAuditSummary = ({
     }
 
     default:
-      return '-';
+      return (
+        formatSharedModelAuditSummary({
+          event,
+          data,
+          resources: normalizedResources,
+          t
+        }) ?? '-'
+      );
   }
 };

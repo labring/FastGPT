@@ -16,16 +16,7 @@ import {
 } from '@fastgpt/global/support/user/audit/type';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { auditLogMap } from './constants';
-import {
-  formatModelChannelCreateSummary,
-  formatModelChannelDeleteSummary,
-  formatModelChannelStatusSummary,
-  formatModelChannelUpdateSummary,
-  formatModelCreateSummary,
-  formatModelDeleteSummary,
-  formatModelStatusSummary,
-  formatModelUpdateSummary
-} from './modelAuditPresenter';
+import { formatSharedModelAuditSummary } from './modelAuditPresenter';
 import { processAuditMetadata } from './processors';
 
 export type AuditTranslator = (key: any, options?: Record<string, any>) => string;
@@ -486,6 +477,28 @@ const extractCollaboratorNames = (value: unknown): string[] => {
   return [];
 };
 
+const formatCollaboratorTargetLines = (
+  data: Record<string, unknown> | undefined,
+  t: AuditTranslator
+): string[] => {
+  const orgNames = extractCollaboratorNames(data?.orgList);
+  const groupNames = extractCollaboratorNames(data?.groupList);
+  const tmbNames = extractCollaboratorNames(data?.tmbList);
+  const lines: string[] = [];
+  if (orgNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_org', { value: orgNames.join(' / ') }));
+  }
+  if (groupNames.length > 0) {
+    lines.push(
+      t('account_team:audit_detail_collaborator_group', { value: groupNames.join(' / ') })
+    );
+  }
+  if (tmbNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_member', { value: tmbNames.join(' / ') }));
+  }
+  return lines;
+};
+
 /** 将多字段资料修改按「每行一项」输出，空值统一展示为 `-`，兼容数组与历史逗号串。 */
 const formatUpdatedFieldsLines = ({
   metadata,
@@ -826,51 +839,22 @@ export const formatAuditSummary = ({
     case AuditEventEnum.UPDATE_APP_COLLABORATOR:
     case AuditEventEnum.UPDATE_DATASET_COLLABORATOR:
     case AuditEventEnum.UPDATE_SKILL_COLLABORATOR: {
-      const orgNames = extractCollaboratorNames(processed.orgList);
-      const groupNames = extractCollaboratorNames(processed.groupList);
-      const tmbNames = extractCollaboratorNames(processed.tmbList);
+      const targetLines = formatCollaboratorTargetLines(processed, t);
       const hasPermission =
         processed.readPermission !== undefined ||
         processed.writePermission !== undefined ||
         processed.managePermission !== undefined;
-      if (
-        orgNames.length === 0 &&
-        groupNames.length === 0 &&
-        tmbNames.length === 0 &&
-        !hasPermission
-      ) {
+      if (targetLines.length === 0 && !hasPermission) {
         return '-';
       }
-      const lines: string[] = [];
-      if (orgNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_org', {
-            value: orgNames.join(' / ')
-          })
-        );
-      }
-      if (groupNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_group', {
-            value: groupNames.join(' / ')
-          })
-        );
-      }
-      if (tmbNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_member', {
-            value: tmbNames.join(' / ')
-          })
-        );
-      }
-      lines.push(
+      return [
+        ...targetLines,
         t('account_team:audit_detail_collaborator_permissions', {
           readPermission: processed.readPermission ?? '-',
           writePermission: processed.writePermission ?? '-',
           managePermission: processed.managePermission ?? '-'
         })
-      );
-      return lines.join('\n');
+      ].join('\n');
     }
 
     case AuditEventEnum.DELETE_APP_COLLABORATOR:
@@ -1034,72 +1018,24 @@ export const formatAuditSummary = ({
       return collectionDatasetLine ?? '-';
     }
 
-    case AuditEventEnum.CREATE_MODEL:
-      return formatModelCreateSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.UPDATE_MODEL:
-      return formatModelUpdateSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.UPDATE_MODEL_STATUS:
-      return formatModelStatusSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.UPDATE_MODEL_ORDER:
-      return '-';
-
-    case AuditEventEnum.DELETE_MODEL:
-      return formatModelDeleteSummary({ data: metadata ?? {}, resources: normalizedResources, t });
-
     case AuditEventEnum.UPDATE_MODEL_COLLABORATOR: {
-      const orgNames = extractCollaboratorNames(metadata?.orgList);
-      const groupNames = extractCollaboratorNames(metadata?.groupList);
-      const tmbNames = extractCollaboratorNames(metadata?.tmbList);
-      if (orgNames.length === 0 && groupNames.length === 0 && tmbNames.length === 0) {
+      const targetLines = formatCollaboratorTargetLines(metadata, t);
+      if (targetLines.length === 0) {
         return metadata?.empty === true || metadata?.empty === 'true'
           ? t('account_team:audit_detail_model_collaborator_cleared')
           : '-';
       }
-      const lines: string[] = [];
-      if (orgNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_org', {
-            value: orgNames.join(' / ')
-          })
-        );
-      }
-      if (groupNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_group', {
-            value: groupNames.join(' / ')
-          })
-        );
-      }
-      if (tmbNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_member', {
-            value: tmbNames.join(' / ')
-          })
-        );
-      }
-      return lines.join('\n');
+      return targetLines.join('\n');
     }
 
-    case AuditEventEnum.CREATE_MODEL_CHANNEL:
-      return formatModelChannelCreateSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.UPDATE_MODEL_CHANNEL:
-      return formatModelChannelUpdateSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS:
-      return formatModelChannelStatusSummary(metadata ?? {}, t);
-
-    case AuditEventEnum.DELETE_MODEL_CHANNEL:
-      return formatModelChannelDeleteSummary({
-        data: metadata ?? {},
-        resources: normalizedResources,
-        t
-      });
-
     default:
-      return '-';
+      return (
+        formatSharedModelAuditSummary({
+          event,
+          data: metadata ?? {},
+          resources: normalizedResources,
+          t
+        }) ?? '-'
+      );
   }
 };

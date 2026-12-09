@@ -664,7 +664,6 @@
   "audit_detail_channel_name_change": "渠道名稱：{{oldName}} → {{newName}}",
   "audit_detail_channel_priority": "優先級：{{priority}}",
   "audit_detail_channel_affected_models": "受影響模型數：{{count}}",
-  "audit_channel_field_name": "渠道名稱",
   "audit_channel_field_type": "協議類型",
   "audit_channel_field_key": "API 金鑰",
   "audit_channel_field_base_url": "代理位址",

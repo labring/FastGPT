@@ -24,13 +24,8 @@ vi.mock('@fastgpt/service/core/ai/model/provider/controller', () => ({
 import {
   diffChannelUpdateAudit,
   diffModelUpdateAudit,
-  recordChannelUpdateAudit,
-  recordDefaultModelUpdateAudit,
-  recordImportModelsJsonAudit,
-  recordModelCollaboratorAudit,
-  recordModelCreateAudit,
-  recordModelOrderAudit,
-  recordModelStatusConfigAudit
+  writeScopedModelAudit,
+  writeSystemModelAudit
 } from '@fastgpt/service/core/ai/model/audit';
 
 describe('model and channel audit helper', () => {
@@ -158,7 +153,8 @@ describe('model and channel audit helper', () => {
   });
 
   it('routes system scope to SYSTEM_ADMIN_AUDIT_TEAM_ID with persistent tmbId and team scope to caller team', async () => {
-    await recordModelCreateAudit({
+    await writeScopedModelAudit({
+      action: 'createModel',
       channelType: 'system',
       audit: actor,
       models: [{ modelId: 'm1', name: 'GPT-4o', model: 'gpt-4o', provider: 'OpenAI' }],
@@ -187,7 +183,8 @@ describe('model and channel audit helper', () => {
     auditMocks.addAuditLog.mockClear();
     auditMocks.resolvePersistentAdminAuditTmbId.mockClear();
 
-    await recordChannelUpdateAudit({
+    await writeScopedModelAudit({
+      action: 'updateChannel',
       channelType: 'team',
       audit: actor,
       channel: { id: 7, name: 'Team OpenAI' },
@@ -210,26 +207,27 @@ describe('model and channel audit helper', () => {
     });
   });
 
-  it('writes order events without details and writes admin-only & collaborator events correctly', async () => {
-    await recordModelOrderAudit({ channelType: 'system', audit: actor });
-    await recordModelOrderAudit({ channelType: 'team', audit: actor });
-    await recordDefaultModelUpdateAudit({
+  it('writes order events without details and writes admin-only events through writeSystemModelAudit', async () => {
+    await writeScopedModelAudit({
+      action: 'updateModelOrder',
+      channelType: 'system',
+      audit: actor
+    });
+    await writeScopedModelAudit({ action: 'updateModelOrder', channelType: 'team', audit: actor });
+    await writeSystemModelAudit({
       audit: actor,
+      event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
       params: { changes: [{ slot: 'llm', oldName: 'A', newName: 'B' }] }
     });
-    await recordImportModelsJsonAudit({
+    await writeSystemModelAudit({
       audit: actor,
+      event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
       params: { totalCount: 3, createdCount: 1, updatedCount: 2, removedCount: 0 }
     });
-    await recordModelStatusConfigAudit({
+    await writeSystemModelAudit({
       audit: actor,
+      event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
       params: { enabled: true, intervalMinutes: 10, webhookUrlAction: 'updated' }
-    });
-    await recordModelCollaboratorAudit({
-      teamId: actor.teamId,
-      tmbId: actor.tmbId,
-      models: [{ modelId: 'm1', name: 'GPT-4o', model: 'gpt-4o', provider: 'OpenAI' }],
-      params: { tmbList: ['Alice'], orgList: [], groupList: [] }
     });
 
     expect(auditMocks.addAuditLog).toHaveBeenNthCalledWith(1, {
@@ -261,20 +259,6 @@ describe('model and channel audit helper', () => {
       tmbId: '68ad85a7463006c963799f01',
       event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
       params: { enabled: true, intervalMinutes: 10, webhookUrlAction: 'updated' }
-    });
-    expect(auditMocks.addAuditLog).toHaveBeenNthCalledWith(6, {
-      teamId: actor.teamId,
-      tmbId: actor.tmbId,
-      event: AuditEventEnum.UPDATE_MODEL_COLLABORATOR,
-      resources: [
-        {
-          type: AuditResourceTypeEnum.model,
-          id: 'm1',
-          name: 'GPT-4o',
-          avatar: 'model/openai'
-        }
-      ],
-      params: { tmbList: ['Alice'], orgList: [], groupList: [] }
     });
   });
 });

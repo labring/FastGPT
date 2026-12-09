@@ -664,7 +664,6 @@
   "audit_detail_channel_name_change": "채널명: {{oldName}} → {{newName}}",
   "audit_detail_channel_priority": "우선순위: {{priority}}",
   "audit_detail_channel_affected_models": "영향받는 모델 수: {{count}}",
-  "audit_channel_field_name": "채널명",
   "audit_channel_field_type": "프로토콜 유형",
   "audit_channel_field_key": "API 키",
   "audit_channel_field_base_url": "프록시 URL",
