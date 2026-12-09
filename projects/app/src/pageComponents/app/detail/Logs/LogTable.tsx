@@ -165,6 +165,7 @@ const LogTable = ({
   const { feConfigs } = useSystemStore();
 
   const [detailLogData, setDetailLogData] = useState<{
+    appId: string;
     chatId: string;
     feedbackUserName?: string;
   }>();
@@ -199,6 +200,7 @@ const LogTable = ({
     loading: boolean;
     error: boolean;
   }>({ list: [], loading: false, error: false });
+  const latestAppId = useLatest(appId);
   const searchNextCursorRef = useRef<AppChatLogsSearchCursor>();
   const searchLoadingRef = useRef(false);
   const searchRequestIdRef = useRef(0);
@@ -206,14 +208,10 @@ const LogTable = ({
   const listEpochRef = useRef(0);
   const rowRefreshControllersRef = useRef(new Map<string, AbortController>());
   const pendingLogMutationsRef = useRef(
-    new Map<string, { inFlight: number; hasSucceeded: boolean }>()
+    new Map<string, { appId: string; chatId: string; inFlight: number; hasSucceeded: boolean }>()
   );
-  const activeDetailChatIdRef = useRef<string>();
+  const activeDetailTargetRef = useRef<{ appId: string; chatId: string }>();
   const unmountedRef = useUnmountedRef();
-
-  React.useEffect(() => {
-    activeDetailChatIdRef.current = detailLogData?.chatId;
-  }, [detailLogData?.chatId]);
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -322,10 +320,27 @@ const LogTable = ({
   const virtualContainerRef = useRef<HTMLDivElement>(null!);
   const logs = searchResult.list;
   const latestLogs = useLatest(logs);
-  const resetPendingRowSyncs = useCallback(() => {
+  const getLogMutationKey = (targetAppId: string, chatId: string) => `${targetAppId}:${chatId}`;
+  const isActiveDetailTarget = (targetAppId: string, chatId: string) =>
+    activeDetailTargetRef.current?.appId === targetAppId &&
+    activeDetailTargetRef.current?.chatId === chatId;
+  const markLogRowDirty = (targetAppId: string, chatId: string) => {
+    const mutationKey = getLogMutationKey(targetAppId, chatId);
+    const existing = pendingLogMutationsRef.current.get(mutationKey);
+    if (existing) {
+      existing.hasSucceeded = true;
+    } else {
+      pendingLogMutationsRef.current.set(mutationKey, {
+        appId: targetAppId,
+        chatId,
+        inFlight: 0,
+        hasSucceeded: true
+      });
+    }
+  };
+  const abortRowRefreshes = useCallback(() => {
     rowRefreshControllersRef.current.forEach((controller) => controller.abort());
     rowRefreshControllersRef.current.clear();
-    pendingLogMutationsRef.current.clear();
   }, []);
   const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
     data: logs,
@@ -344,7 +359,7 @@ const LogTable = ({
 
       if (reset) {
         listEpochRef.current += 1;
-        resetPendingRowSyncs();
+        abortRowRefreshes();
         searchControllerRef.current?.abort();
         searchNextCursorRef.current = undefined;
         if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
@@ -387,7 +402,7 @@ const LogTable = ({
           searchLoadingRef.current = false;
       }
     },
-    [params, resetPendingRowSyncs, searchQuery]
+    [abortRowRefreshes, params, searchQuery]
   );
 
   React.useEffect(() => {
@@ -395,12 +410,19 @@ const LogTable = ({
     loadSearchPage({ reset: true });
     return () => {
       listEpochRef.current += 1;
-      resetPendingRowSyncs();
+      abortRowRefreshes();
       searchRequestIdRef.current += 1;
       searchControllerRef.current?.abort();
       searchLoadingRef.current = false;
     };
-  }, [loadSearchPage, resetPendingRowSyncs]);
+  }, [abortRowRefreshes, loadSearchPage]);
+
+  React.useEffect(
+    () => () => {
+      pendingLogMutationsRef.current.clear();
+    },
+    []
+  );
 
   useEventListener(
     'scroll',
@@ -442,13 +464,17 @@ const LogTable = ({
 
   /**
    * 仅静默同步单条已变更日志，保留当前已加载列表、分页游标与滚动位置。
-   * 组件卸载、筛选重置或该日志仍有在途写入时拒绝/丢弃陈旧响应。
+   * 组件卸载、应用切换、筛选重置、目标抽屉重开或该日志仍有在途写入时拒绝/暂缓应用陈旧响应。
    */
-  const refreshLogRow = useMemoizedFn(async (chatId: string) => {
+  const refreshLogRow = useMemoizedFn(async (targetAppId: string, chatId: string) => {
+    const mutationKey = getLogMutationKey(targetAppId, chatId);
     if (
       unmountedRef.current ||
+      !targetAppId ||
       !chatId ||
-      (pendingLogMutationsRef.current.get(chatId)?.inFlight ?? 0) > 0 ||
+      latestAppId.current !== targetAppId ||
+      isActiveDetailTarget(targetAppId, chatId) ||
+      (pendingLogMutationsRef.current.get(mutationKey)?.inFlight ?? 0) > 0 ||
       !(latestLogs.current ?? []).some((item) => item.chatId === chatId)
     ) {
       return;
@@ -472,12 +498,24 @@ const LogTable = ({
         unmountedRef.current ||
         controller.signal.aborted ||
         epoch !== listEpochRef.current ||
-        (pendingLogMutationsRef.current.get(chatId)?.inFlight ?? 0) > 0
+        latestAppId.current !== targetAppId ||
+        (pendingLogMutationsRef.current.get(mutationKey)?.inFlight ?? 0) > 0
       ) {
+        return;
+      }
+      // 回查返回时同一会话抽屉若已重开，暂缓应用旧结果并保留待同步标记，待关闭后按最终状态更新。
+      if (isActiveDetailTarget(targetAppId, chatId)) {
+        markLogRowDirty(targetAppId, chatId);
         return;
       }
 
       const updatedItem = res.list.find((item) => item.chatId === chatId);
+      // 滚动升级/回滚期间新版前端可能请求旧版 /logs/search（旧 Schema 会剔除 chatId 并返回普通首屏）。
+      // 未命中目标且响应仍带 nextCursor 时结果未覆盖全部匹配页，保留缓存行，避免误删第 2 页以后的记录。
+      if (!updatedItem && res.nextCursor) {
+        return;
+      }
+
       const currentLogs = latestLogs.current ?? [];
       const willBeEmpty =
         !updatedItem && currentLogs.length === 1 && currentLogs[0]?.chatId === chatId;
@@ -514,78 +552,175 @@ const LogTable = ({
     }
   });
 
-  /**
-   * 按同一日志聚合已完成与在途的反馈写入：
-   * 仅在该日志所有在途写入结算、详情抽屉已关闭且列表仍挂载于同一筛选周期时，才按最终状态回查单行。
-   */
-  const trackLogMutation = useMemoizedFn((chatId: string, mutation: Promise<boolean>) => {
-    if (unmountedRef.current || !chatId) return;
+  const tryRefreshSettledMutation = useMemoizedFn((targetAppId: string, chatId: string) => {
+    if (unmountedRef.current) return;
 
-    const epoch = listEpochRef.current;
-    const existingController = rowRefreshControllersRef.current.get(chatId);
+    const mutationKey = getLogMutationKey(targetAppId, chatId);
+    const pending = pendingLogMutationsRef.current.get(mutationKey);
+    if (!pending || pending.inFlight > 0 || isActiveDetailTarget(targetAppId, chatId)) return;
+
+    if (!pending.hasSucceeded || latestAppId.current !== targetAppId) {
+      pendingLogMutationsRef.current.delete(mutationKey);
+      return;
+    }
+
+    const inCurrentList = (latestLogs.current ?? []).some((item) => item.chatId === chatId);
+    if (inCurrentList) {
+      pendingLogMutationsRef.current.delete(mutationKey);
+      void refreshLogRow(targetAppId, chatId);
+      return;
+    }
+
+    // 列表重置或翻页请求仍在途时暂留脏标记，待加载结果落盘后若包含该会话再按当前筛选同步。
+    if (!searchLoadingRef.current) {
+      pendingLogMutationsRef.current.delete(mutationKey);
+    }
+  });
+
+  const flushSettledLogMutations = useMemoizedFn((loadedList: AppLogsListItemType[]) => {
+    if (unmountedRef.current) return;
+
+    const currentAppId = appId;
+    const loadedChatIds = new Set(loadedList.map((item) => item.chatId));
+    const toRefresh: string[] = [];
+
+    pendingLogMutationsRef.current.forEach((entry, key) => {
+      if (entry.inFlight > 0) return;
+      if (entry.appId !== currentAppId) {
+        pendingLogMutationsRef.current.delete(key);
+        return;
+      }
+      if (isActiveDetailTarget(entry.appId, entry.chatId)) return;
+
+      pendingLogMutationsRef.current.delete(key);
+      if (entry.hasSucceeded && loadedChatIds.has(entry.chatId)) {
+        toRefresh.push(entry.chatId);
+      }
+    });
+
+    toRefresh.forEach((chatId) => {
+      void refreshLogRow(currentAppId, chatId);
+    });
+  });
+
+  const clearWaitingSettledMutations = useMemoizedFn(() => {
+    pendingLogMutationsRef.current.forEach((entry, key) => {
+      if (entry.inFlight > 0 || isActiveDetailTarget(entry.appId, entry.chatId)) return;
+      pendingLogMutationsRef.current.delete(key);
+    });
+  });
+
+  React.useEffect(() => {
+    if (searchResult.loading) return;
+    if (searchResult.error) {
+      clearWaitingSettledMutations();
+      return;
+    }
+    flushSettledLogMutations(logs);
+  }, [
+    clearWaitingSettledMutations,
+    flushSettledLogMutations,
+    logs,
+    searchResult.error,
+    searchResult.loading
+  ]);
+
+  /**
+   * 在当前列表实例内按 (appId, chatId) 聚合已完成与在途的反馈写入：
+   * 筛选重置仅失效读取回查，不清空在途写入；待全部写入结算且目标抽屉已关闭后，再按当前筛选同步单行。
+   */
+  const trackLogMutation = useMemoizedFn(
+    (targetAppId: string, chatId: string, mutation: Promise<boolean>) => {
+      if (unmountedRef.current || !targetAppId || !chatId) return;
+
+      const mutationKey = getLogMutationKey(targetAppId, chatId);
+      const existingController =
+        latestAppId.current === targetAppId
+          ? rowRefreshControllersRef.current.get(chatId)
+          : undefined;
+      if (existingController) {
+        existingController.abort();
+        rowRefreshControllersRef.current.delete(chatId);
+      }
+
+      const entry = pendingLogMutationsRef.current.get(mutationKey) ?? {
+        appId: targetAppId,
+        chatId,
+        inFlight: 0,
+        hasSucceeded: false
+      };
+      // 若本次新写入打断了前一次已提交变更的在途回查，需保留脏标记，确保结算后仍同步最终状态。
+      if (existingController) {
+        entry.hasSucceeded = true;
+      }
+      entry.inFlight += 1;
+      pendingLogMutationsRef.current.set(mutationKey, entry);
+
+      const settle = (succeeded: boolean) => {
+        if (unmountedRef.current) return;
+
+        const current = pendingLogMutationsRef.current.get(mutationKey);
+        if (!current) return;
+
+        current.inFlight = Math.max(0, current.inFlight - 1);
+        if (succeeded) {
+          current.hasSucceeded = true;
+        }
+        tryRefreshSettledMutation(targetAppId, chatId);
+      };
+
+      void mutation.then(
+        (succeeded) => settle(succeeded),
+        () => settle(false)
+      );
+    }
+  );
+
+  const handleOpenDetail = useMemoizedFn((item: AppLogsListItemType) => {
+    const targetAppId = appId;
+    const previousTarget = activeDetailTargetRef.current;
+    activeDetailTargetRef.current = { appId: targetAppId, chatId: item.chatId };
+
+    if (
+      previousTarget &&
+      (previousTarget.appId !== targetAppId || previousTarget.chatId !== item.chatId)
+    ) {
+      tryRefreshSettledMutation(previousTarget.appId, previousTarget.chatId);
+    }
+
+    // 重开同一会话抽屉时中止前一次在途回查并保留脏标记，防止旧回查在用户撤销前提前删行。
+    const existingController = rowRefreshControllersRef.current.get(item.chatId);
     if (existingController) {
       existingController.abort();
-      rowRefreshControllersRef.current.delete(chatId);
+      rowRefreshControllersRef.current.delete(item.chatId);
+      markLogRowDirty(targetAppId, item.chatId);
     }
 
-    const entry = pendingLogMutationsRef.current.get(chatId) ?? {
-      inFlight: 0,
-      hasSucceeded: false
-    };
-    // 若本次新写入打断了前一次已提交变更的在途回查，需保留脏标记，确保结算后仍同步最终状态。
-    if (existingController) {
-      entry.hasSucceeded = true;
-    }
-    entry.inFlight += 1;
-    pendingLogMutationsRef.current.set(chatId, entry);
-
-    const settle = (succeeded: boolean) => {
-      if (unmountedRef.current || epoch !== listEpochRef.current) return;
-
-      const current = pendingLogMutationsRef.current.get(chatId);
-      if (!current) return;
-
-      current.inFlight = Math.max(0, current.inFlight - 1);
-      if (succeeded) {
-        current.hasSucceeded = true;
-      }
-      if (current.inFlight > 0 || activeDetailChatIdRef.current === chatId) return;
-
-      pendingLogMutationsRef.current.delete(chatId);
-      if (current.hasSucceeded) {
-        void refreshLogRow(chatId);
-      }
-    };
-
-    void mutation.then(
-      (succeeded) => settle(succeeded),
-      () => settle(false)
-    );
+    setDetailLogData({
+      appId: targetAppId,
+      chatId: item.chatId,
+      feedbackUserName: getLogIdentity(item).name
+    });
   });
 
   const handleCloseDetail = useMemoizedFn(() => {
-    const closedChatId = activeDetailChatIdRef.current;
-    activeDetailChatIdRef.current = undefined;
+    const closedTarget = activeDetailTargetRef.current;
+    activeDetailTargetRef.current = undefined;
     setDetailLogData(undefined);
 
-    if (!closedChatId || unmountedRef.current) return;
-    const pending = pendingLogMutationsRef.current.get(closedChatId);
-    if (!pending || pending.inFlight > 0) return;
-
-    pendingLogMutationsRef.current.delete(closedChatId);
-    if (pending.hasSucceeded) {
-      void refreshLogRow(closedChatId);
-    }
+    if (!closedTarget) return;
+    tryRefreshSettledMutation(closedTarget.appId, closedTarget.chatId);
   });
 
+  const detailAppId = detailLogData?.appId;
   const detailChatId = detailLogData?.chatId;
   const handleDetailLogMutation = useCallback(
     (mutation: Promise<boolean>) => {
-      if (detailChatId) {
-        trackLogMutation(detailChatId, mutation);
+      if (detailAppId && detailChatId) {
+        trackLogMutation(detailAppId, detailChatId, mutation);
       }
     },
-    [detailChatId, trackLogMutation]
+    [detailAppId, detailChatId, trackLogMutation]
   );
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
@@ -946,11 +1081,7 @@ const LogTable = ({
                   h={`${logRowHeight}px`}
                   _hover={{ bg: 'myWhite.600' }}
                   {...getRowSelectionProps(item, {
-                    onClick: () =>
-                      setDetailLogData({
-                        chatId: item.chatId,
-                        feedbackUserName: getLogIdentity(item).name
-                      })
+                    onClick: () => handleOpenDetail(item)
                   })}
                 >
                   <Td>
@@ -1019,7 +1150,7 @@ const LogTable = ({
 
       {!!detailLogData && (
         <DetailLogsModal
-          appId={appId}
+          appId={detailLogData.appId}
           chatId={detailLogData.chatId}
           feedbackUserName={detailLogData.feedbackUserName}
           onClose={handleCloseDetail}

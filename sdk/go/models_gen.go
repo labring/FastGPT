@@ -199,6 +199,8 @@ type AppsLogsSearchParams struct {
 	OutLinkUIDs Opt[[]string] `json:"outLinkUids,omitzero"`
 	// 搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配
 	ChatSearch Opt[string] `json:"chatSearch,omitzero"`
+	// 精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效
+	ChatID Opt[string] `json:"chatId,omitzero"`
 	// 搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索
 	// Allowed values: "title", "chatId".
 	SearchType Opt[string] `json:"searchType,omitzero"`

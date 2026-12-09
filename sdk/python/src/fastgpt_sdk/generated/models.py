@@ -131,6 +131,7 @@ class AppsLogsSearchReq(FastGPTRequestModel):
     tmb_ids: list[str] | None = Field(default=None, validation_alias=AliasChoices("tmb_ids", "tmbIds"), serialization_alias="tmbIds", description="团队成员 ID 列表")
     out_link_uids: list[str] | None = Field(default=None, validation_alias=AliasChoices("out_link_uids", "outLinkUids"), serialization_alias="outLinkUids", description="外部用户 ID 列表")
     chat_search: str | None = Field(default=None, validation_alias=AliasChoices("chat_search", "chatSearch"), serialization_alias="chatSearch", description="搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配")
+    chat_id: str | None = Field(default=None, validation_alias=AliasChoices("chat_id", "chatId"), serialization_alias="chatId", description="精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效")
     search_type: Literal["title", "chatId"] | None = Field(default=None, validation_alias=AliasChoices("search_type", "searchType"), serialization_alias="searchType", description="搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索")
     cursor: AppsLogsSearchReqCursor | None = Field(default=None, description="上一页响应中的 nextCursor；首屏请求省略，后续请求原样传入")
 

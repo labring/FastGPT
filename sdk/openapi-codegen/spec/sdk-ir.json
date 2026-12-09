@@ -759,6 +759,7 @@
                 "tmbIds",
                 "outLinkUids",
                 "chatSearch",
+                "chatId",
                 "searchType",
                 "cursor"
               ],
@@ -888,6 +889,16 @@
                     },
                     "required": false,
                     "description": "搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配"
+                  },
+                  {
+                    "name": "chatId",
+                    "schema": {
+                      "kind": "primitive",
+                      "type": "string",
+                      "description": "精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效"
+                    },
+                    "required": false,
+                    "description": "精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效"
                   },
                   {
                     "name": "searchType",

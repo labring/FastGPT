@@ -165,6 +165,7 @@ const APPS_LOGS_SEARCH_SPEC: OperationSpec = {
     'tmbIds',
     'outLinkUids',
     'chatSearch',
+    'chatId',
     'searchType',
     'cursor'
   ]

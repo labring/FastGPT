@@ -57,7 +57,7 @@ var appsLogsSearchSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"},
+	BodyParams:         []string{"appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "chatId", "searchType", "cursor"},
 }
 
 var chatCompletionsV2Spec = operationSpec{

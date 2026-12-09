@@ -189,6 +189,8 @@ export type AppsLogsSearchReq = {
   outLinkUids?: string[];
   /** 搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配 */
   chatSearch?: string;
+  /** 精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效 */
+  chatId?: string;
   /** 搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索 */
   searchType?: 'title' | 'chatId';
   /** 上一页响应中的 nextCursor；首屏请求省略，后续请求原样传入 */

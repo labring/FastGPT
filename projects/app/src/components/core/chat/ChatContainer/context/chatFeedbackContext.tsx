@@ -57,7 +57,6 @@ type ChatFeedbackProviderProps = {
   chatId: string;
   chatAuthTarget: ResolvedChatAuthTargetInput;
   setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
-  onTriggerRefresh?: () => void;
   /** 反馈/标注/已读等影响日志列表的写请求发出时透传结算 Promise（成功 true / 失败 false）。 */
   onLogMutation?: (mutation: Promise<boolean>) => void;
 };
@@ -79,7 +78,6 @@ export const ChatFeedbackProvider = ({
   chatId,
   chatAuthTarget,
   setChatRecords,
-  onTriggerRefresh,
   onLogMutation
 }: ChatFeedbackProviderProps) => {
   const { t } = useTranslation();
@@ -247,16 +245,11 @@ export const ChatFeedbackProvider = ({
 
   /**
    * 追踪会影响日志列表的反馈写请求：
-   * 发出时立即透传不 reject 的结算 Promise 供外层聚合在途写入，成功后在当前会话未切换时触发 onTriggerRefresh。
+   * 发出时立即透传不 reject 的结算 Promise（成功 true / 失败 false），供外层聚合在途写入。
    */
-  const trackLogMutation = useMemoizedFn((request: Promise<unknown>, scope: string) => {
+  const trackLogMutation = useMemoizedFn((request: Promise<unknown>) => {
     const outcome = request.then(
-      () => {
-        if (latestScopeKey.current === scope) {
-          onTriggerRefresh?.();
-        }
-        return true;
-      },
+      () => true,
       () => false
     );
     onLogMutation?.(outcome);
@@ -274,12 +267,10 @@ export const ChatFeedbackProvider = ({
       )
         return;
 
-      const scope = scopeKey;
       trackLogMutation(
         Promise.resolve(
           closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index })
-        ),
-        scope
+        )
       );
       setChatRecords((state) =>
         state.map((item) =>
@@ -291,7 +282,7 @@ export const ChatFeedbackProvider = ({
     };
   });
 
-  /** 日志反馈的已读状态保存成功后再回写，并通知外层刷新统计。 */
+  /** 日志反馈的已读状态保存成功后再回写，并透传写入结算通知给外层。 */
   const onToggleFeedbackReadStatus = useMemoizedFn((chat: ChatSiteItemType) => {
     if (!fbTypes.includes(FeedbackTypeEnum.log) || chat.obj !== ChatRoleEnum.AI) return;
 
@@ -299,15 +290,11 @@ export const ChatFeedbackProvider = ({
       if (!canSubmit || !chat.dataId) return;
       const scope = scopeKey;
       const isRead = !chat.isFeedbackRead;
-      const outcome = Promise.resolve(
-        updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead })
-      ).then(
-        () => true,
-        () => false
+      const succeeded = await trackLogMutation(
+        Promise.resolve(
+          updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead })
+        )
       );
-      onLogMutation?.(outcome);
-
-      const succeeded = await outcome;
       if (!succeeded || latestScopeKey.current !== scope) return;
 
       setChatRecords((state) =>
@@ -317,7 +304,6 @@ export const ChatFeedbackProvider = ({
             : item
         )
       );
-      onTriggerRefresh?.();
     };
   });
 
@@ -325,7 +311,6 @@ export const ChatFeedbackProvider = ({
   const onAdminMarkSuccess = useMemoizedFn((adminFeedback: AdminFbkType) => {
     if (!fbTypes.includes(FeedbackTypeEnum.mark) || !canSubmit || !adminMarkData?.dataId) return;
 
-    const scope = scopeKey;
     trackLogMutation(
       Promise.resolve(
         updateChatAdminFeedback({
@@ -334,8 +319,7 @@ export const ChatFeedbackProvider = ({
           dataId: adminMarkData.dataId,
           ...adminFeedback
         })
-      ),
-      scope
+      )
     );
     setChatRecords((state) =>
       state.map((item) =>

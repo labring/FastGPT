@@ -24,7 +24,6 @@ const mocks = vi.hoisted(() => ({
   closeCustom: vi.fn(),
   updateRead: vi.fn(),
   toast: vi.fn(),
-  refresh: vi.fn(),
   logMutation: vi.fn<(mutation: Promise<boolean>) => void>()
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -95,7 +94,6 @@ describe('ChatFeedbackProvider', () => {
       chatId,
       chatAuthTarget: target,
       setChatRecords,
-      onTriggerRefresh: mocks.refresh,
       onLogMutation: mocks.logMutation,
       children: React.createElement(Consumer)
     });
@@ -484,18 +482,15 @@ describe('ChatFeedbackProvider', () => {
     });
     expect(ai().adminFeedback).toEqual(adminFeedback);
     expect(records[1]).not.toHaveProperty('adminFeedback');
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
 
-    mocks.refresh.mockClear();
     mocks.logMutation.mockClear();
     mocks.updateAdmin.mockRejectedValueOnce(new Error('mark failed'));
     await act(async () => {
       result.onAdminMarkSuccess(adminFeedback);
       await Promise.resolve();
     });
-    expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
 
@@ -527,11 +522,9 @@ describe('ChatFeedbackProvider', () => {
       index: 1
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
 
-    mocks.refresh.mockClear();
     mocks.logMutation.mockClear();
     mocks.closeCustom.mockRejectedValueOnce(new Error('close failed'));
     await act(async () => {
@@ -541,7 +534,6 @@ describe('ChatFeedbackProvider', () => {
       )({ target: { checked: true } } as React.ChangeEvent<HTMLInputElement>);
       await Promise.resolve();
     });
-    expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
 
@@ -550,7 +542,6 @@ describe('ChatFeedbackProvider', () => {
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(ai().isFeedbackRead).toBeUndefined();
-    expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
 
@@ -561,9 +552,9 @@ describe('ChatFeedbackProvider', () => {
     await act(async () => {
       togglePromise = result.onToggleFeedbackReadStatus(ai())?.();
     });
-    // 写请求发出时立即透传在途 Promise，尚未落库前不会触发成功刷新。
+    // 写请求发出时立即透传在途 Promise，供外层聚合在途写入。
     expect(mocks.logMutation).toHaveBeenCalledTimes(1);
-    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(ai().isFeedbackRead).toBeUndefined();
     await act(async () => {
       resolveRead();
       await togglePromise;
@@ -574,9 +565,30 @@ describe('ChatFeedbackProvider', () => {
       isRead: true
     });
     expect(ai().isFeedbackRead).toBe(true);
-    expect(mocks.refresh).toHaveBeenCalledOnce();
     await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
     expect(records[1]).not.toHaveProperty('isFeedbackRead');
+
+    // 切换会话后已读请求的成功结果不得回写到新会话的消息记录，但仍需向原调用方结算 Promise。
+    mocks.logMutation.mockClear();
+    let resolveSwitchedRead!: () => void;
+    mocks.updateRead.mockReturnValueOnce(new Promise<void>((done) => (resolveSwitchedRead = done)));
+    let switchedTogglePromise: Promise<void> | undefined;
+    await act(async () => {
+      switchedTogglePromise = result.onToggleFeedbackReadStatus(ai())?.();
+    });
+    await render({
+      sourceKey: 'app:app-1',
+      chatId: 'chat-2',
+      target: { appId: 'app-1' },
+      fbTypes: [FeedbackTypeEnum.log, FeedbackTypeEnum.custom]
+    });
+    await act(async () => setRecords([{ ...message, isFeedbackRead: false }]));
+    await act(async () => {
+      resolveSwitchedRead();
+      await switchedTogglePromise;
+    });
+    expect(ai().isFeedbackRead).toBe(false);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
   });
 
   it('disables mark, log and custom actions when their types are not enabled', async () => {

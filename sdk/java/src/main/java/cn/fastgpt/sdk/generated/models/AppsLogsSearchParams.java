@@ -55,6 +55,9 @@ public final class AppsLogsSearchParams {
   @JsonProperty("chatSearch")
   private final JsonField<String> chatSearch;
 
+  @JsonProperty("chatId")
+  private final JsonField<String> chatId;
+
   @JsonProperty("searchType")
   private final JsonField<String> searchType;
 
@@ -72,6 +75,7 @@ public final class AppsLogsSearchParams {
     this.tmbIds = builder.tmbIds;
     this.outLinkUids = builder.outLinkUids;
     this.chatSearch = builder.chatSearch;
+    this.chatId = builder.chatId;
     this.searchType = builder.searchType;
     this.cursor = builder.cursor;
   }
@@ -92,6 +96,7 @@ public final class AppsLogsSearchParams {
     b.tmbIds = this.tmbIds;
     b.outLinkUids = this.outLinkUids;
     b.chatSearch = this.chatSearch;
+    b.chatId = this.chatId;
     b.searchType = this.searchType;
     b.cursor = this.cursor;
     return b;
@@ -180,6 +185,14 @@ public final class AppsLogsSearchParams {
   }
 
   /**
+   * 精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效
+   */
+  @JsonProperty("chatId")
+  public JsonField<String> chatId() {
+    return chatId;
+  }
+
+  /**
    * 搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索
    * Allowed values: "title", "chatId".
    */
@@ -207,6 +220,7 @@ public final class AppsLogsSearchParams {
     private JsonField<List<String>> tmbIds = JsonField.ofMissing();
     private JsonField<List<String>> outLinkUids = JsonField.ofMissing();
     private JsonField<String> chatSearch = JsonField.ofMissing();
+    private JsonField<String> chatId = JsonField.ofMissing();
     private JsonField<String> searchType = JsonField.ofMissing();
     private JsonField<AppsLogsSearchParamsCursor> cursor = JsonField.ofMissing();
 
@@ -411,6 +425,29 @@ public final class AppsLogsSearchParams {
 
     public Builder omitChatSearch() {
       this.chatSearch = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效
+     */
+    public Builder chatId(String value) {
+      this.chatId = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder chatIdField(JsonField<String> field) {
+      this.chatId = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder chatIdNull() {
+      this.chatId = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitChatId() {
+      this.chatId = JsonField.ofMissing();
       return this;
     }
 

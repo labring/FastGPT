@@ -103,9 +103,9 @@ describe('buildAppChatLogFilter', () => {
 
     const exactWithTitle = async (chatId: string) =>
       (
-        await MongoChat.collection
-          .find(buildAppChatLogFilter({ ...filter, chatId, searchType: 'title' }))
-          .toArray()
+        await MongoChat.find(buildAppChatLogFilter({ ...filter, chatId, searchType: 'title' }), {
+          chatId: 1
+        }).lean()
       ).map((item) => item.chatId);
     expect(await exactWithTitle('Ab.C-extra')).toEqual(['Ab.C-extra']);
     expect(await exactWithTitle('Ab.C')).toEqual([]);

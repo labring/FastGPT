@@ -170,7 +170,7 @@ _APPS_LOGS_SEARCH_SPEC = OperationSpec(
     identity_carrier=None,
     path_params=(),
     query_params=(),
-    body_params=("appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "searchType", "cursor"),
+    body_params=("appId", "feedbackType", "unreadOnly", "errorFilter", "dateStart", "dateEnd", "sources", "tmbIds", "outLinkUids", "chatSearch", "chatId", "searchType", "cursor"),
 )
 
 _CHAT_COMPLETIONS_V2_SPEC = OperationSpec(
@@ -910,6 +910,7 @@ class AppsLogsResource:
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
+        chat_id: str | NotGiven = NOT_GIVEN,
         search_type: Literal["title", "chatId"] | NotGiven = NOT_GIVEN,
         cursor: AppsLogsSearchReqCursor | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -3337,6 +3338,7 @@ class WithRawResponseAppsLogsResource:
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
+        chat_id: str | NotGiven = NOT_GIVEN,
         search_type: Literal["title", "chatId"] | NotGiven = NOT_GIVEN,
         cursor: AppsLogsSearchReqCursor | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -5740,6 +5742,7 @@ class AsyncAppsLogsResource:
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
+        chat_id: str | NotGiven = NOT_GIVEN,
         search_type: Literal["title", "chatId"] | NotGiven = NOT_GIVEN,
         cursor: AppsLogsSearchReqCursor | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -8167,6 +8170,7 @@ class AsyncWithRawResponseAppsLogsResource:
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
+        chat_id: str | NotGiven = NOT_GIVEN,
         search_type: Literal["title", "chatId"] | NotGiven = NOT_GIVEN,
         cursor: AppsLogsSearchReqCursor | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,

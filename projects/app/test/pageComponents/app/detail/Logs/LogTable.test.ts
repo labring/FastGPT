@@ -992,4 +992,284 @@ describe('LogTable identity columns UI', () => {
     expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
     expect(container.querySelector('tbody')?.textContent).toContain('Unread Log Restored');
   });
+
+  it('defers an in-flight row refresh when the same log drawer reopens before undo, and re-syncs on close', async () => {
+    const base = getLogRows()[0];
+    let resolveFirstRefresh!: (val: { list: any[] }) => void;
+    let resolveUndo!: (succeeded: boolean) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log' }],
+        nextCursor: undefined
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstRefresh = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log Reverted' }],
+        nextCursor: undefined
+      });
+
+    await render();
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    const firstRefreshController = vi.mocked(searchAppChatLogs).mock.calls[1][1] as AbortController;
+
+    // 回查在途时重开同一条日志（此时尚未发起撤销写入），旧回查被中止，即使其空结果先返回也不得提前删行。
+    await click(container.querySelector('tbody tr'));
+    expect(firstRefreshController.signal.aborted).toBe(true);
+    await act(async () => {
+      resolveFirstRefresh({ list: [] });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log');
+
+    // 用户随后点击撤销并关闭抽屉，待撤销落库后按最终状态同步并保留该行。
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveUndo = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+      resolveUndo(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log Reverted');
+  });
+
+  it('re-syncs on close if the user reopens a log during an in-flight refresh and closes without further edits', async () => {
+    const base = getLogRows()[0];
+    let resolveFirstRefresh!: (val: { list: any[] }) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Read Target' }],
+        nextCursor: undefined
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstRefresh = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        list: [],
+        nextCursor: undefined
+      });
+
+    await render();
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    // 重开同一日志中断在途回查后直接关闭，仍应补发回查并移除不再满足筛选的行。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      resolveFirstRefresh({ list: [] });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('tbody')?.textContent).toContain('Read Target');
+
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'close-detail'
+      )
+    );
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Read Target');
+  });
+
+  it('keeps tracking an in-flight mutation across filter switches and isolates mutations by appId', async () => {
+    const base = getLogRows()[0];
+    let resolveMutationA!: (succeeded: boolean) => void;
+    let resolveMutationB!: (succeeded: boolean) => void;
+    let resolveFilteredListB!: (val: { list: any[] }) => void;
+    let resolveOtherAppMutation!: (succeeded: boolean) => void;
+
+    vi.mocked(searchAppChatLogs)
+      // 1. 初始加载
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle old' }],
+        nextCursor: undefined
+      })
+      // 2. 场景 A：切换标题搜索后先载入旧状态
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle old' }],
+        nextCursor: undefined
+      })
+      // 3. 场景 A：写入落库后按新筛选同步该行
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle updated' }],
+        nextCursor: undefined
+      })
+      // 4. 场景 B：切换搜索类型时列表仍在途
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFilteredListB = resolve;
+          })
+      )
+      // 5. 场景 B：列表落盘后补发单行同步
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle synced after load' }],
+        nextCursor: undefined
+      })
+      // 6. 场景 C：切换到 app-2 后加载同 chatId 的记录
+      .mockResolvedValue({
+        list: [{ ...base, _id: 'row-app2', chatId: 'chat-1', title: 'App 2 Log' }],
+        nextCursor: undefined
+      });
+
+    await render();
+
+    // 场景 A：写入在途时关闭抽屉并切换标题筛选，新列表先返回旧数据，写入随后落库仍需按新筛选同步。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveMutationA = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+    });
+    await setSearch();
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('tbody')?.textContent).toContain('needle old');
+
+    await act(async () => {
+      resolveMutationA(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[2][0]).toEqual(
+      expect.objectContaining({
+        appId: 'app-1',
+        chatId: 'chat-1',
+        chatSearch: 'needle',
+        searchType: 'title',
+        cursor: undefined
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('needle updated');
+
+    // 场景 B：写入在途时切换筛选，写入先于新列表返回结算，待新列表返回命中该行时立即补发同步。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveMutationB = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+    });
+    await click(container.querySelector('button[aria-label="app:logs_search_type"]'));
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      resolveMutationB(true);
+      await Promise.resolve();
+    });
+    // 列表尚未返回前不提前回查。
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      resolveFilteredListB({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle stale' }]
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[4][0]).toEqual(
+      expect.objectContaining({
+        appId: 'app-1',
+        chatId: 'chat-1',
+        searchType: 'chatId',
+        cursor: undefined
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('needle synced after load');
+
+    // 场景 C：app-1 的在途写入在切换到 app-2 后落库，不得误刷 app-2 的同 chatId 记录。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveOtherAppMutation = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+    });
+    await render({ appId: 'app-2' });
+    const callsAfterAppSwitch = vi.mocked(searchAppChatLogs).mock.calls.length;
+    expect(callsAfterAppSwitch).toBeGreaterThanOrEqual(6);
+
+    await act(async () => {
+      resolveOtherAppMutation(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(callsAfterAppSwitch);
+    expect(container.querySelector('tbody')?.textContent).toContain('App 2 Log');
+  });
+
+  it('keeps cached row and selection when mixed-version backend ignores chatId and returns a paginated first page', async () => {
+    const base = getLogRows()[0];
+    const page1Cursor = { timestamp: 2000, id: '68ad85a7463006c963799a01' };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Page 1 Log' }],
+        nextCursor: page1Cursor
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-2', chatId: 'chat-2', title: 'Page 2 Log' }],
+        nextCursor: undefined
+      })
+      // 模拟旧版后端忽略 chatId，返回普通首屏并带有 nextCursor。
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Page 1 Log' }],
+        nextCursor: page1Cursor
+      });
+
+    await render();
+    const scrollContainer = container.querySelector(
+      '[data-testid="log-table-container"]'
+    ) as HTMLDivElement;
+    Object.defineProperty(scrollContainer, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollHeight', { value: 1000, configurable: true });
+    scrollContainer.scrollTop = 550;
+    await act(async () => {
+      scrollContainer.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+
+    setSelectedItemsMock.mockClear();
+    const page2Row = [...container.querySelectorAll('tbody tr')].find((row) =>
+      row.textContent?.includes('Page 2 Log')
+    );
+    await click(page2Row);
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('tbody')?.textContent).toContain('Page 2 Log');
+    expect(setSelectedItemsMock).not.toHaveBeenCalled();
+  });
 });

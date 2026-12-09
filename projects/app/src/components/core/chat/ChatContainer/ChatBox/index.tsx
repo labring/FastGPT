@@ -104,7 +104,6 @@ type Props = ChatProviderProps &
     >;
     /** 普通生成和刷新续流共用的业务事件回调，在聊天消息合并前调用。 */
     onGeneratingMessage?: (message: generatingMessageProps) => void;
-    onTriggerRefresh?: () => void;
     /** 反馈/标注/已读等影响日志列表的写请求发出时透传结算 Promise，供外层合并在途写入。 */
     onLogMutation?: (mutation: Promise<boolean>) => void;
     /** 已读标记由外部页面注入，ChatBox 不直接耦合普通 App history 接口。 */
@@ -165,7 +164,6 @@ const ChatBox = ({
   onStartChat,
   onGeneratingMessage,
   chatType,
-  onTriggerRefresh,
   onLogMutation,
   onMarkChatRead,
   onChatGenerateStatusChange,
@@ -745,7 +743,6 @@ const ChatBox = ({
       chatId={chatId}
       chatAuthTarget={chatAuthTarget}
       setChatRecords={setChatRecords}
-      onTriggerRefresh={onTriggerRefresh}
       onLogMutation={onLogMutation}
     >
       <ChatInstanceActionsContext.Provider value={instanceActions}>
