@@ -5,14 +5,14 @@ import {
   LegacyAdminAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
-import { adminAuditLogMap } from '@fastgpt/web/support/user/audit/constants';
+import { adminAuditLogMap } from '../../../../support/user/audit/constants';
 import {
   formatAdminAuditSummary,
   resolveAdminAuditResources
-} from '@fastgpt/web/support/user/audit/adminPresenter';
-import zhAccountTeam from '@fastgpt/web/i18n/zh-CN/account_team.json';
-import zhAdmin from '@fastgpt/web/i18n/zh-CN/admin.json';
-import zhCommon from '@fastgpt/web/i18n/zh-CN/common.json';
+} from '../../../../support/user/audit/adminPresenter';
+import zhAccountTeam from '../../../../i18n/zh-CN/account_team.json';
+import zhAdmin from '../../../../i18n/zh-CN/admin.json';
+import zhCommon from '../../../../i18n/zh-CN/common.json';
 
 const dictionaries: Record<string, Record<string, string>> = {
   account_team: zhAccountTeam as Record<string, string>,

@@ -142,7 +142,7 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
           readOnly: !onSearchChange
         }),
         React.createElement(
-          ListContainer ?? 'div',
+          (ListContainer ?? 'div') as React.ElementType,
           { 'data-testid': `${title}-members` },
           options.map((option) =>
             React.createElement(
