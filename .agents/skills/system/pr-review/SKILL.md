@@ -94,7 +94,7 @@ git -C "$WORKTREE" submodule update --init --recursive -- pro
    - 从代码排查真实风险（条件遗漏、空值/类型错配、异步竞态、部分失败一致性、性能/资源边界）。**确定风险列 `必须修复`，不确定风险单列 `讨论项`**。
    - **兼容性与升级**：核对**已发布版本**存量数据兼容（以 `document/content/self-host/upgrading/` 为准：`sidebarTag: 进行中` 且无 `releaseTime` 为未发布开发态，不构成兼容约束）、Zod 枚举（[历史兼容规范](../../../code/syntax.md#zod-枚举变更与历史兼容)）、Mongo 索引（`AGENTS.md`）、自动迁移（`system-migration-development` skill）、对外 API/OpenAPI 契约、配置默认值、旧节点/插件、主仓与 `pro` 及前后端滚动兼容与 `pro` submodule 同步。未声明且无迁移路径的破坏性变更阻断。
    - **FastGPT 专属坑点（按改动触发核对）**：
-     - **权限与安全**：追踪 `teamId`/用户/API key 可信来源，批量/子资源/文件分别鉴权，拒绝前不产生写入/扣费/队列副作用；Mongo 查询不透传不可信操作符；`select: false` 不代替脱敏，不把完整对话或用户输入写入日志/遥测。
+     - **权限与安全**：追踪 `teamId`/用户/API key 可信来源，批量/子资源/文件分别鉴权，拒绝前不产生写入/扣费/队列副作用；Mongo 查询不透传不可信操作符；`select: false` 不代替脱敏，不把完整对话或用户输入写入日志/遥测；核对新增/修改的关键写操作（资源生命周期、权限/协作者、系统/安全/计费配置等）是否按[代码规范 · 关键操作须考虑审计记录](../../../code/syntax.md#权限凭据与输入安全)接入结构化审计——明确关键操作漏接且未说明取舍的列 `必须修复`，非关键或存在产品取舍不确定性的归入 `讨论项`（或 `needs_human`）由用户确认。
      - **查询与数据**：投影过滤 `content`/`vectorData`/`fileContent` 等大字段；高频查询结合复合索引前缀评估，不因缺单列索引断言全表扫描；S3 读写与删除按[对象存储与事务一致性规范](../../../code/syntax.md#对象存储s3与数据库事务一致性)隔离事务边界。
      - **Mongo / OceanBase 双架构与 DAL 迁移（结构迁移专项审查边界）**：凡涉及 `packages/dal/db/**`、`pro/admin/src/dal/db/**`、`packages/dal/package.json` 的 `./db/*` 导出或 DAL 边界规则（`packages/dal/privateBoundary.*` / `vitestBoundary.ts`）、存量 Mongo Schema/Model 迁入领域仓储，或双引擎运行/事务桥接/索引同步改造的 PR，必须读取并执行 [Mongo / OceanBase 双架构与 DAL 仓储迁移专项审查](references/multi-db-dal-review.md)。**纯 DAL 结构迁移 PR 的审查必须严格收口在「DAL 结构迁移正确性 + 相对 `$MERGE_BASE` 1:1 行为等价 + 零业务越界」**：
        - **严禁找业务逻辑问题**：不对被迁移域在 `$MERGE_BASE` 已存在的业务逻辑缺陷、历史并发竞态、既有权限/过滤/错误码瑕疵挑刺，也严禁将其判为 `必须修复` 或 `讨论项` 倒逼作者在 DAL PR 中顺手修业务；
