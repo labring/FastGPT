@@ -46,7 +46,25 @@ export enum AdminAuditEventEnum {
   ADMIN_INSTALL_MODERATION_PLUGIN = 'ADMIN_INSTALL_MODERATION_PLUGIN',
   ADMIN_UNINSTALL_MODERATION_PLUGIN = 'ADMIN_UNINSTALL_MODERATION_PLUGIN',
   ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG = 'ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG',
-  ADMIN_UPDATE_MODERATION_POLICY = 'ADMIN_UPDATE_MODERATION_POLICY'
+  ADMIN_UPDATE_MODERATION_POLICY = 'ADMIN_UPDATE_MODERATION_POLICY',
+
+  // Model & Channel
+  ADMIN_CREATE_MODEL = 'ADMIN_CREATE_MODEL',
+  ADMIN_UPDATE_MODEL = 'ADMIN_UPDATE_MODEL',
+  ADMIN_UPDATE_MODEL_STATUS = 'ADMIN_UPDATE_MODEL_STATUS',
+  ADMIN_UPDATE_MODEL_ORDER = 'ADMIN_UPDATE_MODEL_ORDER',
+  ADMIN_DELETE_MODEL = 'ADMIN_DELETE_MODEL',
+  ADMIN_UPDATE_DEFAULT_MODEL = 'ADMIN_UPDATE_DEFAULT_MODEL',
+  ADMIN_IMPORT_MODELS_JSON = 'ADMIN_IMPORT_MODELS_JSON',
+  ADMIN_CREATE_MODEL_CHANNEL = 'ADMIN_CREATE_MODEL_CHANNEL',
+  ADMIN_UPDATE_MODEL_CHANNEL = 'ADMIN_UPDATE_MODEL_CHANNEL',
+  ADMIN_UPDATE_MODEL_CHANNEL_STATUS = 'ADMIN_UPDATE_MODEL_CHANNEL_STATUS',
+  ADMIN_DELETE_MODEL_CHANNEL = 'ADMIN_DELETE_MODEL_CHANNEL',
+  ADMIN_UPDATE_MODEL_STATUS_CONFIG = 'ADMIN_UPDATE_MODEL_STATUS_CONFIG',
+  ADMIN_CREATE_MODEL_DEPRECATION_INFORM = 'ADMIN_CREATE_MODEL_DEPRECATION_INFORM',
+  ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM = 'ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM',
+  ADMIN_RETRY_MODEL_DEPRECATION_INFORM = 'ADMIN_RETRY_MODEL_DEPRECATION_INFORM',
+  ADMIN_RECOVER_MODEL_DEPRECATION_INFORM = 'ADMIN_RECOVER_MODEL_DEPRECATION_INFORM'
 }
 
 export enum AuditEventEnum {
@@ -149,8 +167,71 @@ export enum AuditEventEnum {
   MOVE_SKILL = 'MOVE_SKILL',
   UPDATE_SKILL_COLLABORATOR = 'UPDATE_SKILL_COLLABORATOR',
   DELETE_SKILL_COLLABORATOR = 'DELETE_SKILL_COLLABORATOR',
-  TRANSFER_SKILL_OWNERSHIP = 'TRANSFER_SKILL_OWNERSHIP'
+  TRANSFER_SKILL_OWNERSHIP = 'TRANSFER_SKILL_OWNERSHIP',
+  // Model & Channel
+  CREATE_MODEL = 'CREATE_MODEL',
+  UPDATE_MODEL = 'UPDATE_MODEL',
+  UPDATE_MODEL_STATUS = 'UPDATE_MODEL_STATUS',
+  UPDATE_MODEL_ORDER = 'UPDATE_MODEL_ORDER',
+  DELETE_MODEL = 'DELETE_MODEL',
+  UPDATE_MODEL_COLLABORATOR = 'UPDATE_MODEL_COLLABORATOR',
+  CREATE_MODEL_CHANNEL = 'CREATE_MODEL_CHANNEL',
+  UPDATE_MODEL_CHANNEL = 'UPDATE_MODEL_CHANNEL',
+  UPDATE_MODEL_CHANNEL_STATUS = 'UPDATE_MODEL_CHANNEL_STATUS',
+  DELETE_MODEL_CHANNEL = 'DELETE_MODEL_CHANNEL'
 }
+
+export type ModelCreateAuditParams = {
+  model?: string;
+  modelType?: string;
+  provider?: string;
+  source?: 'manual' | 'template' | 'channel';
+  channelName?: string;
+  count?: string;
+  channelCount?: string;
+};
+
+export type ModelUpdateAuditParams = {
+  oldModel?: string;
+  newModel?: string;
+  oldName?: string;
+  newName?: string;
+  changedFields?: string[];
+  addedChannels?: string[];
+  removedChannels?: string[];
+};
+
+export type ModelStatusAuditParams = {
+  isActive: 'true' | 'false';
+  count?: string;
+};
+
+export type ModelDeleteAuditParams = {
+  modelIds?: string[];
+};
+
+export type ModelChannelCreateAuditParams = {
+  channelName: string;
+  modelCount?: string;
+  priority?: string;
+  status?: string;
+};
+
+export type ModelChannelUpdateAuditParams = {
+  oldName?: string;
+  newName?: string;
+  changedFields?: string[];
+};
+
+export type ModelChannelStatusAuditParams = {
+  status: string;
+  count?: string;
+};
+
+export type ModelChannelDeleteAuditParams = {
+  channelIds?: string[];
+  affectedModelCount?: string;
+};
 
 export type AuditEventParamsType = {
   [AuditEventEnum.EXPORT_AUDIT_LOGS]: {
@@ -456,6 +537,21 @@ export type AuditEventParamsType = {
     oldOwnerName: string;
     newOwnerName: string;
   };
+  [AuditEventEnum.CREATE_MODEL]: ModelCreateAuditParams;
+  [AuditEventEnum.UPDATE_MODEL]: ModelUpdateAuditParams;
+  [AuditEventEnum.UPDATE_MODEL_STATUS]: ModelStatusAuditParams;
+  [AuditEventEnum.UPDATE_MODEL_ORDER]: Record<string, never>;
+  [AuditEventEnum.DELETE_MODEL]: ModelDeleteAuditParams;
+  [AuditEventEnum.UPDATE_MODEL_COLLABORATOR]: {
+    tmbList: string[];
+    groupList: string[];
+    orgList: string[];
+    empty?: 'true';
+  };
+  [AuditEventEnum.CREATE_MODEL_CHANNEL]: ModelChannelCreateAuditParams;
+  [AuditEventEnum.UPDATE_MODEL_CHANNEL]: ModelChannelUpdateAuditParams;
+  [AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS]: ModelChannelStatusAuditParams;
+  [AuditEventEnum.DELETE_MODEL_CHANNEL]: ModelChannelDeleteAuditParams;
 };
 
 export type AdminAuditEventParamsType = {
@@ -595,6 +691,55 @@ export type AdminAuditEventParamsType = {
     pluginName: string;
   };
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]: { name?: string };
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL]: ModelCreateAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL]: ModelUpdateAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS]: ModelStatusAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER]: Record<string, never>;
+  [AdminAuditEventEnum.ADMIN_DELETE_MODEL]: ModelDeleteAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL]: {
+    changes: Array<{
+      slot: string;
+      oldName?: string;
+      newName?: string;
+    }>;
+  };
+  [AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON]: {
+    totalCount: number;
+    createdCount: number;
+    updatedCount: number;
+    removedCount: number;
+    renamedCount?: number;
+  };
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL]: ModelChannelCreateAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL]: ModelChannelUpdateAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS]: ModelChannelStatusAuditParams;
+  [AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL]: ModelChannelDeleteAuditParams;
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG]: {
+    enabled: boolean;
+    intervalMinutes: number;
+    webhookUrlAction?: 'updated' | 'cleared';
+    webhookTokenAction?: 'updated' | 'cleared';
+  };
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM]: {
+    campaignId: string;
+    plannedDeprecationAt: string;
+    channels: string[];
+    modelCount?: number;
+  };
+  [AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM]: {
+    campaignId: string;
+    terminatedCount: number;
+    skippedCount: number;
+  };
+  [AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM]: {
+    campaignId: string;
+    sourceRunIndex: number;
+    runIndex: number;
+  };
+  [AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM]: {
+    campaignId: string;
+    runIndex: number;
+  };
 };
 
 /** 仅用于历史日志展示兼容的已退场管理员事件，不再展示在类型筛选下拉框中。 */

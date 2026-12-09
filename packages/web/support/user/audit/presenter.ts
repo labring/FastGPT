@@ -16,6 +16,16 @@ import {
 } from '@fastgpt/global/support/user/audit/type';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { auditLogMap } from './constants';
+import {
+  formatModelChannelCreateSummary,
+  formatModelChannelDeleteSummary,
+  formatModelChannelStatusSummary,
+  formatModelChannelUpdateSummary,
+  formatModelCreateSummary,
+  formatModelDeleteSummary,
+  formatModelStatusSummary,
+  formatModelUpdateSummary
+} from './modelAuditPresenter';
 import { processAuditMetadata } from './processors';
 
 export type AuditTranslator = (key: any, options?: Record<string, any>) => string;
@@ -37,7 +47,9 @@ const DELETE_TARGET_EVENTS = new Set<string>([
   AuditEventEnum.DELETE_COLLECTION,
   AuditEventEnum.DELETE_SKILL,
   AuditEventEnum.DELETE_DEPARTMENT,
-  AuditEventEnum.DELETE_GROUP
+  AuditEventEnum.DELETE_GROUP,
+  AuditEventEnum.DELETE_MODEL,
+  AuditEventEnum.DELETE_MODEL_CHANNEL
 ]);
 
 const APP_EVENTS = new Set<string>([
@@ -170,6 +182,10 @@ export const resolveAuditResourceAvatar = (resource: AuditListResourceType): str
       return resource.avatar || 'support/team/group';
     case AuditResourceTypeEnum.team:
       return resource.avatar || DEFAULT_TEAM_AVATAR;
+    case AuditResourceTypeEnum.model:
+      return resource.avatar || 'common/model';
+    case AuditResourceTypeEnum.modelChannel:
+      return resource.avatar || 'common/link';
     default:
       return undefined;
   }
@@ -586,6 +602,10 @@ const resolveResourceTypeLabel = (
       return t('account_team:audit_resource_type_department');
     case AuditResourceTypeEnum.group:
       return t('account_team:audit_resource_type_group');
+    case AuditResourceTypeEnum.model:
+      return t('account_team:audit_resource_type_model');
+    case AuditResourceTypeEnum.modelChannel:
+      return t('account_team:audit_resource_type_modelChannel');
     default:
       return undefined;
   }
@@ -1013,6 +1033,71 @@ export const formatAuditSummary = ({
     case DatasetAuditEventEnum.DATASET_TRAINING_RECORD_DELETE: {
       return collectionDatasetLine ?? '-';
     }
+
+    case AuditEventEnum.CREATE_MODEL:
+      return formatModelCreateSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.UPDATE_MODEL:
+      return formatModelUpdateSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.UPDATE_MODEL_STATUS:
+      return formatModelStatusSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.UPDATE_MODEL_ORDER:
+      return '-';
+
+    case AuditEventEnum.DELETE_MODEL:
+      return formatModelDeleteSummary({ data: metadata ?? {}, resources: normalizedResources, t });
+
+    case AuditEventEnum.UPDATE_MODEL_COLLABORATOR: {
+      const orgNames = extractCollaboratorNames(metadata?.orgList);
+      const groupNames = extractCollaboratorNames(metadata?.groupList);
+      const tmbNames = extractCollaboratorNames(metadata?.tmbList);
+      if (orgNames.length === 0 && groupNames.length === 0 && tmbNames.length === 0) {
+        return metadata?.empty === true || metadata?.empty === 'true'
+          ? t('account_team:audit_detail_model_collaborator_cleared')
+          : '-';
+      }
+      const lines: string[] = [];
+      if (orgNames.length > 0) {
+        lines.push(
+          t('account_team:audit_detail_collaborator_org', {
+            value: orgNames.join(' / ')
+          })
+        );
+      }
+      if (groupNames.length > 0) {
+        lines.push(
+          t('account_team:audit_detail_collaborator_group', {
+            value: groupNames.join(' / ')
+          })
+        );
+      }
+      if (tmbNames.length > 0) {
+        lines.push(
+          t('account_team:audit_detail_collaborator_member', {
+            value: tmbNames.join(' / ')
+          })
+        );
+      }
+      return lines.join('\n');
+    }
+
+    case AuditEventEnum.CREATE_MODEL_CHANNEL:
+      return formatModelChannelCreateSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.UPDATE_MODEL_CHANNEL:
+      return formatModelChannelUpdateSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS:
+      return formatModelChannelStatusSummary(metadata ?? {}, t);
+
+    case AuditEventEnum.DELETE_MODEL_CHANNEL:
+      return formatModelChannelDeleteSummary({
+        data: metadata ?? {},
+        resources: normalizedResources,
+        t
+      });
 
     default:
       return '-';

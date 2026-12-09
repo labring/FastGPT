@@ -15,6 +15,7 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { recordModelUpdateAudit, type ModelAuditActor } from '../audit';
 
 const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 
@@ -186,13 +187,21 @@ export const updateModelChannelBindings = async ({
   addChannelIds = [],
   removeChannelIds = [],
   channelType,
-  tmbId
+  tmbId,
+  audit,
+  auditModel
 }: {
   model: string;
   addChannelIds?: number[];
   removeChannelIds?: number[];
   channelType: ChannelType;
   tmbId: string;
+  audit?: ModelAuditActor;
+  auditModel?: {
+    modelId: string;
+    name?: string;
+    provider?: string;
+  };
 }): Promise<void> => {
   const trimmedModel = model.trim();
   if (!trimmedModel) return Promise.reject(ModelErrEnum.invalidModelConfig);
@@ -206,6 +215,8 @@ export const updateModelChannelBindings = async ({
   // 1. 先校验全部目标渠道在当前作用域存在，避免部分写入后才因无效 ID 失败。
   await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
+  const addedChannels: string[] = [];
+  const removedChannels: string[] = [];
 
   // 2. 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
   const runBindingWrite = (channelId: number, action: 'add' | 'remove') =>
@@ -226,6 +237,9 @@ export const updateModelChannelBindings = async ({
         if (!patch) return;
         assertValid();
         await client.update(channelId, patch);
+        const channelLabel = latestChannel.name?.trim() || String(channelId);
+        if (action === 'add') addedChannels.push(channelLabel);
+        else removedChannels.push(channelLabel);
       }
     });
 
@@ -233,6 +247,23 @@ export const updateModelChannelBindings = async ({
     ...uniqueAddIds.map((channelId) => runBindingWrite(channelId, 'add')),
     ...uniqueRemoveIds.map((channelId) => runBindingWrite(channelId, 'remove'))
   ]);
+
+  if (audit && auditModel && (addedChannels.length > 0 || removedChannels.length > 0)) {
+    await recordModelUpdateAudit({
+      channelType,
+      audit,
+      model: {
+        modelId: auditModel.modelId,
+        name: auditModel.name,
+        model: trimmedModel,
+        provider: auditModel.provider
+      },
+      params: {
+        ...(addedChannels.length > 0 ? { addedChannels } : {}),
+        ...(removedChannels.length > 0 ? { removedChannels } : {})
+      }
+    });
+  }
 };
 
 /**

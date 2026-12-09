@@ -13,6 +13,9 @@ import {
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { readFromSecondary } from '../../../common/mongo/utils';
+import { MongoTeamMember } from '../team/teamMemberSchema';
+import { MongoTeam } from '../team/teamSchema';
 import type {
   AdminAuditEventEnum,
   AuditEventEnum,
@@ -104,6 +107,38 @@ export function getI18nInformLevel(level: string): string {
   if (level === 'emergency') return i18nT('account_team:inform_level_emergency');
   return i18nT('common:UnKnow');
 }
+
+/** 解析管理员持久化操作者成员 ID：按团队真实所有者（MongoTeam.ownerId）查出自有团队成员锚点，避免切换至客户团队后随客户团队删除而失效。 */
+export const resolvePersistentAdminAuditTmbId = async ({
+  userId,
+  fallbackTmbId
+}: {
+  userId: string;
+  fallbackTmbId: string;
+}): Promise<string> => {
+  const ownedTeam = await MongoTeam.findOne(
+    {
+      ownerId: userId,
+      $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }]
+    },
+    '_id',
+    readFromSecondary
+  )
+    .sort({ _id: 1 })
+    .lean()
+    .catch(() => null);
+  if (ownedTeam?._id) {
+    const ownMember = await MongoTeamMember.findOne(
+      { teamId: ownedTeam._id, userId },
+      '_id',
+      readFromSecondary
+    )
+      .lean()
+      .catch(() => null);
+    if (ownMember?._id) return String(ownMember._id);
+  }
+  return String(fallbackTmbId);
+};
 
 const AUDIT_MAX_ATTEMPTS = 4;
 const AUDIT_RETRY_DELAY_MS = 500;

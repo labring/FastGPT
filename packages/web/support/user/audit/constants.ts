@@ -106,6 +106,56 @@ export const adminAuditLogMap = {
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]: {
     typeLabel: i18nT('account_team:admin_update_moderation_policy')
+  },
+
+  // Model & Channel
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL]: {
+    typeLabel: i18nT('account_team:admin_create_model')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL]: {
+    typeLabel: i18nT('account_team:admin_update_model')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS]: {
+    typeLabel: i18nT('account_team:admin_update_model_status')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER]: {
+    typeLabel: i18nT('account_team:admin_update_model_order')
+  },
+  [AdminAuditEventEnum.ADMIN_DELETE_MODEL]: {
+    typeLabel: i18nT('account_team:admin_delete_model')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL]: {
+    typeLabel: i18nT('account_team:admin_update_default_model')
+  },
+  [AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON]: {
+    typeLabel: i18nT('account_team:admin_import_models_json')
+  },
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:admin_create_model_channel')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:admin_update_model_channel')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS]: {
+    typeLabel: i18nT('account_team:admin_update_model_channel_status')
+  },
+  [AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:admin_delete_model_channel')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG]: {
+    typeLabel: i18nT('account_team:admin_update_model_status_config')
+  },
+  [AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM]: {
+    typeLabel: i18nT('account_team:admin_create_model_deprecation_inform')
+  },
+  [AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM]: {
+    typeLabel: i18nT('account_team:admin_terminate_model_deprecation_inform')
+  },
+  [AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM]: {
+    typeLabel: i18nT('account_team:admin_retry_model_deprecation_inform')
+  },
+  [AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM]: {
+    typeLabel: i18nT('account_team:admin_recover_model_deprecation_inform')
   }
 };
 
@@ -657,5 +707,46 @@ export const auditLogMap = {
     content: i18nT('account_team:log_transfer_skill_ownership'),
     typeLabel: i18nT('account_team:transfer_skill_ownership'),
     params: {} as AuditEventParamsType[AuditEventEnum.TRANSFER_SKILL_OWNERSHIP]
+  },
+  // Model & Channel
+  [AuditEventEnum.CREATE_MODEL]: {
+    typeLabel: i18nT('account_team:create_model'),
+    params: {} as AuditEventParamsType[AuditEventEnum.CREATE_MODEL]
+  },
+  [AuditEventEnum.UPDATE_MODEL]: {
+    typeLabel: i18nT('account_team:update_model'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL]
+  },
+  [AuditEventEnum.UPDATE_MODEL_STATUS]: {
+    typeLabel: i18nT('account_team:update_model_status'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_STATUS]
+  },
+  [AuditEventEnum.UPDATE_MODEL_ORDER]: {
+    typeLabel: i18nT('account_team:update_model_order'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_ORDER]
+  },
+  [AuditEventEnum.DELETE_MODEL]: {
+    typeLabel: i18nT('account_team:delete_model'),
+    params: {} as AuditEventParamsType[AuditEventEnum.DELETE_MODEL]
+  },
+  [AuditEventEnum.UPDATE_MODEL_COLLABORATOR]: {
+    typeLabel: i18nT('account_team:update_model_collaborator'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_COLLABORATOR]
+  },
+  [AuditEventEnum.CREATE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:create_model_channel'),
+    params: {} as AuditEventParamsType[AuditEventEnum.CREATE_MODEL_CHANNEL]
+  },
+  [AuditEventEnum.UPDATE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:update_model_channel'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_CHANNEL]
+  },
+  [AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS]: {
+    typeLabel: i18nT('account_team:update_model_channel_status'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS]
+  },
+  [AuditEventEnum.DELETE_MODEL_CHANNEL]: {
+    typeLabel: i18nT('account_team:delete_model_channel'),
+    params: {} as AuditEventParamsType[AuditEventEnum.DELETE_MODEL_CHANNEL]
   }
 } as const;

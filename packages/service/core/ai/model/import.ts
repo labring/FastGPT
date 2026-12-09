@@ -131,7 +131,11 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
         })),
         { session }
       );
+    const updatedCount = resolvedModels.filter((model) => model.isExistingModel).length;
     return {
+      totalCount: resolvedModels.length,
+      createdCount: resolvedModels.length - updatedCount,
+      updatedCount,
       renamedModels: resolvedModels.flatMap((model) => {
         const oldModel = existingModelMap.get(model.modelId)?.model;
         return oldModel && oldModel !== model.model
