@@ -1,5 +1,9 @@
 import z from 'zod';
-import { I18nUnionStringSchema } from '@fastgpt/global/common/i18n/type';
+import {
+  I18nUnionStringSchema,
+  LocaleList,
+  type I18nStringType
+} from '@fastgpt/global/common/i18n/type';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { PluginToolTagSchema } from '@fastgpt/global/core/plugin/type';
@@ -11,7 +15,7 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
  * - 字符串原样保留，`null`/`undefined` 归约为 `''`；
  * - 多语言对象严格区分键缺失/`null` 与显式空串 `''`：
  *   - `zh-CN` 缺失或非字符串时按旧 `parseI18nString` 回退语义以 `en` 补齐，避免补空串阻断回退；
- *   - 可选语言键（`zh-Hant` / `ko-KR` / `tr-TR`）仅在值为字符串时挂载，绝不写入 `undefined` 自有属性阻断 `lang in str` 回退。
+ *   - `LocaleList` 中的可选语言键仅在值为字符串时挂载，绝不写入 `undefined` 自有属性阻断 `lang in str` 回退。
  */
 const normalizePersistedTagName = (raw: unknown): unknown => {
   if (typeof raw === 'string') {
@@ -26,24 +30,15 @@ const normalizePersistedTagName = (raw: unknown): unknown => {
 
   const en = typeof raw.en === 'string' ? raw.en : '';
   const zhCN = typeof raw['zh-CN'] === 'string' ? raw['zh-CN'] : en;
-  const normalized: {
-    en: string;
-    'zh-CN': string;
-    'zh-Hant'?: string;
-    'ko-KR'?: string;
-    'tr-TR'?: string;
-  } = {
+  const normalized: I18nStringType = {
     en,
     'zh-CN': zhCN
   };
-  if (typeof raw['zh-Hant'] === 'string') {
-    normalized['zh-Hant'] = raw['zh-Hant'];
-  }
-  if (typeof raw['ko-KR'] === 'string') {
-    normalized['ko-KR'] = raw['ko-KR'];
-  }
-  if (typeof raw['tr-TR'] === 'string') {
-    normalized['tr-TR'] = raw['tr-TR'];
+  for (const locale of LocaleList) {
+    if (locale === 'en' || locale === 'zh-CN') continue;
+    if (typeof raw[locale] === 'string') {
+      normalized[locale] = raw[locale];
+    }
   }
   return normalized;
 };

@@ -7,6 +7,7 @@ import zhCNChat from '@fastgpt/web/i18n/zh-CN/chat.json';
 import zhHantChat from '@fastgpt/web/i18n/zh-Hant/chat.json';
 import koKRChat from '@fastgpt/web/i18n/ko-KR/chat.json';
 import trTRChat from '@fastgpt/web/i18n/tr-TR/chat.json';
+import arChat from '@fastgpt/web/i18n/ar/chat.json';
 
 /**
  * 会话标题固定文案的双份一致性校验。
@@ -20,7 +21,8 @@ const chatResources: Record<localeType, Record<string, string>> = {
   'zh-CN': zhCNChat,
   'zh-Hant': zhHantChat,
   'ko-KR': koKRChat,
-  'tr-TR': trTRChat
+  'tr-TR': trTRChat,
+  ar: arChat
 };
 
 const i18nKeyMap: Record<ChatFixedTitleKey, string> = {

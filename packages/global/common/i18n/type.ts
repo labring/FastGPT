@@ -5,7 +5,8 @@ export const I18nStringSchema = z.object({
   'zh-CN': z.string(),
   'zh-Hant': z.string().optional(),
   'ko-KR': z.string().optional(),
-  'tr-TR': z.string().optional()
+  'tr-TR': z.string().optional(),
+  ar: z.string().optional()
 });
 export type I18nStringType = z.infer<typeof I18nStringSchema>;
 
@@ -14,11 +15,12 @@ export enum LangEnum {
   'zh_Hant' = 'zh-Hant',
   'en' = 'en',
   'ko_KR' = 'ko-KR',
-  'tr_TR' = 'tr-TR'
+  'tr_TR' = 'tr-TR',
+  'ar' = 'ar'
 }
 
 export type localeType = `${LangEnum}`;
-export const LocaleList = ['en', 'zh-CN', 'zh-Hant', 'ko-KR', 'tr-TR'] as const;
+export const LocaleList = ['en', 'zh-CN', 'zh-Hant', 'ko-KR', 'tr-TR', 'ar'] as const;
 const localeSet: ReadonlySet<string> = new Set(LocaleList);
 
 // 保留必填与非空字符串校验，仅将当前版本不识别的非空语言标识回退为英文。
@@ -52,6 +54,10 @@ export const langMap = {
   [LangEnum.tr_TR]: {
     label: 'Türkçe (Türkiye)',
     avatar: 'common/language/Turkey'
+  },
+  [LangEnum.ar]: {
+    label: 'العربية',
+    avatar: 'common/language/translate'
   }
 };
 
