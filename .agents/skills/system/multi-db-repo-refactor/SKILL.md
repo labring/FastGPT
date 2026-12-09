@@ -75,7 +75,7 @@ packages/service/test/<domain>/service.unit.test.ts
 
 ## 4. 5 步落地与验证流程
 
-1. **盘点调用面**：检索目标 `MongoXxx` 在 `packages/`、`projects/`、`pro/admin/` 中的全部生产与测试引用，按自底向上顺序优先切调用点 `<= 15` 的叶子表。
+1. **盘点调用面**：检索目标 `MongoXxx` 在 `packages/`、`projects/`、`pro/admin/` 中的全部生产与测试引用，按自底向上顺序优先切调用点 `<= 15` 的叶子表。迁移前用同一条已发布数据沿现有读写调用方核对旧行为，例如区分字段缺省与显式 null、资源所属团队与当前操作团队。把相关样本用于迁移前后对照，见[基线验证](../pr-review/references/multi-db-dal-review.md#1-隔离原则与验证基线)。
 2. **编写领域仓储并登记边界**：按第 2–3 节落地 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts`（Phase 1B 补 `oceanbase/{table,repo}.ts`），登记 `registry.ts` 与 `packages/dal/package.json` `exports`。
 3. **迁调用方并清退旧代码**：封装 `XxxService`，迁移全部生产与测试调用方（涉及 `pro` 同步修改并更新 `pro` submodule 指针），物理删除旧 `schema.ts` / 失效类型并确认非 `migration/` 零残留。
 4. **运行最小验证集（复用 `@fastgpt/dal/testing`）**：
