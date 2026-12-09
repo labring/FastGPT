@@ -18,7 +18,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { ReplaceModelReferencesBody } from '@fastgpt/global/openapi/core/ai/model/references';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -42,6 +42,11 @@ import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
+import {
+  createWorkflowResourceContext,
+  filterWorkflowToolList,
+  hasWorkflowResource
+} from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   countAppVersionDocs,
@@ -1811,5 +1816,127 @@ describe('replace team model references', () => {
       { type: 'model', id: activeLlm.modelId },
       { type: 'tool', id: toolId, data: { toolNames: ['search'] } }
     ]);
+  });
+
+  it('does not widen unrecoverable explicit tool scopes to whole-toolset authorization across derived publish and in-place heal', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const wholeToolId = String(new Types.ObjectId());
+    const emptyScopeToolId = String(new Types.ObjectId());
+    const recoverableToolId = String(new Types.ObjectId());
+    const objectScopeToolId = String(new Types.ObjectId());
+    const stringScopeToolId = String(new Types.ObjectId());
+    const nullItemsToolId = String(new Types.ObjectId());
+    const invalidDataToolId = String(new Types.ObjectId());
+
+    const storedToolResources = [
+      { type: 'tool', id: wholeToolId },
+      { type: 'tool', id: emptyScopeToolId, data: { toolNames: [] } },
+      { type: 'tool', id: recoverableToolId, data: { toolNames: ['search', null] } },
+      {
+        type: 'tool',
+        id: objectScopeToolId,
+        data: { toolNames: { allow: 'search' } }
+      },
+      { type: 'tool', id: stringScopeToolId, data: { toolNames: 'search' } },
+      { type: 'tool', id: nullItemsToolId, data: { toolNames: [null, ''] } },
+      { type: 'tool', id: invalidDataToolId, data: 'search' }
+    ];
+
+    const { appId: publishAppId, published: publishVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-rewrite-scope', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+    const { appId: inPlaceAppId, published: inPlaceVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-inplace-scope', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+
+    const publishUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(publishVersion._id)) },
+      {
+        $set: {
+          resources: [{ type: 'model', id: 'expired-llm' }, ...storedToolResources]
+        }
+      }
+    );
+    expect(publishUpdateRes.modifiedCount).toBe(1);
+    const inPlaceUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(inPlaceVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: activeLlm.modelId },
+            { type: 'model', id: 'expired-llm' },
+            ...storedToolResources
+          ]
+        }
+      }
+    );
+    expect(inPlaceUpdateRes.modifiedCount).toBe(1);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const expectedResources: AppResourcesType = (
+      [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'tool', id: wholeToolId },
+        { type: 'tool', id: emptyScopeToolId },
+        { type: 'tool', id: recoverableToolId, data: { toolNames: ['search'] } }
+      ] satisfies AppResourcesType
+    ).sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+
+    const assertPermissionBoundary = (resources: AppResourcesType) => {
+      expect(resources).toEqual(expectedResources);
+
+      const context = createWorkflowResourceContext({ resources });
+      const allSubTools = [{ name: 'search' }, { name: 'delete' }];
+
+      // 合法整组授权与空数组整组授权保持整组权限
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: wholeToolId, toolName: 'delete' })
+      ).toBe(true);
+      expect(filterWorkflowToolList({ context, appId: wholeToolId, tools: allSubTools })).toEqual(
+        allSubTools
+      );
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: emptyScopeToolId, toolName: 'delete' })
+      ).toBe(true);
+
+      // 可恢复子工具数组仅授权恢复出的子集
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: recoverableToolId, toolName: 'search' })
+      ).toBe(true);
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: recoverableToolId, toolName: 'delete' })
+      ).toBe(false);
+      expect(
+        filterWorkflowToolList({ context, appId: recoverableToolId, tools: allSubTools })
+      ).toEqual([{ name: 'search' }]);
+
+      // 所有显式不可恢复范围均不得扩大为整组授权
+      for (const blockedToolId of [
+        objectScopeToolId,
+        stringScopeToolId,
+        nullItemsToolId,
+        invalidDataToolId
+      ]) {
+        expect(
+          hasWorkflowResource({ context, type: 'tool', id: blockedToolId, toolName: 'search' })
+        ).toBe(false);
+        expect(
+          hasWorkflowResource({ context, type: 'tool', id: blockedToolId, toolName: 'delete' })
+        ).toBe(false);
+      }
+    };
+
+    const publishSaved = await readPublished(publishAppId);
+    expect(String(publishSaved.version._id)).not.toBe(String(publishVersion._id));
+    assertPermissionBoundary(publishSaved.version.resources ?? []);
+
+    const inPlaceSaved = await readPublished(inPlaceAppId);
+    expect(String(inPlaceSaved.version._id)).toBe(String(inPlaceVersion._id));
+    assertPermissionBoundary(inPlaceSaved.version.resources ?? []);
   });
 });

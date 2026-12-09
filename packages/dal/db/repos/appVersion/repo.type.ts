@@ -4,6 +4,7 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { NumSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
+  AppResourceSchema,
   AppResourcesSchema,
   AppResourceTypeSchema,
   type AppResource,
@@ -35,40 +36,48 @@ const StoredResourcesReadSchema = z.preprocess(
   z.array(z.unknown()).optional()
 );
 
-/** 恢复历史 `toolNames` 中的非空字符串项，避免含 `null` 脏项时整条工具引用被丢弃。 */
-const ReadableToolDataSchema = z.preprocess(
-  (value) => {
-    if (!isPlainRecord(value) || !Array.isArray(value.toolNames)) return undefined;
-    const toolNames = value.toolNames.filter(
-      (name): name is string => typeof name === 'string' && name.length > 0
-    );
-    return toolNames.length > 0 ? { toolNames } : undefined;
-  },
-  z.object({ toolNames: z.array(z.string()).optional() }).optional()
-);
+/**
+ * 在交由共享 `AppResourceSchema` 校验前执行单次读兼容归一化：
+ * - 合法整组工具授权（缺省 `data`、`data: {}`、缺省 `toolNames` 或显式空数组 `toolNames: []`）原样放行；
+ * - 含脏项的非空 `toolNames` 数组仅在存在至少一个非空字符串子工具名时收敛为可恢复字符串子集；
+ * - 显式存在但不可恢复的子工具范围（非对象 `data`、非数组 `toolNames` 或全为脏项/空串的非空数组）不得降级为缺省 `data`，
+ *   由 `AppResourceSchema` 拒绝并在外层过滤排除，避免运行时与模型替换将其扩大为整组工具授权。
+ */
+const normalizeReadableAppResource = (value: unknown): unknown => {
+  if (!isPlainRecord(value) || value.type !== 'tool') {
+    return value;
+  }
 
-const ReadableAppResourceSchema = z
-  .discriminatedUnion('type', [
-    z.object({
-      type: z.literal('tool'),
-      id: z.string(),
-      data: ReadableToolDataSchema
-    }),
-    z.object({
-      type: strictEnum(['model', 'agent', 'dataset', 'skill'], {
-        reason: '资源快照读契约判别联合键，非法类型由外层 catch 过滤'
-      }),
-      id: z.string()
-    })
-  ])
-  .transform((resource): AppResource => {
-    if (resource.type === 'tool' && resource.data === undefined) {
-      return { type: 'tool', id: resource.id };
+  const { data } = value;
+  if (data === undefined || !isPlainRecord(data)) {
+    return value;
+  }
+
+  const { toolNames } = data;
+  if (toolNames === undefined || !Array.isArray(toolNames) || toolNames.length === 0) {
+    return value;
+  }
+
+  const validToolNames = toolNames.filter(
+    (name): name is string => typeof name === 'string' && name.length > 0
+  );
+  if (validToolNames.length === 0) {
+    // 显式非空 `toolNames` 数组全部为不可恢复脏项/空串：显式拒绝，防止 `['']` 通过 `z.string()` 后被清空成整组授权。
+    return null;
+  }
+
+  return {
+    ...value,
+    data: {
+      ...data,
+      toolNames: validToolNames
     }
-    return resource;
-  });
+  };
+};
 
-/** 资源快照反查与事务权威重读单一读契约：非数组归一化为 `undefined`，数组逐项保留合法或可恢复 `AppResource`。 */
+const ReadableAppResourceSchema = z.preprocess(normalizeReadableAppResource, AppResourceSchema);
+
+/** 资源快照反查与事务权威重读单一读契约：非数组归一化为 `undefined`，数组逐项经共享 `AppResourceSchema` 保留合法或可恢复 `AppResource`。 */
 const ValidatedAppResourcesReadSchema = z.preprocess(
   (value) => (Array.isArray(value) ? value : undefined),
   z

@@ -973,7 +973,28 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        // 6. 含非法项与可恢复工具项的数组 resources：宽读与写回权威重读保留原始数组，只读资源反查窄视图过滤坏项并恢复有效 toolNames
+        // 6. 含非法项、合法整组工具、可恢复子工具与显式不可恢复子工具范围的数组 resources：
+        // 宽读保留原始数组供草稿基线防提权；资源窄视图仅保留合法整组授权与可恢复字符串子集，排除显式不可恢复范围防越权扩大。
+        const rawMixedResources = [
+          { invalid: true },
+          { type: 'model', id: 'valid-m1' },
+          { type: 'tool', id: 'whole-tool-omitted' },
+          { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+          { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+          { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search', null, ''] } },
+          {
+            type: 'tool',
+            id: 'unrecoverable-object-scope',
+            data: { toolNames: { allow: 'search' } }
+          },
+          { type: 'tool', id: 'unrecoverable-string-scope', data: { toolNames: 'search' } },
+          { type: 'tool', id: 'unrecoverable-number-scope', data: { toolNames: 123 } },
+          { type: 'tool', id: 'unrecoverable-null-scope', data: { toolNames: null } },
+          { type: 'tool', id: 'unrecoverable-null-items', data: { toolNames: [null, ''] } },
+          { type: 'tool', id: 'unrecoverable-empty-string-item', data: { toolNames: [''] } },
+          { type: 'tool', id: 'unrecoverable-non-object-data', data: 'search' },
+          { type: 'tool', id: 'unrecoverable-null-data', data: null }
+        ];
         await ctx.insertRawRow({
           table: AppVersionCollectionName,
           row: {
@@ -984,11 +1005,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             nodes: [],
             edges: [],
             versionName: 'mixed-resources-array-row',
-            resources: [
-              { invalid: true },
-              { type: 'model', id: 'valid-m1' },
-              { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search', null] } }
-            ]
+            resources: rawMixedResources
           }
         });
 
@@ -1070,23 +1087,24 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(emptyResNarrow).toEqual({ _id: explicitEmptyResourcesId, resources: [] });
 
-        // 含非法项与可恢复工具项数组：宽读保留原始数组供草稿基线防提权，资源窄视图（单查与反查共用单一契约）过滤坏项并保留可恢复工具子范围
+        // 含非法项、合法整组工具、可恢复工具项与显式不可恢复范围的数组：
+        // 宽读保留原始数组供草稿基线防提权；资源窄视图保留合法整组授权与可恢复子集，排除所有显式不可恢复范围绝不降级成整组授权。
         const mixedArrayDoc = await repo.findByIdAndAppId({ id: corruptedArrayResourcesId, appId });
-        expect(mixedArrayDoc?.resources).toEqual([
-          { invalid: true },
+        expect(mixedArrayDoc?.resources).toEqual(rawMixedResources);
+        const expectedReadableResources = [
           { type: 'model', id: 'valid-m1' },
-          { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search', null] } }
-        ]);
+          { type: 'tool', id: 'whole-tool-omitted' },
+          { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+          { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+          { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search'] } }
+        ];
         const mixedArrayResources = await repo.findResourcesByIdAndAppId({
           id: corruptedArrayResourcesId,
           appId
         });
         expect(mixedArrayResources).toEqual({
           _id: corruptedArrayResourcesId,
-          resources: [
-            { type: 'model', id: 'valid-m1' },
-            { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search'] } }
-          ]
+          resources: expectedReadableResources
         });
         const mixedArrayLookup = await repo.findResourcesByIdsAndResourceMatchers({
           ids: [corruptedArrayResourcesId],
@@ -1095,10 +1113,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         expect(mixedArrayLookup).toEqual([
           {
             _id: corruptedArrayResourcesId,
-            resources: [
-              { type: 'model', id: 'valid-m1' },
-              { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search'] } }
-            ]
+            resources: expectedReadableResources
           }
         ]);
 
