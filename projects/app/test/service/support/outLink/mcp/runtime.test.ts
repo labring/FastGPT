@@ -22,6 +22,9 @@ import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
 import { OutLinkMcpStreamableErrorSchema } from '@fastgpt/global/openapi/support/outLink/api';
+import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 
 // SDK 协议测试使用真实的 NextAPI 包装器和 HTTP 响应出口。
 vi.unmock('@fastgpt/service/common/http/entry');
@@ -318,6 +321,7 @@ describe('OutLink single-app MCP runtime', () => {
       nullValue: null
     };
     const storedValue = 'configured default';
+    const defaultValue = 'declared default';
     mocks.findActiveTeamApp.mockResolvedValue(workflowTool);
     mocks.authAppByTmbId.mockResolvedValue({ app: workflowTool });
     mocks.getAppLatestVersion.mockResolvedValue({
@@ -339,8 +343,16 @@ describe('OutLink single-app MCP runtime', () => {
               label: key,
               renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
               valueType: WorkflowIOValueTypeEnum.any,
-              value: storedValue
-            }))
+              value: storedValue,
+              defaultValue
+            })),
+            {
+              key: 'omittedDefault',
+              label: 'Omitted default',
+              renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+              valueType: WorkflowIOValueTypeEnum.any,
+              defaultValue
+            }
           ],
           outputs: []
         }
@@ -358,20 +370,17 @@ describe('OutLink single-app MCP runtime', () => {
       inputs: { colors: ['1'], ...anyInputs }
     });
 
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtimeNodes: [
-          expect.objectContaining({
-            inputs: [
-              expect.objectContaining({ key: 'colors', value: ['1'] }),
-              ...Object.entries({ ...anyInputs, omittedValue: storedValue }).map(([key, value]) =>
-                expect.objectContaining({ key, value })
-              )
-            ]
-          })
-        ]
-      })
-    );
+    const dispatched = vi.mocked(dispatchWorkFlow).mock.lastCall?.[0];
+    if (!dispatched) throw new Error('Expected workflow dispatch');
+    const [node] = dispatched.runtimeNodes;
+    const variableState = await WorkflowVariableState.create({ ...dispatched, timezone: 'UTC' });
+
+    expect(getWorkflowNodeRunParams({ node, runtimeNodesMap: new Map(), variableState })).toEqual({
+      colors: ['1'],
+      ...anyInputs,
+      omittedValue: storedValue,
+      omittedDefault: defaultValue
+    });
   });
 
   it.each(['canSelectAudio', 'canSelectVideo', 'canSelectCustomFileExtension'] as const)(
