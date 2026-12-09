@@ -7,7 +7,7 @@ import { getInitChatInfo } from '@/web/core/chat/api';
 
 const mocks = vi.hoisted(() => ({
   getInitChatInfo: vi.fn(),
-  onTriggerRefresh: undefined as (() => void) | undefined
+  onLogMutation: undefined as ((mutation: Promise<boolean>) => void) | undefined
 }));
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -36,8 +36,12 @@ vi.mock('next/dynamic', async () => {
   const React = await import('react');
   return {
     default: () =>
-      function DynamicStub({ onTriggerRefresh }: { onTriggerRefresh?: () => void }) {
-        mocks.onTriggerRefresh = onTriggerRefresh;
+      function DynamicStub({
+        onLogMutation
+      }: {
+        onLogMutation?: (mutation: Promise<boolean>) => void;
+      }) {
+        mocks.onLogMutation = onLogMutation;
         return React.createElement('div', { 'data-testid': 'chat-box-stub' });
       }
   };
@@ -115,7 +119,7 @@ describe('DetailLogsModal refresh notification', () => {
     })) as any;
 
     vi.clearAllMocks();
-    mocks.onTriggerRefresh = undefined;
+    mocks.onLogMutation = undefined;
     vi.mocked(getInitChatInfo).mockResolvedValue({
       title: 'Test Chat',
       variables: {},
@@ -138,10 +142,10 @@ describe('DetailLogsModal refresh notification', () => {
 
   const renderModal = async ({
     onClose,
-    onRefreshLog
+    onLogMutation
   }: {
     onClose: () => void;
-    onRefreshLog: () => void;
+    onLogMutation: (mutation: Promise<boolean>) => void;
   }) => {
     await act(async () => {
       root.render(
@@ -150,7 +154,7 @@ describe('DetailLogsModal refresh notification', () => {
             appId: 'app-1',
             chatId: 'chat-1',
             onClose,
-            onRefreshLog
+            onLogMutation
           })
         })
       );
@@ -166,55 +170,26 @@ describe('DetailLogsModal refresh notification', () => {
     });
   };
 
-  it('does not trigger row refresh when closed without mutations', async () => {
+  it('forwards onLogMutation to ChatBox and closes cleanly without emitting mutations', async () => {
     const onClose = vi.fn();
-    const onRefreshLog = vi.fn();
-    await renderModal({ onClose, onRefreshLog });
+    const onLogMutation = vi.fn();
+    await renderModal({ onClose, onLogMutation });
+
+    expect(mocks.onLogMutation).toBe(onLogMutation);
 
     await clickClose();
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onRefreshLog).not.toHaveBeenCalled();
+    expect(onLogMutation).not.toHaveBeenCalled();
   });
 
-  it('coalesces mutations while open and refreshes once on close', async () => {
-    const onClose = vi.fn();
-    const onRefreshLog = vi.fn();
-    await renderModal({ onClose, onRefreshLog });
-
-    expect(mocks.onTriggerRefresh).toBeTypeOf('function');
-    mocks.onTriggerRefresh!();
-    mocks.onTriggerRefresh!();
-    expect(onRefreshLog).not.toHaveBeenCalled();
-
-    await clickClose();
-    await clickClose();
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onRefreshLog).toHaveBeenCalledTimes(1);
-  });
-
-  it('still refreshes the row if an in-flight mutation finishes after closing', async () => {
-    const onClose = vi.fn();
-    const onRefreshLog = vi.fn();
-    await renderModal({ onClose, onRefreshLog });
-
-    const triggerRefresh = mocks.onTriggerRefresh!;
-    await clickClose();
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onRefreshLog).not.toHaveBeenCalled();
-
-    triggerRefresh();
-    expect(onRefreshLog).toHaveBeenCalledTimes(1);
-  });
-
-  it('closes without triggering row refresh when loading chat detail fails', async () => {
+  it('closes without emitting mutations when loading chat detail fails', async () => {
     vi.mocked(getInitChatInfo).mockRejectedValueOnce(new Error('not found'));
     const onClose = vi.fn();
-    const onRefreshLog = vi.fn();
-    await renderModal({ onClose, onRefreshLog });
+    const onLogMutation = vi.fn();
+    await renderModal({ onClose, onLogMutation });
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onRefreshLog).not.toHaveBeenCalled();
+    expect(onLogMutation).not.toHaveBeenCalled();
   });
 });

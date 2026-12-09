@@ -21,6 +21,7 @@ export const buildAppChatLogFilter = ({
   sources,
   tmbIds,
   outLinkUids,
+  chatId,
   chatSearch,
   searchType,
   feedbackType,
@@ -28,6 +29,7 @@ export const buildAppChatLogFilter = ({
   errorFilter
 }: Omit<getAppChatLogsBody, 'pageNum' | 'pageSize'> & {
   appId: string;
+  chatId?: string;
   searchType?: AppChatLogSearchType;
 }): FilterQuery<ChatSchemaType> => {
   const conditions: FilterQuery<ChatSchemaType>[] = [
@@ -55,6 +57,9 @@ export const buildAppChatLogFilter = ({
       ...(outLinkUids?.length ? [{ outLinkUid: { $in: outLinkUids } }] : [])
     ];
     conditions.push(users.length ? { $or: users } : { _id: { $in: [] } });
+  }
+  if (chatId) {
+    conditions.push({ chatId });
   }
   if (chatSearch && (searchType === 'chatId' || chatSearch.trim())) {
     if (searchType === 'chatId') {

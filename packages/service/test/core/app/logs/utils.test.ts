@@ -44,6 +44,19 @@ describe('buildAppChatLogFilter', () => {
     });
   });
 
+  it('combines exact chatId filter with title search without overriding title matching', () => {
+    const filter = buildAppChatLogFilter({
+      ...params,
+      chatId: 'Ab.C',
+      chatSearch: 'needle',
+      searchType: 'title'
+    });
+    expect(filter.$and).toContainEqual({ chatId: 'Ab.C' });
+    expect(filter.$and).toContainEqual({
+      $or: [{ title: /needle/i }, { customTitle: /needle/i }]
+    });
+  });
+
   it('matches only the selected field in MongoDB', async () => {
     const appId = new Types.ObjectId();
     const teamId = new Types.ObjectId();
@@ -87,15 +100,40 @@ describe('buildAppChatLogFilter', () => {
         .sort();
     expect(await ids('chatId')).toEqual(['Ab.C']);
     expect(await ids('title')).toEqual(['Ab.C-extra', 'ab.c']);
+
+    const exactWithTitle = async (chatId: string) =>
+      (
+        await MongoChat.collection
+          .find(buildAppChatLogFilter({ ...filter, chatId, searchType: 'title' }))
+          .toArray()
+      ).map((item) => item.chatId);
+    expect(await exactWithTitle('Ab.C-extra')).toEqual(['Ab.C-extra']);
+    expect(await exactWithTitle('Ab.C')).toEqual([]);
   });
 
   it('accepts the mode in search and export but preserves the list contract', () => {
     const input = { ...params, chatSearch: 'Ab.C', searchType: 'chatId' };
-    expect(SearchAppChatLogsBodySchema.parse(input).searchType).toBe('chatId');
+    expect(SearchAppChatLogsBodySchema.parse({ ...input, chatId: 'Ab.C' })).toMatchObject({
+      chatId: 'Ab.C',
+      searchType: 'chatId'
+    });
+    expect(SearchAppChatLogsBodySchema.safeParse({ ...input, chatId: '' }).success).toBe(false);
+    expect(
+      ExportChatLogsBodySchema.parse({
+        ...input,
+        chatId: 'Ab.C',
+        title: '',
+        sourcesMap: {},
+        logKeys: []
+      })
+    ).not.toHaveProperty('chatId');
     expect(
       ExportChatLogsBodySchema.parse({ ...input, title: '', sourcesMap: {}, logKeys: [] })
         .searchType
     ).toBe('chatId');
+    expect(GetAppChatLogsBodySchema.parse({ ...input, chatId: 'Ab.C' })).not.toHaveProperty(
+      'chatId'
+    );
     expect(GetAppChatLogsBodySchema.parse(input)).not.toHaveProperty('searchType');
     expect(SearchAppChatLogsBodySchema.safeParse({ ...input, searchType: 'invalid' }).success).toBe(
       false

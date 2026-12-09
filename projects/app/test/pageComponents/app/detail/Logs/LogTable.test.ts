@@ -8,6 +8,10 @@ import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api
 const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
 const setSelectedItemsMock = vi.hoisted(() => vi.fn());
+const detailModalState = vi.hoisted(() => ({
+  onLogMutation: undefined as ((mutation: Promise<boolean>) => void) | undefined,
+  onClose: undefined as (() => void) | undefined
+}));
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 vi.mock('next/dynamic', async () => {
@@ -17,12 +21,14 @@ vi.mock('next/dynamic', async () => {
       function DetailLogsModalStub({
         chatId,
         onClose,
-        onRefreshLog
+        onLogMutation
       }: {
         chatId: string;
         onClose: () => void;
-        onRefreshLog?: () => void;
+        onLogMutation?: (mutation: Promise<boolean>) => void;
       }) {
+        detailModalState.onLogMutation = onLogMutation;
+        detailModalState.onClose = onClose;
         return React.createElement(
           'div',
           { 'data-testid': 'detail-logs-modal', 'data-chat-id': chatId },
@@ -31,8 +37,8 @@ vi.mock('next/dynamic', async () => {
             'button',
             {
               onClick: () => {
+                onLogMutation?.(Promise.resolve(true));
                 onClose();
-                onRefreshLog?.();
               }
             },
             'mutate-and-close-detail'
@@ -227,6 +233,8 @@ describe('LogTable identity columns UI', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.clear();
     vi.clearAllMocks();
+    detailModalState.onLogMutation = undefined;
+    detailModalState.onClose = undefined;
     translate.mockImplementation((key: string) => key);
     vi.mocked(getLogKeys).mockResolvedValue({ logKeys: [] });
     vi.mocked(searchAppChatLogs).mockImplementation(async () => ({ list: getLogRows() }));
@@ -631,8 +639,9 @@ describe('LogTable identity columns UI', () => {
     expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
     expect(vi.mocked(searchAppChatLogs).mock.calls[2][0]).toEqual(
       expect.objectContaining({
-        chatSearch: 'chat-2',
-        searchType: 'chatId',
+        chatId: 'chat-2',
+        chatSearch: undefined,
+        searchType: 'title',
         cursor: undefined
       })
     );
@@ -727,5 +736,260 @@ describe('LogTable identity columns UI', () => {
     );
     expect(container.querySelector('tbody')?.textContent).toContain('Filtered Log');
     expect(container.textContent).not.toContain('common:load_failed');
+  });
+
+  it('waits for in-flight undo mutation before refreshing so reverted unread log is not removed', async () => {
+    const base = getLogRows()[0];
+    let resolveUndo!: (succeeded: boolean) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log', markCount: 0 }],
+        nextCursor: undefined
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log', markCount: 1 }],
+        nextCursor: undefined
+      });
+
+    await render();
+    await click(container.querySelector('tbody tr'));
+
+    // 1. 先标已读并成功落库，再发起标回未读（仍在途），随后立即关闭抽屉。
+    await act(async () => {
+      detailModalState.onLogMutation?.(Promise.resolve(true));
+      await Promise.resolve();
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveUndo = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+      await Promise.resolve();
+    });
+
+    // 在途撤销尚未结算前不得提前回查或移除行。
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log');
+
+    // 2. 撤销写入落库后再按最终状态回查一次，记录保留并更新。
+    await act(async () => {
+      resolveUndo(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[1][0]).toEqual(
+      expect.objectContaining({ chatId: 'chat-1', cursor: undefined })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log');
+  });
+
+  it('still refreshes after a failed follow-up write when an earlier write had succeeded, and skips when all fail', async () => {
+    const base = getLogRows()[0];
+    let resolveSecond!: (succeeded: boolean) => void;
+    let resolveOnlyFailed!: (succeeded: boolean) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [
+          { ...base, _id: 'row-1', chatId: 'chat-1', title: 'Row One' },
+          { ...base, _id: 'row-2', chatId: 'chat-2', title: 'Row Two' }
+        ],
+        nextCursor: undefined
+      })
+      .mockResolvedValueOnce({ list: [], nextCursor: undefined });
+
+    await render();
+
+    // Row 1: 第一次写成功，第二次撤销失败 -> 结算后仍需回查并按第一次落库结果移除。
+    await click(container.querySelectorAll('tbody tr')[0]);
+    await act(async () => {
+      detailModalState.onLogMutation?.(Promise.resolve(true));
+      await Promise.resolve();
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveSecond = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSecond(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Row One');
+
+    // Row 2: 唯一写入失败 -> 结算后不触发回查。
+    await click(container.querySelectorAll('tbody tr')[0]);
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveOnlyFailed = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+      resolveOnlyFailed(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('tbody')?.textContent).toContain('Row Two');
+  });
+
+  it('preserves active title search filter when refreshing a mutated row and removes renamed rows', async () => {
+    const base = getLogRows()[0];
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Initial' }],
+        nextCursor: undefined
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'needle match' }],
+        nextCursor: undefined
+      })
+      .mockResolvedValueOnce({
+        list: [],
+        nextCursor: undefined
+      });
+
+    await render();
+    await setSearch();
+    expect(container.querySelector('tbody')?.textContent).toContain('needle match');
+
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[2][0]).toEqual(
+      expect.objectContaining({
+        chatId: 'chat-1',
+        chatSearch: 'needle',
+        searchType: 'title',
+        cursor: undefined
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).not.toContain('needle match');
+  });
+
+  it('rejects late mutation completions after table unmount while allowing active table refresh after modal close', async () => {
+    const base = getLogRows()[0];
+    let resolveAfterClose!: (succeeded: boolean) => void;
+    let resolveAfterUnmount!: (succeeded: boolean) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Before Save' }],
+        nextCursor: undefined
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'After Late Save' }],
+        nextCursor: undefined
+      });
+
+    await render();
+
+    // 1. 正常关闭抽屉后，活跃列表仍处理迟到的保存完成通知。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveAfterClose = resolve;
+        })
+      );
+      detailModalState.onClose?.();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAfterClose(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('tbody')?.textContent).toContain('After Late Save');
+
+    // 2. 列表卸载后（如切换到日志统计或离开页面），迟到的写入完成通知不得再发起搜索请求。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveAfterUnmount = resolve;
+        })
+      );
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    await act(async () => {
+      resolveAfterUnmount(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-flight row refresh if the user reopens the same log and starts another write', async () => {
+    const base = getLogRows()[0];
+    let resolveFirstRefresh!: (val: { list: any[] }) => void;
+    let resolveUndo!: (succeeded: boolean) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log' }],
+        nextCursor: undefined
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstRefresh = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Unread Log Restored' }],
+        nextCursor: undefined
+      });
+
+    await render();
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    const firstRefreshController = vi.mocked(searchAppChatLogs).mock.calls[1][1] as AbortController;
+    expect(firstRefreshController.signal.aborted).toBe(false);
+
+    // 第一次回查尚未返回时重新打开同一日志并发起撤销写入，旧回查应被中止，不能提前删行。
+    await click(container.querySelector('tbody tr'));
+    await act(async () => {
+      detailModalState.onLogMutation?.(
+        new Promise<boolean>((resolve) => {
+          resolveUndo = resolve;
+        })
+      );
+    });
+    expect(firstRefreshController.signal.aborted).toBe(true);
+
+    await act(async () => {
+      resolveFirstRefresh({ list: [] });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log');
+
+    await act(async () => {
+      detailModalState.onClose?.();
+      resolveUndo(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('tbody')?.textContent).toContain('Unread Log Restored');
   });
 });

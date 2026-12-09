@@ -9,6 +9,7 @@ import getLogKeys from '@/pages/api/core/app/logs/getLogKeys';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as listApi from '@/pages/api/core/app/logs/list';
+import * as searchApi from '@/pages/api/core/app/logs/search';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
@@ -1669,5 +1670,55 @@ describe('logs list API - errorFilter', () => {
     expect(annotations.get(newChatId)).toMatchObject([
       { feedback: { dataId: newFeedbackId, feedbackDataId: newFeedbackId, collectionId } }
     ]);
+  });
+
+  it('logs search combines exact chatId with title search filter', async () => {
+    const now = new Date();
+    await MongoChat.create([
+      {
+        chatId: 'search-title-match',
+        appId: testAppId,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.online,
+        updateTime: now,
+        title: 'Needle Title'
+      },
+      {
+        chatId: 'search-title-renamed',
+        appId: testAppId,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.online,
+        updateTime: now,
+        title: 'Renamed Away'
+      }
+    ]);
+
+    const baseBody = {
+      appId: testAppId,
+      dateStart: new Date(now.getTime() - 1000).toISOString(),
+      dateEnd: new Date(now.getTime() + 1000).toISOString(),
+      chatSearch: 'needle',
+      searchType: 'title' as const
+    };
+
+    const matched = await Call(searchApi.default, {
+      auth: authUser,
+      headers: {},
+      body: { ...baseBody, chatId: 'search-title-match' }
+    });
+    expect(matched.code, String(matched.error)).toBe(200);
+    expect(matched.data.list.map((row: any) => row.chatId)).toEqual(['search-title-match']);
+
+    const renamed = await Call(searchApi.default, {
+      auth: authUser,
+      headers: {},
+      body: { ...baseBody, chatId: 'search-title-renamed' }
+    });
+    expect(renamed.code, String(renamed.error)).toBe(200);
+    expect(renamed.data.list).toEqual([]);
   });
 });

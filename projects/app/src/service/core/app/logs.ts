@@ -54,6 +54,7 @@ export const getAuthenticatedAppChatLogFilter = async ({
         sources,
         tmbIds,
         outLinkUids,
+        chatId: 'chatId' in body ? body.chatId : undefined,
         chatSearch,
         searchType: 'searchType' in body ? body.searchType : undefined,
         feedbackType,

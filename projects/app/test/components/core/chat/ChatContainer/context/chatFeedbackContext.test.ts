@@ -24,7 +24,8 @@ const mocks = vi.hoisted(() => ({
   closeCustom: vi.fn(),
   updateRead: vi.fn(),
   toast: vi.fn(),
-  refresh: vi.fn()
+  refresh: vi.fn(),
+  logMutation: vi.fn<(mutation: Promise<boolean>) => void>()
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
@@ -95,6 +96,7 @@ describe('ChatFeedbackProvider', () => {
       chatAuthTarget: target,
       setChatRecords,
       onTriggerRefresh: mocks.refresh,
+      onLogMutation: mocks.logMutation,
       children: React.createElement(Consumer)
     });
   };
@@ -483,14 +485,19 @@ describe('ChatFeedbackProvider', () => {
     expect(ai().adminFeedback).toEqual(adminFeedback);
     expect(records[1]).not.toHaveProperty('adminFeedback');
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
 
     mocks.refresh.mockClear();
+    mocks.logMutation.mockClear();
     mocks.updateAdmin.mockRejectedValueOnce(new Error('mark failed'));
     await act(async () => {
       result.onAdminMarkSuccess(adminFeedback);
       await Promise.resolve();
     });
     expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
 
     await act(async () => result.onMark(ai(), { q: '默认问题', a: '默认回答' })?.());
     expect(result.adminMarkData).toEqual({ dataId: message.dataId, ...adminFeedback });
@@ -521,8 +528,11 @@ describe('ChatFeedbackProvider', () => {
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
 
     mocks.refresh.mockClear();
+    mocks.logMutation.mockClear();
     mocks.closeCustom.mockRejectedValueOnce(new Error('close failed'));
     await act(async () => {
       result.onCloseCustomFeedback(
@@ -532,13 +542,32 @@ describe('ChatFeedbackProvider', () => {
       await Promise.resolve();
     });
     expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
 
+    mocks.logMutation.mockClear();
     expect(result.onToggleFeedbackReadStatus(human)).toBeUndefined();
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(ai().isFeedbackRead).toBeUndefined();
     expect(mocks.refresh).not.toHaveBeenCalled();
-    await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(false);
+
+    mocks.logMutation.mockClear();
+    let resolveRead!: () => void;
+    mocks.updateRead.mockReturnValueOnce(new Promise<void>((done) => (resolveRead = done)));
+    let togglePromise: Promise<void> | undefined;
+    await act(async () => {
+      togglePromise = result.onToggleFeedbackReadStatus(ai())?.();
+    });
+    // 写请求发出时立即透传在途 Promise，尚未落库前不会触发成功刷新。
+    expect(mocks.logMutation).toHaveBeenCalledTimes(1);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveRead();
+      await togglePromise;
+    });
     expect(mocks.updateRead).toHaveBeenLastCalledWith({
       ...requestTarget,
       dataId: message.dataId,
@@ -546,6 +575,7 @@ describe('ChatFeedbackProvider', () => {
     });
     expect(ai().isFeedbackRead).toBe(true);
     expect(mocks.refresh).toHaveBeenCalledOnce();
+    await expect(mocks.logMutation.mock.calls[0][0]).resolves.toBe(true);
     expect(records[1]).not.toHaveProperty('isFeedbackRead');
   });
 

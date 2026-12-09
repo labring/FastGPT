@@ -58,6 +58,8 @@ type ChatFeedbackProviderProps = {
   chatAuthTarget: ResolvedChatAuthTargetInput;
   setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
   onTriggerRefresh?: () => void;
+  /** 反馈/标注/已读等影响日志列表的写请求发出时透传结算 Promise（成功 true / 失败 false）。 */
+  onLogMutation?: (mutation: Promise<boolean>) => void;
 };
 
 export const ChatFeedbackContext = createContext<ChatFeedbackContextValue | undefined>(undefined);
@@ -77,7 +79,8 @@ export const ChatFeedbackProvider = ({
   chatId,
   chatAuthTarget,
   setChatRecords,
-  onTriggerRefresh
+  onTriggerRefresh,
+  onLogMutation
 }: ChatFeedbackProviderProps) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -242,6 +245,24 @@ export const ChatFeedbackProvider = ({
     });
   });
 
+  /**
+   * 追踪会影响日志列表的反馈写请求：
+   * 发出时立即透传不 reject 的结算 Promise 供外层聚合在途写入，成功后在当前会话未切换时触发 onTriggerRefresh。
+   */
+  const trackLogMutation = useMemoizedFn((request: Promise<unknown>, scope: string) => {
+    const outcome = request.then(
+      () => {
+        if (latestScopeKey.current === scope) {
+          onTriggerRefresh?.();
+        }
+        return true;
+      },
+      () => false
+    );
+    onLogMutation?.(outcome);
+    return outcome;
+  });
+
   /** 勾选后关闭指定自定义反馈，保留原有按索引删除和本地即时更新的行为。 */
   const onCloseCustomFeedback = useMemoizedFn((chat: ChatSiteItemType, index: number) => {
     return (event: ChangeEvent<HTMLInputElement>) => {
@@ -254,14 +275,12 @@ export const ChatFeedbackProvider = ({
         return;
 
       const scope = scopeKey;
-      void Promise.resolve(
-        closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index })
-      )
-        .then(() => {
-          if (latestScopeKey.current !== scope) return;
-          onTriggerRefresh?.();
-        })
-        .catch(() => {});
+      trackLogMutation(
+        Promise.resolve(
+          closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index })
+        ),
+        scope
+      );
       setChatRecords((state) =>
         state.map((item) =>
           item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
@@ -280,20 +299,25 @@ export const ChatFeedbackProvider = ({
       if (!canSubmit || !chat.dataId) return;
       const scope = scopeKey;
       const isRead = !chat.isFeedbackRead;
+      const outcome = Promise.resolve(
+        updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead })
+      ).then(
+        () => true,
+        () => false
+      );
+      onLogMutation?.(outcome);
 
-      try {
-        await updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead });
-        if (latestScopeKey.current !== scope) return;
+      const succeeded = await outcome;
+      if (!succeeded || latestScopeKey.current !== scope) return;
 
-        setChatRecords((state) =>
-          state.map((item) =>
-            item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
-              ? { ...item, isFeedbackRead: isRead }
-              : item
-          )
-        );
-        onTriggerRefresh?.();
-      } catch {}
+      setChatRecords((state) =>
+        state.map((item) =>
+          item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
+            ? { ...item, isFeedbackRead: isRead }
+            : item
+        )
+      );
+      onTriggerRefresh?.();
     };
   });
 
@@ -302,19 +326,17 @@ export const ChatFeedbackProvider = ({
     if (!fbTypes.includes(FeedbackTypeEnum.mark) || !canSubmit || !adminMarkData?.dataId) return;
 
     const scope = scopeKey;
-    void Promise.resolve(
-      updateChatAdminFeedback({
-        ...chatAuthTarget,
-        chatId,
-        dataId: adminMarkData.dataId,
-        ...adminFeedback
-      })
-    )
-      .then(() => {
-        if (latestScopeKey.current !== scope) return;
-        onTriggerRefresh?.();
-      })
-      .catch(() => {});
+    trackLogMutation(
+      Promise.resolve(
+        updateChatAdminFeedback({
+          ...chatAuthTarget,
+          chatId,
+          dataId: adminMarkData.dataId,
+          ...adminFeedback
+        })
+      ),
+      scope
+    );
     setChatRecords((state) =>
       state.map((item) =>
         item.obj === ChatRoleEnum.AI && item.dataId === adminMarkData.dataId

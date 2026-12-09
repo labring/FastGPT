@@ -225,6 +225,10 @@ export type AppChatLogSearchType = NonNullable<z.infer<typeof AppChatLogSearchTy
 export const SearchAppChatLogsBodySchema = z.intersection(
   createAppApiKeyInputSchema(z.object({ appId: appIdSchema })),
   z.object(appChatLogsFilterShape).extend({
+    chatId: ChatIdSchema.min(1).optional().meta({
+      description: '精确会话 ID 过滤，可与关键词搜索及其他筛选条件同时生效',
+      example: 'chat123'
+    }),
     chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
       description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
       example: 'chat123'
