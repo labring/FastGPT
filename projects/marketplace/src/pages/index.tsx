@@ -31,7 +31,6 @@ import I18nLngSelector from '@/web/common/Select/I18nLngSelector';
 import Head from 'next/head';
 import {
   buildMarketplacePageUrl,
-  getMarketplaceDetailQueryFromSearch,
   getSingleQueryValue,
   type MarketplaceDetailQuery,
   type MarketplaceTab
@@ -93,17 +92,88 @@ const ToolkitMarketplace = () => {
   const { search, tags, pluginId, version, source, type, tab } = router.query;
   const queryPluginId = getSingleQueryValue(pluginId);
   const queryVersion = getSingleQueryValue(version);
+  const querySearch = typeof search === 'string' ? search : '';
+  const queryTags = useMemo(
+    () =>
+      typeof tags === 'string'
+        ? tags
+            .split(',')
+            .filter(Boolean)
+            .map((tag) => tag.trim())
+        : [],
+    [tags]
+  );
   const querySource = getSourceFilterValue(source);
   const queryTab = getTabFilterValue(type, tab);
-  const [activeTab, setActiveTab] = useState<MarketplaceTab>(queryTab);
-  const [inputValue, setInputValue] = useState('');
-  const [searchText, setSearchText] = useState('');
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
-  const [selectedSource, setSelectedSource] = useState<MarketplaceSourceFilterValue | undefined>(
-    querySource
+  const urlFilterKey = `${queryTab}\0${querySource ?? ''}\0${querySearch}\0${queryTags.join(',')}`;
+  const detailQueryKey = `${queryPluginId ?? ''}\0${queryVersion ?? ''}\0${queryTab}`;
+
+  const [filterState, setFilterState] = useState(() => ({
+    queryKey: urlFilterKey,
+    activeTab: queryTab,
+    inputValue: querySearch,
+    searchText: querySearch,
+    selectedTagIds: queryTags,
+    selectedSource: querySource,
+    isSearchExpanded: Boolean(querySearch)
+  }));
+  const isFilterSynced = filterState.queryKey === urlFilterKey;
+  const activeTab = isFilterSynced ? filterState.activeTab : queryTab;
+  const inputValue = isFilterSynced
+    ? filterState.inputValue
+    : querySearch || filterState.inputValue;
+  const searchText = isFilterSynced
+    ? filterState.searchText
+    : querySearch || filterState.searchText;
+  const selectedTagIds = isFilterSynced ? filterState.selectedTagIds : queryTags;
+  const selectedSource = isFilterSynced ? filterState.selectedSource : querySource;
+  const isSearchExpanded = isFilterSynced
+    ? filterState.isSearchExpanded
+    : Boolean(querySearch) || filterState.isSearchExpanded;
+
+  const updateFilterState = useCallback(
+    (
+      patch: Partial<{
+        activeTab: MarketplaceTab;
+        inputValue: string;
+        searchText: string;
+        selectedTagIds: string[];
+        selectedSource: MarketplaceSourceFilterValue | undefined;
+        isSearchExpanded: boolean;
+      }>
+    ) => {
+      setFilterState((prev) => {
+        const base =
+          prev.queryKey === urlFilterKey
+            ? prev
+            : {
+                queryKey: urlFilterKey,
+                activeTab: queryTab,
+                inputValue: querySearch || prev.inputValue,
+                searchText: querySearch || prev.searchText,
+                selectedTagIds: queryTags,
+                selectedSource: querySource,
+                isSearchExpanded: Boolean(querySearch) || prev.isSearchExpanded
+              };
+        return { ...base, ...patch, queryKey: urlFilterKey };
+      });
+    },
+    [querySearch, querySource, queryTab, queryTags, urlFilterKey]
   );
-  const [selectedTool, setSelectedTool] = useState<ToolCardItemType | null>(null);
-  const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+
+  const [selectedToolState, setSelectedToolState] = useState<{
+    queryKey: string;
+    tool: ToolCardItemType | null;
+  }>(() => ({
+    queryKey: detailQueryKey,
+    tool: queryPluginId
+      ? createQuerySelectedTool({
+          pluginId: queryPluginId,
+          version: queryVersion,
+          type: queryTab
+        })
+      : null
+  }));
   const [showCompactSearch, setShowCompactSearch] = useState(false);
   const heroSectionRef = useRef<HTMLDivElement>(null);
   const detailQueryRef = useRef<MarketplaceDetailQuery | null>(
@@ -115,50 +185,17 @@ const ToolkitMarketplace = () => {
       : null
   );
 
-  // 从 URL 初始化状态
+  // debounce 后更新 searchText 进行实时搜索
   useEffect(() => {
-    try {
-      setActiveTab(queryTab);
-      if (search && typeof search === 'string') {
-        setInputValue(search);
-        setSearchText(search);
-        setIsSearchExpanded(true);
-      }
-      if (tags) {
-        const tagArray =
-          typeof tags === 'string'
-            ? tags
-                .split(',')
-                .filter(Boolean)
-                .map((tag) => tag.trim())
-            : [];
-        setSelectedTagIds(tagArray);
-      } else {
-        setSelectedTagIds([]);
-      }
-      setSelectedSource(querySource);
-    } catch (error) {
-      console.warn('Failed to initialize URL params:', error);
-    }
-  }, [querySource, queryTab, search, tags]);
-
-  // 使用自定义 debounce 进行实时搜索
-  const [debouncedSearchText, setDebouncedSearchText] = useState(inputValue);
-
-  useEffect(() => {
+    if (inputValue === searchText) return;
     const handler = setTimeout(() => {
-      setDebouncedSearchText(inputValue);
+      updateFilterState({ searchText: inputValue });
     }, 500);
 
     return () => {
       clearTimeout(handler);
     };
-  }, [inputValue]);
-
-  // debounce 后更新 searchText 进行实时搜索
-  useEffect(() => {
-    setSearchText(debouncedSearchText);
-  }, [debouncedSearchText]);
+  }, [inputValue, searchText, updateFilterState]);
 
   // 更新 URL 的函数
   const updateUrlParams = useCallback(
@@ -211,27 +248,21 @@ const ToolkitMarketplace = () => {
     [activeTab, router.pathname, searchText, selectedSource, selectedTagIds]
   );
 
-  const getCurrentDetailQuery = useCallback(() => {
-    if (typeof window === 'undefined') {
-      return queryPluginId
-        ? {
-            pluginId: queryPluginId,
-            version: queryVersion
-          }
-        : {};
-    }
-
-    return getMarketplaceDetailQueryFromSearch(window.location.search);
-  }, [queryPluginId, queryVersion]);
-
   // 处理搜索框失焦,更新 URL
   const handleSearchBlur = useCallback(() => {
     updateUrlParams({ search: searchText, tags: selectedTagIds });
   }, [searchText, selectedTagIds, updateUrlParams]);
 
+  const handleTagSelect = useCallback(
+    (nextTags: string[]) => {
+      updateFilterState({ selectedTagIds: nextTags });
+    },
+    [updateFilterState]
+  );
+
   const handleSourceSelect = useCallback(
     (nextSource?: MarketplaceSourceFilterValue) => {
-      setSelectedSource(nextSource);
+      updateFilterState({ selectedSource: nextSource });
       updateUrlParams({
         search: searchText,
         tags: selectedTagIds,
@@ -240,18 +271,18 @@ const ToolkitMarketplace = () => {
         tab: activeTab
       });
     },
-    [activeTab, searchText, selectedTagIds, updateUrlParams]
+    [activeTab, searchText, selectedTagIds, updateFilterState, updateUrlParams]
   );
 
   const handleTabChange = useCallback(
     (nextTab: MarketplaceTab) => {
       if (nextTab === activeTab) return;
       detailQueryRef.current = null;
-      setSelectedTool(null);
-      setActiveTab(nextTab);
-      if (nextTab === 'moderation') {
-        setSelectedTagIds([]);
-      }
+      setSelectedToolState({ queryKey: detailQueryKey, tool: null });
+      updateFilterState({
+        activeTab: nextTab,
+        ...(nextTab === 'moderation' ? { selectedTagIds: [] } : {})
+      });
       updateUrlParams({
         search: searchText,
         tags: nextTab === 'tool' ? selectedTagIds : [],
@@ -260,7 +291,15 @@ const ToolkitMarketplace = () => {
         tab: nextTab
       });
     },
-    [activeTab, searchText, selectedSource, selectedTagIds, updateUrlParams]
+    [
+      activeTab,
+      detailQueryKey,
+      searchText,
+      selectedSource,
+      selectedTagIds,
+      updateFilterState,
+      updateUrlParams
+    ]
   );
 
   const {
@@ -322,42 +361,32 @@ const ToolkitMarketplace = () => {
     estimatedRowGap: 20
   });
 
+  const rawSelectedTool = useMemo(() => {
+    if (selectedToolState.queryKey === detailQueryKey) {
+      return selectedToolState.tool;
+    }
+    return queryPluginId
+      ? createQuerySelectedTool({
+          pluginId: queryPluginId,
+          version: queryVersion,
+          type: activeTab
+        })
+      : null;
+  }, [activeTab, detailQueryKey, queryPluginId, queryVersion, selectedToolState]);
+
+  const selectedTool = useMemo(() => {
+    if (!rawSelectedTool) return null;
+    const matchedTool = displayTools.find((tool) => tool.id === rawSelectedTool.id);
+    if (!matchedTool) return rawSelectedTool;
+    return {
+      ...matchedTool,
+      version: rawSelectedTool.version || matchedTool.version
+    };
+  }, [displayTools, rawSelectedTool]);
+
   useEffect(() => {
-    const currentDetailQuery = getCurrentDetailQuery();
-    if (!currentDetailQuery.pluginId) return;
-
-    const queryDetail = {
-      pluginId: currentDetailQuery.pluginId,
-      version: currentDetailQuery.version,
-      type: activeTab
-    };
-    const matchedTool = displayTools.find((tool) => tool.id === currentDetailQuery.pluginId);
-    const queryTool = matchedTool
-      ? {
-          ...matchedTool,
-          version: currentDetailQuery.version || matchedTool.version
-        }
-      : createQuerySelectedTool(queryDetail);
-
-    detailQueryRef.current = {
-      pluginId: queryTool.id,
-      version: queryTool.version
-    };
-
-    setSelectedTool((prev) => {
-      if (
-        prev?.id === queryTool.id &&
-        prev.version === queryTool.version &&
-        prev.name === queryTool.name &&
-        prev.icon === queryTool.icon &&
-        prev.type === queryTool.type
-      ) {
-        return prev;
-      }
-
-      return queryTool;
-    });
-  }, [activeTab, displayTools, getCurrentDetailQuery]);
+    detailQueryRef.current = getToolQuery(selectedTool);
+  }, [selectedTool]);
 
   // 监听 selectedTagIds 变化,更新 URL
   useEffect(() => {
@@ -399,17 +428,17 @@ const ToolkitMarketplace = () => {
       const detailQuery = getToolQuery(tool);
 
       detailQueryRef.current = detailQuery;
-      setSelectedTool(tool);
+      setSelectedToolState({ queryKey: detailQueryKey, tool });
       updateUrlParams({ search: searchText, tags: selectedTagIds, detailQuery });
     },
-    [searchText, selectedTagIds, updateUrlParams]
+    [detailQueryKey, searchText, selectedTagIds, updateUrlParams]
   );
 
   const handleCloseToolDetail = useCallback(() => {
     detailQueryRef.current = null;
-    setSelectedTool(null);
+    setSelectedToolState({ queryKey: detailQueryKey, tool: null });
     updateUrlParams({ search: searchText, tags: selectedTagIds, detailQuery: null });
-  }, [searchText, selectedTagIds, updateUrlParams]);
+  }, [detailQueryKey, searchText, selectedTagIds, updateUrlParams]);
 
   const handleVersionChange = useCallback(
     (nextVersion: string) => {
@@ -421,10 +450,13 @@ const ToolkitMarketplace = () => {
       };
 
       detailQueryRef.current = detailQuery;
-      setSelectedTool((prev) => (prev ? { ...prev, version: nextVersion } : prev));
+      setSelectedToolState({
+        queryKey: detailQueryKey,
+        tool: { ...selectedTool, version: nextVersion }
+      });
       updateUrlParams({ search: searchText, tags: selectedTagIds, detailQuery });
     },
-    [searchText, selectedTagIds, selectedTool, updateUrlParams]
+    [detailQueryKey, searchText, selectedTagIds, selectedTool, updateUrlParams]
   );
 
   const renderToolCard = useCallback(
@@ -453,7 +485,7 @@ const ToolkitMarketplace = () => {
         setShowCompactSearch(shouldShowCompact);
 
         if (entry.isIntersecting && isSearchExpanded && !inputValue) {
-          setIsSearchExpanded(false);
+          updateFilterState({ isSearchExpanded: false });
         }
       },
       {
@@ -466,7 +498,7 @@ const ToolkitMarketplace = () => {
     return () => {
       observer.disconnect();
     };
-  }, [isSearchExpanded, inputValue]);
+  }, [isSearchExpanded, inputValue, updateFilterState]);
 
   return (
     <>
@@ -588,13 +620,13 @@ const ToolkitMarketplace = () => {
                         placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
                         value={inputValue}
                         onChange={(e) => {
-                          setInputValue(e.target.value);
+                          updateFilterState({ inputValue: e.target.value });
                         }}
                         autoFocus
                         onBlur={() => {
                           handleSearchBlur();
                           if (!inputValue) {
-                            setIsSearchExpanded(false);
+                            updateFilterState({ isSearchExpanded: false });
                           }
                         }}
                       />
@@ -610,9 +642,11 @@ const ToolkitMarketplace = () => {
                           color={'myGray.500'}
                           cursor={'pointer'}
                           onClick={() => {
-                            setInputValue('');
-                            setSearchText('');
-                            setIsSearchExpanded(false);
+                            updateFilterState({
+                              inputValue: '',
+                              searchText: '',
+                              isSearchExpanded: false
+                            });
                           }}
                         />
                       )}
@@ -624,7 +658,7 @@ const ToolkitMarketplace = () => {
                       cursor={'pointer'}
                       borderRadius={'sm'}
                       _hover={{ borderColor: 'primary.600' }}
-                      onClick={() => setIsSearchExpanded(true)}
+                      onClick={() => updateFilterState({ isSearchExpanded: true })}
                       px={2}
                       h={8}
                       border={'1px solid'}
@@ -647,7 +681,7 @@ const ToolkitMarketplace = () => {
                     <ToolTagFilterBox
                       tags={toolTags}
                       selectedTagIds={selectedTagIds}
-                      onTagSelect={setSelectedTagIds}
+                      onTagSelect={handleTagSelect}
                       selectedSource={selectedSource}
                       onSourceSelect={handleSourceSelect}
                       variant="marketplace"
@@ -791,7 +825,7 @@ const ToolkitMarketplace = () => {
                   placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
                   value={inputValue}
                   onChange={(e) => {
-                    setInputValue(e.target.value);
+                    updateFilterState({ inputValue: e.target.value });
                   }}
                   onBlur={handleSearchBlur}
                 />
@@ -812,7 +846,7 @@ const ToolkitMarketplace = () => {
                   <ToolTagFilterBox
                     tags={toolTags}
                     selectedTagIds={selectedTagIds}
-                    onTagSelect={setSelectedTagIds}
+                    onTagSelect={handleTagSelect}
                     selectedSource={selectedSource}
                     onSourceSelect={handleSourceSelect}
                     variant="marketplace"
@@ -870,7 +904,6 @@ const ToolkitMarketplace = () => {
           showPoint={false}
           mode="marketplace"
           selectedTool={selectedTool}
-          // @ts-ignore
           onFetchDetail={async (toolId: string, version?: string) =>
             await getMarketplaceToolDetail({
               toolId,
