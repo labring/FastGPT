@@ -89,7 +89,9 @@ const TeamSubscriptionBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   type: TeamSubscriptionTypeSchema,
-  startTime: PersistedDateSchema,
+  // 历史管理接口传空串 startTime 时旧 Mongoose castDate 会落库 BSON null，且 Mongo Schema 未设 required；
+  // 保留 null 与缺失（undefined）的区分，避免 listByTeam / 过期埋点在汇总前跳过存量积分包。
+  startTime: PersistedDateSchema.nullish(),
   expiredTime: PersistedDateSchema,
 
   currentMode: optionalFallbackEnum(SubModeEnum),
@@ -118,19 +120,20 @@ const TeamSubscriptionBaseReadSchema = z.object({
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
 
-  totalPoints: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  surplusPoints: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
+  // 积分字段保留 BSON null 与真正缺失（undefined）的区分，使续期（addStandardSub）与清理
+  // （clearFreeSubOverPoints）1:1 复现旧 Mongoose 口径（null 按 0 运算，undefined 触发失败回滚）。
+  totalPoints: PersistedSubscriptionNumberSchema.nullish(),
+  surplusPoints: PersistedSubscriptionNumberSchema.nullish(),
 
   currentExtraDatasetSize: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
 });
 
 /** 团队订阅完整领域读模型契约（剔除 `undefined` 可选属性、保留显式 `null` 以与 `.lean()` 形态 1:1 对齐）。 */
 export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transform(
-  ({ _id, teamId, type, startTime, expiredTime, ...optionalFields }) => ({
+  ({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
     _id,
     teamId,
     type,
-    startTime,
     expiredTime,
     ...omitUndefinedFields(optionalFields)
   })
@@ -146,11 +149,10 @@ export const TeamSubscriptionExpiredTrackReadSchema = TeamSubscriptionBaseReadSc
   expiredTime: true,
   totalPoints: true,
   surplusPoints: true
-}).transform(({ _id, teamId, type, startTime, expiredTime, ...optionalFields }) => ({
+}).transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
   _id,
   teamId,
   type,
-  startTime,
   expiredTime,
   ...omitUndefinedFields(optionalFields)
 }));
@@ -203,11 +205,12 @@ export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetent
 
 /**
  * 团队订阅可写共享字段单一事实源（创建与局部更新共用）：
+ * - `startTime` 支持 `null`（兼容管理接口空串经旧 Mongoose `castDate` 持久化为 `null`）与 `undefined`（创建走默认当前时间，更新跳过）；
  * - 13 个数值配额覆盖字段支持 `null` 显式清空与 `undefined` 跳过；
  * - 后续调整配额覆盖字段仅需在此处（及读模型）同步，避免创建与更新契约漂移。
  */
 const TeamSubscriptionMutableFieldsWriteSchema = z.object({
-  startTime: PersistedDateSchema.optional(),
+  startTime: PersistedDateSchema.nullable().optional(),
   expiredTime: PersistedDateSchema.optional(),
 
   currentMode: TeamSubscriptionModeSchema.optional(),

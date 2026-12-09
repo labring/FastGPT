@@ -37,13 +37,17 @@ const getTeamSubscriptionRepo = () => injectRepo(TeamSubscriptionRepoToken);
 /** 兼容历史 `TeamSubSchemaType` 与 DAL `TeamSubscriptionDTO` 的只读订阅记录形态。 */
 type TeamSubPlanRecord = Omit<
   TeamSubSchemaType,
-  'currentSubLevel' | 'totalPoints' | 'surplusPoints'
-> &
-  Partial<Pick<TeamSubSchemaType, 'currentSubLevel' | 'totalPoints' | 'surplusPoints'>>;
+  'startTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
+> & {
+  startTime?: TeamSubSchemaType['startTime'] | null;
+  currentSubLevel?: TeamSubSchemaType['currentSubLevel'];
+  totalPoints?: TeamSubSchemaType['totalPoints'] | null;
+  surplusPoints?: TeamSubSchemaType['surplusPoints'] | null;
+};
 
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
-const normalizeUnlimitedValue = (value?: number): number | null =>
-  value !== undefined && Number.isFinite(value) ? value : null;
+const normalizeUnlimitedValue = (value?: number | null): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 export const getStandardPlansConfig = () => {
   return getSystemInstanceConfig().commercial.subPlans?.standard;
@@ -74,7 +78,11 @@ export const buildStandardPlan = (
   standard: TeamSubPlanRecord & { currentSubLevel: StandardSubLevelEnum },
   standardConstants: TeamStandardSubPlanItemType
 ): Omit<TeamPlanStandardType, 'canHideShareBrand'> => ({
-  ...standard,
+  // 历史标准套餐记录的 startTime 在 Mongo 中可能为 null/缺失；原样透传不在读路径伪造时间。
+  ...(standard as TeamSubPlanRecord & {
+    currentSubLevel: StandardSubLevelEnum;
+    startTime: Date;
+  }),
   currentMode: standard.currentMode ?? SubModeEnum.month,
   nextMode: standard.nextMode ?? standard.currentMode ?? SubModeEnum.month,
   nextSubLevel: standard.nextSubLevel ?? standard.currentSubLevel,

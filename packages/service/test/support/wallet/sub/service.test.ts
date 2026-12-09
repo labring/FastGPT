@@ -391,4 +391,47 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileCount: 20
     });
   });
+
+  it('includes active extraPoints subscriptions with legacy BSON null startTime in team balance', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const future = new Date('2099-01-01T00:00:00.000Z');
+
+    await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        expiredTime: future,
+        totalPoints: 10,
+        surplusPoints: 10
+      }
+    });
+    // 模拟旧管理端传 startTime: "" 经 Mongoose 落库为 BSON null 的有效积分包
+    await connectionMongo.connection.collection('team_subscriptions').insertOne({
+      teamId: new Types.ObjectId(teamId),
+      type: SubTypeEnum.extraPoints,
+      startTime: null,
+      expiredTime: future,
+      totalPoints: 100,
+      surplusPoints: 100
+    });
+
+    const status = await getTeamPlanStatus({ teamId });
+    expect(status.totalPoints).toBe(110);
+    expect(status.usedPoints).toBe(0);
+    expect(
+      GetTeamPlanStatusResponseSchema.parse({
+        ...status,
+        usedMember: 1,
+        usedAppAmount: 0,
+        usedDatasetSize: 0,
+        usedDatasetIndexSize: 0,
+        usedRegistrationCount: 0
+      })
+    ).toMatchObject({
+      totalPoints: 110,
+      usedPoints: 0
+    });
+  });
 });

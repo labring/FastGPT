@@ -132,6 +132,15 @@ type MongoLocalReadOpts = MongoReadOpts & {
   readConcern?: { level: 'local' };
 };
 
+/** 定时任务显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
+const withLocalReplicaReadOpts = (
+  readOpts: MongoReadOpts,
+  useReadReplica?: boolean
+): MongoLocalReadOpts =>
+  useReadReplica === true && readOpts.session === undefined
+    ? { ...readOpts, readConcern: { level: 'local' } }
+    : readOpts;
+
 const normalizeRawSubscriptionDoc = (raw: unknown): unknown =>
   normalizeMongoNumericFields(raw, TEAM_SUBSCRIPTION_NUMERIC_FIELDS);
 
@@ -139,7 +148,7 @@ const buildMongoUpdatePayload = (
   parsed: z.output<typeof UpdateTeamSubscriptionWriteSchema>
 ): UpdateQuery<TeamSubscriptionMongoDoc> | null => {
   const { canHideShareBrandOverride, enableSandbox, ...directFields } = parsed;
-  // 13 个数值配额覆盖字段保留显式 null（清空覆盖），其余未传字段（undefined）由 omitUndefinedFields 过滤。
+  // startTime 与 13 个数值配额覆盖字段保留显式 null，其余未传字段（undefined）由 omitUndefinedFields 过滤。
   const setFields: Record<string, unknown> = omitUndefinedFields(directFields);
   const unsetFields: Record<string, 1> = {};
 
@@ -322,10 +331,6 @@ export class MongoTeamSubscriptionRepository
     useReadReplica
   }: { teamId: string } & DbReadOptions): Promise<boolean> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const queryOpts: MongoLocalReadOpts =
-      useReadReplica === true && readOpts.session === undefined
-        ? { ...readOpts, readConcern: { level: 'local' } }
-        : readOpts;
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {
       return false;
@@ -338,7 +343,7 @@ export class MongoTeamSubscriptionRepository
           type: { $ne: SubTypeEnum.standard }
         },
         { _id: 1 },
-        queryOpts
+        withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
       .lean();
     return doc !== null;
@@ -530,10 +535,6 @@ export class MongoTeamSubscriptionRepository
     endTime: Date;
   } & DbReadOptions): Promise<TeamSubscriptionExpireSoonDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const queryOpts: MongoLocalReadOpts =
-      useReadReplica === true && readOpts.session === undefined
-        ? { ...readOpts, readConcern: { level: 'local' } }
-        : readOpts;
     const validStart = PersistedDateSchema.parse(startTime);
     const validEnd = PersistedDateSchema.parse(endTime);
 
@@ -555,7 +556,7 @@ export class MongoTeamSubscriptionRepository
           }
         },
         TEAM_SUBSCRIPTION_EXPIRE_SOON_PROJECTION,
-        queryOpts
+        withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
       .lean();
 
@@ -581,10 +582,6 @@ export class MongoTeamSubscriptionRepository
     maxExpiredTime: Date;
   } & DbReadOptions): Promise<TeamSubscriptionFreeExpireDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const queryOpts: MongoLocalReadOpts =
-      useReadReplica === true && readOpts.session === undefined
-        ? { ...readOpts, readConcern: { level: 'local' } }
-        : readOpts;
     const validMin = PersistedDateSchema.parse(minExpiredTime);
     const validMax = PersistedDateSchema.parse(maxExpiredTime);
 
@@ -596,7 +593,7 @@ export class MongoTeamSubscriptionRepository
           currentSubLevel: StandardSubLevelEnum.free
         },
         TEAM_SUBSCRIPTION_FREE_EXPIRE_PROJECTION,
-        queryOpts
+        withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
       .lean();
 

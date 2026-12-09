@@ -727,6 +727,128 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
 
       // 原子扣减最早到期（dirtyUnrelatedFieldId 的 expiredTime 最早且 surplusPoints = 100 >= 0）成功且不被坏字段阻断
       expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -25 })).toBe(true);
+
+      // 6. 存量可空 startTime（null 与缺失）及积分三态（null / 缺失 undefined / 0）在全量与窄投影中均 1:1 保留且不丢行
+      const nullableCompatTeamId = createEntityId();
+      const nullStartCreated = await repo.create({
+        data: {
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          startTime: null,
+          expiredTime: future,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      expect(nullStartCreated.startTime).toBeNull();
+      expect(Object.hasOwn(nullStartCreated, 'startTime')).toBe(true);
+
+      const defaultStartCreated = await repo.create({
+        data: {
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          expiredTime: future,
+          totalPoints: 20,
+          surplusPoints: 20
+        }
+      });
+      expect(defaultStartCreated.startTime).toBeInstanceOf(Date);
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { startTime: null }
+        })
+      ).toBe(true);
+      const updatedNullStart = await repo.findById({ id: defaultStartCreated._id });
+      expect(updatedNullStart?.startTime).toBeNull();
+      expect(Object.hasOwn(updatedNullStart!, 'startTime')).toBe(true);
+
+      const missingStartExpiredId = new Types.ObjectId();
+      const nullPointsPlanId = new Types.ObjectId();
+      const missingPointsPlanId = new Types.ObjectId();
+      const zeroPointsPlanId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingStartExpiredId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.extraPoints,
+          expiredTime: past,
+          totalPoints: 50,
+          surplusPoints: 10
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: nullPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: null,
+          expiredTime: future,
+          totalPoints: null,
+          surplusPoints: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime,
+          expiredTime: future
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: zeroPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime,
+          expiredTime: future,
+          totalPoints: 0,
+          surplusPoints: 0
+        }
+      });
+
+      const compatList = await repo.listByTeam({ teamId: nullableCompatTeamId });
+      expect(compatList).toHaveLength(6);
+
+      const missingStartRow = compatList.find((r) => r._id === missingStartExpiredId.toHexString());
+      expect(missingStartRow).toBeDefined();
+      expect(Object.hasOwn(missingStartRow!, 'startTime')).toBe(false);
+
+      const nullPointsRow = await repo.findById({ id: nullPointsPlanId.toHexString() });
+      expect(nullPointsRow?.startTime).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'startTime')).toBe(true);
+      expect(nullPointsRow?.totalPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'totalPoints')).toBe(true);
+      expect(nullPointsRow?.surplusPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'surplusPoints')).toBe(true);
+
+      const missingPointsRow = await repo.findById({ id: missingPointsPlanId.toHexString() });
+      expect(Object.hasOwn(missingPointsRow!, 'totalPoints')).toBe(false);
+      expect(Object.hasOwn(missingPointsRow!, 'surplusPoints')).toBe(false);
+
+      const zeroPointsRow = await repo.findById({ id: zeroPointsPlanId.toHexString() });
+      expect(zeroPointsRow?.totalPoints).toBe(0);
+      expect(zeroPointsRow?.surplusPoints).toBe(0);
+
+      // 过期埋点窄投影同样保留无 startTime / startTime: null 的历史积分包
+      const expiredNullStartTracks = await repo.listExpiredForTrack({
+        before: new Date(now),
+        standardLevels: [StandardSubLevelEnum.basic]
+      });
+      const trackedMissingStart = expiredNullStartTracks.find(
+        (r) => r._id === missingStartExpiredId.toHexString()
+      );
+      expect(trackedMissingStart).toBeDefined();
+      expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(false);
     });
 
     it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {

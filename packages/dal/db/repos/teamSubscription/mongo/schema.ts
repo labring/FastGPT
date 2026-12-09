@@ -13,7 +13,7 @@ export type TeamSubscriptionMongoDoc = {
   _id: unknown;
   teamId: unknown;
   type: string;
-  startTime: Date;
+  startTime?: Date | null;
   expiredTime: Date;
 
   currentMode?: string | null;
