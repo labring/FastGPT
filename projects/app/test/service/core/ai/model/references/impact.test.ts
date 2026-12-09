@@ -14,17 +14,37 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { findTeamPublishedVersionPointerKeys } from '@fastgpt/service/core/app/resourceLookup';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { afterEach, expect, it, vi } from 'vitest';
+
+const appVersionRepoOverrides = vi.hoisted((): Partial<AppVersionRepository> => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionRepoOverrides
+  });
+});
 
 const teamId = String(new Types.ObjectId());
 const otherTeamId = String(new Types.ObjectId());
 const tmbId = String(new Types.ObjectId());
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetDalRepoOverrides(appVersionRepoOverrides);
+  vi.restoreAllMocks();
+});
 
 it('counts only current publications and active datasets, deduplicating each resource and across all invalid IDs', async () => {
   const { llm } = getModelTestDefaults();
@@ -45,7 +65,7 @@ it('counts only current publications and active datasets, deduplicating each res
   addModelTestModel(upcoming);
 
   const makeVersion = async (appId: string, resources: AppResourcesType, versionName: string) =>
-    MongoAppVersion.create({ appId, tmbId, versionName, resources });
+    createAppVersionDoc({ appId, tmbId, versionName, resources });
   const createApp = async (appTeamId: string, deleteTime: Date | null = null) => {
     const app = await MongoApp.create({
       teamId: appTeamId,
@@ -55,7 +75,7 @@ it('counts only current publications and active datasets, deduplicating each res
       type: AppTypeEnum.workflow,
       deleteTime
     });
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       appId: app._id,
       tmbId,
       versionName: '线上版本',
@@ -123,8 +143,31 @@ it('counts only current publications and active datasets, deduplicating each res
   ]);
 
   const appFind = vi.spyOn(MongoApp, 'find');
-  const versionFind = vi.spyOn(MongoAppVersion, 'find');
-  const versionFindOne = vi.spyOn(MongoAppVersion, 'findOne');
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const realFindModelResourcesByIds = appVersionRepo.findModelResourcesByIds.bind(appVersionRepo);
+  const realIterateModelResourcesByIds =
+    appVersionRepo.iterateModelResourcesByIds.bind(appVersionRepo);
+  const realFindByIdAndAppId = appVersionRepo.findByIdAndAppId.bind(appVersionRepo);
+  const realFindWorkflowByIdAndAppId = appVersionRepo.findWorkflowByIdAndAppId.bind(appVersionRepo);
+  const findModelResourcesSpy = vi.fn(
+    (...args: Parameters<AppVersionRepository['findModelResourcesByIds']>) =>
+      realFindModelResourcesByIds(...args)
+  );
+  const iterateModelResourcesSpy = vi.fn(
+    (...args: Parameters<AppVersionRepository['iterateModelResourcesByIds']>) =>
+      realIterateModelResourcesByIds(...args)
+  );
+  const findByIdAndAppIdSpy = vi.fn(
+    (...args: Parameters<AppVersionRepository['findByIdAndAppId']>) => realFindByIdAndAppId(...args)
+  );
+  const findWorkflowByIdAndAppIdSpy = vi.fn(
+    (...args: Parameters<AppVersionRepository['findWorkflowByIdAndAppId']>) =>
+      realFindWorkflowByIdAndAppId(...args)
+  );
+  appVersionRepoOverrides.findModelResourcesByIds = findModelResourcesSpy;
+  appVersionRepoOverrides.iterateModelResourcesByIds = iterateModelResourcesSpy;
+  appVersionRepoOverrides.findByIdAndAppId = findByIdAndAppIdSpy;
+  appVersionRepoOverrides.findWorkflowByIdAndAppId = findWorkflowByIdAndAppIdSpy;
   const invalid = await getTeamModelImpactSummary({ teamId });
   expect(invalid).toEqual({
     appCount: 1,
@@ -153,10 +196,13 @@ it('counts only current publications and active datasets, deduplicating each res
   );
   const plan = await findTeamPublishedVersionPointerKeys(teamId).explain('executionStats');
   expect(plan).toHaveProperty('executionStats.totalDocsExamined', 0);
-  expect(versionFind).toHaveBeenCalledWith(expect.any(Object), { _id: 1, resources: 1 });
+  expect(findModelResourcesSpy).toHaveBeenCalledWith({
+    ids: expect.any(Array),
+    modelIds: undefined
+  });
 
   const datasetFind = vi.spyOn(MongoDataset.collection, 'find');
-  versionFind.mockClear();
+  findModelResourcesSpy.mockClear();
   const requested = await getTeamModelImpactSummary({
     teamId,
     modelIds: [
@@ -190,12 +236,10 @@ it('counts only current publications and active datasets, deduplicating each res
   ]);
   expect(requested.datasetCount).toBe(1);
   expect(requested.embeddingDatasetCount).toBe(1);
-  expect(versionFind).toHaveBeenCalledWith(
-    expect.objectContaining({
-      resources: expect.objectContaining({ $elemMatch: expect.anything() })
-    }),
-    { _id: 1, resources: 1 }
-  );
+  expect(findModelResourcesSpy).toHaveBeenCalledWith({
+    ids: expect.any(Array),
+    modelIds: expect.any(Array)
+  });
   expect(datasetFind).toHaveBeenCalledWith(
     expect.objectContaining({
       $or: [
@@ -217,21 +261,24 @@ it('counts only current publications and active datasets, deduplicating each res
 
   // exists 短路：命中知识库时立即返回，不再查询已发布应用版本；仅命中应用时返回 true；无命中返回 false。
   appFind.mockClear();
-  versionFind.mockClear();
+  findModelResourcesSpy.mockClear();
+  iterateModelResourcesSpy.mockClear();
   await expect(hasTeamModelImpact({ teamId })).resolves.toEqual({ exists: true });
   expect(appFind).not.toHaveBeenCalled();
-  expect(versionFind).not.toHaveBeenCalled();
+  expect(findModelResourcesSpy).not.toHaveBeenCalled();
+  expect(iterateModelResourcesSpy).not.toHaveBeenCalled();
 
   await expect(hasTeamModelImpact({ teamId, modelIds: ['deleted-llm'] })).resolves.toEqual({
     exists: true
   });
   expect(appFind).toHaveBeenCalled();
-  expect(versionFind).toHaveBeenCalled();
+  expect(iterateModelResourcesSpy).toHaveBeenCalled();
 
   await expect(hasTeamModelImpact({ teamId, modelIds: ['workflow-only'] })).resolves.toEqual({
     exists: false
   });
-  expect(versionFindOne).not.toHaveBeenCalled();
+  expect(findByIdAndAppIdSpy).not.toHaveBeenCalled();
+  expect(findWorkflowByIdAndAppIdSpy).not.toHaveBeenCalled();
 });
 
 it('counts a disabled language model independently and ignores STT references', async () => {
@@ -250,7 +297,7 @@ it('counts a disabled language model independently and ignores STT references', 
   addModelTestModel(disabledStt);
   for (const modelId of [disabledLlm.modelId, disabledStt.modelId]) {
     const app = await MongoApp.create({ teamId: scanTeamId, tmbId, name: modelId });
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       appId: app._id,
       tmbId,
       resources: [{ type: 'model', id: modelId }]
@@ -284,12 +331,17 @@ it('reports a failed version lookup while scanning beyond the first pointer batc
     }))
   );
   const lookupError = new Error('Published version query failed');
-  const find = MongoAppVersion.find.bind(MongoAppVersion);
-  vi.spyOn(MongoAppVersion, 'find')
-    .mockImplementationOnce(find)
-    .mockImplementationOnce(() => {
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const realIterateModelResourcesByIds =
+    appVersionRepo.iterateModelResourcesByIds.bind(appVersionRepo);
+  let iterateCalls = 0;
+  appVersionRepoOverrides.iterateModelResourcesByIds = vi.fn((params) => {
+    iterateCalls++;
+    if (iterateCalls === 2) {
       throw lookupError;
-    });
+    }
+    return realIterateModelResourcesByIds(params);
+  });
 
   await expect(hasTeamModelImpact({ teamId: String(scanTeamId) })).rejects.toBe(lookupError);
 });

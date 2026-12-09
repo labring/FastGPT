@@ -9,7 +9,6 @@ import {
   AppResourcesSchema,
   type AppChatConfigType,
   type AppResource,
-  type AppResourceType,
   type AppResourcesType
 } from '@fastgpt/global/core/app/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -378,23 +377,4 @@ export const splitExtractedAppResources = ({
   });
 
   return { kept, added };
-};
-
-/** 构造资源反查条件，type 和 id 必须通过 elemMatch 命中同一条资源。 */
-export const buildAppResourceMongoQuery = ({
-  type,
-  ids
-}: {
-  type: AppResourceType;
-  ids: string | string[];
-}) => {
-  const list = Array.isArray(ids) ? ids : [ids];
-  return {
-    resources: {
-      $elemMatch: {
-        type,
-        id: list.length === 1 ? list[0] : { $in: list }
-      }
-    }
-  };
 };

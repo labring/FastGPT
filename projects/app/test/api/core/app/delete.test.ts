@@ -29,7 +29,11 @@ import {
   countChatItemResponseDocs,
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import {
+  countAppVersionDocs,
+  createAppVersionDoc,
+  deleteAppVersionDocs
+} from '@test/utils/appVersionFixture';
 import { countOpenApiDocs } from '@test/utils/openApiFixture';
 import { countOutLinksByAppId } from '@test/utils/outLinkFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
@@ -765,11 +769,9 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 6. 创建应用版本
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: appId,
-      teamId: teamId,
       tmbId: rootUser.tmbId,
-      version: '1.0.0',
       nodes: [],
       edges: []
     });
@@ -820,7 +822,7 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(await countChatItemResponseDocs({ appId })).toBeGreaterThan(0);
     expect(await countOutLinksByAppId(appId)).toBeGreaterThan(0);
     expect(await countOpenApiDocs({ appId })).toBeGreaterThan(0);
-    expect(await MongoAppVersion.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countAppVersionDocs({ appId })).toBeGreaterThan(0);
     expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBeGreaterThan(0);
     expect(
       await injectRepo(ChatFavouriteAppRepoToken).listAppIdsByTeam({ teamId: String(teamId) })
@@ -857,7 +859,7 @@ describe('App Delete Data Cleanup Verification', () => {
     // 验证应用配置数据被删除
     expect(await countOutLinksByAppId(appId)).toBe(0);
     expect(await countOpenApiDocs({ appId })).toBe(0);
-    expect(await MongoAppVersion.countDocuments({ appId })).toBe(0);
+    expect(await countAppVersionDocs({ appId })).toBe(0);
     expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBe(0);
 
     // 验证用户相关数据被删除
@@ -905,7 +907,7 @@ describe('App Delete Data Cleanup Verification', () => {
         appIds: [String(appId)],
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
-      await MongoAppVersion.deleteMany({ appId }, { session });
+      await deleteAppVersionDocs({ appId }, { session });
       await chatInputGuideService.deleteByAppId({
         appId: String(appId),
         tx: bridgeClientSessionToDbSession(session, 'main')

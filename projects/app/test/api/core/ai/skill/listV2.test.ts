@@ -36,7 +36,7 @@ import {
   insertAgentSkillDocs
 } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { findOneAppVersionDoc, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   insertResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -255,7 +255,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       publishedVersionId,
       deleteTime: null
     });
-    await MongoAppVersion.collection.insertOne({
+    await getAppVersionCollection().insertOne({
       _id: publishedVersionId,
       appId,
       tmbId: new Types.ObjectId(user.tmbId),
@@ -468,7 +468,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       }
     });
     expect(draftSaveRes.code).toBe(200);
-    const draftVersion = await MongoAppVersion.findOne({ appId, versionName: 'draft' }).lean();
+    const draftVersion = await findOneAppVersionDoc({ appId, versionName: 'draft' });
     expect(draftVersion?.nodes[0].inputs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -510,10 +510,10 @@ describe('POST /api/core/ai/skill/listV2', () => {
       }
     });
     expect(invalidDraftSaveRes.code).toBe(200);
-    const invalidDraftVersion = await MongoAppVersion.findOne({
+    const invalidDraftVersion = await findOneAppVersionDoc({
       appId,
       versionName: 'invalid model draft'
-    }).lean();
+    });
     expect(invalidDraftVersion?.nodes[0].inputs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

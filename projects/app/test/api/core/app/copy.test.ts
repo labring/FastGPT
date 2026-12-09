@@ -30,7 +30,12 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppDraftVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import {
+  countAppVersionDocs,
+  createAppVersionDoc,
+  findOneAppVersionDoc,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
@@ -126,7 +131,7 @@ describe('Copy', () => {
       tmbId: users.members[1].tmbId,
       permission: ReadPermissionVal
     });
-    await MongoAppVersion.updateOne(
+    await updateOneAppVersionDoc(
       { appId, isPublish: true },
       {
         $set: {
@@ -166,7 +171,7 @@ describe('Copy', () => {
         }
       }
     );
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId,
       tmbId: users.members[0].tmbId,
       nodes: [
@@ -177,6 +182,7 @@ describe('Copy', () => {
           inputs: [
             {
               key: NodeInputKeyEnum.aiModel,
+              label: 'AI Model',
               value: 'autosave-copy-model',
               selectedType: FlowNodeInputTypeEnum.selectLLMModel,
               renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
@@ -282,7 +288,7 @@ describe('Copy', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const origin = await MongoAppVersion.create({
+    const origin = await createAppVersionDoc({
       appId: app._id,
       tmbId: owner.tmbId,
       nodes: [
@@ -305,7 +311,7 @@ describe('Copy', () => {
       message: 'Circular workflow parent: loop'
     });
     expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
-    expect((await MongoAppVersion.findById(origin._id).lean())?.nodes[0].parentNodeId).toBe('loop');
+    expect((await findOneAppVersionDoc({ _id: origin._id }))?.nodes[0].parentNodeId).toBe('loop');
   });
 
   it.each([AppTypeEnum.simple, AppTypeEnum.chatAgent, AppTypeEnum.workflow])(
@@ -336,7 +342,7 @@ describe('Copy', () => {
       const countResources = () =>
         Promise.all([
           MongoApp.countDocuments({ teamId: owner.teamId }),
-          MongoAppVersion.countDocuments(),
+          countAppVersionDocs(),
           countResourcePermissionDocs()
         ]);
       const before = await countResources();
@@ -421,10 +427,10 @@ describe('Copy', () => {
       const copied = await copy();
       expect(copied.code).toBe(200);
       if (type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet) {
-        const copiedVersion = await MongoAppVersion.findOne({
+        const copiedVersion = await findOneAppVersionDoc({
           appId: copied.data?.appId,
           isPublish: true
-        }).lean();
+        });
         const toolSet =
           type === AppTypeEnum.mcpToolSet
             ? copiedVersion?.nodes[0].toolConfig?.mcpToolSet

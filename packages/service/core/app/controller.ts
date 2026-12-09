@@ -18,7 +18,7 @@ import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
-import { MongoAppVersion } from './version/schema';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { chatInputGuideService } from '../chat/inputGuide/service';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
@@ -350,7 +350,7 @@ export const deleteAppDataProcessor = async ({
 
   {
     // 删除应用版本
-    await MongoAppVersion.deleteMany({ appId });
+    await injectRepo(AppVersionRepoToken).deleteByAppId({ appId });
     // 删除聊天输入引导
     await chatInputGuideService.deleteByAppId({ appId });
     // 删除权限记录

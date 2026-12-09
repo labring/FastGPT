@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -25,33 +26,22 @@ async function handler(
 
   await authApp({ appId, req, per: ReadPermissionVal, authToken: true });
 
-  const match = {
+  const { total, list: versions } = await injectRepo(AppVersionRepoToken).findPageByAppId({
     appId,
-    ...(isPublish !== undefined && { isPublish })
-  };
+    isPublish,
+    offset,
+    limit: pageSize
+  });
 
-  const [result, total] = await Promise.all([
-    (async () => {
-      const versions = await MongoAppVersion.find(match)
-        .sort({
-          time: -1
-        })
-        .skip(offset)
-        .limit(pageSize)
-        .lean();
-
-      return addSourceMember({
-        list: versions
-      }).then((list) =>
-        list.map((item) => ({
-          ...item,
-          isPublish: !!item.isPublish,
-          versionName: item.versionName || formatTime2YMDHM(item.time)
-        }))
-      );
-    })(),
-    MongoAppVersion.countDocuments(match)
-  ]);
+  const result = await addSourceMember({
+    list: versions
+  }).then((list) =>
+    list.map((item) => ({
+      ...item,
+      isPublish: !!item.isPublish,
+      versionName: item.versionName || formatTime2YMDHM(item.time)
+    }))
+  );
 
   return AppVersionListResponseSchema.parse({
     total,

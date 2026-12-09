@@ -56,10 +56,8 @@ import {
   resolveStoredAppResources
 } from './utils';
 
-type AppDraftResourceSource = Pick<
-  AppVersionSchemaType,
-  'appId' | 'nodes' | 'chatConfig' | 'resources'
-> & { resourceRefs?: unknown };
+type AppDraftResourceSource = Pick<AppVersionSchemaType, 'appId' | 'nodes'> &
+  Partial<Pick<AppVersionSchemaType, 'chatConfig' | 'resources'>> & { resourceRefs?: unknown };
 
 const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

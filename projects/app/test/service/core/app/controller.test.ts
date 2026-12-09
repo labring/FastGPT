@@ -27,7 +27,7 @@ import { beforeUpdateAppFormat } from '@fastgpt/service/core/app/controller';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { createAppVersionDoc, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { checkAppResourceReadPermissions } from '@fastgpt/service/support/permission/app/resource';
 import { resolveAppResourcesByPermission } from '@fastgpt/service/core/app/resource/service';
@@ -872,7 +872,7 @@ describe('resolveAppResourcesByPermission', () => {
       tmbId: owner.tmbId
     });
     const baselineResource = { type: 'tool' as const, id: String(toolset._id) };
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: workflowApp._id,
       tmbId: owner.tmbId,
       nodes: [],
@@ -927,12 +927,14 @@ describe('resolveAppResourcesByPermission', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    await MongoAppVersion.create({
+    await getAppVersionCollection().insertOne({
+      _id: new Types.ObjectId(),
       appId: workflowApp._id,
       tmbId: owner.tmbId,
+      time: new Date(),
       nodes: [],
       edges: [],
-      resources: [{ invalid: true } as any]
+      resources: [{ invalid: true }]
     });
 
     await expect(
@@ -967,7 +969,7 @@ describe('resolveAppResourcesByPermission', () => {
     });
 
     // 模拟尚未跑迁移的历史草稿：未包含 resources 字段，但 nodes 中已引用受保护工具
-    await MongoAppVersion.collection.insertOne({
+    await getAppVersionCollection().insertOne({
       _id: new Types.ObjectId(),
       appId: workflowApp._id,
       tmbId: member.tmbId,
@@ -1034,7 +1036,7 @@ describe('resolveAppResourcesByPermission', () => {
     });
 
     // 模拟历史草稿（未包含 resources），由 member 创建但包含 owner 有权访问的工具
-    await MongoAppVersion.collection.insertOne({
+    await getAppVersionCollection().insertOne({
       _id: new Types.ObjectId(),
       appId: workflowApp._id,
       tmbId: member.tmbId,

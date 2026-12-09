@@ -1,11 +1,12 @@
 import type { FilterQuery, PipelineStage } from 'mongoose';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import { MongoApp } from './schema';
-import { MongoAppVersion } from './version/schema';
 
 type AppListQuery = {
   filter: FilterQuery<AppSchemaType>;
@@ -124,25 +125,22 @@ export const createPublishedAppVersionIfCurrent = async ({
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
 
   // 在事务快照内重读当前发布版本的最新资源，避免并发原地清理先提交后被旧基线覆盖复活。
-  const currentVersion = await MongoAppVersion.findOne(
-    { _id: expectedVersionId, appId },
-    { _id: 1, resources: 1 }
-  )
-    .session(session)
-    .lean();
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
+    id: expectedVersionId,
+    appId,
+    tx
+  });
   if (!currentVersion) {
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
 
   const time = new Date();
-  const [created] = await MongoAppVersion.create(
-    [{ ...version, resources, appId, isPublish: true, time }],
-    {
-      session,
-      ordered: true
-    }
-  );
+  const created = await appVersionRepo.create({
+    data: { ...version, resources, appId, isPublish: true, time },
+    tx
+  });
   const { modifiedCount } = await MongoApp.updateOne(
     expected,
     {
@@ -191,23 +189,24 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   );
   if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
 
-  const currentVersion = await MongoAppVersion.findOne(
-    { _id: expectedVersionId, appId },
-    { _id: 1, resources: 1 }
-  )
-    .session(session)
-    .lean();
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
+    id: expectedVersionId,
+    appId,
+    tx
+  });
   if (!currentVersion) {
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
 
-  const { matchedCount } = await MongoAppVersion.updateOne(
-    { _id: expectedVersionId, appId },
-    { $set: { resources } },
-    { session }
-  );
-  if (matchedCount !== 1) {
+  const updated = await appVersionRepo.updateResourcesByIdAndAppId({
+    id: expectedVersionId,
+    appId,
+    resources,
+    tx
+  });
+  if (!updated) {
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
 };

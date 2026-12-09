@@ -1,4 +1,12 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import {
+  AppVersionReadSchema,
+  type AppVersionDTO,
+  type AppVersionRepository,
+  type AppVersionWorkflowDTO
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -6,35 +14,53 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const {
-  findOneMock,
-  findMock,
-  existsMock,
-  aggregateMock,
+  findByIdAndAppIdMock,
+  findLatestByAppIdMock,
+  findLatestPublishedByAppIdMock,
+  findIdByIdAndAppIdMock,
+  findLatestPublishedIdByAppIdMock,
+  findWorkflowsByIdsMock,
+  findLatestPublishedWorkflowsByAppIdsMock,
+  updateNodesAndResourcesByIdAndAppIdMock,
   findAppByIdMock,
-  updateVersionMock,
   updateAppMock
 } = vi.hoisted(() => ({
-  findOneMock: vi.fn(),
-  findMock: vi.fn(),
-  existsMock: vi.fn(),
-  aggregateMock: vi.fn(),
+  findByIdAndAppIdMock: vi.fn<AppVersionRepository['findByIdAndAppId']>(),
+  findLatestByAppIdMock: vi.fn<AppVersionRepository['findLatestByAppId']>(),
+  findLatestPublishedByAppIdMock: vi.fn<AppVersionRepository['findLatestPublishedByAppId']>(),
+  findIdByIdAndAppIdMock: vi.fn<AppVersionRepository['findIdByIdAndAppId']>(),
+  findLatestPublishedIdByAppIdMock: vi.fn<AppVersionRepository['findLatestPublishedIdByAppId']>(),
+  findWorkflowsByIdsMock: vi.fn<AppVersionRepository['findWorkflowsByIds']>(),
+  findLatestPublishedWorkflowsByAppIdsMock:
+    vi.fn<AppVersionRepository['findLatestPublishedWorkflowsByAppIds']>(),
+  updateNodesAndResourcesByIdAndAppIdMock:
+    vi.fn<AppVersionRepository['updateNodesAndResourcesByIdAndAppId']>(),
   findAppByIdMock: vi.fn(),
-  updateVersionMock: vi.fn(),
   updateAppMock: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/app/version/schema', () => ({
-  MongoAppVersion: {
-    findOne: findOneMock,
-    find: findMock,
-    exists: existsMock,
-    aggregate: aggregateMock,
-    updateOne: updateVersionMock
-  }
-}));
+const { appVersionRepoOverrides } = vi.hoisted(
+  (): {
+    appVersionRepoOverrides: Partial<AppVersionRepository>;
+  } => ({ appVersionRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: {
@@ -48,7 +74,10 @@ vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
 });
 
 import type { ClientSession } from '@fastgpt/service/common/mongo';
-import { MongoTransactionConflictError } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeDbSessionToClientSession,
+  MongoTransactionConflictError
+} from '@fastgpt/service/common/mongo/sessionRun';
 import {
   getAppDraftVersion,
   getAppDraftWorkflow,
@@ -59,40 +88,92 @@ import {
   updateAppPublishedVersion
 } from '@fastgpt/service/core/app/version/controller';
 
-const createAgentVersion = (resources?: unknown) => ({
-  _id: '507f1f77bcf86cd799439011',
-  nodes: [
-    {
-      nodeId: 'agent-node',
-      name: 'Agent',
-      flowNodeType: FlowNodeTypeEnum.appModule,
-      pluginId: 'legacy-agent-id',
-      inputs: [],
-      outputs: []
-    }
-  ],
-  edges: [],
-  chatConfig: undefined,
-  ...(resources === undefined ? {} : { resources })
+const bindAppVersionRepoMocks = () => {
+  appVersionRepoOverrides.findByIdAndAppId = findByIdAndAppIdMock;
+  appVersionRepoOverrides.findLatestByAppId = findLatestByAppIdMock;
+  appVersionRepoOverrides.findLatestPublishedByAppId = findLatestPublishedByAppIdMock;
+  appVersionRepoOverrides.findIdByIdAndAppId = findIdByIdAndAppIdMock;
+  appVersionRepoOverrides.findLatestPublishedIdByAppId = findLatestPublishedIdByAppIdMock;
+  appVersionRepoOverrides.findWorkflowsByIds = findWorkflowsByIdsMock;
+  appVersionRepoOverrides.findLatestPublishedWorkflowsByAppIds =
+    findLatestPublishedWorkflowsByAppIdsMock;
+  appVersionRepoOverrides.updateNodesAndResourcesByIdAndAppId =
+    updateNodesAndResourcesByIdAndAppIdMock;
+};
+
+afterEach(() => {
+  resetDalRepoOverrides(appVersionRepoOverrides);
 });
 
-const createToolSetVersion = (toolConfig: Record<string, unknown>) => ({
-  _id: '507f1f77bcf86cd799439011',
-  versionName: 'Toolset version',
-  nodes: [
-    {
-      nodeId: 'toolset-root',
-      name: 'Toolset',
-      flowNodeType: FlowNodeTypeEnum.toolSet,
-      inputs: [],
-      outputs: [],
-      toolConfig
-    }
-  ],
-  edges: [],
-  chatConfig: {},
-  resources: []
+const DEFAULT_VERSION_ID = '507f1f77bcf86cd799439011';
+const DEFAULT_TMB_ID = '507f1f77bcf86cd799439012';
+const DEFAULT_APP_ID = '507f1f77bcf86cd799439013';
+
+const makeNode = (
+  nodeId: string,
+  overrides: Partial<StoreNodeItemType> = {}
+): StoreNodeItemType => ({
+  nodeId,
+  name: nodeId,
+  flowNodeType: FlowNodeTypeEnum.workflowStart,
+  inputs: [],
+  outputs: [],
+  ...overrides
 });
+
+const makeAppVersionDto = (overrides: Partial<AppVersionDTO> = {}): AppVersionDTO => ({
+  _id: DEFAULT_VERSION_ID,
+  tmbId: DEFAULT_TMB_ID,
+  appId: DEFAULT_APP_ID,
+  nodes: [],
+  edges: [],
+  ...overrides
+});
+
+const makeAppVersionWorkflowDto = (
+  overrides: Partial<AppVersionWorkflowDTO> = {}
+): AppVersionWorkflowDTO => ({
+  _id: DEFAULT_VERSION_ID,
+  appId: 'app-id',
+  nodes: [],
+  edges: [],
+  ...overrides
+});
+
+const createAgentVersion = (resources?: AppResourcesType): AppVersionDTO =>
+  makeAppVersionDto({
+    nodes: [
+      {
+        nodeId: 'agent-node',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.appModule,
+        pluginId: 'legacy-agent-id',
+        inputs: [],
+        outputs: []
+      }
+    ],
+    edges: [],
+    chatConfig: undefined,
+    ...(resources === undefined ? {} : { resources })
+  });
+
+const createToolSetVersion = (toolConfig: StoreNodeItemType['toolConfig']): AppVersionDTO =>
+  makeAppVersionDto({
+    versionName: 'Toolset version',
+    nodes: [
+      {
+        nodeId: 'toolset-root',
+        name: 'Toolset',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig
+      }
+    ],
+    edges: [],
+    chatConfig: {},
+    resources: []
+  });
 
 const toolSetVersionCases = [
   {
@@ -232,7 +313,9 @@ describe('normalizeAppWorkflow', () => {
 describe('getAppLatestVersion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    existsMock.mockResolvedValue(null);
+    bindAppVersionRepoMocks();
+    findByIdAndAppIdMock.mockResolvedValue(null);
+    findLatestPublishedByAppIdMock.mockResolvedValue(null);
     findAppByIdMock.mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) });
   });
 
@@ -242,8 +325,10 @@ describe('getAppLatestVersion', () => {
       timezone: 'Asia/Shanghai',
       defaultPrompt: 'Run scheduled workflow'
     };
-    const version = {
-      _id: '507f1f77bcf86cd799439011',
+    const version = AppVersionReadSchema.parse({
+      _id: DEFAULT_VERSION_ID,
+      tmbId: DEFAULT_TMB_ID,
+      appId: DEFAULT_APP_ID,
       versionName: 'Legacy version',
       nodes: [
         {
@@ -287,11 +372,8 @@ describe('getAppLatestVersion', () => {
       chatConfig: {},
       referenceSnapshots: [{ reference: ['deleted-node', 'output'], sourceLabel: 'Deleted node' }],
       resources: []
-    };
-    const leanMock = vi.fn().mockResolvedValue(version);
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: leanMock })
     });
+    findLatestPublishedByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppLatestVersion('app-id');
 
@@ -304,9 +386,7 @@ describe('getAppLatestVersion', () => {
   });
 
   it('reads the legacy App workflow when the App has no published Version', async () => {
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) })
-    });
+    findLatestPublishedByAppIdMock.mockResolvedValue(null);
 
     const result = await getAppLatestVersion('app-id', {
       name: 'App without version',
@@ -323,9 +403,7 @@ describe('getAppLatestVersion', () => {
   });
 
   it('returns an empty workflow when neither a Version nor legacy workflow exists', async () => {
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) })
-    });
+    findLatestPublishedByAppIdMock.mockResolvedValue(null);
 
     const result = await getAppLatestVersion('app-id', {
       name: 'Empty app'
@@ -336,10 +414,7 @@ describe('getAppLatestVersion', () => {
   });
 
   it('still reads the legacy App workflow when only a draft Version exists', async () => {
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) })
-    });
-    existsMock.mockResolvedValue({ _id: '507f1f77bcf86cd799439011' });
+    findLatestPublishedByAppIdMock.mockResolvedValue(null);
 
     const result = await getAppLatestVersion('app-id', {
       name: 'App with draft only',
@@ -350,12 +425,14 @@ describe('getAppLatestVersion', () => {
 
     expect(result.nodes.map((node) => node.nodeId)).toEqual(['agent-node']);
     expect(result.resources).toEqual([{ type: 'agent', id: 'legacy-agent-id' }]);
-    expect(existsMock).not.toHaveBeenCalled();
+    expect(findLatestByAppIdMock).not.toHaveBeenCalled();
   });
 
   it('preserves a legacy version config when the current app config differs', async () => {
-    const version = {
-      _id: '507f1f77bcf86cd799439011',
+    const version = AppVersionReadSchema.parse({
+      _id: DEFAULT_VERSION_ID,
+      tmbId: DEFAULT_TMB_ID,
+      appId: DEFAULT_APP_ID,
       versionName: 'Legacy version',
       nodes: [
         {
@@ -376,10 +453,8 @@ describe('getAppLatestVersion', () => {
       edges: [],
       chatConfig: undefined,
       resources: []
-    };
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(version) })
     });
+    findLatestPublishedByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppLatestVersion('app-id', {
       chatConfig: {
@@ -396,24 +471,19 @@ describe('getAppLatestVersion', () => {
   });
 
   it('reads the version pointed by publishedVersionId', async () => {
-    const version = {
-      _id: '507f1f77bcf86cd799439011',
+    const version = makeAppVersionDto({
       versionName: 'Pinned published',
-      nodes: [],
-      edges: [],
       chatConfig: {},
       resources: [{ type: 'skill', id: 'pinned-skill' }]
-    };
-    findOneMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(version)
     });
+    findByIdAndAppIdMock.mockResolvedValue(version);
 
     const result = await getAppLatestVersion('app-id', {
       publishedVersionId: '507f1f77bcf86cd799439011'
     } as any);
 
-    expect(findOneMock).toHaveBeenCalledWith({
-      _id: '507f1f77bcf86cd799439011',
+    expect(findByIdAndAppIdMock).toHaveBeenCalledWith({
+      id: '507f1f77bcf86cd799439011',
       appId: 'app-id'
     });
     expect(result.resources).toEqual([{ type: 'skill', id: 'pinned-skill' }]);
@@ -435,9 +505,7 @@ describe('getAppLatestVersion', () => {
       ]
     };
     const version = createToolSetVersion({ mcpToolSet: toolSetConfig });
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(version) })
-    });
+    findLatestPublishedByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppLatestVersion('app-id', { type: AppTypeEnum.mcpToolSet } as any);
 
@@ -466,9 +534,7 @@ describe('getAppLatestVersion', () => {
       ]
     };
     const version = createToolSetVersion({ httpToolSet: toolSetConfig });
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(version) })
-    });
+    findLatestPublishedByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppLatestVersion('app-id', { type: AppTypeEnum.httpToolSet } as any);
 
@@ -479,19 +545,16 @@ describe('getAppLatestVersion', () => {
 describe('getAppDraftVersion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    bindAppVersionRepoMocks();
   });
 
   it('reads the latest Version by time', async () => {
     const version = createAgentVersion([]);
-    const sortMock = vi.fn().mockReturnValue({
-      lean: vi.fn().mockResolvedValue(version)
-    });
-    findOneMock.mockReturnValue({ sort: sortMock });
+    findLatestByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppDraftVersion('app-id');
 
-    expect(findOneMock).toHaveBeenCalledWith({ appId: 'app-id' });
-    expect(sortMock).toHaveBeenCalledWith({ time: -1, _id: -1 });
+    expect(findLatestByAppIdMock).toHaveBeenCalledWith({ appId: 'app-id', tx: undefined });
     expect(findAppByIdMock).not.toHaveBeenCalled();
     expect(result).toBe(version);
   });
@@ -499,17 +562,13 @@ describe('getAppDraftVersion', () => {
   it('uses the provided transaction session when reading the latest Version', async () => {
     const version = createAgentVersion([]);
     const session = {} as ClientSession;
-    const sessionMock = vi.fn();
-    const query = {
-      session: sessionMock,
-      lean: vi.fn().mockResolvedValue(version)
-    };
-    const sortMock = vi.fn().mockReturnValue(query);
-    findOneMock.mockReturnValue({ sort: sortMock });
+    findLatestByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppDraftVersion('app-id', session);
 
-    expect(sessionMock).toHaveBeenCalledWith(session);
+    const callArg = findLatestByAppIdMock.mock.calls[0]?.[0];
+    expect(callArg?.appId).toBe('app-id');
+    expect(bridgeDbSessionToClientSession(callArg?.tx, 'main')).toBe(session);
     expect(result).toBe(version);
   });
 });
@@ -517,30 +576,26 @@ describe('getAppDraftVersion', () => {
 describe('getAppDraftWorkflow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    bindAppVersionRepoMocks();
   });
 
   it('reads the Version selected by the latest write query', async () => {
-    const version = {
+    const version: AppVersionDTO = {
       ...createAgentVersion([{ type: 'agent', id: 'saved-agent' }]),
       isAutoSave: false,
       versionName: 'Saved V2'
     };
-    const sortMock = vi.fn().mockReturnValue({
-      lean: vi.fn().mockResolvedValue(version)
-    });
-    findOneMock.mockReturnValue({ sort: sortMock });
+    findLatestByAppIdMock.mockResolvedValue(version);
 
     const result = await getAppDraftWorkflow('app-id');
 
-    expect(sortMock).toHaveBeenCalledWith({ time: -1, _id: -1 });
+    expect(findLatestByAppIdMock).toHaveBeenCalledWith({ appId: 'app-id', tx: undefined });
     expect(result.versionName).toBe('Saved V2');
     expect(result.resources).toEqual([{ type: 'agent', id: 'saved-agent' }]);
   });
 
   it('reads the legacy App workflow before the zero-Version migration completes', async () => {
-    findOneMock.mockReturnValue({
-      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) })
-    });
+    findLatestByAppIdMock.mockResolvedValue(null);
     findAppByIdMock.mockReturnValue({
       lean: vi.fn().mockResolvedValue({
         name: 'Legacy draft',
@@ -564,9 +619,7 @@ describe('getAppDraftWorkflow', () => {
     'loads App type dynamically for migrated $protocol draft Versions',
     async ({ appType, toolSetKey, createVersion }) => {
       const version = createVersion();
-      findOneMock.mockReturnValue({
-        sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(version) })
-      });
+      findLatestByAppIdMock.mockResolvedValue(version);
       findAppByIdMock.mockReturnValue({
         lean: vi.fn().mockResolvedValue({ type: appType })
       });
@@ -582,13 +635,12 @@ describe('getAppDraftWorkflow', () => {
 describe('getAppVersionById', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    bindAppVersionRepoMocks();
     findAppByIdMock.mockReturnValue({ lean: vi.fn().mockResolvedValue(undefined) });
   });
 
   it('extracts resources from a version that has not been migrated', async () => {
-    findOneMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(createAgentVersion())
-    });
+    findByIdAndAppIdMock.mockResolvedValue(createAgentVersion());
 
     const result = await getAppVersionById({
       appId: 'app-id',
@@ -601,7 +653,7 @@ describe('getAppVersionById', () => {
   it.each(toolSetVersionCases)(
     'loads App type dynamically for migrated $protocol requested Versions',
     async ({ appType, toolSetKey, createVersion }) => {
-      findOneMock.mockReturnValue({ lean: vi.fn().mockResolvedValue(createVersion()) });
+      findByIdAndAppIdMock.mockResolvedValue(createVersion());
       findAppByIdMock.mockReturnValue({
         lean: vi.fn().mockResolvedValue({ type: appType })
       });
@@ -620,19 +672,18 @@ describe('getAppVersionById', () => {
 describe('getAppPublishedWorkflowMap', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    bindAppVersionRepoMocks();
   });
 
   it('uses the pointer version when it belongs to the same app', async () => {
     const versionId = '507f1f77bcf86cd799439011';
-    findMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: versionId,
-          appId: 'app-id',
-          nodes: [{ nodeId: 'pointer-node' }]
-        }
-      ])
-    });
+    findWorkflowsByIdsMock.mockResolvedValue([
+      makeAppVersionWorkflowDto({
+        _id: versionId,
+        appId: 'app-id',
+        nodes: [makeNode('pointer-node')]
+      })
+    ]);
 
     const result = await getAppPublishedWorkflowMap([
       {
@@ -641,30 +692,25 @@ describe('getAppPublishedWorkflowMap', () => {
       } as any
     ]);
 
-    expect(aggregateMock).not.toHaveBeenCalled();
+    expect(findLatestPublishedWorkflowsByAppIdsMock).not.toHaveBeenCalled();
     expect(result.get('app-id')?.nodes.map((node) => node.nodeId)).toEqual(['pointer-node']);
   });
 
   it('ignores a pointer that belongs to another app and falls back to latest publish', async () => {
     const foreignVersionId = '507f1f77bcf86cd799439012';
-    findMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: foreignVersionId,
-          appId: 'other-app',
-          nodes: [{ nodeId: 'foreign-node' }]
-        }
-      ])
-    });
-    aggregateMock.mockResolvedValue([
-      {
-        _id: 'app-id',
-        doc: {
-          _id: '507f1f77bcf86cd799439011',
-          appId: 'app-id',
-          nodes: [{ nodeId: 'own-node' }]
-        }
-      }
+    findWorkflowsByIdsMock.mockResolvedValue([
+      makeAppVersionWorkflowDto({
+        _id: foreignVersionId,
+        appId: 'other-app',
+        nodes: [makeNode('foreign-node')]
+      })
+    ]);
+    findLatestPublishedWorkflowsByAppIdsMock.mockResolvedValue([
+      makeAppVersionWorkflowDto({
+        _id: DEFAULT_VERSION_ID,
+        appId: 'app-id',
+        nodes: [makeNode('own-node')]
+      })
     ]);
 
     const result = await getAppPublishedWorkflowMap([
@@ -674,39 +720,39 @@ describe('getAppPublishedWorkflowMap', () => {
       } as any
     ]);
 
-    expect(aggregateMock).toHaveBeenCalled();
+    expect(findLatestPublishedWorkflowsByAppIdsMock).toHaveBeenCalledWith({
+      appIds: ['app-id']
+    });
     expect(result.get('app-id')?.nodes.map((node) => node.nodeId)).toEqual(['own-node']);
   });
 
   it('normalizes legacy MCP nodes in the batch published workflow path', async () => {
     const versionId = '507f1f77bcf86cd799439011';
-    findMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: versionId,
-          appId: 'app-id',
-          nodes: [
-            {
-              nodeId: 'legacy-mcp',
-              name: 'Legacy MCP',
-              flowNodeType: FlowNodeTypeEnum.toolSet,
-              pluginId: 'mcp-app-id',
-              inputs: [
-                {
-                  key: NodeInputKeyEnum.toolSetData,
-                  label: 'Tool set',
-                  renderTypeList: [FlowNodeInputTypeEnum.hidden],
-                  value: { url: 'https://example.com/mcp', toolList: [] }
-                }
-              ],
-              outputs: []
-            }
-          ],
-          edges: [],
-          chatConfig: {}
-        }
-      ])
-    });
+    findWorkflowsByIdsMock.mockResolvedValue([
+      makeAppVersionWorkflowDto({
+        _id: versionId,
+        appId: 'app-id',
+        nodes: [
+          {
+            nodeId: 'legacy-mcp',
+            name: 'Legacy MCP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            pluginId: 'mcp-app-id',
+            inputs: [
+              {
+                key: NodeInputKeyEnum.toolSetData,
+                label: 'Tool set',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: { url: 'https://example.com/mcp', toolList: [] }
+              }
+            ],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: {}
+      })
+    ]);
 
     const result = await getAppPublishedWorkflowMap([
       { _id: 'app-id', publishedVersionId: versionId } as any
@@ -732,9 +778,7 @@ describe('getAppPublishedWorkflowMap', () => {
       _id: versionId,
       appId: 'app-id'
     };
-    findMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([version])
-    });
+    findWorkflowsByIdsMock.mockResolvedValue([version]);
 
     const result = await getAppPublishedWorkflowMap([
       { _id: 'app-id', type: AppTypeEnum.httpToolSet, publishedVersionId: versionId } as any
@@ -747,6 +791,7 @@ describe('getAppPublishedWorkflowMap', () => {
 describe('updateAppPublishedVersion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    bindAppVersionRepoMocks();
   });
 
   it('updates the pointed version and guards the App pointer with CAS', async () => {
@@ -758,13 +803,9 @@ describe('updateAppPublishedVersion', () => {
         publishedVersionId: '507f1f77bcf86cd799439011'
       })
     };
-    const versionQuery = {
-      session: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue({ _id: '507f1f77bcf86cd799439011' })
-    };
     findAppByIdMock.mockReturnValue(appQuery);
-    findOneMock.mockReturnValue(versionQuery);
-    updateVersionMock.mockResolvedValue({ matchedCount: 1 });
+    findIdByIdAndAppIdMock.mockResolvedValue('507f1f77bcf86cd799439011');
+    updateNodesAndResourcesByIdAndAppIdMock.mockResolvedValue(true);
     updateAppMock.mockResolvedValue({ matchedCount: 1 });
 
     await updateAppPublishedVersion({
@@ -775,12 +816,15 @@ describe('updateAppPublishedVersion', () => {
     });
 
     expect(appQuery.session).toHaveBeenCalledWith(session);
-    expect(versionQuery.session).toHaveBeenCalledWith(session);
-    expect(updateVersionMock).toHaveBeenCalledWith(
-      { _id: '507f1f77bcf86cd799439011', appId: 'app-id' },
-      { $set: { nodes: [], resources: [] } },
-      { session }
-    );
+    const lookupCall = findIdByIdAndAppIdMock.mock.calls[0]?.[0];
+    expect(lookupCall?.id).toBe('507f1f77bcf86cd799439011');
+    expect(lookupCall?.appId).toBe('app-id');
+    expect(bridgeDbSessionToClientSession(lookupCall?.tx, 'main')).toBe(session);
+    const updateCall = updateNodesAndResourcesByIdAndAppIdMock.mock.calls[0]?.[0];
+    expect(updateCall?.id).toBe('507f1f77bcf86cd799439011');
+    expect(updateCall?.appId).toBe('app-id');
+    expect(updateCall?.data).toEqual({ nodes: [], resources: [] });
+    expect(bridgeDbSessionToClientSession(updateCall?.tx, 'main')).toBe(session);
     expect(updateAppMock).toHaveBeenCalledWith(
       { _id: 'app-id', publishedVersionId: '507f1f77bcf86cd799439011' },
       {
@@ -798,16 +842,9 @@ describe('updateAppPublishedVersion', () => {
       session: vi.fn().mockReturnThis(),
       lean: vi.fn().mockResolvedValue({ _id: 'app-id' })
     };
-    const sortMock = vi.fn();
-    const versionQuery = {
-      sort: sortMock,
-      session: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue({ _id: 'published-version' })
-    };
-    sortMock.mockReturnValue(versionQuery);
     findAppByIdMock.mockReturnValue(appQuery);
-    findOneMock.mockReturnValue(versionQuery);
-    updateVersionMock.mockResolvedValue({ matchedCount: 1 });
+    findLatestPublishedIdByAppIdMock.mockResolvedValue('published-version');
+    updateNodesAndResourcesByIdAndAppIdMock.mockResolvedValue(true);
     updateAppMock.mockResolvedValue({ matchedCount: 1 });
 
     await updateAppPublishedVersion({
@@ -817,8 +854,9 @@ describe('updateAppPublishedVersion', () => {
       session
     });
 
-    expect(findOneMock).toHaveBeenCalledWith({ appId: 'app-id', isPublish: true }, '_id');
-    expect(sortMock).toHaveBeenCalledWith({ time: -1, _id: -1 });
+    const fallbackCall = findLatestPublishedIdByAppIdMock.mock.calls[0]?.[0];
+    expect(fallbackCall?.appId).toBe('app-id');
+    expect(bridgeDbSessionToClientSession(fallbackCall?.tx, 'main')).toBe(session);
     expect(updateAppMock).toHaveBeenCalledWith(
       {
         _id: 'app-id',
@@ -843,20 +881,10 @@ describe('updateAppPublishedVersion', () => {
         publishedVersionId: '507f1f77bcf86cd799439011'
       })
     };
-    const pointerQuery = {
-      session: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue(undefined)
-    };
-    const sortMock = vi.fn();
-    const fallbackQuery = {
-      sort: sortMock,
-      session: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue({ _id: 'published-version' })
-    };
-    sortMock.mockReturnValue(fallbackQuery);
     findAppByIdMock.mockReturnValue(appQuery);
-    findOneMock.mockReturnValueOnce(pointerQuery).mockReturnValueOnce(fallbackQuery);
-    updateVersionMock.mockResolvedValue({ matchedCount: 1 });
+    findIdByIdAndAppIdMock.mockResolvedValue(null);
+    findLatestPublishedIdByAppIdMock.mockResolvedValue('published-version');
+    updateNodesAndResourcesByIdAndAppIdMock.mockResolvedValue(true);
     updateAppMock.mockResolvedValue({ matchedCount: 1 });
 
     await updateAppPublishedVersion({
@@ -890,11 +918,8 @@ describe('updateAppPublishedVersion', () => {
         publishedVersionId: '507f1f77bcf86cd799439011'
       })
     });
-    findOneMock.mockReturnValue({
-      session: vi.fn().mockReturnThis(),
-      lean: vi.fn().mockResolvedValue({ _id: '507f1f77bcf86cd799439011' })
-    });
-    updateVersionMock.mockResolvedValue({ matchedCount: 1 });
+    findIdByIdAndAppIdMock.mockResolvedValue('507f1f77bcf86cd799439011');
+    updateNodesAndResourcesByIdAndAppIdMock.mockResolvedValue(true);
     updateAppMock.mockResolvedValue({ matchedCount: 0 });
 
     await expect(

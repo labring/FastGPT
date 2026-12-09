@@ -14,7 +14,7 @@ import type {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   insertResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -940,7 +940,7 @@ describe('POST /api/core/app/list', () => {
         deleteTime: null
       }
     ]);
-    await MongoAppVersion.collection.insertOne({
+    await getAppVersionCollection().insertOne({
       _id: publishedVersionId,
       appId: referencingAppId,
       tmbId: new Types.ObjectId(user.tmbId),

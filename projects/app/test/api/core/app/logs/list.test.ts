@@ -11,7 +11,9 @@ import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as listApi from '@/pages/api/core/app/logs/list';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -35,15 +37,21 @@ import { Types } from '@fastgpt/service/common/mongo';
 
 vi.unmock('@fastgpt/service/common/response');
 const chatItemResponseRepoOverrides = vi.hoisted((): Partial<ChatItemResponseRepository> => ({}));
+const appVersionRepoOverrides = vi.hoisted((): Partial<AppVersionRepository> => ({}));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withChatItemResponse = createDalRepoContainerMock({
     actual,
     tokenName: 'ChatItemResponseRepository',
     overrides: chatItemResponseRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withChatItemResponse,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionRepoOverrides
   });
 });
 vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (importOriginal) => ({
@@ -1162,13 +1170,14 @@ describe('logs list API - errorFilter', () => {
   });
 
   it('导出版本名按需批量查缓存，缺失 appVersionId 的历史会话正常留空且不走 $lookup', async () => {
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: testTmbId,
       appId: testAppId,
       versionName: 'version-with-id',
       nodes: [],
       edges: []
     });
+    const versionObjectId = new Types.ObjectId(version._id);
     const now = new Date();
     const base = {
       appId: new Types.ObjectId(testAppId),
@@ -1181,14 +1190,19 @@ describe('logs list API - errorFilter', () => {
     };
     // 用 collection 写入，确保历史会话真的不带 appVersionId 字段。
     await MongoChat.collection.insertMany([
-      { ...base, chatId: 'chat-with-version-1', appVersionId: version._id },
-      { ...base, chatId: 'chat-with-version-2', appVersionId: version._id },
+      { ...base, chatId: 'chat-with-version-1', appVersionId: versionObjectId },
+      { ...base, chatId: 'chat-with-version-2', appVersionId: versionObjectId },
       { ...base, chatId: 'chat-without-version' },
       { ...base, chatId: 'chat-deleted-version', appVersionId: new Types.ObjectId() }
     ] as any);
 
     const chatAggregateSpy = vi.spyOn(MongoChat, 'aggregate');
-    const versionFindSpy = vi.spyOn(MongoAppVersion, 'find');
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindNamesByIds = appVersionRepo.findNamesByIds.bind(appVersionRepo);
+    const versionFindSpy = vi.fn((...args: Parameters<AppVersionRepository['findNamesByIds']>) =>
+      realFindNamesByIds(...args)
+    );
+    appVersionRepoOverrides.findNamesByIds = versionFindSpy;
     const sumPointsSpy = vi.fn().mockResolvedValue(new Map<string, number>());
     chatItemResponseRepoOverrides.sumPointsByChatIds = sumPointsSpy;
     try {
@@ -1234,19 +1248,20 @@ describe('logs list API - errorFilter', () => {
       expect(sumPointsSpy).not.toHaveBeenCalled();
     } finally {
       chatAggregateSpy.mockRestore();
-      versionFindSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
       resetDalRepoOverrides(chatItemResponseRepoOverrides);
     }
   });
 
   it('导出版本名跨 200+ 批次复用内存缓存，整个导出只查 1 次版本集合', async () => {
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: testTmbId,
       appId: testAppId,
       versionName: 'v-replica-sync',
       nodes: [],
       edges: []
     });
+    const versionObjectId = new Types.ObjectId(version._id);
     const baseTime = Date.now();
     await MongoChat.collection.insertMany(
       Array.from({ length: 203 }, (_, idx) => ({
@@ -1256,13 +1271,18 @@ describe('logs list API - errorFilter', () => {
         chatId: `chat-batch-${idx}`,
         sourceType: ChatSourceTypeEnum.app,
         source: 'api',
-        appVersionId: version._id,
+        appVersionId: versionObjectId,
         createTime: new Date(baseTime - idx * 1000),
         updateTime: new Date(baseTime - idx * 1000)
       })) as any
     );
 
-    const versionFindSpy = vi.spyOn(MongoAppVersion, 'find');
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindNamesByIds = appVersionRepo.findNamesByIds.bind(appVersionRepo);
+    const versionFindSpy = vi.fn((...args: Parameters<AppVersionRepository['findNamesByIds']>) =>
+      realFindNamesByIds(...args)
+    );
+    appVersionRepoOverrides.findNamesByIds = versionFindSpy;
 
     try {
       const exported = await StreamCall(exportLogs, {
@@ -1283,18 +1303,19 @@ describe('logs list API - errorFilter', () => {
       expect(dataRows.every((line) => line[1] === 'v-replica-sync')).toBe(true);
       expect(versionFindSpy).toHaveBeenCalledTimes(1);
     } finally {
-      versionFindSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
     }
   });
 
   it('导出版本名在首批从库短暂查空时不永久负缓存，副本追平后次批自动恢复并复用缓存', async () => {
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: testTmbId,
       appId: testAppId,
       versionName: 'v-recovered',
       nodes: [],
       edges: []
     });
+    const versionObjectId = new Types.ObjectId(version._id);
     const baseTime = Date.now();
     await MongoChat.collection.insertMany(
       Array.from({ length: 403 }, (_, idx) => ({
@@ -1304,26 +1325,23 @@ describe('logs list API - errorFilter', () => {
         chatId: `chat-recover-${idx}`,
         sourceType: ChatSourceTypeEnum.app,
         source: 'api',
-        appVersionId: version._id,
+        appVersionId: versionObjectId,
         createTime: new Date(baseTime - idx * 1000),
         updateTime: new Date(baseTime - idx * 1000)
       })) as any
     );
 
-    const originalFind = MongoAppVersion.find.bind(MongoAppVersion);
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindNamesByIds = appVersionRepo.findNamesByIds.bind(appVersionRepo);
     let findCalls = 0;
-    const versionFindSpy = vi.spyOn(MongoAppVersion, 'find').mockImplementation(((
-      filter: any,
-      projection: any,
-      options: any
-    ) => {
+    appVersionRepoOverrides.findNamesByIds = vi.fn(async (params) => {
       findCalls++;
       // 模拟第 1 批选中滞后从库查空，第 2 批副本追平后命中并缓存，第 3 批直接复用缓存
       if (findCalls === 1) {
-        return { lean: async () => [] } as any;
+        return [];
       }
-      return originalFind(filter, projection, options);
-    }) as any);
+      return realFindNamesByIds(params);
+    });
 
     try {
       const exported = await StreamCall(exportLogs, {
@@ -1347,18 +1365,19 @@ describe('logs list API - errorFilter', () => {
       // 仅查 2 次：第 1 批查空 + 第 2 批命中并缓存；第 3 批 0 次查库
       expect(findCalls).toBe(2);
     } finally {
-      versionFindSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
     }
   });
 
   it('导出版本名在连续两批从库查空后不永久负缓存，后续退避探测追平并复用缓存', async () => {
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: testTmbId,
       appId: testAppId,
       versionName: 'v-recovered-2x',
       nodes: [],
       edges: []
     });
+    const versionObjectId = new Types.ObjectId(version._id);
     const baseTime = Date.now();
     await MongoChat.collection.insertMany(
       Array.from({ length: 803 }, (_, idx) => ({
@@ -1368,26 +1387,23 @@ describe('logs list API - errorFilter', () => {
         chatId: `chat-recover2x-${idx}`,
         sourceType: ChatSourceTypeEnum.app,
         source: 'api',
-        appVersionId: version._id,
+        appVersionId: versionObjectId,
         createTime: new Date(baseTime - idx * 1000),
         updateTime: new Date(baseTime - idx * 1000)
       })) as any
     );
 
-    const originalFind = MongoAppVersion.find.bind(MongoAppVersion);
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindNamesByIds = appVersionRepo.findNamesByIds.bind(appVersionRepo);
     let findCalls = 0;
-    const versionFindSpy = vi.spyOn(MongoAppVersion, 'find').mockImplementation(((
-      filter: any,
-      projection: any,
-      options: any
-    ) => {
+    appVersionRepoOverrides.findNamesByIds = vi.fn(async (params) => {
       findCalls++;
       // 模拟第 1、2 批连续选中滞后从库查空；第 3 批退避跳过；第 4 批探测时从库已追平并写入命中缓存
       if (findCalls <= 2) {
-        return { lean: async () => [] } as any;
+        return [];
       }
-      return originalFind(filter, projection, options);
-    }) as any);
+      return realFindNamesByIds(params);
+    });
 
     try {
       const exported = await StreamCall(exportLogs, {
@@ -1411,7 +1427,7 @@ describe('logs list API - errorFilter', () => {
       // 共查 3 次：第 1、2 批查空 + 第 4 批命中并缓存；第 3 批退避跳过，第 5 批直接命中缓存
       expect(findCalls).toBe(3);
     } finally {
-      versionFindSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
     }
   });
 
@@ -1432,7 +1448,12 @@ describe('logs list API - errorFilter', () => {
       })) as any
     );
 
-    const versionFindSpy = vi.spyOn(MongoAppVersion, 'find');
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindNamesByIds = appVersionRepo.findNamesByIds.bind(appVersionRepo);
+    const versionFindSpy = vi.fn((...args: Parameters<AppVersionRepository['findNamesByIds']>) =>
+      realFindNamesByIds(...args)
+    );
+    appVersionRepoOverrides.findNamesByIds = versionFindSpy;
 
     try {
       const exported = await StreamCall(exportLogs, {
@@ -1454,7 +1475,7 @@ describe('logs list API - errorFilter', () => {
       // 1003 行共 6 批：按 1 -> 2 -> 4 批次指数退避，仅在第 1/2/4 批查库（3 次而非 6 次）
       expect(versionFindSpy).toHaveBeenCalledTimes(3);
     } finally {
-      versionFindSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
     }
   });
 
