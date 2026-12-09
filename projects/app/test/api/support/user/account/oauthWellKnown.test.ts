@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
+  OAUTH_CLI_CLIENT_ID,
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_DEFAULT_SCOPE,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
@@ -10,7 +11,10 @@ import {
   OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE,
   OAUTH_WELL_KNOWN_PATH
 } from '@fastgpt/global/support/user/oauth/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { OAuthMetadataResponseSchema } from '@fastgpt/global/openapi/support/user/account/oauth/api';
+import { OAuthGrantCache } from '@fastgpt/dal/redis/session/oauth/oauthGrant';
+import { userSessionTokenService } from '@fastgpt/service/support/user/session';
 import loadCustomRoutes from 'next/dist/lib/load-custom-routes';
 import { getPathMatch } from 'next/dist/shared/lib/router/utils/path-match';
 import { normalizeLocalePath } from 'next/dist/shared/lib/i18n/normalize-locale-path';
@@ -27,9 +31,20 @@ const siteConfigMock = vi.hoisted(() => ({
   publicUrl: ''
 }));
 
+const refreshUserSessionMock = vi.hoisted(() => vi.fn());
+
 vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: envMock
 }));
+
+vi.mock('@fastgpt/service/support/user/session/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/support/user/session/service')>();
+  return {
+    ...actual,
+    refreshUserSession: refreshUserSessionMock
+  };
+});
 
 vi.mock('@fastgpt/service/common/system/systemInstanceConfig/runtime', () => ({
   getSystemInstanceConfig: () => ({
@@ -120,6 +135,8 @@ const invokeWellKnown = async ({ host = 'example.org' }: { host?: string } = {})
 describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    refreshUserSessionMock.mockReset();
     envMock.NEXT_PUBLIC_BASE_URL = '';
     envMock.TRUSTED_PROXY_ENABLE = false;
     siteConfigMock.publicUrl = '';
@@ -275,5 +292,128 @@ describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => 
     expect(unsupportedRes.statusCode).toBe(400);
     expect(unsupportedRes.payload).toMatchObject({ error: 'unsupported_grant_type' });
     expect(unsupportedRes.payload).not.toHaveProperty('code');
+
+    // RFC 6749 §5.2 & RFC 8628 §3.5：三个 grant 的公开 HTTP 400 过期错误码互不混淆。
+    vi.spyOn(OAuthGrantCache.prototype, 'consumeAuthCode').mockResolvedValueOnce({
+      status: 'expired'
+    });
+    const expiredCodeRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        code: 'fgac_expired_code',
+        redirect_uri: 'http://127.0.0.1:49200/callback',
+        code_verifier: 'a'.repeat(43) + '_verifier_123456'
+      }
+    });
+    expect(expiredCodeRes.statusCode).toBe(400);
+    expect(expiredCodeRes.payload).toMatchObject({ error: 'invalid_grant' });
+    expect(expiredCodeRes.payload).not.toHaveProperty('code');
+
+    vi.spyOn(OAuthGrantCache.prototype, 'pollDeviceGrant').mockResolvedValueOnce({
+      status: 'expired'
+    });
+    const expiredDeviceRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_DEVICE_CODE,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        device_code: 'fgdc_expired_code'
+      }
+    });
+    expect(expiredDeviceRes.statusCode).toBe(400);
+    expect(expiredDeviceRes.payload).toMatchObject({ error: 'expired_token' });
+    expect(expiredDeviceRes.payload).not.toHaveProperty('code');
+
+    vi.spyOn(userSessionTokenService, 'verifyRefresh').mockRejectedValueOnce(
+      new Error(SessionErrEnum.refreshExpired)
+    );
+    const expiredRefreshRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        refresh_token: 'rt.expired_refresh_token'
+      }
+    });
+    expect(expiredRefreshRes.statusCode).toBe(400);
+    expect(expiredRefreshRes.payload).toMatchObject({ error: 'invalid_grant' });
+    expect(expiredRefreshRes.payload).not.toHaveProperty('code');
+
+    // RFC 6749 §6：refresh_token 透传并校验可选 scope（不支持范围返回 400 invalid_scope 且不消费 RT，省略或一致范围正常轮换）。
+    const now = Date.now();
+    const rotatedCredentials = {
+      token: `at.u1:cli1.1.2.${'x'.repeat(43)}`,
+      refreshToken: `rt.u1:cli1.1.2.${'y'.repeat(43)}`,
+      session: {
+        sessionId: 'u1:cli1',
+        serverTime: now,
+        createdAt: now - 60_000,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 1
+      }
+    };
+    vi.spyOn(userSessionTokenService, 'verifyRefresh').mockResolvedValue({
+      sessionId: 'u1:cli1',
+      userId: 'u1',
+      teamId: 't1',
+      tmbId: 'm1',
+      isRoot: false,
+      contextVersion: 1,
+      generation: 1,
+      createdAt: now - 60_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      oauth: {
+        clientId: OAUTH_CLI_CLIENT_ID,
+        source: 'cli',
+        scopes: [OAUTH_DEFAULT_SCOPE]
+      }
+    } as Awaited<ReturnType<typeof userSessionTokenService.verifyRefresh>>);
+    refreshUserSessionMock.mockResolvedValue({ credentials: rotatedCredentials });
+
+    const invalidScopeRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        refresh_token: 'rt.valid_cli',
+        scope: 'dataset:read'
+      }
+    });
+    expect(invalidScopeRes.statusCode).toBe(400);
+    expect(invalidScopeRes.payload).toMatchObject({ error: 'invalid_scope' });
+    expect(refreshUserSessionMock).not.toHaveBeenCalled();
+
+    const omittedScopeRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        refresh_token: 'rt.valid_cli'
+      }
+    });
+    expect(omittedScopeRes.statusCode).toBe(200);
+    expect(omittedScopeRes.payload).toMatchObject({
+      access_token: rotatedCredentials.token,
+      token_type: 'Bearer',
+      refresh_token: rotatedCredentials.refreshToken,
+      scope: OAUTH_DEFAULT_SCOPE
+    });
+
+    const explicitScopeRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        refresh_token: 'rt.valid_cli',
+        scope: OAUTH_DEFAULT_SCOPE
+      }
+    });
+    expect(explicitScopeRes.statusCode).toBe(200);
+    expect(explicitScopeRes.payload).toMatchObject({
+      access_token: rotatedCredentials.token,
+      token_type: 'Bearer',
+      refresh_token: rotatedCredentials.refreshToken,
+      scope: OAUTH_DEFAULT_SCOPE
+    });
+    expect(refreshUserSessionMock).toHaveBeenCalledTimes(2);
   });
 });

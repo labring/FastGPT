@@ -349,9 +349,98 @@ describe('OAuth login strategy', () => {
     );
   });
 
-  it('rejects cross-origin discovered authorization_endpoint or token_endpoint', async () => {
+  it('verifies exact RFC 8414 §3.3 issuer match for root and subpath deployments and rejects same-origin different-path or cross-origin endpoints', async () => {
     const strategy = makeStrategy();
+    const tokenResponse = makeTokenResponse();
+
+    // 1. 合法根路径部署（issuer 与 baseUrl 推导一致）应成功完成 Loopback PKCE 流程。
+    const rootClient = createMockHttpClient(
+      'https://cloud.fastgpt.cn/api',
+      async ({ method, path }) => {
+        if (method === 'GET' && path === `https://cloud.fastgpt.cn${OAUTH_WELL_KNOWN_PATH}`) {
+          return makeMetadata('https://cloud.fastgpt.cn');
+        }
+        if (method === 'POST' && path === 'https://cloud.fastgpt.cn/api/oauth/token') {
+          return tokenResponse;
+        }
+        throw new Error(`Unexpected request: ${method} ${path}`);
+      }
+    );
+    const rootAuth = await strategy.authenticate({
+      input: { oauth: true, language: 'zh-CN' },
+      client: rootClient,
+      prompter: makeMockPrompter(true),
+      readStdin: vi.fn(),
+      env: { DISPLAY: ':0' },
+      openExternalUrl: async (url) => {
+        const parsed = new URL(url);
+        expect(parsed.pathname).toBe('/oauth/authorize');
+        const redirectUri = parsed.searchParams.get('redirect_uri')!;
+        const state = parsed.searchParams.get('state')!;
+        void fetch(`${redirectUri}?code=fgac_root_ok&state=${encodeURIComponent(state)}`);
+        return true;
+      }
+    });
+    expect(rootAuth.secret).toBe(tokenResponse.access_token);
+
+    // 2. 同域不同子路径多实例串台（实例 A 收到实例 B 的发现文档），打开浏览器或发起设备申请前必须拒绝。
     const openExternalUrl = vi.fn(async () => true);
+    const mismatchCases = [
+      {
+        baseUrl: 'https://cloud.fastgpt.cn/instance-a/api',
+        returnedIssuer: 'https://cloud.fastgpt.cn/instance-b',
+        device: false
+      },
+      {
+        baseUrl: 'https://cloud.fastgpt.cn/instance-a/api',
+        returnedIssuer: 'https://cloud.fastgpt.cn/instance-b',
+        device: true
+      },
+      {
+        baseUrl: 'https://cloud.fastgpt.cn/api',
+        returnedIssuer: 'https://cloud.fastgpt.cn/other',
+        device: false
+      },
+      {
+        baseUrl: 'https://cloud.fastgpt.cn/fastgpt/api',
+        returnedIssuer: 'https://cloud.fastgpt.cn',
+        device: false
+      },
+      {
+        baseUrl: 'https://cloud.fastgpt.cn/fastgpt/api',
+        returnedIssuer: 'https://cloud.fastgpt.cn/fastgpt/',
+        device: false
+      }
+    ];
+
+    for (const testCase of mismatchCases) {
+      const requestSpy = vi.fn(async ({ method }: { method: string }) => {
+        if (method === 'GET') {
+          return {
+            ...makeMetadata(testCase.returnedIssuer.replace(/\/+$/, '')),
+            issuer: testCase.returnedIssuer
+          };
+        }
+        throw new Error('Should not call authorization or device endpoint after issuer mismatch');
+      });
+      const mismatchClient = createMockHttpClient(testCase.baseUrl, requestSpy);
+
+      await expect(
+        strategy.authenticate({
+          input: { oauth: true, device: testCase.device, language: 'zh-CN' },
+          client: mismatchClient,
+          prompter: makeMockPrompter(true),
+          readStdin: vi.fn(),
+          env: { DISPLAY: ':0' },
+          openExternalUrl
+        })
+      ).rejects.toMatchObject({ code: 'TLS_OR_URL_INVALID' });
+
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(openExternalUrl).not.toHaveBeenCalled();
+    }
+
+    // 3. issuer 一致但端点跨源时仍拒绝。
     const client = createMockHttpClient('https://cloud.fastgpt.cn/api', async () => ({
       ...makeMetadata('https://cloud.fastgpt.cn'),
       authorization_endpoint: 'https://phish.attacker.example/oauth/authorize'

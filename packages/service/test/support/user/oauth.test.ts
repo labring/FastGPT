@@ -441,7 +441,7 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
     });
     expect(mapOAuthProtocolError(new Error(OAuthErrEnum.expiredToken))).toEqual({
       status: 400,
-      body: { error: 'expired_token', error_description: 'OAuth token or device code has expired' }
+      body: { error: 'expired_token', error_description: 'OAuth device code has expired' }
     });
     expect(mapOAuthProtocolError(new Error(OAuthErrEnum.invalidGrant))).toEqual({
       status: 400,
@@ -571,7 +571,7 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         redirectUri,
         codeVerifier: verifier
       })
-    ).rejects.toThrow(OAuthErrEnum.expiredToken);
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
 
     const fresh = await service.approveAuthorization({
       clientId: OAUTH_CLI_CLIENT_ID,
@@ -652,9 +652,22 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         deviceCode: initiated.device_code
       })
     ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+
+    // RFC 8628 §3.5：设备码过期保留专用 expired_token 错误码。
+    const expiringDevice = await service.createDeviceCode({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      publicBaseUrl: 'https://cloud.fastgpt.cn'
+    });
+    advanceMs(601_000);
+    await expect(
+      service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: expiringDevice.device_code
+      })
+    ).rejects.toThrow(OAuthErrEnum.expiredToken);
   });
 
-  it('supports RFC 6749 §6 refresh_token grant with client binding and rejects browser or cross-client refresh tokens', async () => {
+  it('supports RFC 6749 §6 refresh_token grant with client binding and fail-closed scope validation without consuming RT on error', async () => {
     const now = 1_700_000_000_000;
     const rotated = {
       token: `at.u1:cli1.1.2.${'x'.repeat(43)}`,
@@ -670,6 +683,7 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         contextVersion: 1
       }
     };
+    const refreshSession = vi.fn(async () => ({ credentials: rotated }));
 
     const { service } = createTestHarness({
       initialNow: now,
@@ -683,22 +697,83 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
           oauth: { clientId: OAUTH_CLI_CLIENT_ID, source: 'cli', scopes: [OAUTH_DEFAULT_SCOPE] }
         };
       },
-      refreshSession: async () => ({ credentials: rotated })
+      refreshSession
     });
 
-    const refreshed = OAuthTokenResponseSchema.parse(
+    // 1. 不支持的 scope 必须在轮换前返回 invalid_scope，且不调用 refreshSession（保留原 RT）。
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.cli.valid',
+        scope: 'dataset:read'
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidScope);
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.cli.valid',
+        scope: `${OAUTH_DEFAULT_SCOPE} admin:root`
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidScope);
+    expect(refreshSession).not.toHaveBeenCalled();
+
+    // 2. 原 RT 未被消费：省略 scope 或显式传入一致 scope 均可成功轮换。
+    const refreshedOmitted = OAuthTokenResponseSchema.parse(
       await service.exchangeRefreshToken({
         clientId: OAUTH_CLI_CLIENT_ID,
         refreshToken: 'rt.cli.valid'
       })
     );
-    expect(refreshed.access_token).toBe(rotated.token);
-    expect(refreshed.refresh_token).toBe(rotated.refreshToken);
-    expect(refreshed.token_type).toBe('Bearer');
-    expect(refreshed.expires_in).toBe(900);
-    expect(refreshed.scope).toBe(OAUTH_DEFAULT_SCOPE);
+    expect(refreshedOmitted.access_token).toBe(rotated.token);
+    expect(refreshedOmitted.refresh_token).toBe(rotated.refreshToken);
+    expect(refreshedOmitted.token_type).toBe('Bearer');
+    expect(refreshedOmitted.expires_in).toBe(900);
+    expect(refreshedOmitted.scope).toBe(OAUTH_DEFAULT_SCOPE);
 
-    // 浏览器主会话 RT 与其他客户端 RT 不得经 /api/oauth/token 刷新。
+    const refreshedExplicit = OAuthTokenResponseSchema.parse(
+      await service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.cli.valid',
+        scope: OAUTH_DEFAULT_SCOPE
+      })
+    );
+    expect(refreshedExplicit.scope).toBe(OAUTH_DEFAULT_SCOPE);
+    expect(refreshSession).toHaveBeenCalledTimes(2);
+
+    // 3. 客户端注册表允许但原授权未授予的 scope 同样返回 invalid_scope 且不消费 RT。
+    const scopedRefreshSpy = vi.fn(async () => ({ credentials: rotated }));
+    const multiScopeService = new OAuthService({
+      grantCache: createInMemoryOAuthGrantCache(),
+      clientRegistry: new BuiltInOAuthClientRegistry([
+        {
+          clientId: 'scoped-client',
+          name: 'Scoped Client',
+          trustLevel: 'first_party',
+          allowedGrantTypes: [OAUTH_GRANT_TYPE_REFRESH_TOKEN],
+          allowedScopes: [OAUTH_DEFAULT_SCOPE, 'dataset:read'],
+          defaultScopes: ['dataset:read'],
+          redirectPolicy: { kind: 'loopback', allowedPaths: ['/callback'] },
+          source: 'cli'
+        }
+      ]),
+      verifyAccount: async () => ({ username: 'zhangyan', avatar: '/avatar.png' }),
+      createSession: vi.fn(),
+      verifyRefreshToken: async () => ({
+        oauth: { clientId: 'scoped-client', source: 'cli', scopes: ['dataset:read'] }
+      }),
+      refreshSession: scopedRefreshSpy,
+      withUserLock: async (_userId, fn) => fn({ assertValid: () => {} })
+    });
+    await expect(
+      multiScopeService.exchangeRefreshToken({
+        clientId: 'scoped-client',
+        refreshToken: 'rt.scoped',
+        scope: OAUTH_DEFAULT_SCOPE
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidScope);
+    expect(scopedRefreshSpy).not.toHaveBeenCalled();
+
+    // 4. 浏览器主会话 RT、跨客户端 RT、过期 RT 与已吊销 RT 均按 RFC 6749 §5.2 返回 invalid_grant。
     await expect(
       service.exchangeRefreshToken({
         clientId: OAUTH_CLI_CLIENT_ID,
@@ -718,7 +793,7 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         clientId: OAUTH_CLI_CLIENT_ID,
         refreshToken: 'rt.expired'
       })
-    ).rejects.toThrow(OAuthErrEnum.expiredToken);
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
 
     await expect(
       service.exchangeRefreshToken({

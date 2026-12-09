@@ -232,7 +232,7 @@ const OAUTH_PROTOCOL_ERROR_MAP: Record<
   [OAuthErrEnum.expiredToken]: {
     status: 400,
     error: 'expired_token',
-    description: 'OAuth token or device code has expired'
+    description: 'OAuth device code has expired'
   },
   [OAuthErrEnum.accessDenied]: {
     status: 400,

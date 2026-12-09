@@ -66,7 +66,8 @@ async function handler(
               })
             : await oauthService.exchangeRefreshToken({
                 clientId: body.client_id,
-                refreshToken: body.refresh_token
+                refreshToken: body.refresh_token,
+                scope: body.scope
               });
 
       return OAuthTokenResponseSchema.parse(result);

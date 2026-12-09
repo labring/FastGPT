@@ -562,9 +562,7 @@ export class OAuthService {
       codeHash: sha256Hex(code),
       now: this.now()
     });
-    if (consumed.status === 'expired') {
-      throw new Error(OAuthErrEnum.expiredToken);
-    }
+    // RFC 6749 §5.2：授权码不存在、已使用或已过期统一返回 invalid_grant（expired_token 仅用于 RFC 8628 设备码）。
     if (consumed.status !== 'consumed' || !consumed.data) {
       throw new Error(OAuthErrEnum.invalidGrant);
     }
@@ -652,14 +650,17 @@ export class OAuthService {
 
   /**
    * RFC 6749 §6 refresh_token 刷新：
-   * 强校验该 RT 归属于 OAuth 派生会话且与入参 clientId 一致，禁止刷新浏览器主会话或跨客户端刷新。
+   * 强校验该 RT 归属于 OAuth 派生会话且与入参 clientId 一致，禁止刷新浏览器主会话或跨客户端刷新；
+   * 若显式传入 scope，须在轮换前同时满足客户端允许范围与原授权范围，失败返回 invalid_scope 并保留原 RT。
    */
   async exchangeRefreshToken({
     clientId,
-    refreshToken
+    refreshToken,
+    scope
   }: {
     clientId: string;
     refreshToken: string;
+    scope?: string;
   }) {
     const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_REFRESH_TOKEN);
     if (!this.verifyRefreshToken || !this.refreshSession) {
@@ -668,10 +669,9 @@ export class OAuthService {
 
     const mapSessionRefreshError = (error: unknown): never => {
       if (error instanceof Error) {
-        if (error.message === SessionErrEnum.refreshExpired) {
-          throw new Error(OAuthErrEnum.expiredToken);
-        }
+        // RFC 6749 §5.2：刷新令牌过期、失效、重放或吊销统一映射为 invalid_grant（expired_token 仅用于 RFC 8628 设备码）。
         if (
+          error.message === SessionErrEnum.refreshExpired ||
           error.message === SessionErrEnum.refreshInvalid ||
           error.message === SessionErrEnum.refreshReused ||
           error.message === SessionErrEnum.revoked ||
@@ -695,6 +695,20 @@ export class OAuthService {
       throw new Error(OAuthErrEnum.invalidGrant);
     }
 
+    // RFC 6749 §6：先校验 scope 合法性再轮换会话，确保 scope 不满足时保留原 RT 不被消费。
+    const grantedScopes =
+      verified!.oauth.scopes && verified!.oauth.scopes.length > 0
+        ? verified!.oauth.scopes
+        : client.defaultScopes;
+    const requestedScopes =
+      scope && scope.trim()
+        ? resolveOAuthClientScopes(client, scope)
+        : resolveOAuthClientScopes(client, grantedScopes.join(' '));
+    const grantedScopeSet = new Set(grantedScopes);
+    if (requestedScopes.some((item) => !grantedScopeSet.has(item))) {
+      throw new Error(OAuthErrEnum.invalidScope);
+    }
+
     let refreshed: { credentials?: SessionCredentials };
     try {
       refreshed = await this.refreshSession({ refreshToken });
@@ -706,13 +720,9 @@ export class OAuthService {
       throw new Error(OAuthErrEnum.invalidGrant);
     }
 
-    const scopes =
-      verified!.oauth.scopes && verified!.oauth.scopes.length > 0
-        ? verified!.oauth.scopes
-        : client.defaultScopes;
     return toOAuthTokenResponse({
       credentials: refreshed!.credentials,
-      scopes
+      scopes: requestedScopes
     });
   }
 }

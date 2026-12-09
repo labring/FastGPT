@@ -60,7 +60,7 @@ const oauthErrorMeta: Record<
   [OAuthErrEnum.expiredToken]: {
     code: 400,
     httpStatus: 400,
-    message: 'OAuth device code or authorization code expired'
+    message: 'OAuth device code has expired'
   },
   [OAuthErrEnum.accessDenied]: {
     code: 403,

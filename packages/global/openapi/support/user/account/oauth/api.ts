@@ -208,7 +208,11 @@ const ExchangeOAuthDeviceCodeBodySchema = z.object({
 const ExchangeOAuthRefreshTokenBodySchema = z.object({
   grant_type: z.literal(OAUTH_GRANT_TYPE_REFRESH_TOKEN),
   client_id: z.string().trim().min(1).max(64).meta({ description: 'OAuth 客户端 ID' }),
-  refresh_token: z.string().trim().min(1).max(256).meta({ description: '已颁发的 Refresh Token' })
+  refresh_token: z.string().trim().min(1).max(256).meta({ description: '已颁发的 Refresh Token' }),
+  scope: z.string().trim().max(256).optional().meta({
+    example: 'account:full',
+    description: '可选刷新 Scope（RFC 6749 §6；不得超出原授权范围，省略时沿用原授权范围）'
+  })
 });
 
 export const ExchangeOAuthTokenBodySchema = z.discriminatedUnion('grant_type', [

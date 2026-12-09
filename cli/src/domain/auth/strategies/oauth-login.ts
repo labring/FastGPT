@@ -91,13 +91,18 @@ const assertSameOriginOAuthUrl = (rawUrl: string, baseUrl: string, label: string
   return target;
 };
 
-/** 按 RFC 8414 §3.1 推导授权服务器发现地址（支持根路径与 /subpath 子路径部署）。 */
-const buildWellKnownDiscoveryUrl = (baseUrl: string): string => {
+/** 按 RFC 8414 §3.1 推导授权服务器发现地址与预期 issuer（支持根路径与 /subpath 子路径部署）。 */
+const resolveWellKnownDiscoveryTarget = (
+  baseUrl: string
+): { discoveryUrl: string; expectedIssuer: string } => {
   const parsed = new URL(baseUrl);
   const rawPath = parsed.pathname.replace(/\/+$/, '');
   const issuerPath =
     rawPath === '/api' ? '' : rawPath.endsWith('/api') ? rawPath.slice(0, -'/api'.length) : rawPath;
-  return `${parsed.origin}${OAUTH_WELL_KNOWN_PATH}${issuerPath}`;
+  return {
+    discoveryUrl: `${parsed.origin}${OAUTH_WELL_KNOWN_PATH}${issuerPath}`,
+    expectedIssuer: `${parsed.origin}${issuerPath}`
+  };
 };
 
 const getOAuthErrorCode = (error: unknown): string | undefined => {
@@ -128,13 +133,15 @@ const emitHint = (ctx: LoginStrategyContext, title: string, body: string) => {
 };
 
 const probeOAuthMetadata = async (ctx: LoginStrategyContext): Promise<OAuthMetadataResponse> => {
+  const { discoveryUrl, expectedIssuer } = resolveWellKnownDiscoveryTarget(ctx.client.baseUrl);
+  let metadata: OAuthMetadataResponse;
   try {
     const raw = await ctx.client.request({
       method: 'GET',
-      path: buildWellKnownDiscoveryUrl(ctx.client.baseUrl),
+      path: discoveryUrl,
       rawJson: true
     });
-    return OAuthMetadataResponseSchema.parse(raw);
+    metadata = OAuthMetadataResponseSchema.parse(raw);
   } catch (error) {
     if (isOAuthEndpointNotFound(error)) {
       throw new CliApiError({
@@ -146,6 +153,17 @@ const probeOAuthMetadata = async (ctx: LoginStrategyContext): Promise<OAuthMetad
     }
     throw error;
   }
+
+  // RFC 8414 §3.3：发现文档的 issuer 必须与构造发现 URL 时的预期 issuer（含部署子路径）精确一致，防止同域多实例串台。
+  if (metadata.issuer !== expectedIssuer) {
+    throw new CliAuthError({
+      code: 'TLS_OR_URL_INVALID',
+      message: `OAuth discovery issuer mismatch: expected ${expectedIssuer}, got ${metadata.issuer}.`,
+      hint: 'Check the target URL subpath and the server publicUrl / reverse-proxy configuration.'
+    });
+  }
+
+  return metadata;
 };
 
 type OAuthStrategyDeps = {
