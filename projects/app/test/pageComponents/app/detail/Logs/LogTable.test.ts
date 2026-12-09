@@ -7,9 +7,40 @@ import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api
 
 const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
+const setSelectedItemsMock = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
+vi.mock('next/dynamic', async () => {
+  const React = await import('react');
+  return {
+    default: () =>
+      function DetailLogsModalStub({
+        chatId,
+        onClose,
+        onRefreshLog
+      }: {
+        chatId: string;
+        onClose: () => void;
+        onRefreshLog?: () => void;
+      }) {
+        return React.createElement(
+          'div',
+          { 'data-testid': 'detail-logs-modal', 'data-chat-id': chatId },
+          React.createElement('button', { onClick: onClose }, 'close-detail'),
+          React.createElement(
+            'button',
+            {
+              onClick: () => {
+                onClose();
+                onRefreshLog?.();
+              }
+            },
+            'mutate-and-close-detail'
+          )
+        );
+      }
+  };
+});
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
   useDebounce: <T>(value: T) => value
@@ -47,7 +78,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', async () => {
 vi.mock('@fastgpt/web/hooks/useTableMultipleSelect', () => ({
   useTableMultipleSelect: () => ({
     selectedItems: [],
-    setSelectedItems: vi.fn(),
+    setSelectedItems: setSelectedItemsMock,
     isSelecteAll: false,
     selectAllTrigger: vi.fn(),
     isSelected: () => false,
@@ -65,7 +96,7 @@ vi.mock('@fastgpt/web/components/common/FixedTable', async () => {
       { children }: any,
       ref: any
     ) {
-      return React.createElement('div', { ref }, children);
+      return React.createElement('div', { ref, 'data-testid': 'log-table-container' }, children);
     })
   };
 });
@@ -457,5 +488,244 @@ describe('LogTable identity columns UI', () => {
       expect.objectContaining({ searchType: 'chatId', cursor: undefined }),
       expect.any(AbortController)
     );
+  });
+
+  it('preserves loaded pages, cursor, and scroll position when closing detail modal without changes', async () => {
+    const base = getLogRows()[0];
+    const page1Cursor = { timestamp: 2000, id: '68ad85a7463006c963799a01' };
+    const page2Cursor = { timestamp: 1000, id: '68ad85a7463006c963799a02' };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Page 1 Log' }],
+        nextCursor: page1Cursor
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-2', chatId: 'chat-2', title: 'Page 2 Log' }],
+        nextCursor: page2Cursor
+      })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-3', chatId: 'chat-3', title: 'Page 3 Log' }],
+        nextCursor: undefined
+      });
+
+    await render();
+    const scrollContainer = container.querySelector(
+      '[data-testid="log-table-container"]'
+    ) as HTMLDivElement;
+    Object.defineProperty(scrollContainer, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollHeight', { value: 1000, configurable: true });
+    scrollContainer.scrollTop = 550;
+
+    await act(async () => {
+      scrollContainer.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('tbody')?.textContent).toContain('Page 2 Log');
+
+    const page2Row = [...container.querySelectorAll('tbody tr')].find((row) =>
+      row.textContent?.includes('Page 2 Log')
+    );
+    await click(page2Row);
+    expect(
+      container.querySelector('[data-testid="detail-logs-modal"]')?.getAttribute('data-chat-id')
+    ).toBe('chat-2');
+
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'close-detail'
+      )
+    );
+
+    expect(container.querySelector('[data-testid="detail-logs-modal"]')).toBeNull();
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(scrollContainer.scrollTop).toBe(550);
+    expect(container.querySelector('tbody')?.textContent).toContain('Page 1 Log');
+    expect(container.querySelector('tbody')?.textContent).toContain('Page 2 Log');
+
+    // 继续向下滚动时仍沿用第 2 页游标请求第 3 页，未被重置回首页。
+    await act(async () => {
+      scrollContainer.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[2][0].cursor).toEqual(page2Cursor);
+    expect(container.querySelector('tbody')?.textContent).toContain('Page 3 Log');
+  });
+
+  it('silently updates only the mutated row in place without resetting pagination or scroll', async () => {
+    localStorage.setItem(
+      'app_log_keys_app-1',
+      JSON.stringify([
+        { key: 'title', enable: true },
+        { key: 'annotatedCount', enable: true },
+        { key: 'customFeedback', enable: true }
+      ])
+    );
+    const base = getLogRows()[0];
+    const page1Cursor = { timestamp: 2000, id: '68ad85a7463006c963799a01' };
+    const page2Cursor = { timestamp: 1000, id: '68ad85a7463006c963799a02' };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [
+          {
+            ...base,
+            _id: 'row-1',
+            chatId: 'chat-1',
+            title: 'Page 1 Log',
+            markCount: 0,
+            customFeedbacksCount: 1
+          }
+        ],
+        nextCursor: page1Cursor
+      })
+      .mockResolvedValueOnce({
+        list: [
+          {
+            ...base,
+            _id: 'row-2',
+            chatId: 'chat-2',
+            title: 'Page 2 Log',
+            markCount: 1,
+            customFeedbacksCount: 2
+          }
+        ],
+        nextCursor: page2Cursor
+      })
+      .mockResolvedValueOnce({
+        list: [
+          {
+            ...base,
+            _id: 'row-2',
+            chatId: 'chat-2',
+            title: 'Page 2 Log',
+            markCount: 3,
+            customFeedbacksCount: 1
+          }
+        ],
+        nextCursor: undefined
+      });
+
+    await render();
+    const scrollContainer = container.querySelector(
+      '[data-testid="log-table-container"]'
+    ) as HTMLDivElement;
+    Object.defineProperty(scrollContainer, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollHeight', { value: 1000, configurable: true });
+    scrollContainer.scrollTop = 550;
+    await act(async () => {
+      scrollContainer.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+
+    const page2Row = [...container.querySelectorAll('tbody tr')].find((row) =>
+      row.textContent?.includes('Page 2 Log')
+    );
+    await click(page2Row);
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[2][0]).toEqual(
+      expect.objectContaining({
+        chatSearch: 'chat-2',
+        searchType: 'chatId',
+        cursor: undefined
+      })
+    );
+    expect(scrollContainer.scrollTop).toBe(550);
+    const rows = [...container.querySelectorAll('tbody tr')];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('Page 1 Log');
+    expect(rows[1].textContent).toContain('Page 2 Log');
+    expect(rows[1].textContent).toContain('3');
+  });
+
+  it('removes a mutated row in place when it no longer matches active filters and continues cursor if list empties', async () => {
+    const base = getLogRows()[0];
+    const nextCursor = { timestamp: 2000, id: '68ad85a7463006c963799a01' };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'First Unread' }],
+        nextCursor
+      })
+      .mockResolvedValueOnce({ list: [], nextCursor: undefined })
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-2', chatId: 'chat-2', title: 'Second Unread' }],
+        nextCursor: undefined
+      });
+
+    await render();
+    setSelectedItemsMock.mockClear();
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(searchAppChatLogs).mock.calls[2][0].cursor).toEqual(nextCursor);
+    expect(setSelectedItemsMock).toHaveBeenCalledWith(expect.any(Function));
+    expect(container.querySelector('tbody')?.textContent).not.toContain('First Unread');
+    expect(container.querySelector('tbody')?.textContent).toContain('Second Unread');
+  });
+
+  it('ignores stale in-flight row refreshes after filters reset and swallows silent row refresh errors', async () => {
+    const base = getLogRows()[0];
+    let resolveRowRefresh!: (val: { list: any[] }) => void;
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Initial Log' }],
+        nextCursor: undefined
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRowRefresh = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        list: [{ ...base, _id: 'row-2', chatId: 'chat-2', title: 'Filtered Log' }],
+        nextCursor: undefined
+      })
+      .mockRejectedValueOnce(new Error('network blip'));
+
+    await render();
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+
+    const rowRefreshController = vi.mocked(searchAppChatLogs).mock.calls[1][1] as AbortController;
+    expect(rowRefreshController.signal.aborted).toBe(false);
+
+    // 切换筛选条件触发整表重置，应取消在途单行同步并忽略其迟到响应。
+    await setSearch();
+    expect(rowRefreshController.signal.aborted).toBe(true);
+
+    await act(async () => {
+      resolveRowRefresh({
+        list: [{ ...base, _id: 'row-1', chatId: 'chat-1', title: 'Stale Updated Log' }]
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('tbody')?.textContent).toContain('Filtered Log');
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Stale Updated Log');
+
+    // 单行静默同步失败不应破坏现有列表或显示整表加载失败。
+    await click(container.querySelector('tbody tr'));
+    await click(
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'mutate-and-close-detail'
+      )
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('Filtered Log');
+    expect(container.textContent).not.toContain('common:load_failed');
   });
 });

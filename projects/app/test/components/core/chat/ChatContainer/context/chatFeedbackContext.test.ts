@@ -469,9 +469,11 @@ describe('ChatFeedbackProvider', () => {
       q: '修改的问题',
       a: '修改的回答'
     };
+    mocks.updateAdmin.mockResolvedValueOnce(undefined);
     await act(async () => {
       setRecords([message, human]);
       result.onAdminMarkSuccess(adminFeedback);
+      await Promise.resolve();
     });
     expect(mocks.updateAdmin).toHaveBeenCalledWith({
       ...requestTarget,
@@ -480,6 +482,16 @@ describe('ChatFeedbackProvider', () => {
     });
     expect(ai().adminFeedback).toEqual(adminFeedback);
     expect(records[1]).not.toHaveProperty('adminFeedback');
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+
+    mocks.refresh.mockClear();
+    mocks.updateAdmin.mockRejectedValueOnce(new Error('mark failed'));
+    await act(async () => {
+      result.onAdminMarkSuccess(adminFeedback);
+      await Promise.resolve();
+    });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+
     await act(async () => result.onMark(ai(), { q: '默认问题', a: '默认回答' })?.());
     expect(result.adminMarkData).toEqual({ dataId: message.dataId, ...adminFeedback });
   });
@@ -494,11 +506,13 @@ describe('ChatFeedbackProvider', () => {
       )({ target: { checked: false } } as React.ChangeEvent<HTMLInputElement>);
     });
     expect(mocks.closeCustom).not.toHaveBeenCalled();
+    mocks.closeCustom.mockResolvedValueOnce(undefined);
     await act(async () => {
       result.onCloseCustomFeedback(
         ai(),
         1
       )({ target: { checked: true } } as React.ChangeEvent<HTMLInputElement>);
+      await Promise.resolve();
     });
     expect(mocks.closeCustom).toHaveBeenCalledWith({
       ...requestTarget,
@@ -506,6 +520,19 @@ describe('ChatFeedbackProvider', () => {
       index: 1
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+
+    mocks.refresh.mockClear();
+    mocks.closeCustom.mockRejectedValueOnce(new Error('close failed'));
+    await act(async () => {
+      result.onCloseCustomFeedback(
+        ai(),
+        0
+      )({ target: { checked: true } } as React.ChangeEvent<HTMLInputElement>);
+      await Promise.resolve();
+    });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+
     expect(result.onToggleFeedbackReadStatus(human)).toBeUndefined();
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());

@@ -36,7 +36,13 @@ import {
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useDebounce, useEventListener, useLocalStorageState } from 'ahooks';
+import {
+  useDebounce,
+  useEventListener,
+  useLatest,
+  useLocalStorageState,
+  useMemoizedFn
+} from 'ahooks';
 import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -196,6 +202,8 @@ const LogTable = ({
   const searchLoadingRef = useRef(false);
   const searchRequestIdRef = useRef(0);
   const searchControllerRef = useRef<AbortController>();
+  const listEpochRef = useRef(0);
+  const rowRefreshControllersRef = useRef(new Map<string, AbortController>());
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -303,6 +311,11 @@ const LogTable = ({
   // @types/react 18 的 DOM ref 与 FixedTable 的 RefObject<HTMLDivElement> 签名兼容。
   const virtualContainerRef = useRef<HTMLDivElement>(null!);
   const logs = searchResult.list;
+  const latestLogs = useLatest(logs);
+  const abortAllRowRefreshes = useCallback(() => {
+    rowRefreshControllersRef.current.forEach((controller) => controller.abort());
+    rowRefreshControllersRef.current.clear();
+  }, []);
   const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
     data: logs,
     itemHeight: logRowHeight,
@@ -319,6 +332,8 @@ const LogTable = ({
       if (!reset && (searchLoadingRef.current || !searchNextCursorRef.current)) return;
 
       if (reset) {
+        listEpochRef.current += 1;
+        abortAllRowRefreshes();
         searchControllerRef.current?.abort();
         searchNextCursorRef.current = undefined;
         if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
@@ -361,18 +376,20 @@ const LogTable = ({
           searchLoadingRef.current = false;
       }
     },
-    [params, searchQuery]
+    [abortAllRowRefreshes, params, searchQuery]
   );
 
   React.useEffect(() => {
     searchNextCursorRef.current = undefined;
     loadSearchPage({ reset: true });
     return () => {
+      listEpochRef.current += 1;
+      abortAllRowRefreshes();
       searchRequestIdRef.current += 1;
       searchControllerRef.current?.abort();
       searchLoadingRef.current = false;
     };
-  }, [loadSearchPage]);
+  }, [abortAllRowRefreshes, loadSearchPage]);
 
   useEventListener(
     'scroll',
@@ -411,6 +428,67 @@ const LogTable = ({
   }, [params, setSelectedItems]);
   const chatIds = useMemoEnhance(() => selectedItems.map((item) => item.chatId), [selectedItems]);
   const refreshCurrentList = useCallback(() => loadSearchPage({ reset: true }), [loadSearchPage]);
+
+  /**
+   * 仅静默同步单条已变更日志，保留当前已加载列表、分页游标与滚动位置。
+   * 筛选重置或组件卸载时通过 listEpochRef 与 AbortController 丢弃陈旧响应。
+   */
+  const refreshLogRow = useMemoizedFn(async (chatId: string) => {
+    if (!chatId || !(latestLogs.current ?? []).some((item) => item.chatId === chatId)) return;
+
+    const epoch = listEpochRef.current;
+    rowRefreshControllersRef.current.get(chatId)?.abort();
+    const controller = new AbortController();
+    rowRefreshControllersRef.current.set(chatId, controller);
+
+    try {
+      const res = await searchAppChatLogs(
+        {
+          ...params,
+          chatSearch: chatId,
+          searchType: 'chatId',
+          cursor: undefined
+        },
+        controller
+      );
+      if (controller.signal.aborted || epoch !== listEpochRef.current) return;
+
+      const updatedItem = res.list.find((item) => item.chatId === chatId);
+      const currentLogs = latestLogs.current ?? [];
+      const willBeEmpty =
+        !updatedItem && currentLogs.length === 1 && currentLogs[0]?.chatId === chatId;
+
+      setSearchResult((prev) => {
+        const targetIndex = prev.list.findIndex((item) => item.chatId === chatId);
+        if (targetIndex === -1) return prev;
+
+        if (updatedItem) {
+          const nextList = [...prev.list];
+          nextList[targetIndex] = updatedItem;
+          return { ...prev, list: nextList };
+        }
+
+        return {
+          ...prev,
+          list: prev.list.filter((item) => item.chatId !== chatId)
+        };
+      });
+
+      if (!updatedItem) {
+        setSelectedItems((prev) => prev.filter((item) => item.chatId !== chatId));
+        // 已加载记录全部因不再满足筛选被移除且仍有下一页时，沿原游标续拉，避免误显空态。
+        if (willBeEmpty && searchNextCursorRef.current && !searchLoadingRef.current) {
+          void loadSearchPage();
+        }
+      }
+    } catch {
+      // 单行静默同步失败时保留现状，不破坏当前列表与分页错误态。
+    } finally {
+      if (rowRefreshControllersRef.current.get(chatId) === controller) {
+        rowRefreshControllersRef.current.delete(chatId);
+      }
+    }
+  });
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
     type: 'delete'
@@ -846,9 +924,9 @@ const LogTable = ({
           appId={appId}
           chatId={detailLogData.chatId}
           feedbackUserName={detailLogData.feedbackUserName}
-          onClose={() => {
-            setDetailLogData(undefined);
-            refreshCurrentList();
+          onClose={() => setDetailLogData(undefined)}
+          onRefreshLog={() => {
+            void refreshLogRow(detailLogData.chatId);
           }}
         />
       )}

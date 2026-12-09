@@ -1,4 +1,5 @@
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useMemo, useState, useCallback, useEffect, useRef } from 'react';
+import { useLatest } from 'ahooks';
 import { Flex, Box, IconButton } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import { HUMAN_ICON } from '@fastgpt/global/common/system/constants';
@@ -34,6 +35,7 @@ type Props = {
   chatId: string;
   feedbackUserName?: string;
   onClose: () => void;
+  onRefreshLog?: () => void;
 };
 
 const DetailLogsModal = ({
@@ -41,6 +43,7 @@ const DetailLogsModal = ({
   chatId,
   feedbackUserName,
   onClose,
+  onRefreshLog,
 
   feedbackRecordId,
   handleRecordChange
@@ -51,9 +54,38 @@ const DetailLogsModal = ({
   const { t } = useTranslation();
   const { isPc } = useSystem();
 
-  const [, setRefreshTrigger] = useState(false);
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
+  const hasMutatedRef = useRef(false);
+  const isClosedRef = useRef(false);
+  const latestOnRefreshLog = useLatest(onRefreshLog);
+
+  useEffect(() => {
+    hasMutatedRef.current = false;
+    isClosedRef.current = false;
+    return () => {
+      isClosedRef.current = true;
+    };
+  }, [appId, chatId]);
+
+  const handleTriggerRefresh = useCallback(() => {
+    // 若用户已在写请求落库前关闭弹窗，请求完成后再补发单行静默同步，避免与写入竞态。
+    if (isClosedRef.current) {
+      latestOnRefreshLog.current?.();
+      return;
+    }
+    hasMutatedRef.current = true;
+  }, [latestOnRefreshLog]);
+
+  const handleClose = useCallback(() => {
+    if (isClosedRef.current) return;
+    isClosedRef.current = true;
+    onClose();
+    if (hasMutatedRef.current) {
+      hasMutatedRef.current = false;
+      latestOnRefreshLog.current?.();
+    }
+  }, [latestOnRefreshLog, onClose]);
 
   const resetVariables = useContextSelector(ChatItemContext, (v) => v.resetVariables);
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
@@ -85,7 +117,7 @@ const DetailLogsModal = ({
       manual: false,
       refreshDeps: [chatId],
       onError() {
-        onClose();
+        handleClose();
       }
     }
   );
@@ -153,7 +185,7 @@ const DetailLogsModal = ({
                 borderRadius={'md'}
                 _hover={{ bg: 'myGray.05' }}
                 aria-label={t('common:Close')}
-                onClick={onClose}
+                onClick={handleClose}
               />
             </MyTooltip>
           </Flex>
@@ -188,7 +220,7 @@ const DetailLogsModal = ({
                 borderRadius={'md'}
                 _hover={{ bg: 'myGray.05' }}
                 aria-label={t('common:Close')}
-                onClick={onClose}
+                onClick={handleClose}
               />
             </MyTooltip>
           </Flex>
@@ -227,7 +259,7 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  onTriggerRefresh={() => setRefreshTrigger((prev) => !prev)}
+                  onTriggerRefresh={handleTriggerRefresh}
                 />
               )}
             </Box>
@@ -285,7 +317,15 @@ const DetailLogsModal = ({
         </Flex>
       </MyBox>
 
-      <Box zIndex={2} position={'fixed'} top={0} left={0} bottom={0} right={0} onClick={onClose} />
+      <Box
+        zIndex={2}
+        position={'fixed'}
+        top={0}
+        left={0}
+        bottom={0}
+        right={0}
+        onClick={handleClose}
+      />
       <SandboxEditorModal />
     </>
   );

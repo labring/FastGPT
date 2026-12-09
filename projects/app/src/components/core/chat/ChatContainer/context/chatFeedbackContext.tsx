@@ -253,7 +253,15 @@ export const ChatFeedbackProvider = ({
       )
         return;
 
-      void closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index });
+      const scope = scopeKey;
+      void Promise.resolve(
+        closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index })
+      )
+        .then(() => {
+          if (latestScopeKey.current !== scope) return;
+          onTriggerRefresh?.();
+        })
+        .catch(() => {});
       setChatRecords((state) =>
         state.map((item) =>
           item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
@@ -293,12 +301,20 @@ export const ChatFeedbackProvider = ({
   const onAdminMarkSuccess = useMemoizedFn((adminFeedback: AdminFbkType) => {
     if (!fbTypes.includes(FeedbackTypeEnum.mark) || !canSubmit || !adminMarkData?.dataId) return;
 
-    void updateChatAdminFeedback({
-      ...chatAuthTarget,
-      chatId,
-      dataId: adminMarkData.dataId,
-      ...adminFeedback
-    });
+    const scope = scopeKey;
+    void Promise.resolve(
+      updateChatAdminFeedback({
+        ...chatAuthTarget,
+        chatId,
+        dataId: adminMarkData.dataId,
+        ...adminFeedback
+      })
+    )
+      .then(() => {
+        if (latestScopeKey.current !== scope) return;
+        onTriggerRefresh?.();
+      })
+      .catch(() => {});
     setChatRecords((state) =>
       state.map((item) =>
         item.obj === ChatRoleEnum.AI && item.dataId === adminMarkData.dataId
