@@ -263,10 +263,16 @@ const splitTextByCharLengthLimit: SplitTextByLengthLimit = ({
   const chunks: string[] = [];
   const chunkLength = Math.max(1, Math.floor(maxLength));
   const chunkStep = Math.max(1, Math.floor(stepLength));
-  assertChunkLimit(Math.ceil(text.length / chunkStep), maxChunks);
+  // 某一片覆盖到文本末尾即停止：再按步长前进只会产出完全落在该片重叠区内的重复尾片。
+  const chunkCount = (() => {
+    if (text.length === 0) return 0;
+    if (text.length <= chunkLength) return 1;
+    return Math.ceil((text.length - chunkLength) / chunkStep) + 1;
+  })();
+  assertChunkLimit(chunkCount, maxChunks);
 
-  for (let i = 0; i < text.length; i += chunkStep) {
-    chunks.push(text.slice(i, i + chunkLength));
+  for (let i = 0; i < chunkCount; i++) {
+    chunks.push(text.slice(i * chunkStep, i * chunkStep + chunkLength));
   }
 
   return chunks;
@@ -1128,7 +1134,7 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
   }): string[] => {
     const isMarkdownStep = checkIsMarkdownSplit(step);
     const isCustomStep = checkIsCustomStep(step);
-    const forbidConcat = isCustomStep; // forbid=true时候，lastText肯定为空
+    const forbidConcat = isCustomStep; // forbid=true 时各段独立入块，lastText 始终为空
     let lastTextIsOverlap = false;
 
     // Over step
@@ -1301,6 +1307,13 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
         if (!lastChunk) continue;
 
+        // 自定义分隔符是硬边界：本段的递归结果全部入块，短尾块也不带入下一段，
+        // 否则它会与下一段正文合并，并被归到下一段的标题下。
+        if (forbidConcat) {
+          pushChunks(chunks, innerChunks, maxChunks);
+          continue;
+        }
+
         // last chunk is too small, concat it to lastText(next chunk start)
         if (countLength(lastChunk) < minChunkLen) {
           pushChunks(chunks, innerChunks.slice(0, -1), maxChunks);
@@ -1334,6 +1347,7 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
     /* If the last chunk is independent, it needs to be push chunks. */
     const lastChunk = chunks[chunks.length - 1];
+    // 有意设计：char 模式下，剩余文本只要已被上一个分块的结尾包含（含重复行）就不再入块，避免检索出现冗余分块。
     const shouldPushLastText =
       props.lengthUnit === 'token'
         ? !lastTextIsOverlap || !lastChunk?.endsWith(lastText)
