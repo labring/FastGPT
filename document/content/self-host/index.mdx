@@ -42,14 +42,14 @@ FastGPT 私有化部署由核心应用服务、插件与沙箱执行服务，以
 
 | 部署方案 | 适用场景 | 引导链接 |
 |---|---|---|
-| **Docker Compose** | 单机私有化、局域网快速交付与开发测试 | [Docker Compose 部署指南](/zh-CN/self-host/deploy/docker) |
-| **Sealos 云原生** | 容器化部署，弹性与冗余能力需单独配置和验证 | [Sealos 部署指南](/zh-CN/self-host/deploy/sealos) |
-| **源码本地调试** | 平台定制二开、代码断点调试与插件研发 | [本地源码开发环境搭建](/zh-CN/self-host/dev) |
+| **Docker Compose** | 单机私有化、局域网快速交付与开发测试 | [Docker Compose 部署指南](/self-host/deploy/docker) |
+| **Sealos 云原生** | 容器化部署，弹性与冗余能力需单独配置和验证 | [Sealos 部署指南](/self-host/deploy/sealos) |
+| **源码本地调试** | 平台定制二开、代码断点调试与插件研发 | [本地源码开发环境搭建](/self-host/dev) |
 
 ## 核心配置与运维导航
 
-- **系统配置**：查阅 [环境变量字典](/zh-CN/self-host/config/env)、[对象存储双桶配置](/zh-CN/self-host/config/object-storage) 与 [持久沙箱运行环境](/zh-CN/self-host/config/sandbox/opensandbox)。
-- **模型接入**：通过 [模型服务与 AI Proxy](/zh-CN/self-host/config/model/intro) 统一接入商业模型与 [本地 Ollama / Xinference](/zh-CN/self-host/custom-models/ollama)。
-- **监控观测**：接入 [SigNoz](/zh-CN/self-host/config/signoz) 收集日志、链路追踪与指标，监控 API 耗时与系统调用情况；链路追踪和指标需单独开启。
-- **数据与升级**：了解 [存储全景设计](/zh-CN/self-host/design/dataset)、[冷热数据迁移备份](/zh-CN/self-host/migration/docker_db) 与 [平滑升级指令](/zh-CN/self-host/upgrading/upgrade-instruction)。
-- **故障排查**：依据 [运维排障手册](/zh-CN/self-host/troubleshooting/methods) 快速定位启动与接口异常。
+- **系统配置**：查阅 [环境变量字典](/self-host/config/env)、[对象存储双桶配置](/self-host/config/object-storage) 与 [持久沙箱运行环境](/self-host/config/sandbox/opensandbox)。
+- **模型接入**：通过 [模型服务与 AI Proxy](/self-host/config/model/intro) 统一接入商业模型与 [本地 Ollama / Xinference](/self-host/custom-models/ollama)。
+- **监控观测**：接入 [SigNoz](/self-host/config/signoz) 收集日志、链路追踪与指标，监控 API 耗时与系统调用情况；链路追踪和指标需单独开启。
+- **数据与升级**：了解 [存储全景设计](/self-host/design/dataset)、[冷热数据迁移备份](/self-host/migration/docker_db) 与 [平滑升级指令](/self-host/upgrading/upgrade-instruction)。
+- **故障排查**：依据 [运维排障手册](/self-host/troubleshooting/methods) 快速定位启动与接口异常。

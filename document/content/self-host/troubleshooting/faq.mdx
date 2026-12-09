@@ -62,7 +62,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 
 ### 为什么部分模型无法完成问题分类或内容提取？
 
-检查运行详情和模型响应，确认所选模型与渠道支持节点需要的工具调用或结构化输出。JSON 解析失败也可能来自返回格式、截断或提示词。先在管理员中测试模型，再使用小输入复测对应节点，按实际能力调整模型配置与提示词。参见[模型问题排查](/zh-CN/self-host/troubleshooting/model-errors)。
+检查运行详情和模型响应，确认所选模型与渠道支持节点需要的工具调用或结构化输出。JSON 解析失败也可能来自返回格式、截断或提示词。先在管理员中测试模型，再使用小输入复测对应节点，按实际能力调整模型配置与提示词。参见[模型问题排查](/self-host/troubleshooting/model-errors)。
 
 ---
 
@@ -89,7 +89,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 1. 检查集合处理状态和解析、向量训练错误。
 2. 在管理员中测试该知识库绑定的 Embedding 模型与渠道。
 3. 查看模型服务商的限流、余额和请求耗时，并检查解析及向量队列并发。
-4. 处理错误后按页面提供的重试操作恢复。详细步骤见[知识库常见问题](/zh-CN/guide/dataset/faq)。
+4. 处理错误后按页面提供的重试操作恢复。详细步骤见[知识库常见问题](/guide/dataset/faq)。
 
 ---
 
@@ -121,7 +121,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 - **命令行快速重置（忘记密码）**：在服务器上执行 `docker compose exec fastgpt-app node /app/scripts/reset-root-password.cjs '新密码'`，无需重启即可重置生效。
 - **历史版本（v4.17.2 及更早）**：修改环境变量中的 `DEFAULT_ROOT_PSW`，然后重启 FastGPT。
 
-更多场景与详细说明请参考 [修改与重置 root 密码](/zh-CN/self-host/config/root-password)。
+更多场景与详细说明请参考 [修改与重置 root 密码](/self-host/config/root-password)。
 
 ---
 
@@ -137,7 +137,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 
 原因：从 4.16.2 起，向量检索和全文检索都使用 `modeldata_v2` 这张表。启动时这张表已存在、却缺少全文检索索引，就会报错并退出。为什么会缺索引，目前还没有定论。另外要求 Milvus 不低于 2.5.16。
 
-怎么做：升级前按 [Milvus BM25 全文检索配置与迁移](/zh-CN/self-host/milvus-bm25) 备份并升级 Milvus，再升级 FastGPT 并迁移数据。已经出现这个报错的，需要删除并重建这张表，会删除数据，请先备份并联系技术支持处理。迁移完成之前，知识库检索查不到旧数据。
+怎么做：升级前按 [Milvus BM25 全文检索配置与迁移](/self-host/milvus-bm25) 备份并升级 Milvus，再升级 FastGPT 并迁移数据。已经出现这个报错的，需要删除并重建这张表，会删除数据，请先备份并联系技术支持处理。迁移完成之前，知识库检索查不到旧数据。
 
 ---
 
@@ -145,7 +145,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 
 适用版本：4.16.0–4.17.x（自 4.18.0 起改为在 **管理员 → 子服务 → Agent 沙盒** 配置）。在 4.16.0–4.17.x 中，沙箱镜像只用 `AGENT_SANDBOX_OPENSANDBOX_IMAGE` 这一个变量，并且必须配置 `AGENT_SANDBOX_PREVIEW_PROXY_URL`。用 4.15 或更早的 compose 模板搭配新版镜像，就会报这两个错。
 
-怎么做：按 [Docker Compose 部署](/zh-CN/self-host/deploy/docker) 使用一键脚本，或手动下载和镜像同一版本的模板（4.18.x 使用 `main` 目录，4.17.x 使用 `v4.17` 目录，4.16.x 使用 `v4.16` 目录）。
+怎么做：按 [Docker Compose 部署](/self-host/deploy/docker) 使用一键脚本，或手动下载和镜像同一版本的模板（4.18.x 使用 `main` 目录，4.17.x 使用 `v4.17` 目录，4.16.x 使用 `v4.16` 目录）。
 
 注意：在已经部署过的目录里重新运行一键脚本，会重新生成数据库密码和 `AES256_SECRET_KEY`，并覆盖 `docker-compose.yml`。请先备份原文件；要保留数据，就选择不自动生成密码（或设置 `FASTGPT_AUTO_GENERATE_CREDENTIALS=false`），并把原来的密码和密钥拷过去。
 
@@ -189,7 +189,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 
 原因：这些版本只接受 CSV 文件，并且文件内容（去掉首尾空白后）必须以 `q,a,indexes` 开头。表头每一列都加了引号（如 `"q","a","indexes"`）、写成了 `index`，或者第一行前面多了别的内容，都会报这个错。
 
-怎么做：使用导入页提供的 CSV 模板填写内容，用文本编辑器打开确认第一行以 `q,a,indexes` 开头，不要另存成 `.xlsx`。也可以升级到 4.16.0 及以后：支持 `.csv` 和 `.xlsx`，表头为 `q`、`a`、`index`（可重复）、`metadata`（可选），旧版的 `q,a,indexes` 表头仍然可用，不需要改文件。新模板的写法见 [模板导入](/zh-CN/guide/dataset/template)。
+怎么做：使用导入页提供的 CSV 模板填写内容，用文本编辑器打开确认第一行以 `q,a,indexes` 开头，不要另存成 `.xlsx`。也可以升级到 4.16.0 及以后：支持 `.csv` 和 `.xlsx`，表头为 `q`、`a`、`index`（可重复）、`metadata`（可选），旧版的 `q,a,indexes` 表头仍然可用，不需要改文件。新模板的写法见 [模板导入](/guide/dataset/template)。
 
 ---
 
@@ -220,7 +220,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 
 ### Docker Compose 各组件版本对应与环境变量检查
 
-- **组件镜像版本**：使用目标 FastGPT 版本配套 Compose 模板中的各组件镜像版本，升级前阅读 [升级说明](/zh-CN/self-host/upgrading/upgrade-instruction)。
+- **组件镜像版本**：使用目标 FastGPT 版本配套 Compose 模板中的各组件镜像版本，升级前阅读 [升级说明](/self-host/upgrading/upgrade-instruction)。
 - **AI Proxy 接入（v4.17.0+）**：在 `fastgpt-app`（及复用配置的商业版 Admin 服务）中配置 `AIPROXY_API_ENDPOINT`（根地址，如 `http://fastgpt-aiproxy:3000`）与 `AIPROXY_API_TOKEN`，修改 `docker-compose.yml` 后执行 `docker compose up -d` 生效。
 - **验证环境变量加载**：执行 `docker exec -it fastgpt-app sh` 进入容器后运行 `env` 查看当前生效的环境变量。
 - **连接本地模型容器**：将模型服务容器加入 FastGPT 所在的 Docker 网络，使用 `http://服务名:容器端口` 作为上游地址。
@@ -232,7 +232,7 @@ description: 汇总 FastGPT 私有部署启动、端口占用、向量库切换�
 - **Mongo 副本集初始化失败 / `Operation auth_codes.findOne() buffering timed out` / 首次部署提示 `root` 未注册**：检查 `docker compose ps` 与 MongoDB 日志，核对副本集名称、内网主机名、账号密码、key 文件权限与持久卷属主；新建未初始化的副本集可在 MongoDB 客户端核对 `rs.status()` 后执行 `rs.initiate()`。
 - **`Illegal instruction`**：核对报错容器镜像、宿主机 CPU 架构与 MongoDB 版本所需的指令集（如 AVX），选用受支持的宿主机与镜像组合。
 - **`relation "modeldata" does not exist`**：PostgreSQL 尚未就绪或缺少 `vector` 扩展，检查 PG 容器日志并确认已启用 pgvector 插件。
-- **S3 / 对象存储无法正常连接**：核对 FastGPT 容器可访问的对象存储地址与签名主机名，详见 [对象存储配置](/zh-CN/self-host/config/object-storage) 与 [Docker Compose 从 MinIO 迁移到 RustFS](/zh-CN/self-host/docker_minio_to_rustfs)。
+- **S3 / 对象存储无法正常连接**：核对 FastGPT 容器可访问的对象存储地址与签名主机名，详见 [对象存储配置](/self-host/config/object-storage) 与 [Docker Compose 从 MinIO 迁移到 RustFS](/self-host/docker_minio_to_rustfs)。
 
 ---
 

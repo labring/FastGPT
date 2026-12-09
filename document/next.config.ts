@@ -29,8 +29,24 @@ const config: NextConfig = {
             key: 'Content-Type',
             value: 'text/plain; charset=utf-8',
           },
+          {
+            key: 'X-Robots-Tag',
+            value: 'noindex',
+          },
         ],
       },
+      ...[
+        '/cli/skill.md',
+        '/skills/:path*',
+      ].map((source) => ({
+        source,
+        headers: [
+          {
+            key: 'X-Robots-Tag',
+            value: 'noindex',
+          },
+        ],
+      })),
       ...[
         '/robots.txt',
         '/sitemap.xml',

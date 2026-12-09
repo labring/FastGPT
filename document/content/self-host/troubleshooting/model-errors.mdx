@@ -11,7 +11,7 @@ description: "排查 FastGPT 自部署环境中模型调用超时、流式响应
 3. 在 **管理员 → 系统资源 → 系统模型** 页面的“模型渠道”标签测试 AI Proxy 渠道；若渠道后方连接了 OneAPI 等中转，再分别检查该中转。
 4. 在 FastGPT 中使用该模型进行测试。
 
-下面示例直接测试上游服务。将地址、模型与凭证替换为当前渠道支持的值；记录错误时移除凭证。FastGPT 渠道配置见[模型配置](/zh-CN/self-host/config/model/intro)。
+下面示例直接测试上游服务。将地址、模型与凭证替换为当前渠道支持的值；记录错误时移除凭证。FastGPT 渠道配置见[模型配置](/self-host/config/model/intro)。
 
 <Tabs items={['LLM 模型','Embedding 模型','Rerank 模型','TTS 模型','语音识别模型']}>
   <Tab value="LLM 模型">
@@ -244,7 +244,7 @@ curl --location --request POST 'https://model.example.com/v1/chat/completions' \
 
 ### (4) 向量检索得分大于 1
 
-核对向量模型的归一化设置、向量后端使用的相似度度量及是否启用重排。分数含义随后端和模型变化；用固定样本确认排序与阈值，参见[检索参数](/zh-CN/guide/dataset/dataset_engine)。
+核对向量模型的归一化设置、向量后端使用的相似度度量及是否启用重排。分数含义随后端和模型变化；用固定样本确认排序与阈值，参见[检索参数](/guide/dataset/dataset_engine)。
 
 ---
 

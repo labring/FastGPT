@@ -106,7 +106,7 @@ ollama ls
 
 ### 2. AI Proxy 接入
 
-如果你采用的是 FastGPT 中的默认配置文件部署[这里](/zh-CN/self-host/deploy/docker)，即默认采用 AI Proxy 进行启动。
+如果你采用的是 FastGPT 中的默认配置文件部署[这里](/self-host/deploy/docker)，即默认采用 AI Proxy 进行启动。
 
 若出现连接超时或拒绝访问，请检查 Ollama 监听地址是否绑定至 0.0.0.0，以及 Ollama 容器是否加入了 AI Proxy 所在的 `fastgpt_aiproxy` 网络。
 
@@ -140,7 +140,7 @@ FastGPT 统一通过 AI Proxy 调用模型。保留 `AIPROXY_API_ENDPOINT` 和 `
 
 ### 5. 模型添加和使用
 
-在 FastGPT 中点击**管理员 -> 系统资源 -> 系统模型 -> 模型配置 -> 新增模型**，添加自己的模型，模型调用标识需与渠道中配置的模型名称一致。详细字段说明参见[模型配置](/zh-CN/self-host/config/model/intro)。
+在 FastGPT 中点击**管理员 -> 系统资源 -> 系统模型 -> 模型配置 -> 新增模型**，添加自己的模型，模型调用标识需与渠道中配置的模型名称一致。详细字段说明参见[模型配置](/self-host/config/model/intro)。
 
 ![5. 模型添加和使用：界面示例](/imgs/optimized/Ollama-models2.png.webp)
 

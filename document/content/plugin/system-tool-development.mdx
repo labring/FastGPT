@@ -7,7 +7,7 @@ import { Alert } from '@/components/docs/Alert';
 
 ## 介绍
 
-本文面向 FastGPT v4.15.0 之后的系统工具开发。系统工具使用 SDK 定义功能，以 `.pkg` 文件交付给 FastGPT Plugin 服务，由服务完成安装、更新和运行管理。模型预设采用[静态配置贡献流程](/zh-CN/plugin/model-presets)。
+本文面向 FastGPT v4.15.0 之后的系统工具开发。系统工具使用 SDK 定义功能，以 `.pkg` 文件交付给 FastGPT Plugin 服务，由服务完成安装、更新和运行管理。模型预设采用[静态配置贡献流程](/plugin/model-presets)。
 
 当前稳定支持的系统工具插件类型有两种：
 
@@ -564,13 +564,13 @@ export default defineTool({
 <span id="官方插件" />
 <span id="商业插件" />
 
-工具开发完成后，统一在[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing)中完成生命周期交付：
+工具开发完成后，统一在[调试、打包与发布](/plugin/debugging-and-publishing)中完成生命周期交付：
 
-1. **本地调试**：使用 `pnpx @fastgpt-plugin/cli debug . --run` 校验 Schema、默认值与边界输入，详见[本地调试](/zh-CN/plugin/debugging-and-publishing#本地调试)。
-2. **远程联调**：获取 FastGPT 测试环境的调试链接，使用 `pnpx @fastgpt-plugin/cli dev` 接入调试通道，详见[远程调试](/zh-CN/plugin/debugging-and-publishing#远程调试)。
-3. **构建打包**：运行 `pnpm run build`、`cli check` 和 `pnpm run pack` 生成 `.pkg` 产物，详见[构建检查和打包](/zh-CN/plugin/debugging-and-publishing#构建检查和打包)。
-4. **提交前验证**：对照涵盖输入输出、错误处理和真实调用的[验证清单](/zh-CN/plugin/debugging-and-publishing#验证清单)逐项检查。
-5. **发布渠道**：选择社区插件（PR 提交至 community 仓库）、官方插件或私有商业交付，详见[发布流程](/zh-CN/plugin/debugging-and-publishing#发布流程)。
+1. **本地调试**：使用 `pnpx @fastgpt-plugin/cli debug . --run` 校验 Schema、默认值与边界输入，详见[本地调试](/plugin/debugging-and-publishing#本地调试)。
+2. **远程联调**：获取 FastGPT 测试环境的调试链接，使用 `pnpx @fastgpt-plugin/cli dev` 接入调试通道，详见[远程调试](/plugin/debugging-and-publishing#远程调试)。
+3. **构建打包**：运行 `pnpm run build`、`cli check` 和 `pnpm run pack` 生成 `.pkg` 产物，详见[构建检查和打包](/plugin/debugging-and-publishing#构建检查和打包)。
+4. **提交前验证**：对照涵盖输入输出、错误处理和真实调用的[验证清单](/plugin/debugging-and-publishing#验证清单)逐项检查。
+5. **发布渠道**：选择社区插件（PR 提交至 community 仓库）、官方插件或私有商业交付，详见[发布流程](/plugin/debugging-and-publishing#发布流程)。
 
 ## 架构选型与版本规范
 

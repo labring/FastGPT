@@ -266,6 +266,7 @@ export async function generateMetadata(props: {
       }
     }
     if (languages['zh-CN'] !== undefined) {
+      languages['zh-Hans'] = languages['zh-CN'];
       languages.zh = languages['zh-CN'];
     }
     if (languages.en !== undefined) {

@@ -8,7 +8,7 @@ description: FastGPT 知识库搜索引用合并模块介绍
 
 ## 作用
 
-将多个上游[知识库搜索](/zh-CN/guide/build/workflow/nodes/dataset_search)节点的输出引用列表合并为单一 `datasetQuote` 数组，按数据块 ID 自动去重，使用 **RRF（倒数排名融合，Reciprocal Rank Fusion）** 重新计算综合排序，并按配置的**最大 Tokens** 裁剪输出上下文。
+将多个上游[知识库搜索](/guide/build/workflow/nodes/dataset_search)节点的输出引用列表合并为单一 `datasetQuote` 数组，按数据块 ID 自动去重，使用 **RRF（倒数排名融合，Reciprocal Rank Fusion）** 重新计算综合排序，并按配置的**最大 Tokens** 裁剪输出上下文。
 
 ## 输入、配置与输出
 
