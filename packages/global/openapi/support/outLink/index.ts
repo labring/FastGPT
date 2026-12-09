@@ -9,6 +9,10 @@ import {
   OutLinkDeleteResponseSchema,
   OutLinkListQuerySchema,
   OutLinkListResponseSchema,
+  OutLinkMcpToolCallBodySchema,
+  OutLinkMcpToolCallResponseSchema,
+  OutLinkMcpToolListQuerySchema,
+  OutLinkMcpToolListResponseSchema,
   OutLinkUpdateBodySchema,
   OutLinkUpdateResponseSchema
 } from './api';
@@ -117,6 +121,50 @@ export const OutLinkPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: OutLinkDeleteResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/support/outLink/mcp/toolList': {
+    get: {
+      summary: '获取单应用 MCP 发布工具列表',
+      description: '通过 OutLink shareId 获取该单应用 MCP 发布的工具定义',
+      tags: [DevApiTagsMap.publishChannel],
+      requestParams: {
+        query: OutLinkMcpToolListQuerySchema
+      },
+      responses: {
+        200: {
+          description: '成功返回工具列表',
+          content: {
+            'application/json': {
+              schema: OutLinkMcpToolListResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/support/outLink/mcp/toolCall': {
+    post: {
+      summary: '调用单应用 MCP 发布工具',
+      description: '通过 OutLink shareId 调用单应用 MCP 发布的工具并返回文本结果',
+      tags: [DevApiTagsMap.publishChannel],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: OutLinkMcpToolCallBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回工具执行文本结果',
+          content: {
+            'application/json': {
+              schema: OutLinkMcpToolCallResponseSchema
             }
           }
         }

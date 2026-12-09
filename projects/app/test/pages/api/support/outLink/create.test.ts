@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/support/outLink/create';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
@@ -208,5 +209,56 @@ describe('create outlink branding', () => {
         app: null
       })
     });
+  });
+
+  it('creates single-app MCP channel with tool config and strips hookUrl', async () => {
+    await invokeCreate({
+      appId: APP_ID,
+      name: 'Support MCP',
+      type: PublishChannelEnum.mcp,
+      showCite: true,
+      limit: {
+        QPM: 60,
+        maxUsagePoints: 500,
+        hookUrl: 'https://ignored.example.com'
+      },
+      app: {
+        toolName: 'support_ask',
+        description: 'Answer support questions'
+      }
+    });
+    const stored = mocks.createOutLink.mock.calls[0]?.[0].data;
+    expect(stored).toMatchObject({
+      name: 'Support MCP',
+      type: PublishChannelEnum.mcp,
+      showCite: true,
+      limit: { QPM: 60, maxUsagePoints: 500 },
+      app: {
+        toolName: 'support_ask',
+        description: 'Answer support questions'
+      }
+    });
+    expect(stored?.limit).not.toHaveProperty('hookUrl');
+  });
+
+  it('rejects creating MCP channel for unsupported chatAgent app', async () => {
+    mocks.authApp.mockResolvedValueOnce({
+      teamId: TEAM_ID,
+      tmbId: '507f1f77bcf86cd799439012',
+      app: { _id: APP_ID, name: 'agent', type: AppTypeEnum.chatAgent, teamId: TEAM_ID }
+    });
+
+    await expect(
+      invokeCreate({
+        appId: APP_ID,
+        name: 'Agent MCP',
+        type: PublishChannelEnum.mcp,
+        app: {
+          toolName: 'agent_tool',
+          description: 'Agent desc'
+        }
+      })
+    ).rejects.toBeDefined();
+    expect(mocks.createOutLink).not.toHaveBeenCalled();
   });
 });

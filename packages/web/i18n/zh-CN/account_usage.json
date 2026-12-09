@@ -47,6 +47,7 @@
   "input_token_length": "输入 tokens",
   "llm_paragraph": "模型分段",
   "mcp": "MCP 调用",
+  "mcp_publish": "MCP 发布",
   "member": "成员",
   "module_name": "模块名",
   "no_usage_records": "暂无使用记录",

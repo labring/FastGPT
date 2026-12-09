@@ -215,4 +215,36 @@ describe('update outlink anonymous access', () => {
     expect(shareId).toBe('share-id');
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
+
+  it('strips hookUrl and validates tool config when updating MCP channels', async () => {
+    mockCrudResult(PublishChannelEnum.mcp);
+
+    await request({
+      _id: id,
+      name: 'Support MCP',
+      limit: { QPM: 30, maxUsagePoints: 100, hookUrl: 'https://ignored.example.com' },
+      app: { toolName: ' support_ask ', description: ' Updated desc ' }
+    });
+
+    const update = mocks.updateById.mock.calls[0]?.[0].data;
+    expect(update).toMatchObject({
+      name: 'Support MCP',
+      limit: { QPM: 30, maxUsagePoints: 100 },
+      app: { toolName: 'support_ask', description: 'Updated desc' }
+    });
+    expect(update?.limit).not.toHaveProperty('hookUrl');
+  });
+
+  it('rejects invalid MCP tool config on update', async () => {
+    mockCrudResult(PublishChannelEnum.mcp);
+
+    await expect(
+      request({
+        _id: id,
+        name: 'Support MCP',
+        app: { toolName: '', description: '' }
+      })
+    ).rejects.toBeDefined();
+    expect(mocks.updateById).not.toHaveBeenCalled();
+  });
 });

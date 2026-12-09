@@ -357,6 +357,8 @@ export const getChatSourceByPublishChannel = (publishChannel: PublishChannelEnum
       return ChatSourceEnum.share;
     case PublishChannelEnum.apikey:
       return ChatSourceEnum.api;
+    case PublishChannelEnum.mcp:
+      return ChatSourceEnum.mcpPublish;
     case PublishChannelEnum.dingtalk:
       return ChatSourceEnum.dingtalk;
     case PublishChannelEnum.feishu:

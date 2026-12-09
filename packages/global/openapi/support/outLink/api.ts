@@ -3,11 +3,13 @@ import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
 import { strictEnum } from '../../../common/zod/enum';
 import { PublishChannelEnum } from '../../../support/outLink/constant';
 import {
+  McpOutLinkAppSchema,
   PublishChannelQuerySchema,
   PublishChannelReadSchema,
   WechatAppSchema,
   WechatConnectionErrorReadSchema
 } from '../../../support/outLink/type';
+import { McpServerToolCallResponseSchema, McpServerToolListResponseSchema } from '../mcpServer/api';
 import { OutLinkBrandConfigSchema } from '../../../support/outLink/branding';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 
@@ -189,6 +191,10 @@ export const OutLinkCountResponseSchema = z.object({
     example: 2,
     description: '分享链接数量'
   }),
+  [PublishChannelEnum.mcp]: z.number().int().nonnegative().meta({
+    example: 1,
+    description: '应用内 MCP 发布数量'
+  }),
   [PublishChannelEnum.feishu]: z.number().int().nonnegative().meta({
     example: 1,
     description: '飞书机器人数量'
@@ -240,6 +246,14 @@ export const OutLinkCreateBodySchema = z.discriminatedUnion('type', [
   ShareOutLinkEditSchema.omit({ _id: true }).extend({
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
     type: z.literal(PublishChannelEnum.share).meta({ description: '分享链接' })
+  }),
+  OutLinkEditSchema.omit({ _id: true, app: true, limit: true }).extend({
+    appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+    type: z.literal(PublishChannelEnum.mcp).meta({ description: '应用内单应用 MCP 发布' }),
+    limit: OutLinkLimitSchema.omit({ hookUrl: true }).optional().meta({
+      description: '发布渠道访问限制配置（不含身份验证）'
+    }),
+    app: McpOutLinkAppSchema.meta({ description: '单应用 MCP 工具名称与描述' })
   }),
   OutLinkEditSchema.omit({ _id: true, app: true }).extend({
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
@@ -306,3 +320,49 @@ export const OutLinkDeleteResponseSchema = z.undefined().meta({
   description: '删除成功'
 });
 export type OutLinkDeleteResponseType = z.infer<typeof OutLinkDeleteResponseSchema>;
+
+/* ============================================================================
+ * API: 获取单应用 MCP 发布工具列表
+ * Route: GET /api/support/outLink/mcp/toolList
+ * Method: GET
+ * Description: 通过 OutLink shareId 获取该单应用 MCP 发布的工具定义
+ * Tags: ['发布渠道']
+ * ============================================================================ */
+
+export const OutLinkMcpToolListQuerySchema = z.object({
+  shareId: z.string().trim().min(1).meta({
+    example: 'abcDEF123...',
+    description: '单应用 MCP 发布渠道 shareId'
+  })
+});
+export type OutLinkMcpToolListQueryType = z.infer<typeof OutLinkMcpToolListQuerySchema>;
+
+export const OutLinkMcpToolListResponseSchema = McpServerToolListResponseSchema;
+export type OutLinkMcpToolListResponseType = z.infer<typeof OutLinkMcpToolListResponseSchema>;
+
+/* ============================================================================
+ * API: 调用单应用 MCP 发布工具
+ * Route: POST /api/support/outLink/mcp/toolCall
+ * Method: POST
+ * Description: 通过 OutLink shareId 调用单应用 MCP 发布的工具并返回文本结果
+ * Tags: ['发布渠道']
+ * ============================================================================ */
+
+export const OutLinkMcpToolCallBodySchema = z.object({
+  shareId: z.string().trim().min(1).meta({
+    example: 'abcDEF123...',
+    description: '单应用 MCP 发布渠道 shareId'
+  }),
+  toolName: z.string().trim().min(1).meta({
+    example: 'customer_support',
+    description: '需要调用的 MCP 工具名称'
+  }),
+  inputs: z.record(z.string(), z.any()).meta({
+    example: { question: 'FastGPT 如何创建知识库？' },
+    description: '传递给工具的输入参数，需符合工具 inputSchema'
+  })
+});
+export type OutLinkMcpToolCallBodyType = z.infer<typeof OutLinkMcpToolCallBodySchema>;
+
+export const OutLinkMcpToolCallResponseSchema = McpServerToolCallResponseSchema;
+export type OutLinkMcpToolCallResponseType = z.infer<typeof OutLinkMcpToolCallResponseSchema>;

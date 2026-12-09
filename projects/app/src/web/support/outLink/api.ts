@@ -43,7 +43,7 @@ export function createShareChat(data: LegacyOutLinkCreateBodyType) {
     url: `/support/outLink/create`,
     data: {
       ...data,
-      allowAnonymous: true
+      ...(data.type === PublishChannelEnum.share ? { allowAnonymous: true } : {})
     }
   });
 }
