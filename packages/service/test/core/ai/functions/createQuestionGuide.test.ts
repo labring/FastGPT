@@ -40,6 +40,37 @@ describe('createQuestionGuide', () => {
     });
   });
 
+  it.each([
+    {
+      name: 'keeps escaped quotes in valid JSON',
+      answerText: '["What does \\"top-k\\" mean?", "How to set top-k"]',
+      result: ['What does "top-k" mean?', 'How to set top-k']
+    },
+    {
+      name: 'keeps backslashes and inner spaces in valid JSON',
+      answerText: '["C:\\\\Users  path", "Windows  path  separators"]',
+      result: ['C:\\Users  path', 'Windows  path  separators']
+    },
+    {
+      name: 'still parses an array whose quotes are escaped as a whole',
+      answerText: '[\\"问题 1\\", \\"问题 2\\"]',
+      result: ['问题 1', '问题 2']
+    }
+  ])('$name', async ({ answerText, result }) => {
+    createLLMResponseMock.mockResolvedValue({
+      answerText,
+      usage: { inputTokens: 10, outputTokens: 5 }
+    });
+
+    const res = await createQuestionGuide({
+      messages: [],
+      model: buildModel(),
+      teamId: 'team_1'
+    });
+
+    expect(res.result).toEqual(result);
+  });
+
   it('uses the lowest supported reasoning effort for reasoning models', async () => {
     const disableableModel = buildModel({
       reasoning: true,
