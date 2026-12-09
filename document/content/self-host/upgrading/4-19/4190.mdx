@@ -1,0 +1,70 @@
+---
+title: V4.19.0
+description: FastGPT V4.19.0 更新说明，涵盖双 Token 轮换登录会话、全站表格导出迁移至 XLSX、插件市场管理后台，以及对象存储事务 Outbox、检索性能优化与多项修复。
+upgradeTags:
+  - 开发中
+  - 配置变更
+---
+
+## 升级指南
+
+### 配置变更
+
+- **插件市场服务 `AUTH_TOKEN` 取消默认值**（仅适用于独立部署 `projects/marketplace` 插件市场服务的场景）：移除 `AUTH_TOKEN` 原有的默认值 `marketplace-token`，并将仅包含空白字符的 `AUTH_TOKEN` 与 `COMMUNITY_AUTH_TOKEN` 归一为空值（默认拒绝访问）。升级前须显式配置非空 `AUTH_TOKEN`，否则管理后台、缓存刷新（`/api/admin/refresh`）、版本删除（`/api/admin/pkg/delete`）及官方插件提交接口将被拒绝。
+- FastGPT 主服务与商业版服务本轮无新增或修改的环境变量。
+
+### 镜像更新
+
+### 升级脚本
+
+本轮无自动升级脚本。
+
+对 V4.18.0 既有依赖 MongoDB 的历史升级任务补充了数据源门控标记（`requiresLegacyMongo`），无旧 MongoDB 的纯 OceanBase 部署在启动时会自动跳过这些任务并收敛为成功，不影响既有 MongoDB 部署的升级行为。
+
+### 兼容说明
+
+- **双 Token 登录会话与登录接口迁移**：
+  - 账号会话全面切换为双 Token 轮换机制（15 分钟短期 Access Token + 7 天滑动有效期 / 30 天绝对上限的 Refresh Token），移除了旧版单 Token 会话校验。浏览器 Cookie 由 `fastgpt_token` 更换为 `fastgpt_access_token` 与窄路径 `fastgpt_refresh_token`（路径绑定至 `<NEXT_PUBLIC_BASE_URL>/api/support/user/account/session`）。升级后存量登录会话会失效，在线用户需重新登录；商业版部署须同步升级 `fastgpt-app` 与 `fastgpt-pro`，避免新旧节点长期混跑。
+  - 原 `/api/support/user/account/` 下的登录与登出接口统一迁移至 `/api/support/user/account/session/` 下（包括 `preLogin`、`loginByPassword`、`login/verification/*`，以及商业版 `login/code`、`login/fastLogin`、`login/getAuthURL`、`login/oauth`、`login/wecom/getRedirectUrl`、`login/wx/getQR`、`login/wx/getResult` 等；原 `loginout` 迁至 `session/logout`；微信公众平台外部回调 `login/wx/callback` 保持原路径不变）。继续调用旧路径会返回 `HTTP 410 Gone` 及新路径提示（`data.replacement`），旧版 FastGPT CLI 与自定义登录集成需同步升级并切换接口路径。
+  - 认证通道实行严格的 Cookie 优先与单通道隔离（存在会话 Cookie 时不再回退读取 `token` 请求头）；原生客户端通过 Header 传输双 Token 时须显式携带 `x-fastgpt-session-transport: header` 且不附带浏览器 `Origin` 或 `Cookie`。
+- **表格导出接口响应切换为 XLSX**：
+  - 对话日志、知识库与集合数据、同义词映射、团队成员、团队审计日志、积分使用明细及商业版应用评测结果的导出接口统一改为流式返回 `.xlsx`（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），不再返回 `text/csv`。单元格默认以文本格式写入，不再为公式前导字符追加单引号 `'`，单元格内 `CRLF` 统一转为 `LF`。依赖原始 CSV 响应或按 `.csv` 扩展名解析导出结果的脚本与集成需同步适配；同义词词库上传入口仍保留 CSV 格式。
+- **对象存储删除事务 Outbox 滚动升级窗口**：
+  - 对象存储删除意图统一落入 `s3_ttls` 集合（新增 `keys` 与 `prefixKey` 记录形态及 `deleting` 认领标记）。滚动升级期间，若旧版本副本的定时清理任务扫描到新版写入的 `keys` 或 `prefixKey` 记录，会记录告警并安全跳过，待新版副本接管后自动清理。若多副本灰度发布周期超过 2 小时（沙盒归档临时 TTL 窗口），请先下线旧副本定时清理任务，避免归档到期认领协议不一致。
+- **Agent 流式 `planStatus` 事件弃用**：
+  - 对话流式响应不再下发旧版 `planStatus` 占位事件，统一通过 `plan` 事件推送完整计划内容；直接解析 SSE 事件的外部客户端应仅消费 `plan` 事件。
+
+## 🚀 新增内容
+
+1. **[团队与权限]** 全面升级账号认证为双 Token 轮换会话体系（覆盖 Web、商业版与 FastGPT CLI），支持短期 Access Token 与轮换 Refresh Token 自动续期、并发刷新防重放、多标签页会话上下文一致性校验及结构化登录设备信息记录。
+2. **[知识库与文件]** 全站表格下载迁移至流式 XLSX 导出，覆盖对话日志、知识库与集合数据、同义词映射、团队成员、团队审计日志、积分使用明细与商业版应用评测结果，所有单元格按文本类型写入并保留原始内容；商业版应用评测创建入口同步支持上传单工作表、无合并单元格的 `.xlsx` 文件，相关导入模板同步提供 `.xlsx` 下载。
+3. **[工具与渠道]** 插件市场独立服务（`projects/marketplace`）新增 `/admin` 管理后台及官方令牌鉴权接口（`/api/admin/plugins`、`/api/admin/plugin/detail`），支持插件总览与 7 天/30 天下载趋势图表、跨类型筛选检索、多版本详情与子工具 JSON Schema 审查、安全删除版本，以及基于 MongoDB 分布式租约锁与修订隔离的并发发布与历史修订延迟清理。
+4. **[工具与渠道]** 完成 FastGPT CLI 及 TypeScript、Python、Go、Java 官方 SDK `v0.1.0` GA 正式发布与文档同步，并适配双 Token 会话自动续期能力。
+
+## ⚙️ 优化
+
+1. **[系统与运维]** 对象存储删除与生命周期统一收敛至 `s3_ttls` 事务 Outbox，覆盖对话、知识库、集合、Skill、沙盒归档、头像与临时文件（含商业版知识库同步与过期会话清理）：数据库事务提交后立即精准冲刷删除任务，Redis 不可用时由 10 分钟定时任务兜底重试，并通过原子认领标记消除临时文件转正与到期回收的并发竞态，同时统一头像延迟删除窗口为 60 秒。
+2. **[系统与运维]** 批量升级 12 个 npm 安全依赖包（涵盖 `dompurify`、`echarts`、`ws`、`cross-spawn`、`extract-zip`、`glob`、`minimatch` 及商业版 `puppeteer` 等）修复 22 项 Dependabot 安全告警，并将浏览器扩展 `fastUID` 生成改为基于 `crypto.getRandomValues`。
+3. **[知识库与文件]** 优化 PostgreSQL 18 向量检索与多库 HNSW 联合召回性能：集合白名单过滤改用 `BooleanTest`（`IS TRUE`）阻止误选 B-tree Skip Scan 回表并保留列选择率估算，同时在多库 HNSW 召回事务内显式关闭 LLVM JIT，降低检索延迟与高并发内存开销。
+4. **[模型与计费]** 优化开启 `multipleDataToBase64` 时多模态媒体强制转 base64 的读取路径：对话图片、音视频、知识库图片检索及商业版 VLM 图片处理命中本实例签发的下载短链后，改为验签并经共享 S3 原语直读对象存储，替代经公开域名的 HTTP 回环拉取，避免内网部署或未配置公开域名时被 SSRF 防护拦截。
+5. **[工作流与 Agent]** 解耦对话文件通用处理规则至静态系统提示词与 `read_files` 工具描述，减少跨轮模型切换导致的前缀失效；`read_files` 依据本轮实际送达模型的媒体映射返回明确提示，避免对已随消息附带的音视频与图片重复解析，同时不误拒动态外链文档（商业版工作流辅助生成同步适配）。
+
+## 🐛 修复
+
+1. **[工作流与 Agent]** 修复 Agent 多轮工具调用与跨阶段计划执行时，流式计划状态覆盖、多计划混叠、连续文本回答合并及完成后计划卡片消失的问题；改为按 `planId` 锚定并原地保留已完成计划，同时按步骤拆分多段回答展示。
+2. **[工作流与 Agent]** 修复工作流调用开启沙盒的子应用或插件时，向根会话推送 `sandboxStatus` SSE 事件并向对话界面暴露子 Agent 沙盒状态的问题；改为以根应用自身沙盒配置作为唯一界面展示来源，底层继续复用根会话共享容器。
+3. **[工作流与 Agent]** 修复工作流开始、循环开始与循环结束等起止类节点在未填写介绍时仍显示“节点缺少介绍”占位提示的问题，并为新建插件工作流的输入输出节点补齐默认介绍。
+4. **[对话体验]** 修复 Markdown 渲染中分散在不同行的单 `$` 符号被错误配对为数学公式，以及同行隐式单 `$` 解析失败时显示大片红色报错的问题；解析失败的隐式单 `$` 现自动回退为原始纯文本，显式公式定界符报错仍保留原始源码展示。
+5. **[对话体验]** 修复编辑历史消息或恢复输入草稿时，缺少 `uploadId` 的附件点击删除失效或索引错配的问题。
+6. **[模型与计费]** 修复关闭 `multipleDataToBase64` 时对话中以 `/` 开头的相对路径媒体仍触发服务端转 base64 的问题；现严格按该开关控制，关闭时直接过滤无法被模型服务商访问的相对路径，避免大文件占用服务端内存或导致请求失败。
+7. **[模型与计费]** 修复积分使用明细表格在无任何使用记录时仍提示“未找到符合条件的成员”并提供无效清空筛选按钮的问题；现明确区分无原始记录与筛选结果为空两种状态，且清空筛选时保留当前时间范围。
+8. **[知识库与文件]** 修复知识库检索问题优化解析模型输出的合法 JSON 数组时，误删转义引号、反斜杠及内部连续空格导致检索词失真的问题，同时保留对整段引号被转义输出的兼容回退。
+9. **[团队与权限]** 修复商业版修改密码或注销账号时，微信或 OAuth 核验身份与当前登录账号不一致返回通用错误并触发前端持续轮询的问题；现返回 `HTTP 403` 业务错误（`verifiedAccountMismatch`）并立即停止轮询。
+10. **[工具与渠道]** 修复网页嵌入脚本 `iframe.js` 未校验 `data-bot-src` 与自定义图标地址协议的问题，现仅允许 `http(s)` 地址及合法图片 `data:` URL，防范非法协议注入。
+11. **[工具与渠道]** 修复 Go SDK 传输层构造请求头映射时容量相加可能触发整数溢出警告的问题。
+12. **[系统与运维]** 修复管理后台「站点信息 - 站点定制 - 自定义导航栏链接」新增或编辑侧边项弹窗内「跳转链接」输入框高度异常坍缩的问题，使其与名称输入框保持一致高度并在低高度视口下正常滚动。
+
+## 🛠️ 代码优化
+
+1. **[系统与运维]** 持续推进多数据库 DAL 仓储迁移，将资源权限、团队成员分组、对话明细与收藏设置、应用对话日志、系统实例与审核配置、自定义域名、用户与模型弃用通知、系统迁移状态与失败记录、系统插件工具与标签、沙盒实例、计费用量及优惠券等核心集合迁移至 `@fastgpt/dal` 领域仓储（同步完成商业版调用方适配），并抽取资源树权限适配端口（`ResourceTreePermissionAdapter`）。
+2. **[系统与运维]** 收紧 GitHub Actions 工作流权限、`checkout` 引用与 `kubeconfig` 密钥作用域，统一 CLI/SDK 的 OIDC 发布流程并清理 6 项冗余依赖覆盖；同步优化文档站 `zh-Hans` `hreflang`、原始部署与 Skill 静态资源 `noindex` 及发现接口缓存头配置。
