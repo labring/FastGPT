@@ -66,7 +66,6 @@ export type OutLinkShareIdDTO = z.infer<typeof OutLinkShareIdReadSchema>;
 /** 公开分享页 SSR 渲染及应用元数据回表使用的窄读契约（不含第三方凭据与无关字段）。 */
 export const OutLinkPublicShareMetaReadSchema = OutLinkReadSchema.pick({
   _id: true,
-  teamId: true,
   appId: true,
   canDownloadSource: true,
   showCite: true,
@@ -259,10 +258,10 @@ export type OutLinkRepository = {
   ) => Promise<OutLinkPublicShareMetaDTO | null>;
   findHookUrlByShareId: (params: { shareId: string } & DbReadOptions) => Promise<string | null>;
   findPlaygroundConfig: (
-    params: { teamId: string; appId: string } & DbReadOptions
+    params: { appId: string } & DbReadOptions
   ) => Promise<OutLinkPlaygroundConfigDTO | null>;
-  listByTeamAppAndType: (
-    params: { teamId: string; appId: string; type: PublishChannelEnum } & DbReadOptions
+  listByAppAndType: (
+    params: { appId: string; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkDTO[]>;
   countByTeamAppAndTypes: (
     params: {

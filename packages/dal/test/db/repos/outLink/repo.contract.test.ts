@@ -64,11 +64,10 @@ const buildAllMethodInvocations = ({
   () => repo.findByShareIdAndType({ shareId: '', type: PublishChannelEnum.share, tx }),
   () => repo.findPublicShareMetaByShareId({ shareId: '', tx }),
   () => repo.findHookUrlByShareId({ shareId: '', tx }),
-  () => repo.findPlaygroundConfig({ teamId: 'bad-id', appId: id, tx }),
+  () => repo.findPlaygroundConfig({ appId: 'bad-id', tx }),
   () =>
-    repo.listByTeamAppAndType({
-      teamId: 'bad-id',
-      appId: id,
+    repo.listByAppAndType({
+      appId: 'bad-id',
       type: PublishChannelEnum.share,
       tx
     }),
@@ -241,12 +240,10 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeNull();
         expect(await repo.findPublicShareMetaByShareId({ shareId: '' })).toBeNull();
         expect(await repo.findHookUrlByShareId({ shareId: '' })).toBeNull();
-        expect(await repo.findPlaygroundConfig({ teamId: 'bad-id', appId: appId1 })).toBeNull();
-        expect(await repo.findPlaygroundConfig({ teamId: teamId1, appId: 'bad-id' })).toBeNull();
+        expect(await repo.findPlaygroundConfig({ appId: 'bad-id' })).toBeNull();
         expect(
-          await repo.listByTeamAppAndType({
-            teamId: 'bad-id',
-            appId: appId1,
+          await repo.listByAppAndType({
+            appId: 'bad-id',
             type: PublishChannelEnum.share
           })
         ).toEqual([]);
@@ -416,7 +413,6 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         const publicMeta = await repo.findPublicShareMetaByShareId({ shareId: 'share-main-1' });
         expect(publicMeta).toEqual({
           _id: shareLink._id,
-          teamId: teamId1,
           appId: appId1,
           canDownloadSource: true,
           showCite: true,
@@ -431,8 +427,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           'showCite',
           'showFullText',
           'showRunningStatus',
-          'showSkillReferences',
-          'teamId'
+          'showSkillReferences'
         ]);
         expect(await repo.findPublicShareMetaByShareId({ shareId: 'feishu-main-1' })).toBeNull();
 
@@ -441,7 +436,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         );
         expect(await repo.findHookUrlByShareId({ shareId: 'feishu-main-1' })).toBeNull();
 
-        // 列表按 _id 倒序与分类聚合计数
+        // 列表按 _id 倒序（按 appId + type 保持基线 1:1 作用域）与分类聚合计数
         const secondShare = await repo.create({
           data: {
             shareId: 'share-main-2',
@@ -452,8 +447,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             name: 'Second Portal'
           }
         });
-        const listedShares = await repo.listByTeamAppAndType({
-          teamId: teamId1,
+        const listedShares = await repo.listByAppAndType({
           appId: appId1,
           type: PublishChannelEnum.share
         });
@@ -577,8 +571,8 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toEqual({ shareId: 'share-main-2' });
 
-        // 5. Playground upsert：首访建记录，后续仅更新 6 个开关且保留 shareId/tmbId/name/usagePoints
-        expect(await repo.findPlaygroundConfig({ teamId: teamId1, appId: appId1 })).toBeNull();
+        // 5. Playground upsert：首访建记录，后续按 appId 原地更新 6 个开关且保留原有 shareId/teamId/tmbId/name/usagePoints
+        expect(await repo.findPlaygroundConfig({ appId: appId1 })).toBeNull();
         await repo.upsertPlaygroundConfig({
           data: {
             teamId: teamId1,
@@ -592,7 +586,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             showWholeResponse: false
           }
         });
-        expect(await repo.findPlaygroundConfig({ teamId: teamId1, appId: appId1 })).toEqual({
+        expect(await repo.findPlaygroundConfig({ appId: appId1 })).toEqual({
           showRunningStatus: false,
           showSkillReferences: true,
           showCite: false,
@@ -600,16 +594,17 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           canDownloadSource: false,
           showWholeResponse: false
         });
-        expect(await repo.findPlaygroundConfig({ teamId: teamId2, appId: appId1 })).toBeNull();
+        expect(await repo.findPlaygroundConfig({ appId: appId2 })).toBeNull();
 
         await repo.incrementUsagePointsByShareId({
           shareId: `playground-${appId1}`,
           delta: 3.5,
           lastTime: new Date('2026-12-08T01:00:00.000Z')
         });
+        // 即使跨团队会话触发 upsert，仍按 (appId, playground) 原地更新且保留原 teamId/tmbId，不产生重复文档
         await repo.upsertPlaygroundConfig({
           data: {
-            teamId: teamId1,
+            teamId: teamId2,
             tmbId: tmbId2,
             appId: appId1,
             showRunningStatus: true,
@@ -624,11 +619,18 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           shareId: `playground-${appId1}`,
           type: PublishChannelEnum.playground
         });
+        expect(playgroundFull?.teamId).toBe(teamId1);
         expect(playgroundFull?.tmbId).toBe(tmbId1);
         expect(playgroundFull?.name).toBe('Playground Chat');
         expect(playgroundFull?.usagePoints).toBe(3.5);
         expect(playgroundFull?.showRunningStatus).toBe(true);
         expect(playgroundFull?.showWholeResponse).toBe(true);
+        expect(
+          await model.countDocuments({
+            appId: new Types.ObjectId(appId1),
+            type: PublishChannelEnum.playground
+          })
+        ).toBe(1);
 
         // 6. incrementUsagePointsByShareId：兼容历史 null / 缺失 usagePoints
         await model.collection.updateOne(
@@ -963,7 +965,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             showCite: false
           }
         });
-        expect(await repo.findPlaygroundConfig({ teamId, appId })).toEqual({
+        expect(await repo.findPlaygroundConfig({ appId })).toEqual({
           showRunningStatus: undefined,
           showSkillReferences: undefined,
           showCite: false,
@@ -1033,7 +1035,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           repo.findOwnerTransferCandidates({ teamId, tmbId: otherTmbId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 5. listByTeamAppAndType（非权威列表读）：Warn & Skip 损坏行，保留健康行
+        // 5. listByAppAndType（非权威列表读）：Warn & Skip 损坏行，保留健康行
         const listAppId = createEntityId();
         await ctx.insertRawRow({
           table: OutLinkCollectionName,
@@ -1059,8 +1061,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             name: 'Corrupted Empty ShareId'
           }
         });
-        const listRows = await repo.listByTeamAppAndType({
-          teamId,
+        const listRows = await repo.listByAppAndType({
           appId: listAppId,
           type: PublishChannelEnum.dingtalk
         });
@@ -1744,31 +1745,14 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
       expect(hookPlan.hasCollscan).toBe(false);
       expect(hookPlan.usesIndex('shareId_-1')).toBe(true);
 
-      const { explain: playgroundPlan } = await captureAndExplainMongoQuery({
-        model,
-        method: 'findOne',
-        run: async () => {
-          expect(await repo.findPlaygroundConfig({ teamId, appId })).not.toBeNull();
-        }
-      });
-      expect(playgroundPlan.hasCollscan).toBe(false);
-      expect(playgroundPlan.usesIndex('teamId_1_appId_1_type_1')).toBe(true);
-
-      const { explain: listPlan } = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: async () => {
-          expect(
-            await repo.listByTeamAppAndType({
-              teamId,
-              appId,
-              type: PublishChannelEnum.share
-            })
-          ).toHaveLength(1);
-        }
-      });
-      expect(listPlan.hasCollscan).toBe(false);
-      expect(listPlan.usesIndex('teamId_1_appId_1_type_1')).toBe(true);
+      // 注：findPlaygroundConfig / listByAppAndType 为 1:1 保持基线 { appId, type } 谓词（原集合无 appId 前导索引），不改查询语义也不新增索引。
+      expect(await repo.findPlaygroundConfig({ appId })).not.toBeNull();
+      expect(
+        await repo.listByAppAndType({
+          appId,
+          type: PublishChannelEnum.share
+        })
+      ).toHaveLength(1);
 
       const { explain: namesPlan } = await captureAndExplainMongoQuery({
         model,

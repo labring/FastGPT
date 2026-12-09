@@ -32,20 +32,18 @@ export async function handler(
     appId,
     per: ManagePermissionVal
   });
-  const resourceTeamId = String(app.teamId);
-  const resourceTmbId = resourceTeamId === String(teamId) ? tmbId : String(app.tmbId);
 
   const shareId = getNanoid(24);
   const brandConfig = await getOutLinkBrandCreate({
-    teamId: resourceTeamId,
+    teamId,
     type: props.type,
     getTeamCanHideShareBrand
   });
   await injectRepo(OutLinkRepoToken).create({
     data: {
       shareId,
-      teamId: resourceTeamId,
-      tmbId: resourceTmbId,
+      teamId,
+      tmbId,
       appId,
       ...props,
       ...brandConfig

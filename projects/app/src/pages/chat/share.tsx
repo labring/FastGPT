@@ -774,9 +774,9 @@ export async function getServerSideProps(context: any) {
       const outLink = await injectRepo(OutLinkRepoToken).findPublicShareMetaByShareId({ shareId });
       if (!outLink) return undefined;
 
-      // 应用层按 (appId, teamId) 显式投影回表，彻底消除跨集合 .populate('associatedApp')。
+      // 应用层按 appId 显式投影回表，1:1 保持原 `.populate('associatedApp')` 语义并解除跨集合虚拟引用。
       const associatedApp = await MongoApp.findOne(
-        { _id: outLink.appId, teamId: outLink.teamId },
+        { _id: outLink.appId },
         { name: 1, avatar: 1, intro: 1 }
       ).lean();
 

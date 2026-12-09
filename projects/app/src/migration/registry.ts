@@ -22,8 +22,6 @@ import { backfillNameSortKey } from './tasks/4180/20261127_backfill_name_sort_ke
 import { migrateDatasetDocumentTraining } from './tasks/4180/20261125_migrate_dataset_document_training';
 
 import { migrateSqlFullTextMigration } from './tasks/4180/20261110_migrate_sql_fulltext';
-import { alignOutLinkAppOwnership } from './tasks/4181/20261208_align_outlink_app_ownership';
-import { reconcileOutLinkChatOwnership } from './tasks/4181/20261208_reconcile_outlink_chat_ownership';
 import { SQL_FULL_TEXT_MIGRATION_ID } from '@fastgpt/global/core/dataset/fullText/constants';
 
 export type SystemMigrationLogger = {
@@ -553,63 +551,6 @@ export const systemMigrations = [
       }
     ],
     run: migrateSqlFullTextMigration
-  },
-  {
-    id: '20261208_align_outlink_app_ownership',
-    version: '4.18.1',
-    requiresLegacyMongo: true,
-    // 启用按应用所属团队查询作用域前，必须先对齐 v4.18.0 root 跨团队写入的历史发布渠道与 Playground 归属。
-    blockStartup: true,
-    nameKey: i18nT('system_migration:migrations.20261208_align_outlink_app_ownership.name'),
-    descriptionKey: i18nT(
-      'system_migration:migrations.20261208_align_outlink_app_ownership.description'
-    ),
-    resultKey: i18nT('system_migration:migrations.20261208_align_outlink_app_ownership.result'),
-    progressSteps: [
-      {
-        key: 'align',
-        labelKey: i18nT('system_migration:migrations.20261208_align_outlink_app_ownership.align')
-      },
-      {
-        key: 'validation',
-        labelKey: i18nT(
-          'system_migration:migrations.20261208_align_outlink_app_ownership.validation'
-        )
-      }
-    ],
-    run: alignOutLinkAppOwnership
-  },
-  {
-    id: '20261208_reconcile_outlink_chat_ownership',
-    version: '4.18.1',
-    requiresLegacyMongo: true,
-    // 需待集群所有旧版 App/Pro 节点退出并排空在途对话写入后再由管理员手动执行，
-    // 按已绑定渠道 ID 复核并修复滚动升级期间被旧节点 finalizeChatRound 写回旧团队的关联会话归属。
-    manual: true,
-    blockStartup: false,
-    dependsOn: ['20261208_align_outlink_app_ownership'],
-    nameKey: i18nT('system_migration:migrations.20261208_reconcile_outlink_chat_ownership.name'),
-    descriptionKey: i18nT(
-      'system_migration:migrations.20261208_reconcile_outlink_chat_ownership.description'
-    ),
-    resultKey: i18nT(
-      'system_migration:migrations.20261208_reconcile_outlink_chat_ownership.result'
-    ),
-    progressSteps: [
-      {
-        key: 'reconcile',
-        labelKey: i18nT(
-          'system_migration:migrations.20261208_reconcile_outlink_chat_ownership.reconcile'
-        )
-      },
-      {
-        key: 'validation',
-        labelKey: i18nT(
-          'system_migration:migrations.20261208_reconcile_outlink_chat_ownership.validation'
-        )
-      }
-    ],
-    run: reconcileOutLinkChatOwnership
   }
 ] as const satisfies readonly SystemMigration[];
 

@@ -28,20 +28,17 @@ async function handler(
     bodySchema: UpdatePlaygroundVisibilityConfigParamsSchema
   }).body;
 
-  const { teamId, tmbId, app } = await authApp({
+  const { teamId, tmbId } = await authApp({
     req,
     authToken: true,
     appId,
     per: WritePermissionVal
   });
-  // root 跨团队代管应用时，资源归属必须以目标应用所属团队为准，避免在登录团队下写出重复配置。
-  const resourceTeamId = String(app.teamId);
-  const resourceTmbId = resourceTeamId === String(teamId) ? tmbId : String(app.tmbId);
 
   await injectRepo(OutLinkRepoToken).upsertPlaygroundConfig({
     data: {
-      teamId: resourceTeamId,
-      tmbId: resourceTmbId,
+      teamId,
+      tmbId,
       appId,
       showRunningStatus,
       showSkillReferences,

@@ -61,7 +61,6 @@ describe('Playground Visibility Update API', () => {
 
       // Verify the config was created in database
       const createdConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(rootUser.teamId),
         appId: String(testApp._id)
       });
 
@@ -100,7 +99,6 @@ describe('Playground Visibility Update API', () => {
 
       // Verify true values were set
       const createdConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(rootUser.teamId),
         appId: String(testApp._id)
       });
 
@@ -139,7 +137,6 @@ describe('Playground Visibility Update API', () => {
 
       // Verify mixed values were set
       const createdConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(rootUser.teamId),
         appId: String(testApp._id)
       });
 
@@ -277,7 +274,6 @@ describe('Playground Visibility Update API', () => {
 
       // Verify first app config is unchanged
       const config1 = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(rootUser.teamId),
         appId: String(testApp._id)
       });
 
@@ -288,7 +284,6 @@ describe('Playground Visibility Update API', () => {
 
       // Verify second app config was created with new values
       const config2 = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(rootUser.teamId),
         appId: String(testApp2._id)
       });
 
@@ -366,9 +361,8 @@ describe('Playground Visibility Update API', () => {
       expect(storedConfigs).toHaveLength(1);
       expect(String(storedConfigs?.[0]?.teamId)).toBe(String(otherOwner.teamId));
 
-      // 目标应用所属团队（与 chat SSR 同口径）与 root 读接口均读到最新值
+      // 无论 chat SSR（findPlaygroundConfig）还是 root / 原团队读接口，均按 appId 读取最新值
       const ssrConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(otherOwner.teamId),
         appId: String(otherApp._id)
       });
       expect(ssrConfig).toEqual({
@@ -379,12 +373,6 @@ describe('Playground Visibility Update API', () => {
         canDownloadSource: false,
         showWholeResponse: true
       });
-      expect(
-        await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-          teamId: String(crossTeamRoot.teamId),
-          appId: String(otherApp._id)
-        })
-      ).toBeNull();
 
       const configRes = await Call(configApi.default, {
         auth: crossTeamRoot,
@@ -412,7 +400,7 @@ describe('Playground Visibility Update API', () => {
     }
   });
 
-  it('creates initial playground config under target app owning team when root saves a foreign app without existing config', async () => {
+  it('preserves baseline session teamId/tmbId on initial playground upsert by root and remains readable by both teams', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-cross-team-init-owner');
     const otherApp = await MongoApp.create({
@@ -422,33 +410,55 @@ describe('Playground Visibility Update API', () => {
       teamId: otherOwner.teamId
     });
 
-    const updateRes = await Call(updateApi.default, {
-      auth: crossTeamRoot,
-      body: {
+    try {
+      const updateRes = await Call(updateApi.default, {
+        auth: crossTeamRoot,
+        body: {
+          appId: String(otherApp._id),
+          showRunningStatus: false,
+          showSkillReferences: true,
+          showCite: false,
+          showFullText: true,
+          canDownloadSource: false,
+          showWholeResponse: false
+        } satisfies UpdatePlaygroundVisibilityConfigBody
+      });
+
+      expect(updateRes.code).toBe(200);
+      expect(updateRes.error).toBeUndefined();
+
+      const created = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
+        shareId: `playground-${otherApp._id}`,
+        type: PublishChannelEnum.playground
+      });
+      expect(created).toMatchObject({
+        teamId: String(crossTeamRoot.teamId),
+        tmbId: String(crossTeamRoot.tmbId),
         appId: String(otherApp._id),
+        showRunningStatus: false,
+        showSkillReferences: true,
+        showCite: false
+      });
+
+      const ownerConfigRes = await Call(configApi.default, {
+        auth: otherOwner,
+        query: { appId: String(otherApp._id) }
+      });
+      expect(ownerConfigRes.code).toBe(200);
+      expect(ownerConfigRes.data).toEqual({
         showRunningStatus: false,
         showSkillReferences: true,
         showCite: false,
         showFullText: true,
         canDownloadSource: false,
         showWholeResponse: false
-      } satisfies UpdatePlaygroundVisibilityConfigBody
-    });
-
-    expect(updateRes.code).toBe(200);
-    expect(updateRes.error).toBeUndefined();
-
-    const created = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
-      shareId: `playground-${otherApp._id}`,
-      type: PublishChannelEnum.playground
-    });
-    expect(created).toMatchObject({
-      teamId: String(otherOwner.teamId),
-      tmbId: String(otherOwner.tmbId),
-      appId: String(otherApp._id),
-      showRunningStatus: false,
-      showSkillReferences: true,
-      showCite: false
-    });
+      });
+    } finally {
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(crossTeamRoot.teamId),
+        appIds: [String(otherApp._id)]
+      });
+      await MongoApp.deleteOne({ _id: otherApp._id });
+    }
   });
 });

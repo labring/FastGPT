@@ -3,7 +3,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type { OutLinkListResponseType } from '@fastgpt/global/openapi/support/outLink/api';
+import type {
+  OutLinkCountResponseType,
+  OutLinkListResponseType
+} from '@fastgpt/global/openapi/support/outLink/api';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -11,6 +14,7 @@ import { authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth'
 import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/authLink';
 import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
+import * as countApi from '@/pages/api/support/outLink/count';
 import * as createApi from '@/pages/api/support/outLink/create';
 import * as listApi from '@/pages/api/support/outLink/list';
 import * as updateApi from '@/pages/api/support/outLink/update';
@@ -136,7 +140,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     expect(rawFeishu?.app).toBeNull();
   });
 
-  it('lists and creates channels under target app owning team when managed by root across teams', async () => {
+  it('preserves baseline cross-team ownership and query scopes across create, list, and count when managed by root', async () => {
     const rootUser = await getRootUser();
     const otherOwner = await getUser('outlink-cross-team-list-owner');
     const foreignApp = await MongoApp.create({
@@ -146,64 +150,123 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       tmbId: otherOwner.tmbId
     });
 
-    await injectRepo(OutLinkRepoToken).create({
-      data: {
-        shareId: `foreign-existing-${Date.now()}`,
-        teamId: String(otherOwner.teamId),
-        tmbId: String(otherOwner.tmbId),
-        appId: String(foreignApp._id),
-        name: 'Existing Foreign Share',
-        type: PublishChannelEnum.share
-      }
-    });
-
-    const listBeforeCreate = await Call<
-      Record<string, never>,
-      Record<string, string>,
-      OutLinkListResponseType
-    >(listApi.default, {
-      auth: rootUser,
-      query: {
-        appId: String(foreignApp._id),
-        type: PublishChannelEnum.share
-      }
-    });
-    expect(listBeforeCreate.code).toBe(200);
-    expect(listBeforeCreate.data?.map((item) => item.name)).toEqual(['Existing Foreign Share']);
-
-    const createByRoot = await Call<Record<string, unknown>, Record<string, never>, string>(
-      createApi.default,
-      {
-        auth: rootUser,
-        body: {
+    try {
+      await injectRepo(OutLinkRepoToken).create({
+        data: {
+          shareId: `foreign-existing-${Date.now()}`,
+          teamId: String(otherOwner.teamId),
+          tmbId: String(otherOwner.tmbId),
           appId: String(foreignApp._id),
-          name: 'Root Added Share',
-          type: PublishChannelEnum.share,
-          app: null
+          name: 'Existing Foreign Share',
+          type: PublishChannelEnum.share
         }
-      }
-    );
-    expect(createByRoot.code).toBe(200);
+      });
 
-    const listAfterCreate = await Call<
-      Record<string, never>,
-      Record<string, string>,
-      OutLinkListResponseType
-    >(listApi.default, {
-      auth: rootUser,
-      query: {
-        appId: String(foreignApp._id),
+      const listBeforeCreate = await Call<
+        Record<string, never>,
+        Record<string, string>,
+        OutLinkListResponseType
+      >(listApi.default, {
+        auth: rootUser,
+        query: {
+          appId: String(foreignApp._id),
+          type: PublishChannelEnum.share
+        }
+      });
+      expect(listBeforeCreate.code).toBe(200);
+      expect(listBeforeCreate.data?.map((item) => item.name)).toEqual(['Existing Foreign Share']);
+
+      const createByRoot = await Call<Record<string, unknown>, Record<string, never>, string>(
+        createApi.default,
+        {
+          auth: rootUser,
+          body: {
+            appId: String(foreignApp._id),
+            name: 'Root Added Share',
+            type: PublishChannelEnum.share,
+            app: null
+          }
+        }
+      );
+      expect(createByRoot.code).toBe(200);
+
+      // 1:1 保持基线：创建按登录会话 teamId/tmbId 落库
+      const createdByRootDoc = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
+        shareId: createByRoot.data,
         type: PublishChannelEnum.share
-      }
-    });
-    expect(listAfterCreate.code).toBe(200);
-    expect(listAfterCreate.data?.map((item) => item.name)).toEqual([
-      'Root Added Share',
-      'Existing Foreign Share'
-    ]);
-    expect(listAfterCreate.data?.every((item) => item.teamId === String(otherOwner.teamId))).toBe(
-      true
-    );
+      });
+      expect(createdByRootDoc).toMatchObject({
+        teamId: String(rootUser.teamId),
+        tmbId: String(rootUser.tmbId),
+        appId: String(foreignApp._id)
+      });
+
+      // 1:1 保持基线：list 按 (appId, type) 查询，root 与应用所属团队均可见全部渠道
+      const [rootListAfterCreate, ownerListAfterCreate] = await Promise.all([
+        Call<Record<string, never>, Record<string, string>, OutLinkListResponseType>(
+          listApi.default,
+          {
+            auth: rootUser,
+            query: {
+              appId: String(foreignApp._id),
+              type: PublishChannelEnum.share
+            }
+          }
+        ),
+        Call<Record<string, never>, Record<string, string>, OutLinkListResponseType>(
+          listApi.default,
+          {
+            auth: otherOwner,
+            query: {
+              appId: String(foreignApp._id),
+              type: PublishChannelEnum.share
+            }
+          }
+        )
+      ]);
+      expect(rootListAfterCreate.code).toBe(200);
+      expect(ownerListAfterCreate.code).toBe(200);
+      expect(rootListAfterCreate.data?.map((item) => item.name)).toEqual([
+        'Root Added Share',
+        'Existing Foreign Share'
+      ]);
+      expect(ownerListAfterCreate.data?.map((item) => item.name)).toEqual([
+        'Root Added Share',
+        'Existing Foreign Share'
+      ]);
+
+      // 1:1 保持基线：count 按调用方会话 teamId 聚合
+      const [rootCountRes, ownerCountRes] = await Promise.all([
+        Call<Record<string, never>, Record<string, string>, OutLinkCountResponseType>(
+          countApi.default,
+          {
+            auth: rootUser,
+            query: { appId: String(foreignApp._id) }
+          }
+        ),
+        Call<Record<string, never>, Record<string, string>, OutLinkCountResponseType>(
+          countApi.default,
+          {
+            auth: otherOwner,
+            query: { appId: String(foreignApp._id) }
+          }
+        )
+      ]);
+      expect(rootCountRes.code).toBe(200);
+      expect(ownerCountRes.code).toBe(200);
+      expect(rootCountRes.data?.share).toBe(1);
+      expect(ownerCountRes.data?.share).toBe(1);
+    } finally {
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(otherOwner.teamId),
+        appIds: [String(foreignApp._id)]
+      });
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(rootUser.teamId),
+        appIds: [String(foreignApp._id)]
+      });
+      await MongoApp.deleteOne({ _id: foreignApp._id });
+    }
   });
 
   it('preserves runtime absence semantics on legacy share rows while keeping explicit false and list display defaults', async () => {

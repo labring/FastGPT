@@ -150,7 +150,7 @@ describe('getServerSideProps', () => {
     expect(result.props).toMatchObject({ appName: 'AI', appAvatar: '', appIntro: 'AI' });
   });
 
-  it('does not leak metadata when the linked application belongs to another team', async () => {
+  it('resolves linked application metadata by appId for cross-team share links matching baseline populate', async () => {
     await injectRepo(OutLinkRepoToken).create({
       data: {
         appId: String(appId),
@@ -165,9 +165,17 @@ describe('getServerSideProps', () => {
 
     const result = await getServerSideProps({ query: { shareId: 'cross-team-share' } });
 
-    expect(result.props).toMatchObject({ appName: 'AI', appAvatar: '', appIntro: 'AI' });
-    expect(JSON.stringify(result.props)).not.toContain(metadata.name);
-    expect(JSON.stringify(result.props)).not.toContain(metadata.intro);
+    expect(result.props).toMatchObject({
+      appId: String(appId),
+      appName: metadata.name,
+      appAvatar: metadata.avatar,
+      appIntro: metadata.intro,
+      canDownloadSource: true,
+      isShowCite: true,
+      isShowFullText: true,
+      showRunningStatus: true,
+      showSkillReferences: true
+    });
   });
 });
 

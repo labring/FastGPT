@@ -24,8 +24,6 @@ import ChatAllApp from '@/pageComponents/chat/ChatAllApp';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import type { LoginSuccessResponseType } from '@fastgpt/global/openapi/support/user/account/login/api';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
@@ -308,13 +306,9 @@ export async function getServerSideProps(context: any) {
 
   const chatQuoteReaderConfig = await (async () => {
     try {
-      if (!appId || !isValidEntityId(appId)) return null;
-
-      const app = await MongoApp.findById(appId, { teamId: 1 }).lean();
-      if (!app?.teamId) return null;
+      if (!appId) return null;
 
       return await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-        teamId: String(app.teamId),
         appId
       });
     } catch (error) {

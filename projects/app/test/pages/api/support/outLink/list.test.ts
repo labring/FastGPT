@@ -9,7 +9,7 @@ import { handler } from '@/pages/api/support/outLink/list';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
-  listByTeamAppAndType: vi.fn<OutLinkRepository['listByTeamAppAndType']>(),
+  listByAppAndType: vi.fn<OutLinkRepository['listByAppAndType']>(),
   updateById: vi.fn<OutLinkRepository['updateById']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
@@ -74,7 +74,7 @@ describe('list outlink anonymous access', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetDalRepoOverrides(mocks.outLinkRepoOverrides);
-    mocks.outLinkRepoOverrides.listByTeamAppAndType = mocks.listByTeamAppAndType;
+    mocks.outLinkRepoOverrides.listByAppAndType = mocks.listByAppAndType;
     mocks.outLinkRepoOverrides.updateById = mocks.updateById;
     mocks.authApp.mockResolvedValue({
       teamId: id,
@@ -84,11 +84,10 @@ describe('list outlink anonymous access', () => {
 
   it('returns the saved hiding preference without checking or rewriting entitlement', async () => {
     vi.mocked(getTeamCanHideShareBrand).mockResolvedValue(false);
-    mocks.listByTeamAppAndType.mockResolvedValue([{ ...baseOutLink, isShowBrand: false }]);
+    mocks.listByAppAndType.mockResolvedValue([{ ...baseOutLink, isShowBrand: false }]);
     const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
     expect(result[0].isShowBrand).toBe(false);
-    expect(mocks.listByTeamAppAndType).toHaveBeenCalledWith({
-      teamId: id,
+    expect(mocks.listByAppAndType).toHaveBeenCalledWith({
       appId: id,
       type: PublishChannelEnum.share
     });
@@ -97,7 +96,7 @@ describe('list outlink anonymous access', () => {
   });
 
   it('normalizes legacy share links to anonymous access', async () => {
-    mocks.listByTeamAppAndType.mockResolvedValue([baseOutLink]);
+    mocks.listByAppAndType.mockResolvedValue([baseOutLink]);
 
     const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
 
@@ -106,7 +105,7 @@ describe('list outlink anonymous access', () => {
   });
 
   it('only exposes WeChat binding status to the editor', async () => {
-    mocks.listByTeamAppAndType.mockResolvedValue([
+    mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
         type: PublishChannelEnum.wechat,
@@ -128,7 +127,7 @@ describe('list outlink anonymous access', () => {
     ['raw upstream failure', undefined],
     [{ detail: 'legacy failure' }, undefined]
   ])('only exposes a known WeChat error reason (%s)', async (lastError, errorReason) => {
-    mocks.listByTeamAppAndType.mockResolvedValue([
+    mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
         type: PublishChannelEnum.wechat,
@@ -143,7 +142,7 @@ describe('list outlink anonymous access', () => {
   });
 
   it('preserves the error status and reason when a stored token is malformed', async () => {
-    mocks.listByTeamAppAndType.mockResolvedValue([
+    mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
         type: PublishChannelEnum.wechat,
@@ -160,7 +159,7 @@ describe('list outlink anonymous access', () => {
   });
 
   it('removes allowAnonymous from non-share channel responses', async () => {
-    mocks.listByTeamAppAndType.mockResolvedValue([
+    mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
         type: PublishChannelEnum.feishu,
@@ -175,13 +174,13 @@ describe('list outlink anonymous access', () => {
     expect(result[0]).not.toHaveProperty('isShowBrand');
   });
 
-  it('queries channels under app owning team when root manages another team app and applies list display defaults', async () => {
+  it('queries channels by appId and type across teams and applies list display defaults', async () => {
     const foreignTeamId = '68ad85a7463006c963799a99';
     mocks.authApp.mockResolvedValueOnce({
       teamId: id,
       app: { teamId: foreignTeamId }
     });
-    mocks.listByTeamAppAndType.mockResolvedValueOnce([
+    mocks.listByAppAndType.mockResolvedValueOnce([
       {
         _id: id,
         shareId: 'legacy-share',
@@ -197,8 +196,7 @@ describe('list outlink anonymous access', () => {
 
     const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
 
-    expect(mocks.listByTeamAppAndType).toHaveBeenCalledWith({
-      teamId: foreignTeamId,
+    expect(mocks.listByAppAndType).toHaveBeenCalledWith({
       appId: id,
       type: PublishChannelEnum.share
     });

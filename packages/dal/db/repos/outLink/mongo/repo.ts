@@ -80,7 +80,6 @@ const OUT_LINK_PROJECTION = {
 
 const OUT_LINK_PUBLIC_SHARE_META_PROJECTION = {
   _id: 1,
-  teamId: 1,
   appId: 1,
   canDownloadSource: 1,
   showCite: 1,
@@ -264,25 +263,21 @@ export class MongoOutLinkRepository
   }
 
   async findPlaygroundConfig({
-    teamId,
     appId,
     tx,
     useReadReplica
   }: {
-    teamId: string;
     appId: string;
   } & DbReadOptions): Promise<OutLinkPlaygroundConfigDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
-    if (teamOid === null || appOid === null) {
+    if (appOid === null) {
       return null;
     }
 
     const doc = await this.model
       .findOne(
         {
-          teamId: teamOid,
           appId: appOid,
           type: PublishChannelEnum.playground
         },
@@ -293,28 +288,24 @@ export class MongoOutLinkRepository
     return this.parseNullable(doc, OutLinkPlaygroundConfigReadSchema);
   }
 
-  async listByTeamAppAndType({
-    teamId,
+  async listByAppAndType({
     appId,
     type,
     tx,
     useReadReplica
   }: {
-    teamId: string;
     appId: string;
     type: PublishChannelEnum;
   } & DbReadOptions): Promise<OutLinkDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
-    if (teamOid === null || appOid === null) {
+    if (appOid === null) {
       return [];
     }
 
     const docs = await this.model
       .find(
         {
-          teamId: teamOid,
           appId: appOid,
           type
         },
@@ -583,18 +574,20 @@ export class MongoOutLinkRepository
 
     await this.model.updateOne(
       {
-        teamId: teamOid,
         appId: appOid,
         type: PublishChannelEnum.playground
       },
       {
         $setOnInsert: {
           shareId: `playground-${parsed.appId}`,
+          teamId: teamOid,
           tmbId: tmbOid,
           name: 'Playground Chat',
           usagePoints: 0
         },
         $set: {
+          appId: appOid,
+          type: PublishChannelEnum.playground,
           showRunningStatus: parsed.showRunningStatus,
           showSkillReferences: parsed.showSkillReferences,
           showCite: parsed.showCite,

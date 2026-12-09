@@ -182,15 +182,5 @@
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 条，校验 {{validated}} 条",
   "migrations.20261110_migrate_sql_fulltext.prepare": "准备全文结构与索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填历史分词索引",
-  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性",
-  "migrations.20261208_align_outlink_app_ownership.name": "对齐发布渠道与应用团队归属",
-  "migrations.20261208_align_outlink_app_ownership.description": "在启用应用团队作用域查询前，按关联应用的所属团队与负责人分批对齐历史跨团队写入的 Playground 与发布渠道归属；改写跨团队发布渠道前先为关联历史会话绑定未回填的来源渠道 ID 并同步对齐会话团队归属，完整保留既有配置与 shareId 并安全处理目标团队已有记录。",
-  "migrations.20261208_align_outlink_app_ownership.result": "已扫描 {{scannedCount}} 条记录，对齐 {{alignedCount}} 条，去重 {{deduplicatedCount}} 条，跳过孤儿 {{orphanCount}} 条。",
-  "migrations.20261208_align_outlink_app_ownership.align": "对齐发布渠道归属",
-  "migrations.20261208_align_outlink_app_ownership.validation": "校验发布渠道归属一致性",
-  "migrations.20261208_reconcile_outlink_chat_ownership.name": "收尾对齐发布渠道关联会话归属",
-  "migrations.20261208_reconcile_outlink_chat_ownership.description": "请确认集群所有旧版 App/Pro 节点均已退出并排空在途对话写入后再手动执行。按已绑定来源渠道 ID（及唯一可归属的未回填 shareId）分批复核全部可恢复发布渠道，修复滚动升级期间被旧节点写回旧团队的关联会话归属并补齐窗口期内遗留的跨团队渠道，校验全部渠道及会话归属一致后标为成功。",
-  "migrations.20261208_reconcile_outlink_chat_ownership.result": "已扫描 {{scannedCount}} 条渠道，补齐渠道 {{alignedOutLinkCount}} 条，修复会话 {{reconciledChatCount}} 条，去重 {{deduplicatedCount}} 条，跳过孤儿 {{orphanCount}} 条。",
-  "migrations.20261208_reconcile_outlink_chat_ownership.reconcile": "修复渠道关联会话归属",
-  "migrations.20261208_reconcile_outlink_chat_ownership.validation": "校验渠道及会话归属一致性"
+  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性"
 }

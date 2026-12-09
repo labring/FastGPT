@@ -177,7 +177,7 @@ describe('create outlink branding', () => {
     expect(mocks.createOutLink.mock.calls[0]?.[0].data).not.toHaveProperty('isShowBrand');
   });
 
-  it('forwards explicit app: null and scopes cross-team root creation to app owning team', async () => {
+  it('forwards explicit app: null and preserves baseline session team/member ownership on cross-team root creation', async () => {
     const foreignTeamId = '507f1f77bcf86cd799439021';
     const foreignTmbId = '507f1f77bcf86cd799439022';
     brandingEnv.enabled = true;
@@ -199,11 +199,11 @@ describe('create outlink branding', () => {
       app: null
     });
 
-    expect(getTeamCanHideShareBrand).toHaveBeenCalledWith(foreignTeamId);
+    expect(getTeamCanHideShareBrand).toHaveBeenCalledWith(TEAM_ID);
     expect(mocks.createOutLink).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        teamId: foreignTeamId,
-        tmbId: foreignTmbId,
+        teamId: TEAM_ID,
+        tmbId: '507f1f77bcf86cd799439012',
         appId: APP_ID,
         app: null
       })

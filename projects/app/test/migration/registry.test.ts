@@ -29,14 +29,11 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext',
-      '20261208_align_outlink_app_ownership',
-      '20261208_reconcile_outlink_chat_ownership'
+      '20261110_migrate_sql_fulltext'
     ]);
     const tasks: readonly SystemMigration[] = systemMigrations;
     expect(tasks.filter((task) => task.blockStartup).map(({ id }) => id)).toEqual([
-      '20261116_migrate_system_configs',
-      '20261208_align_outlink_app_ownership'
+      '20261116_migrate_system_configs'
     ]);
     expect(tasks.filter((task) => task.delay || task.resumable)).toEqual([]);
     expect(tasks.filter((task) => task.manual).map(({ id }) => id)).toEqual([
@@ -45,8 +42,7 @@ describe('validateSystemMigrationRegistry', () => {
       '20261125_backfill_model_reasoning_effort_list',
       '20261120_clean_api_dataset_system_root',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext',
-      '20261208_reconcile_outlink_chat_ownership'
+      '20261110_migrate_sql_fulltext'
     ]);
 
     const configMigration = tasks.find(({ id }) => id === '20261116_migrate_system_configs');
@@ -78,9 +74,7 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext',
-      '20261208_align_outlink_app_ownership',
-      '20261208_reconcile_outlink_chat_ownership'
+      '20261110_migrate_sql_fulltext'
     ];
     expect(
       legacyMongoMigrationIds.every(
@@ -88,10 +82,7 @@ describe('validateSystemMigrationRegistry', () => {
       )
     ).toBe(true);
     const plan = createSystemMigrationPlan(tasks);
-    expect(plan.startupMigrations.map(({ id }) => id)).toEqual([
-      '20261116_migrate_system_configs',
-      '20261208_align_outlink_app_ownership'
-    ]);
+    expect(plan.startupMigrations.map(({ id }) => id)).toEqual(['20261116_migrate_system_configs']);
     expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([
       '20261120_migrate_model_pricing',
       '20261022_initialize_dataset_vector_indexes',
@@ -105,8 +96,7 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext',
-      '20261208_reconcile_outlink_chat_ownership'
+      '20261110_migrate_sql_fulltext'
     ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
@@ -290,8 +280,8 @@ describe('validateSystemMigrationRegistry', () => {
     ]);
   });
 
-  it('registers SQL full-text migration as a manual task gated on cluster upgrade completion', () => {
-    const task = systemMigrations.find(({ id }) => id === '20261110_migrate_sql_fulltext');
+  it('appends SQL full-text migration as a manual task gated on cluster upgrade completion', () => {
+    const task = systemMigrations.at(-1);
     expect(task).toMatchObject({
       id: '20261110_migrate_sql_fulltext',
       version: '4.18.0',
@@ -302,36 +292,6 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('independent');
     expect(task).not.toHaveProperty('delay');
     expect(task?.progressSteps.map(({ key }) => key)).toEqual(['prepare', 'scan', 'validation']);
-  });
-
-  it('appends v4.18.1 outlink ownership startup alignment and dependent manual chat reconciliation tasks', () => {
-    const alignTask = systemMigrations.at(-2);
-    expect(alignTask).toMatchObject({
-      id: '20261208_align_outlink_app_ownership',
-      version: '4.18.1',
-      requiresLegacyMongo: true,
-      blockStartup: true,
-      progressSteps: [{ key: 'align' }, { key: 'validation' }]
-    });
-    expect(alignTask).not.toHaveProperty('dependsOn');
-    expect(alignTask).not.toHaveProperty('independent');
-    expect(alignTask).not.toHaveProperty('manual');
-    expect(alignTask).not.toHaveProperty('delay');
-    expect(alignTask).not.toHaveProperty('resumable');
-
-    const reconcileTask = systemMigrations.at(-1);
-    expect(reconcileTask).toMatchObject({
-      id: '20261208_reconcile_outlink_chat_ownership',
-      version: '4.18.1',
-      requiresLegacyMongo: true,
-      manual: true,
-      blockStartup: false,
-      dependsOn: ['20261208_align_outlink_app_ownership'],
-      progressSteps: [{ key: 'reconcile' }, { key: 'validation' }]
-    });
-    expect(reconcileTask).not.toHaveProperty('independent');
-    expect(reconcileTask).not.toHaveProperty('delay');
-    expect(reconcileTask).not.toHaveProperty('resumable');
   });
 
   it('rejects delayed manual execution', () => {

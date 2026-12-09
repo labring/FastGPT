@@ -182,15 +182,5 @@
   "migrations.20261110_migrate_sql_fulltext.result": "{{scanned}}개 보충, {{validated}}개 검증",
   "migrations.20261110_migrate_sql_fulltext.prepare": "전문 구조 및 인덱스 준비",
   "migrations.20261110_migrate_sql_fulltext.scan": "기존 토크나이징 인덱스 보충",
-  "migrations.20261110_migrate_sql_fulltext.validation": "유효 인덱스 완전성 검증",
-  "migrations.20261208_align_outlink_app_ownership.name": "게시 채널 및 앱 팀 소유권 정렬",
-  "migrations.20261208_align_outlink_app_ownership.description": "앱 팀 범위 조회를 활성화하기 전에 기존에 다른 팀으로 저장된 Playground 및 게시 채널 레코드를 연결된 앱의 소속 팀과 담당자로 배치 정렬합니다. 다른 팀의 게시 채널 소유권을 변경하기 전에 관련 이전 대화의 미보완 출처 채널 ID를 연결하고 대화의 팀 소유권도 함께 정렬하며, 기존 설정과 shareId 및 대상 팀의 기존 레코드를 안전하게 보존합니다.",
-  "migrations.20261208_align_outlink_app_ownership.result": "{{scannedCount}}건 스캔, {{alignedCount}}건 정렬, {{deduplicatedCount}}건 중복 제거, 고아 레코드 {{orphanCount}}건 건너뜀.",
-  "migrations.20261208_align_outlink_app_ownership.align": "게시 채널 소유권 정렬",
-  "migrations.20261208_align_outlink_app_ownership.validation": "게시 채널 소유권 일관성 검증",
-  "migrations.20261208_reconcile_outlink_chat_ownership.name": "게시 채널 연결 대화 소유권 마무리 정렬",
-  "migrations.20261208_reconcile_outlink_chat_ownership.description": "클러스터의 모든 이전 버전 App/Pro 노드가 종료되고 진행 중인 대화 쓰기가 완료된 것을 확인한 뒤 수동으로 실행하세요. 바인딩된 출처 채널 ID(및 유일하게 귀속되는 미보완 shareId)를 기준으로 모든 복원 가능한 게시 채널을 배치 점검하여 롤링 업그레이드 중 이전 노드가 되돌린 대화 팀 소유권을 복구하고 남은 교차 팀 채널을 정렬하며, 전체 검증 통과 후 성공으로 표시합니다.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.result": "채널 {{scannedCount}}건 스캔, 채널 {{alignedOutLinkCount}}건 정렬, 대화 {{reconciledChatCount}}건 복구, 중복 {{deduplicatedCount}}건 제거, 고아 레코드 {{orphanCount}}건 건너뜀.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.reconcile": "채널 연결 대화 소유권 복구",
-  "migrations.20261208_reconcile_outlink_chat_ownership.validation": "채널 및 대화 소유권 일관성 검증"
+  "migrations.20261110_migrate_sql_fulltext.validation": "유효 인덱스 완전성 검증"
 }

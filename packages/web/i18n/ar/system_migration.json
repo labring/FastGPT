@@ -182,15 +182,5 @@
   "migrations.20261110_migrate_sql_fulltext.result": "تم استكمال {{scanned}} سجل والتحقق من {{validated}} سجل",
   "migrations.20261110_migrate_sql_fulltext.prepare": "تحضير مخطط البحث النصي الكامل والفهرس",
   "migrations.20261110_migrate_sql_fulltext.scan": "استكمال الفهارس المرمّزة التاريخية",
-  "migrations.20261110_migrate_sql_fulltext.validation": "التحقق من تغطية الفهارس النشطة",
-  "migrations.20261208_align_outlink_app_ownership.name": "محاذاة ملكية التطبيق لقنوات النشر",
-  "migrations.20261208_align_outlink_app_ownership.description": "قبل تفعيل الاستعلامات المقيدة بفريق التطبيق، تتم محاذاة سجلات ساحة التجربة وقنوات النشر القديمة المكتوبة عبر فرق مختلفة على دفعات إلى فريق وعضو التطبيق المالك، مع ربط مصادر المحادثات القديمة غير المستكملة مسبقًا ومحاذاة ملكية فريق المحادثات المرتبطة للقنوات المتأثرة قبل إعادة كتابة الملكية، مع الحفاظ على الإعدادات الحالية ومعرّفات shareId وسجلات الفريق الهدف الحالية.",
-  "migrations.20261208_align_outlink_app_ownership.result": "السجلات المفحوصة: {{scannedCount}}، المحاذاة: {{alignedCount}}، إزالة التكرار: {{deduplicatedCount}}، السجلات اليتيمة المتخطاة: {{orphanCount}}.",
-  "migrations.20261208_align_outlink_app_ownership.align": "محاذاة ملكية قنوات النشر",
-  "migrations.20261208_align_outlink_app_ownership.validation": "التحقق من اتساق ملكية قنوات النشر",
-  "migrations.20261208_reconcile_outlink_chat_ownership.name": "تسوية ملكية المحادثات المرتبطة بقنوات النشر",
-  "migrations.20261208_reconcile_outlink_chat_ownership.description": "تأكد من خروج جميع عقد App/Pro القديمة وتفريغ كتابات المحادثات الجارية قبل التشغيل اليدوي. يفحص قنوات النشر القابلة للاستعادة على دفعات حسب معرّف القناة المرتبط (ومعرّف shareId غير المستكمل وغير الملتبس) لإصلاح المحادثات المرتبطة التي أُعيدت إلى الفرق القديمة أثناء الترقية المتدرجة ومحاذاة أي قنوات متبقية عبر الفرق، وينجح بعد اجتياز التحقق الكامل.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.result": "القنوات المفحوصة: {{scannedCount}}، القنوات المحاذاة: {{alignedOutLinkCount}}، المحادثات المُسوّاة: {{reconciledChatCount}}، إزالة التكرار: {{deduplicatedCount}}، السجلات اليتيمة المتخطاة: {{orphanCount}}.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.reconcile": "تسوية ملكية المحادثات المرتبطة بالقنوات",
-  "migrations.20261208_reconcile_outlink_chat_ownership.validation": "التحقق من اتساق ملكية القنوات والمحادثات"
+  "migrations.20261110_migrate_sql_fulltext.validation": "التحقق من تغطية الفهارس النشطة"
 }

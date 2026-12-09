@@ -107,7 +107,7 @@ describe('OutLink Count API', () => {
     expect(res.error).toBeDefined();
   });
 
-  it('counts channels belonging to another team app when queried by root', async () => {
+  it('preserves baseline session teamId scoping when counting channels on another team app', async () => {
     const otherOwner = await getUser('outlink-count-cross-team-owner');
     const foreignApp = await MongoApp.create({
       name: 'Foreign App for OutLink Count',
@@ -130,25 +130,38 @@ describe('OutLink Count API', () => {
         }),
         injectRepo(OutLinkRepoToken).create({
           data: {
-            shareId: `foreign-feishu-${Math.random()}`,
-            teamId: String(otherOwner.teamId),
-            tmbId: String(otherOwner.tmbId),
+            shareId: `root-feishu-${Math.random()}`,
+            teamId: String(rootUser.teamId),
+            tmbId: String(rootUser.tmbId),
             appId: String(foreignApp._id),
-            name: 'Foreign Feishu',
+            name: 'Root Cross-Team Feishu',
             type: PublishChannelEnum.feishu
           }
         })
       ]);
 
-      const res = await Call<OutLinkCountResponseType>(countApi.default, {
+      const rootRes = await Call<OutLinkCountResponseType>(countApi.default, {
         auth: rootUser,
         query: { appId: String(foreignApp._id) }
       });
-
-      expect(res.code).toBe(200);
-      expect(res.data).toEqual({
-        share: 1,
+      expect(rootRes.code).toBe(200);
+      expect(rootRes.data).toEqual({
+        share: 0,
         feishu: 1,
+        dingtalk: 0,
+        wecom: 0,
+        wechat: 0,
+        official_account: 0
+      });
+
+      const ownerRes = await Call<OutLinkCountResponseType>(countApi.default, {
+        auth: otherOwner,
+        query: { appId: String(foreignApp._id) }
+      });
+      expect(ownerRes.code).toBe(200);
+      expect(ownerRes.data).toEqual({
+        share: 1,
+        feishu: 0,
         dingtalk: 0,
         wecom: 0,
         wechat: 0,
@@ -157,6 +170,10 @@ describe('OutLink Count API', () => {
     } finally {
       await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
         teamId: String(otherOwner.teamId),
+        appIds: [String(foreignApp._id)]
+      });
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(rootUser.teamId),
         appIds: [String(foreignApp._id)]
       });
       await MongoApp.deleteOne({ _id: foreignApp._id });

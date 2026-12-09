@@ -176,15 +176,5 @@
   "migrations.20261125_migrate_dataset_document_training.errors.frozenSourceMissing": "Tekrar deneme sırasında taşıma anlık görüntüsünde {{detail}} kaynak kaydı bulunamadı.",
   "migrations.20261125_migrate_dataset_document_training.errors.incompleteSnapshot": "{{detail}} anlık görüntüsü eksik. Yükseltme öncesi yedekten eksik kayıtları geri yükleyip tekrar dene.",
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "Kayıttaki {{detail}} alanının değeri geçersiz.",
-  "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "Eski dizinleme görevi eksik. Kaydedilen veri parçasıyla tekrar dene.",
-  "migrations.20261208_align_outlink_app_ownership.name": "Yayın kanalı uygulama sahipliğini hizala",
-  "migrations.20261208_align_outlink_app_ownership.description": "Uygulama ekibi kapsamlı sorgular etkinleştirilmeden önce, geçmişte farklı ekiplere kaydedilen Playground ve yayın kanalı kayıtlarını ilişkili uygulamanın ekip ve üye sahipliğine toplu olarak hizalar; etkilenen kanalların sahipliğini güncellemeden önce ilişkili geçmiş sohbetlerin eksik kanal kaynaklarını bağlar ve sohbet ekip sahipliğini hizalar, mevcut ayarları, shareId değerlerini ve hedef ekipteki mevcut kayıtları korur.",
-  "migrations.20261208_align_outlink_app_ownership.result": "{{scannedCount}} kayıt tarandı, {{alignedCount}} hizalandı, {{deduplicatedCount}} yinelenen temizlendi, {{orphanCount}} sahipsiz kayıt atlandı.",
-  "migrations.20261208_align_outlink_app_ownership.align": "Kanal sahipliğini hizala",
-  "migrations.20261208_align_outlink_app_ownership.validation": "Kanal sahipliği hizalamasını doğrula",
-  "migrations.20261208_reconcile_outlink_chat_ownership.name": "Yayın kanalı sohbet sahipliğini tamamla",
-  "migrations.20261208_reconcile_outlink_chat_ownership.description": "Manuel olarak çalıştırmadan önce kümedeki tüm eski App/Pro düğümlerinin kapandığını ve devam eden sohbet yazma işlemlerinin tamamlandığını doğrulayın. Kurtarılabilir yayın kanallarını bağlı kanal kimliğine (ve tekil olarak eşleşen eksik shareId kayıtlarına) göre toplu olarak tarayarak sıralı yükseltme sırasında eski düğümlerin geri yazdığı sohbet ekip sahipliğini onarır ve kalan farklı ekip kanallarını hizalar; tam doğrulama geçtikten sonra başarılı olur.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.result": "{{scannedCount}} kanal tarandı, {{alignedOutLinkCount}} kanal hizalandı, {{reconciledChatCount}} sohbet onarıldı, {{deduplicatedCount}} yinelenen temizlendi, {{orphanCount}} sahipsiz kayıt atlandı.",
-  "migrations.20261208_reconcile_outlink_chat_ownership.reconcile": "Kanal sohbet sahipliğini onar",
-  "migrations.20261208_reconcile_outlink_chat_ownership.validation": "Kanal ve sohbet sahipliği tutarlılığını doğrula"
+  "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "Eski dizinleme görevi eksik. Kaydedilen veri parçasıyla tekrar dene."
 }
