@@ -1,11 +1,11 @@
 import { defineRepoToken } from '../../container';
-import type { MemberGroupLookupRepository } from './repo.type';
-import { MongoMemberGroupLookupRepository } from './mongo/repo';
+import type { MemberGroupRepository } from './repo.type';
+import { MongoMemberGroupRepository } from './mongo/repo';
 
-/** MemberGroup 主体解析仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const MemberGroupLookupRepoToken = defineRepoToken<MemberGroupLookupRepository>(
-  'MemberGroupLookupRepository',
+/** 团队成员分组领域仓储 DI Token（Phase 1A Mongo 先行收口）。 */
+export const MemberGroupRepoToken = defineRepoToken<MemberGroupRepository>(
+  'MemberGroupRepository',
   {
-    mongo: (runtime) => new MongoMemberGroupLookupRepository(runtime)
+    mongo: (runtime) => new MongoMemberGroupRepository(runtime)
   }
 );

@@ -8,7 +8,7 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { buildLegacyApiFileDirSourceMap } from '../utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MemberGroupLookupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
@@ -28,7 +28,7 @@ const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
 const userRepo = injectRepo(UserLookupRepoToken);
 const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
-const memberGroupRepo = injectRepo(MemberGroupLookupRepoToken);
+const memberGroupRepo = injectRepo(MemberGroupRepoToken);
 const orgRepo = injectRepo(OrgLookupRepoToken);
 
 type PermissionSyncCollectionRow = {
