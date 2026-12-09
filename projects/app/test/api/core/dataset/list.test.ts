@@ -19,7 +19,10 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -432,7 +435,7 @@ describe('POST /api/core/dataset/list', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: owner.teamId,
       resourceId: String(dataset._id),
@@ -487,7 +490,7 @@ describe('POST /api/core/dataset/list', () => {
       { _id: readableDataset._id },
       { $set: { parentId: nestedFolder._id } }
     );
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: owner.teamId,
@@ -629,7 +632,7 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     expect(response.data.map((item) => String(item._id))).toEqual([String(ordinaryDataset._id)]);
     expect(response.data[0].permission.isOwner).toBe(true);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: owner.teamId,
       resourceId: apiDataset._id,

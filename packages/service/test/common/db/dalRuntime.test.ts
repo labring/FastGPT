@@ -7,13 +7,22 @@ import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 
 const mocks = vi.hoisted(() => ({
   isProfiling: vi.fn(() => false),
+  recordDbOperation: vi.fn(),
   recordMongoOperation: vi.fn(),
+  dbMetricsCompleted: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
 
 vi.mock('@fastgpt/service/common/profiling', () => ({
   isProfiling: mocks.isProfiling,
+  recordDbOperation: mocks.recordDbOperation,
   recordMongoOperation: mocks.recordMongoOperation
+}));
+
+vi.mock('@fastgpt/service/common/metrics/db', () => ({
+  createDbRuntimeMetrics: () => ({
+    operationCompleted: mocks.dbMetricsCompleted
+  })
 }));
 
 vi.mock('@fastgpt/service/common/logger', () => ({
@@ -105,10 +114,21 @@ describe('@fastgpt/service/common/db/dalRuntime', () => {
       durationMs: 12,
       success: true
     });
-    expect(mocks.recordMongoOperation).toHaveBeenCalledWith({
-      collectionName: 'apps',
+    expect(mocks.recordDbOperation).toHaveBeenCalledWith({
+      dialect: 'mongo',
+      table: 'apps',
       durationMs: 12
     });
+    expect(mocks.dbMetricsCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'main',
+        table: 'apps',
+        operation: 'find',
+        durationMs: 12,
+        success: true
+      })
+    );
 
     await closeReloaded();
 
@@ -154,10 +174,46 @@ describe('@fastgpt/service/common/db/dalRuntime', () => {
       durationMs: 18,
       success: true
     });
-    expect(mocks.recordMongoOperation).toHaveBeenCalledWith({
-      collectionName: 'app_chat_logs',
+    expect(mocks.recordDbOperation).toHaveBeenCalledWith({
+      dialect: 'oceanbase',
+      table: 'app_chat_logs',
       durationMs: 18
     });
+    expect(mocks.dbMetricsCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dialect: 'oceanbase',
+        datasource: 'log',
+        table: 'app_chat_logs',
+        operation: 'insert',
+        durationMs: 18,
+        success: true
+      })
+    );
+
+    // 未开启单请求 profiling 时，OTel 耗时监控依然持续上报
+    mocks.isProfiling.mockReturnValue(false);
+    mocks.recordDbOperation.mockClear();
+    mocks.dbMetricsCompleted.mockClear();
+    separate.recordOperation({
+      datasource: 'main',
+      table: 'app_registrations',
+      operation: 'select',
+      durationMs: 9,
+      success: true,
+      readReplica: true
+    });
+    expect(mocks.recordDbOperation).not.toHaveBeenCalled();
+    expect(mocks.dbMetricsCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        table: 'app_registrations',
+        operation: 'select',
+        durationMs: 9,
+        success: true,
+        readReplica: true
+      })
+    );
   });
 
   it('never falls back to vector DB OCEANBASE_URL or SEEKDB_URL when OCEANBASE_DB_URI is missing', async () => {

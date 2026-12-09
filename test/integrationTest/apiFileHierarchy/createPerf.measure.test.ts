@@ -85,7 +85,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
@@ -195,10 +195,10 @@ const runCreate = async (shape: Shape) => {
     });
     expect(training?.usageId).toBe(billsByCollection.get(String(_id)));
   }
-  const permissions = await MongoResourcePermission.find({
+  const permissions = await findResourcePermissionDocs({
     teamId,
     resourceType: PerResourceTypeEnum.collection
-  }).lean();
+  });
   if (dataset.collectionPermissionEnabled) {
     expect(permissions).toHaveLength(collections.length);
     expect(

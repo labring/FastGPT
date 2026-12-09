@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { getChatItems, updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -561,6 +561,54 @@ describe('getChatItems', () => {
       expect(humanValue).not.toHaveProperty('askId');
       expect(() => AIChatItemSchema.parse(result.histories[0])).not.toThrow();
       expect(() => UserChatItemSchema.parse(result.histories[1])).not.toThrow();
+    });
+
+    it('projects legacy nested interactive records into flat ClientInteractiveCard on DB reads', async () => {
+      await MongoChatItem.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'legacy-nested-ai',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'childrenInteractive',
+              entryNodeIds: ['app_1'],
+              nodeOutputs: [{ nodeId: 'secret', key: 'token', value: 'TOP_SECRET' }],
+              params: {
+                childrenResponse: {
+                  type: 'userSelect',
+                  entryNodeIds: ['select_1'],
+                  params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+                }
+              }
+            }
+          }
+        ]
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 10,
+        field: 'obj value'
+      });
+
+      const aiItem = requireAIItem(result.histories[0]);
+      const card = aiItem.value[0].interactive;
+      expect(card).toMatchObject({
+        type: 'userSelect',
+        continuationMode: 'submit',
+        status: 'expired',
+        sourceNodeId: 'select_1'
+      });
+      expect(JSON.stringify(card)).not.toContain('TOP_SECRET');
+      expect(JSON.stringify(card)).not.toContain('entryNodeIds');
+      expect(() => AIChatItemSchema.parse(aiItem)).not.toThrow();
     });
 
     it('should handle pagination offset correctly', async () => {
@@ -1197,7 +1245,7 @@ describe('getChatItems', () => {
         value: []
       });
 
-      await MongoChatItemResponse.create([
+      await insertChatItemResponseDocs([
         {
           teamId: testUser.teamId,
           sourceType: ChatSourceTypeEnum.app,
@@ -1277,19 +1325,21 @@ describe('getChatItems', () => {
         ]
       });
 
-      await MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        chatItemDataId: 'fallback-ai-data-id',
-        data: {
-          id: 'persisted-root',
-          nodeId: 'persisted-root',
-          moduleName: 'Persisted',
-          moduleType: FlowNodeTypeEnum.agent
+      await insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId,
+          chatItemDataId: 'fallback-ai-data-id',
+          data: {
+            id: 'persisted-root',
+            nodeId: 'persisted-root',
+            moduleName: 'Persisted',
+            moduleType: FlowNodeTypeEnum.agent
+          }
         }
-      });
+      ]);
 
       const result = await getChatItems({
         ...chatSource(),
@@ -1319,19 +1369,21 @@ describe('getChatItems', () => {
         responseData: []
       });
 
-      await MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId,
-        chatId,
-        chatItemDataId: 'empty-inline-ai-data-id',
-        data: {
-          id: 'persisted-root',
-          nodeId: 'persisted-root',
-          moduleName: 'Persisted',
-          moduleType: FlowNodeTypeEnum.agent
+      await insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId,
+          chatItemDataId: 'empty-inline-ai-data-id',
+          data: {
+            id: 'persisted-root',
+            nodeId: 'persisted-root',
+            moduleName: 'Persisted',
+            moduleType: FlowNodeTypeEnum.agent
+          }
         }
-      });
+      ]);
 
       const result = await getChatItems({
         ...chatSource(),
@@ -1379,7 +1431,7 @@ describe('getChatItems', () => {
         ]
       });
 
-      await MongoChatItemResponse.create([
+      await insertChatItemResponseDocs([
         {
           teamId: testUser.teamId,
           sourceType: ChatSourceTypeEnum.app,
@@ -1476,6 +1528,7 @@ describe('getChatItems', () => {
         citedQuoteId,
         uncitedQuoteId
       ]);
+      expect(item.responseData?.[0].quoteList?.map((quote) => quote.score)).toEqual([0.9, 0.5]);
       expect(item.responseData?.[1].toolRes).toEqual({
         citeLinks: [
           {

@@ -2,9 +2,11 @@ import { vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 
 export const createTestOpenSandbox = (remoteSandboxId: string, sessionId = 'sb-test') => {
   const client = new OpenSandboxClient({
@@ -20,7 +22,7 @@ export const createTestOpenSandbox = (remoteSandboxId: string, sessionId = 'sb-t
 export const createTestSandboxPair = (initialId = 'r-1', recoveredId = 'r-2') => {
   const query = {
     sandboxId: `sb-${initialId}`,
-    sourceType: ChatSourceTypeEnum.app,
+    sourceType: ChatSourceTypeEnum.app as const,
     sourceId: 'app-1',
     userId: 'user-1',
     chatId: 'chat-1'

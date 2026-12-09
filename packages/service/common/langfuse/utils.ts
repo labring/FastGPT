@@ -2,14 +2,11 @@ import type {
   AIChatItemValueItemType,
   ToolModuleResponseItemType
 } from '@fastgpt/global/core/chat/type';
-import type {
-  InteractiveNodeResponseType,
-  WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
-  extractDeepestInteractive,
-  isValidInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
+  InteractivePromptPayloadSchema,
+  type ClientInteractiveCard,
+  type InteractivePromptPayload
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 const LANGFUSE_MAX_STRING_LENGTH = 10000;
 const LANGFUSE_MAX_ARRAY_LENGTH = 100;
@@ -126,7 +123,6 @@ const isPureLangfuseTextItem = (item: AIChatItemValueItemType) =>
   !item.skills &&
   !item.interactive &&
   !item.plan &&
-  !item.planStatus &&
   !item.tool;
 
 const isPureLangfuseReasoningItem = (item: AIChatItemValueItemType) =>
@@ -136,7 +132,6 @@ const isPureLangfuseReasoningItem = (item: AIChatItemValueItemType) =>
   !item.skills &&
   !item.interactive &&
   !item.plan &&
-  !item.planStatus &&
   !item.tool;
 
 /**
@@ -204,15 +199,15 @@ const projectLangfuseToolItem = (tool: ToolModuleResponseItemType): LangfuseTrac
 
 /**
  * trace.output 中交互的上报形状：type + 结构元数据。
- * 这是投影后的独立形状，不承载调度字段，也不等同完整运行时交互。
+ * 这是投影后的独立形状，不承载调度字段，也不等同完整客户端交互卡片。
  */
 type LangfuseTraceInteractiveType = {
-  type: InteractiveNodeResponseType['type'];
+  type: InteractivePromptPayload['type'];
   params: Record<string, unknown>;
 };
 
 /**
- * 按叶子类型投影遥测所需的结构元数据，剔除运行时值与可展开文本。
+ * 按交互类型投影遥测所需的结构元数据，剔除运行时值与可展开文本。
  *
  * 选择器/表单的说明与标签在节点执行前会展开编辑器变量，可引用工作流开始节点的
  * 本轮用户输入；动态选项、表单运行时值与模型工具参数（arguments）同样可携带会话
@@ -222,12 +217,12 @@ type LangfuseTraceInteractiveType = {
  * - agentAsk / workflowBuilderPreview：仅保留工具调用 ID。
  */
 const projectLangfuseInteractiveParams = (
-  leaf: InteractiveNodeResponseType
+  prompt: InteractivePromptPayload
 ): Record<string, unknown> => {
-  switch (leaf.type) {
+  switch (prompt.type) {
     case 'userInput':
       return {
-        inputForm: leaf.params.inputForm.map(({ key, type, required }) => ({
+        inputForm: prompt.params.inputForm.map(({ key, type, required }) => ({
           key,
           type,
           required
@@ -235,33 +230,27 @@ const projectLangfuseInteractiveParams = (
       };
     case 'agentAsk':
     case 'workflowBuilderPreview':
-      return { toolCallId: leaf.params.toolCallId };
+      return { toolCallId: prompt.params.toolCallId };
     default:
       return {};
   }
 };
 
 /**
- * 上报出口只投影“最终展示交互”的结构元数据，不变量：续跑快照、调度状态、可展开文本
- * 与运行时用户输入不得进入 trace.output。
- *
- * 1. 复用 extractDeepestInteractive 解包嵌套包装（childrenInteractive / loopInteractive /
- *    loopRunInteractive 等），loopHistory / loopResult 等内部续跑快照随整层包装一起丢弃。
- * 2. 用 isValidInteractive（叶子 Schema 校验）收窄解包结果，非叶子或载荷不完整的交互不上报。
- * 3. 按叶子类型投影结构元数据（见 projectLangfuseInteractiveParams）。
+ * 上报出口只投影扁平交互卡片的结构元数据，不变量：可展开文本与运行时用户输入不得进入 trace.output。
+ * 通过 InteractivePromptPayloadSchema 校验载荷，畸形或不完整的交互不上报。
  */
 const projectLangfuseInteractive = (
-  value: WorkflowInteractiveResponseType | undefined
+  value: ClientInteractiveCard | undefined
 ): LangfuseTraceInteractiveType | undefined => {
-  // 调用点 item.interactive 已按 Schema 声明为运行时交互；宽松载荷由叶子校验兜底。
   if (!value || typeof value !== 'object') return undefined;
 
-  const leaf = extractDeepestInteractive(value);
-  if (!isValidInteractive(leaf)) return undefined;
+  const parsed = InteractivePromptPayloadSchema.safeParse(value);
+  if (!parsed.success) return undefined;
 
   return {
-    type: leaf.type,
-    params: projectLangfuseInteractiveParams(leaf)
+    type: parsed.data.type,
+    params: projectLangfuseInteractiveParams(parsed.data)
   };
 };
 
@@ -292,7 +281,6 @@ const projectLangfuseTraceOutputItem = (
   if (item.reasoning) projected.reasoning = item.reasoning;
   if (item.skills) projected.skills = item.skills;
   if (item.plan) projected.plan = item.plan;
-  if (item.planStatus) projected.planStatus = item.planStatus;
   if (item.tools) projected.tools = item.tools.map(projectLangfuseToolItem);
   if (item.tool) projected.tool = projectLangfuseToolItem(item.tool);
   const projectedInteractive = projectLangfuseInteractive(item.interactive);

@@ -12,7 +12,7 @@ import { promptToolCallMessageRewrite } from '../promptCall';
 import { loadRequestMessages } from '../utils';
 import { createLLMRequestId, sanitizeLLMRequestRecordPayload } from '../../record/controller';
 import type { AIApiRequestMeta } from '../../config';
-import { createChatCompletion } from './createChatCompletion';
+import { createChatCompletion, normalizeLLMUpstreamError } from './createChatCompletion';
 import { useLLMResponseAccumulator } from './hooks/useLLMResponseAccumulator';
 import { llmCompletionsBodyFormat } from './requestBody';
 import {
@@ -27,7 +27,7 @@ import {
   redactToolCalls
 } from './response/normalize';
 import { createStreamResponse } from './response/stream';
-import type { CreateLLMResponseProps, LLMResponse } from './types';
+import type { CreateLLMResponseProps, LLMAttachedMediaType, LLMResponse } from './types';
 import {
   checkOutputTextModeration,
   checkToolParamsModeration,
@@ -68,7 +68,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
   const model = body.model;
   const usePromptToolCall = toolCallMode === 'prompt' && !!tools?.length;
 
-  // 先把 messages 中的文件/图片等 FastGPT 扩展结构加载成模型可直接消费的消息。
+  // 先把 messages 中的文件/图片等 FastGPT 扩展结构加载成模型可直接消费的消息，同时记录实际送达的媒体原 URL。
+  const attachedMediaUrls = new Map<string, LLMAttachedMediaType>();
   const requestMessages = await loadRequestMessages({
     messages,
     useVision: useVision && model.config.vision,
@@ -76,7 +77,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     useVideo: useVideo && model.config.video,
     extractFiles,
     fileContext: args.fileContext,
-    supportReason: model.config.reasoning
+    supportReason: model.config.reasoning,
+    attachedMediaUrls
   });
   // prompt 工具协议的每条 assistant 消息含独立的 0:/1: 前缀。
   const rewriteMessages = usePromptToolCall
@@ -119,6 +121,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         usedUserOpenAIKey: resolveUsedUserOpenAIKey()
       },
       requestMessages: initialRequestMessages,
+      ...(attachedMediaUrls.size > 0 ? { attachedMediaUrls } : {}),
       assistantMessage,
       completeMessages: [...initialRequestMessages, assistantMessage]
     };
@@ -438,10 +441,17 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       rawAssistantMessage,
       finish_reason: rawFinishReason,
       usage,
-      error: responseError,
+      error: rawResponseError,
       isStreamResponse
     } = accumulator.getResponse();
-    let error = responseError;
+    let error =
+      rawResponseError && !resolveUsedUserOpenAIKey() && !isUserAborted()
+        ? (normalizeLLMUpstreamError({
+            error: rawResponseError,
+            model: modelData.model,
+            requestId
+          }) ?? rawResponseError)
+        : rawResponseError;
     // 底层供应商有时会漏 finish_reason。stream 有内容但没结束标记时记录 abnormal_close，非 stream 补 stop。
     const finish_reason = normalizeCompletionFinishReason({
       rawFinishReason,
@@ -564,6 +574,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       requestId,
 
       requestMessages: initialRequestMessages,
+      ...(attachedMediaUrls.size > 0 ? { attachedMediaUrls } : {}),
       assistantMessage,
       completeMessages: [...initialRequestMessages, assistantMessage]
     };

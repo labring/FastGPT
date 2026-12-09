@@ -9,7 +9,7 @@ import {
 import { publishSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { loadInstalledModels } from '@fastgpt/service/core/ai/model/catalog/service';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -79,7 +79,7 @@ const modelDraft = (model: string, name = model) => ({
 
 /** 授予成员“安装模型”权限；不授予则仅有默认的只读成员权限。 */
 const grantInstallModel = (user: parseHeaderCertRet) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.team,
     teamId: user.teamId,
     resourceId: null,

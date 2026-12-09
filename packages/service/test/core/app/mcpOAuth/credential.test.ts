@@ -85,6 +85,92 @@ describe('mcpOAuth credential', () => {
     );
     expect([...unavailable]).toEqual([pending.appId]);
   });
+
+  it('keeps same-team OAuth copies available through their credential owner', async () => {
+    const owner = await createFixture({
+      nodes: [
+        {
+          nodeId: 'owner-node',
+          flowNodeType: 'toolSet',
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://example.org/mcp',
+              authMode: 'oauth',
+              oauth: {
+                schemaVersion: 1,
+                clientMode: 'auto',
+                credentialSeq: 1,
+                authorizationSeq: 0,
+                resource: 'https://example.org/mcp',
+                token: { secret: { access_token: { secret: 'token' } }, expiresAt: 0, obtainedAt: 1 }
+              }
+            }
+          }
+        }
+      ]
+    });
+    const copy = await createFixture({
+      nodes: [
+        {
+          nodeId: 'copy-node',
+          flowNodeType: 'toolSet',
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://example.org/mcp',
+              authMode: 'oauth',
+              oauth: {
+                schemaVersion: 1,
+                clientMode: 'auto',
+                credentialSeq: 0,
+                authorizationSeq: 0,
+                resource: 'https://example.org/mcp',
+                credentialOwner: {
+                  appId: owner.appId,
+                  nodeId: 'owner-node',
+                  resource: 'https://example.org/mcp'
+                }
+              }
+            }
+          }
+        }
+      ]
+    });
+    const secondCopy = await createFixture({
+      nodes: [
+        {
+          nodeId: 'second-copy-node',
+          flowNodeType: 'toolSet',
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://example.org/mcp',
+              authMode: 'oauth',
+              oauth: {
+                schemaVersion: 1,
+                clientMode: 'auto',
+                credentialSeq: 0,
+                authorizationSeq: 0,
+                resource: 'https://example.org/mcp',
+                credentialOwner: {
+                  appId: copy.appId,
+                  nodeId: 'copy-node',
+                  resource: 'https://example.org/mcp'
+                }
+              }
+            }
+          }
+        }
+      ]
+    });
+
+    const unavailable = await getUnavailableMcpAppIds(
+      [owner, copy, secondCopy].map(({ appId, versionId }) => ({
+        _id: appId,
+        publishedVersionId: versionId,
+        type: AppTypeEnum.mcpToolSet
+      }))
+    );
+    expect(unavailable).toEqual(new Set());
+  });
   afterEach(async () => {
     await MongoAppVersion.deleteMany({});
     await MongoApp.deleteMany({ _id: { $in: appIds } });

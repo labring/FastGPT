@@ -10,7 +10,7 @@
   "department_invalid": "Selected departments are no longer available. Filters have been updated.",
   "group_invalid": "Selected groups are no longer available. Filters have been updated.",
   "permission_changed": "Your permissions have changed. The usage scope has been updated.",
-  "no_matching_members": "No members match these filters. ",
+  "no_matching_records": "No usage records match these filters. ",
   "clear_filters": "Clear filters",
   "open_department": "View departments under {{name}}",
   "export_dashboard_confirm_tip": "Export usage records matching the current filters?",

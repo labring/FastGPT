@@ -60,7 +60,7 @@ import {
   loadWorkflowModelResource
 } from '@fastgpt/service/core/workflow/resource/service';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -356,7 +356,7 @@ describe('publish manually selected datasets', () => {
       })
     );
     if (scenario.granted) {
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: publisher.teamId,
         tmbId: publisher.tmbId,
         resourceType: PerResourceTypeEnum.dataset,
@@ -712,7 +712,7 @@ describe('publish optional model defaults', () => {
     };
     setModelTestSnapshot({ models: [restrictedModel, availableModel] });
     setModelTestSnapshot({ defaultModels: { llm: restrictedModel } });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       resourceType: PerResourceTypeEnum.model,

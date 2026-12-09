@@ -32,6 +32,8 @@ export const createAgentLoopCoreEventDispatcher = ({
         eventStream.streamAnswer(event.text);
         return;
       case 'llm_request_start':
+        // 每轮模型请求都需要独立的流式响应边界，避免经隐藏工具或 plan 工具后思考/正文粘连。
+        eventStream.startNewAnswerBlock();
         eventStream.streamFlowNodeStatus({
           status: 'running',
           name: event.modelName
@@ -90,16 +92,8 @@ export const createAgentLoopCoreEventDispatcher = ({
             response: event.response
           });
         }
-        // 子工作流的多个 assistant value 已经在执行期间流出，父层下一段回答必须
-        // 使用新的 response id，否则前端会把它们拼成同一个 Markdown 段落。
-        if (event.assistantResponses?.length) {
-          eventStream.startNewAnswerBlock();
-        }
         return;
       }
-      case 'plan_status':
-        eventStream.streamPlanStatus(event.status);
-        return;
       case 'plan_operation':
         if (event.success) {
           eventStream.streamPlan(event.plan);
@@ -108,8 +102,6 @@ export const createAgentLoopCoreEventDispatcher = ({
       case 'llm_request_end':
       case 'after_message_compress':
       case 'tool_interactive':
-      case 'ask':
-      case 'ask_resume':
         return;
     }
   };

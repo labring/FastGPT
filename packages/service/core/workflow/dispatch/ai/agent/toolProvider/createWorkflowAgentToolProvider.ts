@@ -1,4 +1,3 @@
-import { createWorkflowToolInteractive } from '../../agentLoopCore/adapter/interactive/child';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SubAppIds } from '@fastgpt/global/core/workflow/node/agent/constants';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
@@ -12,8 +11,13 @@ import { dispatchAgentDatasetSearch } from '../sub/dataset';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
 import { getAgentDatasetParams, getExecuteTool } from '../sub/utils';
 import type { WorkflowAgentToolProvider, WorkflowAgentToolProviderContext } from './type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { getWorkflowContext, runWithContext, WorkflowContext } from '../../../context';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import {
+  getWorkflowContext,
+  isWorkflowStopping,
+  runWithContext,
+  WorkflowContext
+} from '../../../context';
 
 /**
  * 创建 Workflow Agent 节点的工具 provider。
@@ -29,7 +33,7 @@ export const createWorkflowAgentToolProvider = ({
 }: {
   context: WorkflowAgentToolProviderContext;
   executeToolFactory?: typeof getExecuteTool;
-  onToolResult?: (result: AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>) => void;
+  onToolResult?: (result: AgentLoopCoreToolRunResult<PendingInterruptEntry[]>) => void;
 }): WorkflowAgentToolProvider => {
   const executeTool = executeToolFactory(context);
   // 工具可能在创建 provider 的 ALS 回调结束后才执行，显式绑定当时的完整作用域。
@@ -81,7 +85,7 @@ export const createWorkflowAgentToolProvider = ({
   const readFileMaxFileAmount = workflowContext.fileContext.limits.maxFileAmount;
   const readFileExecutor = createAgentLoopCoreReadFileExecutor({
     enabled: true,
-    execute: async ({ files }) =>
+    execute: async ({ files, attachedMediaUrls }) =>
       dispatchWorkflowReadFiles({
         files,
         teamId: context.runningUserInfo.teamId,
@@ -89,24 +93,41 @@ export const createWorkflowAgentToolProvider = ({
         customPdfParse: context.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: context.usageId,
         maxFileAmount: readFileMaxFileAmount,
+        attachedMediaUrls,
         signal: workflowContext.stopSignal
       })
   });
 
   const runExecuteToolWithCurrentScope = async (
-    params: Parameters<typeof executeTool>[0]
-  ): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
+    params: Parameters<typeof executeTool>[0] & { isInteractiveResume?: boolean }
+  ): Promise<AgentLoopCoreToolRunResult<PendingInterruptEntry[]>> => {
+    const { isInteractiveResume = false, ...executeParams } = params;
     const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
-    const executionContext = currentChildTracker
-      ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
-      : workflowContext;
-    const result = await runWithContext(executionContext, () => executeTool(params));
+    const toolCheckpointContext = workflowContext.checkpointContext?.forkScope(
+      executeParams.callId,
+      {
+        bypass: !isInteractiveResume
+      }
+    );
+    const executionContext = workflowContext.getChildContext({
+      ...(currentChildTracker ? { childSchedulerTracker: currentChildTracker } : {}),
+      checkpointContext: toolCheckpointContext
+    });
+    const result = await runWithContext(executionContext, () => executeTool(executeParams));
+    const pendingInterrupts = result.interactive?.length
+      ? result.interactive.map((entry) => ({
+          ...entry,
+          parentToolCallId: executeParams.callId
+        }))
+      : undefined;
+
+    if (!pendingInterrupts && !isWorkflowStopping(workflowContext)) {
+      toolCheckpointContext?.clearScope();
+    }
+
     return {
       ...result,
-      interactive: createWorkflowToolInteractive({
-        interactive: result.interactive,
-        toolCallId: params.callId
-      })
+      interactive: pendingInterrupts
     };
   };
 
@@ -127,14 +148,15 @@ export const createWorkflowAgentToolProvider = ({
       runExecuteToolWithCurrentScope({
         callId: call.id,
         toolId: call.function.name,
-        args: call.function.arguments ?? ''
+        args: call.function.arguments ?? '',
+        isInteractiveResume: false
       }),
-    executeInteractiveTool: ({ call, childrenResponse }) =>
+    executeInteractiveTool: ({ call, toolCallId }) =>
       runExecuteToolWithCurrentScope({
-        callId: call.id,
+        callId: toolCallId,
         toolId: call.function.name,
         args: call.function.arguments ?? '',
-        lastInteractive: childrenResponse
+        isInteractiveResume: true
       }),
     readFileExecutor,
     readFileMaxFileAmount,

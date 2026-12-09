@@ -13,7 +13,8 @@ export const LLM_TOOL_CALL_ARGUMENTS_TRUNCATED_RESPONSE: I18nStringType = {
   'ko-KR':
     '도구가 실행되지 않았습니다. 모델이 출력 토큰 한도에 도달하여 도구 인수가 불완전할 수 있습니다. 이 응답의 도구 호출은 모두 실행되지 않았습니다. 더 짧고 완전한 인수로 다시 시도하거나 작업을 더 작은 단계로 나누세요.',
   'tr-TR':
-    'Araç çalıştırılmadı: model çıktı token sınırına ulaştı, bu nedenle araç argümanları eksik olabilir. Bu yanıttaki hiçbir araç çalıştırılmadı. Daha kısa ve eksiksiz argümanlarla yeniden deneyin ya da görevi daha küçük adımlara bölün.'
+    'Araç çalıştırılmadı: model çıktı token sınırına ulaştı, bu nedenle araç argümanları eksik olabilir. Bu yanıttaki hiçbir araç çalıştırılmadı. Daha kısa ve eksiksiz argümanlarla yeniden deneyin ya da görevi daha küçük adımlara bölün.',
+  ar: 'لم تُنفَّذ الأداة: وصل النموذج إلى الحد الأقصى لرموز الإخراج، لذا قد تكون معاملات الأداة غير مكتملة. لم تُنفَّذ أي أداة في هذا الرد. أعد المحاولة بمعاملات أقصر وكاملة، أو قسّم المهمة إلى خطوات أصغر.'
 };
 
 /** 工具参数不是合法 JSON 对象时，回填给模型的未执行说明及重试指引。 */
@@ -24,7 +25,8 @@ export const LLM_TOOL_CALL_ARGUMENTS_INVALID_RESPONSE: I18nStringType = {
   'ko-KR':
     '도구가 실행되지 않았습니다. 도구 인수가 유효한 JSON 객체가 아닙니다. 유효한 JSON 객체 인수로 다시 시도하세요.',
   'tr-TR':
-    'Araç çalıştırılmadı: araç argümanları geçerli bir JSON nesnesi değil. Geçerli JSON nesnesi argümanlarıyla yeniden deneyin.'
+    'Araç çalıştırılmadı: araç argümanları geçerli bir JSON nesnesi değil. Geçerli JSON nesnesi argümanlarıyla yeniden deneyin.',
+  ar: 'لم تُنفَّذ الأداة: معاملات الأداة ليست كائن JSON صالحاً. أعد المحاولة بمعاملات كائن JSON صالح.'
 };
 
 export const getLLMDefaultUsage = (): CompletionUsage => {

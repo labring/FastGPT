@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
+import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { UserError } from '@fastgpt/global/common/error/utils';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -77,6 +80,9 @@ const app = {
 };
 const savedChatConfig = { variables: [] };
 
+const callDebug = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+  handler({ body, headers } as any, {} as any);
+
 describe('workflow debug API chatId', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -116,16 +122,9 @@ describe('workflow debug API chatId', () => {
   it('passes the upload session chatId to workflow dispatch', async () => {
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
-    await handler(
-      {
-        body: {
-          appId,
-          usageId: 'usage-id',
-          chatId: 'debug-session-chat-id'
-        },
-        headers: { origin: 'https://fastgpt.example.com' }
-      } as any,
-      {} as any
+    await callDebug(
+      { appId, usageId: 'usage-id', chatId: 'debug-session-chat-id' },
+      { origin: 'https://fastgpt.example.com' }
     );
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
@@ -151,40 +150,26 @@ describe('workflow debug API chatId', () => {
       .mockReturnValueOnce('generated-debug-chat-id');
     mocks.createChatUsageRecord.mockResolvedValue('generated-usage-id');
 
-    await handler(
-      {
-        body: { appId },
-        headers: {}
-      } as any,
-      {} as any
-    );
+    await callDebug({ appId });
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
       expect.objectContaining({
         chatId: 'generated-debug-chat-id',
         responseChatItemId: 'response-chat-item-id',
-        usageId: 'generated-usage-id'
+        usageId: 'generated-usage-id',
+        chatConfig: savedChatConfig
       })
     );
     expect(mocks.createChatUsageRecord).toHaveBeenCalledTimes(1);
     expect(mocks.getNanoid).toHaveBeenCalledTimes(2);
     expect(mocks.getAppDraftWorkflow).toHaveBeenCalledWith(appId, app);
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({ chatConfig: savedChatConfig })
-    );
   });
 
   it('uses request chatConfig without loading the draft workflow', async () => {
     const requestChatConfig = { variables: [] };
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
-    await handler(
-      {
-        body: { appId, chatConfig: requestChatConfig, usageId: 'usage-id' },
-        headers: {}
-      } as any,
-      {} as any
-    );
+    await callDebug({ appId, chatConfig: requestChatConfig, usageId: 'usage-id' });
 
     expect(mocks.getAppDraftWorkflow).not.toHaveBeenCalled();
     expect(mocks.prepareWorkflowFileQuery).toHaveBeenCalledWith(
@@ -213,22 +198,116 @@ describe('workflow debug API chatId', () => {
       }
     ];
 
-    await handler(
-      {
-        body: {
-          appId,
-          edges: requestEdges,
-          usageId: 'usage-id'
-        },
-        headers: {}
-      } as any,
-      {} as any
-    );
+    await callDebug({ appId, edges: requestEdges, usageId: 'usage-id' });
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtimeEdges: requestEdges
-      })
+      expect.objectContaining({ runtimeEdges: requestEdges })
     );
+  });
+
+  it('round-trips stateless nested debugCheckpoint, preserves carryover on empty Next Step, and rejects stale interruptId', async () => {
+    mocks.getNanoid.mockReturnValue('dbg-resp-1');
+    const suspendInterrupt = {
+      interruptId: 'dbg-int-1',
+      scopePath: 'root/loop_1/body',
+      continuationMode: 'submit' as const,
+      priority: 1 as const,
+      rootEntryNodeId: 'loop_1',
+      sourceNodeId: 'select_1',
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    };
+    const interactiveCard = {
+      ...suspendInterrupt.prompt,
+      interruptId: 'dbg-int-1',
+      continuationMode: 'submit' as const,
+      status: 'pending' as const,
+      sourceNodeId: 'select_1'
+    };
+
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      debugResponse: {
+        memoryEdges: [],
+        memoryNodes: [],
+        entryNodeIds: ['loop_1', 'paid_2'],
+        nodeResponses: {
+          loop_1: { nodeId: 'loop_1', type: 'run', interactiveResponse: interactiveCard },
+          paid_2: { nodeId: 'paid_2', type: 'run', interactiveResponse: interactiveCard }
+        }
+      },
+      newVariables: {},
+      flatNodeResponses: [],
+      workflowSuspendResult: {
+        pendingInterrupts: [suspendInterrupt],
+        clientCard: interactiveCard,
+        scopes: {
+          root: {
+            dag: {
+              edgeStates: {},
+              nodeOutputs: [],
+              pausedNodes: { loop_1: { entryMode: 'mid_node', consumedIncomingEdges: {} } },
+              skipNodeQueue: []
+            }
+          },
+          'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } }
+        }
+      }
+    });
+
+    const step1 = (await callDebug({ appId, nodes: [], edges: [], usageId: 'usage-dbg' })) as {
+      debugCheckpoint?: unknown;
+    };
+    // 根作用域由画布管理，debugCheckpoint 仅回传嵌套作用域 + 全部暂停根节点
+    expect(step1.debugCheckpoint).toEqual({
+      scopes: { 'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } } },
+      pendingInterrupts: [suspendInterrupt],
+      debugResumeNodeIds: ['loop_1', 'paid_2']
+    });
+
+    // 未传 interruptId 且 query 为空（点击非交互节点「下一步」）：仅保留 carryover，不误消费队首中断
+    await callDebug({
+      appId,
+      nodes: [],
+      edges: [],
+      usageId: 'usage-dbg',
+      debugCheckpoint: step1.debugCheckpoint
+    });
+    const nextStepCtx = mocks.dispatchWorkFlow.mock.calls[1][0]
+      .checkpointContext as WorkflowCheckpointContext;
+    expect(nextStepCtx.isResuming).toBe(false);
+    expect(nextStepCtx.answeringInterrupt).toBeUndefined();
+    expect(nextStepCtx.initialPendingInterrupts).toEqual([suspendInterrupt]);
+
+    // 显式传 interruptId 续跑并完成
+    const step2 = (await callDebug({
+      appId,
+      nodes: [],
+      edges: [],
+      usageId: 'usage-dbg',
+      interruptId: 'dbg-int-1',
+      debugCheckpoint: step1.debugCheckpoint
+    })) as { debugCheckpoint?: unknown };
+    const step2Args = mocks.dispatchWorkFlow.mock.calls[2][0];
+    const ctx = step2Args.checkpointContext as WorkflowCheckpointContext;
+    expect(ctx.isResuming).toBe(true);
+    expect(ctx.answeringInterrupt?.interruptId).toBe('dbg-int-1');
+    expect(step2Args.debugResumeNodeIds).toEqual(['loop_1', 'paid_2']);
+    expect(step2Args).not.toHaveProperty('lastInteractive');
+    expect(step2.debugCheckpoint).toBeUndefined();
+
+    // 显式传入过期的 interruptId 在执行工作流前拒绝
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        interruptId: 'stale-dbg-int',
+        debugCheckpoint: { scopes: {}, pendingInterrupts: [] }
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

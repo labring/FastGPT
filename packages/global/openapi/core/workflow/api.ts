@@ -12,7 +12,8 @@ import {
 import { AppChatConfigInputSchema } from '../app/common/api';
 import { RuntimeEdgeItemTypeSchema } from '../../../core/workflow/type/edge';
 import type { RuntimeNodeItemType } from '../../../core/workflow/runtime/type';
-import type { InteractiveNodeResponseType } from '../../../core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '../../../core/workflow/template/system/interactive/type';
+import { DebugCheckpointSchema } from '../../../core/workflow/checkpoint/type';
 
 /* ============================================================================
  * API: 调试工作流
@@ -84,7 +85,7 @@ const WorkflowDebugNodeResponseDataSchema = z
   .custom<ChatHistoryItemResType>()
   .meta(DynamicObjectOpenApiMeta);
 const WorkflowDebugInteractiveResponseSchema = z
-  .custom<InteractiveNodeResponseType>()
+  .custom<ClientInteractiveCard>()
   .meta(DynamicObjectOpenApiMeta);
 
 export const WorkflowDebugBodySchema = z.object({
@@ -124,6 +125,12 @@ export const WorkflowDebugBodySchema = z.object({
   chatId: ChatIdSchema.min(1).optional().meta({
     example: 'debug-session-chat-id',
     description: '调试会话内文件上传使用的 chatId；调试运行会沿用该值，保证上传文件归属校验通过'
+  }),
+  interruptId: z.string().min(1).optional().meta({
+    description: '单步调试响应交互节点时传入的服务端中断 ID'
+  }),
+  debugCheckpoint: DebugCheckpointSchema.optional().meta({
+    description: '单步调试嵌套子容器交互暂停时无状态往返传递的断点载荷'
   })
 });
 export type WorkflowDebugBody = z.input<typeof WorkflowDebugBodySchema>;
@@ -169,6 +176,9 @@ export const WorkflowDebugResponseSchema = z.object({
   usageId: z.string().meta({
     example: 'usage_debug_123',
     description: '本次调试对应的用量记录 ID'
+  }),
+  debugCheckpoint: DebugCheckpointSchema.optional().meta({
+    description: '本轮调试命中交互暂停时返回的无状态断点载荷，供下一轮调试续跑回传'
   })
 });
 export type WorkflowDebugResponse = z.infer<typeof WorkflowDebugResponseSchema>;

@@ -49,6 +49,7 @@ catalog:
   '@types/lodash-es': ^4
   '@types/mime-types': ^3.0.1
   '@types/node': ^24.13.3
+  '@types/proper-lockfile': ^4.1.4
   '@types/nodemailer': ^6.4.24
   '@types/proxy-addr': 2.0.3
   '@types/react': ^18
@@ -91,6 +92,7 @@ catalog:
   nodemailer: ^10.1.4
   picocolors: ^1.1.1
   postcss: ^8.5.23
+  proper-lockfile: 4.1.2
   proxy-addr: 2.0.8
   proxy-agent: ^8.0.3
 
@@ -117,6 +119,7 @@ catalog:
   vaul: ^1.1.2
   vitest: ^4.1.12
   vue: 3.5.46
+  xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
   xml2js: ^0.6.2
   zod: ^4.6.6
 
@@ -152,14 +155,10 @@ overrides:
   '@crawlee/core@3>minimatch@9': ^11.0.8
   '@opentelemetry/core@2': ^2.8.0
   '@swc/helpers': ^0.5.23
-  '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
   'bullmq@5>uuid@9': ^11.1.1
   'cli-welcome>clear-any-console': 1.1.0
-  cross-spawn@7: ^7.1.1
-  dompurify@3: ^3.5.0
-  fast-xml-parser@5: ^5.12.1
   katex@0.16: ^0.18.2
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
@@ -167,9 +166,7 @@ overrides:
   react: ^18
   react-dom: ^18
   'readdir-glob@3>minimatch@10': ^11.0.8
-  sucrase@3: ^3.35.1
   'textlint>glob@13': ^14.0.6
-  'thrift>ws@5': ^5.2.8
 
 packageExtensions:
   '@alicloud/credentials@*':

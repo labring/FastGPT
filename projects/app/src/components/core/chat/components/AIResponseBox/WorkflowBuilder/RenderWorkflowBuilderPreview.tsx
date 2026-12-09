@@ -1,6 +1,6 @@
 import Markdown from '@/components/Markdown';
 import { Badge, Box, Flex, Text } from '@chakra-ui/react';
-import type { WorkflowBuilderPreviewInteractive } from '@fastgpt/global/core/workflow/builder/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { parseWorkflowBuilderPreviewArguments } from '@fastgpt/global/core/workflow/builder/utils';
 import React from 'react';
 import { useTranslation } from 'next-i18next';
@@ -10,7 +10,7 @@ const RenderWorkflowBuilderPreview = ({
   interactive,
   isPending = false
 }: {
-  interactive: WorkflowBuilderPreviewInteractive;
+  interactive: Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }>;
   isPending?: boolean;
 }) => {
   const { t } = useTranslation();
@@ -18,10 +18,11 @@ const RenderWorkflowBuilderPreview = ({
   const payload = parseWorkflowBuilderPreviewArguments(interactive.params?.arguments);
   if (!payload) return null;
   const { title, summary, mermaid, sections } = payload;
+  const showPending = isPending && interactive.status === 'pending';
 
   return (
     <Flex
-      data-chat-scroll-anchor={isPending ? interactive.params.toolCallId : undefined}
+      data-chat-scroll-anchor={showPending ? interactive.params.toolCallId : undefined}
       flexDirection={'column'}
       gap={4}
       minW={0}
@@ -42,7 +43,7 @@ const RenderWorkflowBuilderPreview = ({
         >
           {title}
         </Text>
-        {isPending && (
+        {showPending && (
           <Badge flexShrink={0} colorScheme={'blue'} borderRadius={'md'} px={2} py={0.5}>
             {t('workflow:workflow_builder_preview_pending')}
           </Badge>

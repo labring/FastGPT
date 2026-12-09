@@ -3,6 +3,7 @@ import { addDatasetDeleteJob, type DatasetDeleteJobData } from './index';
 import { delDatasetRelevantData, findDatasetAndAllChildren } from '../controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
@@ -10,7 +11,6 @@ import { MongoDataset } from '../schema';
 import { markDatasetsForDeletion } from './mongo/mark';
 import { removeImageByPath } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeDatasetVectorIndexes } from '../vectorData/service';
 
@@ -83,11 +83,11 @@ const deleteDatasets = async ({
     for (const dataset of datasets) {
       await removeImageByPath(dataset.avatar, session);
     }
-    await resourcePermissionRepo.deleteByResources({
-      teamId,
+    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+      teamId: String(teamId),
       resourceType: PerResourceTypeEnum.dataset,
-      resourceIds: datasetIds,
-      session
+      resourceIds: datasetIds.map(String),
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
     await MongoDataset.deleteMany({ teamId, _id: { $in: datasetIds } }, { session });
   });

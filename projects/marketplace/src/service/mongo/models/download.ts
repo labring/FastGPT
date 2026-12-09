@@ -27,4 +27,10 @@ defineIndex(downloadCountSchema, {
   options: { unique: true }
 });
 
+// 时间范围索引：支撑管理台全站近 N 天按日下载趋势聚合
+defineIndex(downloadCountSchema, {
+  key: { time: 1 },
+  options: { name: 'fg_plugin_download_counts_time' }
+});
+
 export const MongoDownloadCount = getMongoModel('plugin_download_counts', downloadCountSchema);

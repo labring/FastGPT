@@ -6,7 +6,7 @@ import type { AgentLoopCoreToolProvider } from '../../agentLoopCore/interface';
 import type { UseUserContextResult } from '../adapter/userContext';
 import type { ToolDispatchContext } from '../sub/utils';
 import type { SubAppRuntimeType } from '../type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 
 export type WorkflowAgentToolProviderContext = ToolDispatchContext & {
   currentFiles: UseUserContextResult['currentFiles'];
@@ -14,7 +14,7 @@ export type WorkflowAgentToolProviderContext = ToolDispatchContext & {
 
 export type WorkflowAgentToolProvider = AgentLoopCoreToolProvider<
   SubAppRuntimeType,
-  WorkflowInteractiveResponseType
+  PendingInterruptEntry[]
 > & {
   readFileExecutor?: AgentLoopReadFileExecutor;
   readFileMaxFileAmount: number;

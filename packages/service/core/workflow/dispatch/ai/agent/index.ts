@@ -1,4 +1,6 @@
 import z from 'zod';
+import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { AgentAskInteractiveSchema, AgentPlanSchema } from '@fastgpt/global/core/ai/agent/type';
 import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
 import type {
   AppFormEditFormType,
@@ -12,10 +14,16 @@ import {
   type ChatHistoryItemResType,
   type ChatItemMiniType
 } from '@fastgpt/global/core/chat/type';
+import {
+  encodeScopeSegment,
+  PendingInterruptEntrySchema,
+  type PendingInterruptEntry
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../../types/runtime';
+import { ROOT_WORKFLOW_SCOPE_PATH, sortPendingInterrupts } from '../../../checkpoint/context';
 import { useUserContext } from './adapter/userContext';
 import { getAgentDatasetParams, getSubapps, type RuntimePromptRefMeta } from './sub/utils';
 
@@ -32,17 +40,14 @@ import {
 } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import { stripNodeSummaryErrorFields } from '../../utils/summary';
-import { getNodeErrResponse, removeUnfinishedInteractiveHistories } from '../../utils';
+import { getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
-import { getWorkflowNodeMemoryKey } from '../../context/memory';
 import {
   buildAgentLoopCoreFinalAssistantOutput,
   buildAgentLoopCoreInput,
-  createAgentLoopCoreChildInteractiveParams,
   readAgentLoopCoreActivePlan,
   runAgentLoopCoreWithSummary
 } from '../agentLoopCore/interface';
-import { buildAgentLoopCoreDoneMemories } from '../agentLoopCore/adapter/memory/nodeMemory';
 import {
   buildAgentLoopCoreRequestMessages,
   filterAgentLoopCoreHistoryTools
@@ -105,9 +110,25 @@ type Response = DispatchNodeResultType<{
   [NodeOutputKeyEnum.answerText]: string;
 }>;
 
+const AgentQueuedPausedToolSchema = z.object({
+  toolCallId: z.string().min(1),
+  interrupts: z.array(PendingInterruptEntrySchema)
+});
+type AgentQueuedPausedTool = z.infer<typeof AgentQueuedPausedToolSchema>;
+
+const AgentCheckpointStateSchema = z.object({
+  transcript: z.array(ChatItemMiniSchema),
+  activePlan: AgentPlanSchema.optional(),
+  pauseReason: z.enum(['agentAsk', 'tool']),
+  originalUserChatInput: z.string().optional(),
+  queuedPausedTools: z.array(AgentQueuedPausedToolSchema).optional(),
+  childMemories: z.record(z.string(), z.any()).optional()
+});
+
 /**
  * Agent 节点入口。
- * 负责准备历史、文件、工具和能力插件，维护节点级交互恢复状态，然后把实际循环执行交给统一 agentLoop 入口。
+ * 负责准备历史、文件、工具和能力插件，通过 checkpointContext 维护节点级交互恢复状态（支持并行多工具暂停排队），
+ * 然后把实际循环执行交给统一 agentLoop 入口。
  */
 export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise<Response> => {
   const {
@@ -115,7 +136,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     lang,
     histories,
     query,
-    lastInteractive,
     runningAppInfo,
     runningUserInfo,
     agentSandboxPrepareActions,
@@ -206,22 +226,55 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
   const parseHistoryFiles = !!fileUrlInput?.value?.length;
   const fileLinks = parseHistoryFiles ? props.params.fileUrlList : undefined;
 
-  const agentMemoryContext = memoryContext.fork(`node:${nodeId}`);
-  const rawStoredMemory = memoryContext.readNodeMemory({
-    runningAppInfo,
-    nodeId
+  const workflowContext = getWorkflowContext();
+  const checkpointContext = workflowContext.checkpointContext;
+  const restoredState = checkpointContext?.readNodeState(AgentCheckpointStateSchema);
+  const isResumingAgent = Boolean(restoredState);
+  const effectiveUserChatInput = restoredState?.originalUserChatInput ?? userChatInput;
+
+  const agentMemoryContext = memoryContext.fork(`node:${nodeId}`, {
+    hasInteractiveResume: isResumingAgent
   });
-  // FastAgent 作为子工具或子应用运行时，其输出在父级历史中会被标记为 displayOnly 或跨轮置空。
-  // 交互恢复时优先用 ChatItemMiniSchema 校验节点作用域 memoryContext，校验失败则安全回退到历史。
-  const parsedStoredMemory = lastInteractive
-    ? z.array(ChatItemMiniSchema).min(1).safeParse(rawStoredMemory)
-    : undefined;
-  const restoredMessages = parsedStoredMemory?.success ? parsedStoredMemory.data : undefined;
-  const hasStoredNodeMemory = rawStoredMemory !== undefined;
+  if (restoredState?.childMemories) {
+    agentMemoryContext.merge(restoredState.childMemories);
+  }
+  const restoredMessages = restoredState?.transcript;
+
+  // 若上一轮因并行工具批次暂停了多个工具，按 answeringInterrupt 定位本轮待恢复工具，其余工具留在队列中。
+  const resumedToolSelection = (() => {
+    if (restoredState?.pauseReason !== 'tool') {
+      return {
+        targetToolCallId: undefined as string | undefined,
+        remainingQueuedPausedTools: [] as AgentQueuedPausedTool[]
+      };
+    }
+    const queued = restoredState.queuedPausedTools ?? [];
+    const answering = checkpointContext?.answeringInterrupt;
+    const matched = answering
+      ? queued.find((item) => {
+          if (item.interrupts.some((entry) => entry.interruptId === answering.interruptId)) {
+            return true;
+          }
+          if (!checkpointContext) return false;
+          const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
+          return (
+            answering.scopePath === toolScope || answering.scopePath.startsWith(`${toolScope}/`)
+          );
+        })
+      : undefined;
+    const target = matched ?? queued[0];
+    return {
+      targetToolCallId: target?.toolCallId,
+      remainingQueuedPausedTools: target
+        ? queued.filter((item) => item.toolCallId !== target.toolCallId)
+        : []
+    };
+  })();
+
   const getRestoredAssistantResponses = (messages?: ChatItemMiniType[]) => {
     if (!messages?.length) return [];
 
-    // fastAgent 仅在首次进入节点（!lastInteractive）时写入 inputContext；
+    // fastAgent 仅在首次进入节点（!isResumingAgent）时写入 inputContext；
     // 最后一个携带 inputContext 的 AI 消息即本次节点运行的首个暂停轮次起点。
     const startIndex = messages.findLastIndex(
       (item) =>
@@ -234,20 +287,10 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       .slice(startIndex)
       .flatMap((item) => (item.obj === ChatRoleEnum.AI ? item.value : []));
   };
-  const buildClearedNodeMemories = () =>
-    hasStoredNodeMemory
-      ? buildAgentLoopCoreDoneMemories({ memoryContext, runningAppInfo, nodeId })
-      : undefined;
-  const buildAgentMemories = (ownMemories?: Record<string, any>) => {
-    const merged = {
-      ...agentMemoryContext.getDelta(),
-      ...ownMemories
-    };
+  const buildAgentMemories = () => {
+    const merged = agentMemoryContext.getDelta();
     return Object.keys(merged).length > 0 ? merged : undefined;
   };
-  const cleanedInteractiveHistories = lastInteractive
-    ? removeUnfinishedInteractiveHistories(histories)
-    : undefined;
   const buildAgentNodeResponse = ({
     textOutput,
     errorText
@@ -261,7 +304,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
 
     return {
       model: agentModel.name,
-      query: userChatInput,
+      query: effectiveUserChatInput,
       ...(textOutput ? { textOutput } : {}),
       ...(childResponseCount !== undefined ? { childResponseCount } : {}),
       ...(errorText !== undefined ? { errorText } : {})
@@ -276,7 +319,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     const userContext = await useUserContext({
       histories: restoredMessages ? [] : histories,
       currentFiles: fileLinks,
-      currentUserInput: userChatInput,
+      currentUserInput: effectiveUserChatInput,
       currentQuery: query,
       currentDataId: responseChatItemId,
       parseHistoryFiles,
@@ -314,14 +357,11 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
           sourceType: sandboxSourceType,
           sourceId: sandboxSourceId,
           userId: sandboxContext.userId,
-          chatId: sandboxContext.chatId,
-          teamId: sandboxContext.teamId,
+          isChildApp:
+            Boolean(runningAppInfo.isChildApp) || runningAppInfo.sourceId !== sandboxSourceId,
           prepareRuntime
         })
       : await prepareRuntime();
-    if (effectiveUseAgentSandbox) {
-      props.nodeSummary?.mergeNodeSummary({ hasAgentSandbox: true });
-    }
 
     // 获取请求上下文
     const { rewrittenHistories, currentUserMessage } = await userContext.getCurrentMessages({
@@ -334,9 +374,9 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     // 交互恢复时，agentAsk 的 query 经 ChatItem 重建为对应 tool response；子工具交互则由
     // childrenInteractiveParams 接续，不能把用户回复重复作为新的 user message 追加。
     const requestMessages =
-      lastInteractive?.type === 'agentAsk'
+      restoredState?.pauseReason === 'agentAsk'
         ? [...baseHistories, { ...currentUserMessage, value: query }]
-        : lastInteractive
+        : restoredState?.pauseReason === 'tool'
           ? baseHistories
           : [...baseHistories, currentUserMessage];
     // 汇总用户选择工具和知识库 runtime tool。
@@ -357,12 +397,15 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     });
     // 2. 创建 workflow adapter，获取本轮真正暴露给模型的 systemTools，确保内置引用注册与实际工具目录同源。
     // 通用 agent loop 不感知 workflow；工具执行、SSE、usage、nodeResponse 都通过 runtime 参数回调进来。
-    // Agent 自身暂停态仍使用父层节点键；仅内部工具绑定派生后的记忆作用域。
     const toolContext = getWorkflowContext().getChildContext({ memoryContext: agentMemoryContext });
     const { runtime, artifacts } = runWithContext(toolContext, () =>
       createWorkflowAgentLoopRuntime({
         context: {
           ...props,
+          params: {
+            ...props.params,
+            userChatInput: effectiveUserChatInput
+          },
           modelData: agentModel,
           getSubAppInfo,
           getSubApp,
@@ -452,15 +495,16 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       }
     });
 
-    const activePlan = readAgentLoopCoreActivePlan({
-      histories: restoredMessages ?? histories
-    });
+    const activePlan =
+      restoredState?.activePlan ??
+      readAgentLoopCoreActivePlan({
+        histories: restoredMessages ?? histories
+      });
     const previousAssistantResponses =
-      lastInteractive && restoredMessages ? getRestoredAssistantResponses(restoredMessages) : [];
+      isResumingAgent && restoredMessages ? getRestoredAssistantResponses(restoredMessages) : [];
 
     // 锚点 2：对发给 AI 的本轮初始上下文（跳过历史消息）进行一次统一拦截，违规直接节点报错
-    const workflowContext = getWorkflowContext();
-    const hasCurrentTurnUserMessage = !lastInteractive || lastInteractive.type === 'agentAsk';
+    const hasCurrentTurnUserMessage = !isResumingAgent || restoredState?.pauseReason === 'agentAsk';
     const contextCheck = await checkModelContextModeration({
       messages: loopMessages,
       systemPrompt: formattedUserSystemPrompt,
@@ -472,16 +516,14 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       return {};
     }
     if (contextCheck.isBlocked) {
+      checkpointContext?.clearScope();
       const errorText = contextCheck.blockErrorMessage ?? MODERATION_BLOCKED_ERROR_MESSAGE;
       return {
         ...getNodeErrResponse({
           error: errorText,
           responseData: buildAgentNodeResponse({ errorText }),
-          system_memories: buildAgentMemories(buildClearedNodeMemories())
+          system_memories: buildAgentMemories()
         }),
-        ...(cleanedInteractiveHistories
-          ? { [DispatchNodeResponseKeyEnum.rewriteHistories]: cleanedInteractiveHistories }
-          : {}),
         [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
           ? assistantResponses
           : undefined
@@ -493,20 +535,27 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       sandboxEnabled: Boolean(runtime.systemTools?.sandbox?.enabled)
     });
 
+    const childrenInteractiveParams = resumedToolSelection.targetToolCallId
+      ? {
+          toolCallId: resumedToolSelection.targetToolCallId,
+          hasRemainingPausedTools: resumedToolSelection.remainingQueuedPausedTools.length > 0
+        }
+      : undefined;
+
     // 3. 运行单主 loop。
     // 如果上一轮因 ask_user 暂停，这里会把用户回答作为 ask tool response 接回原 messages。
-    const { result: coreResult, summary: outputSummary } = await runAgentLoopCoreWithSummary({
+    const { result: coreResult, summary: outputSummary } = await runAgentLoopCoreWithSummary<
+      PendingInterruptEntry[]
+    >({
       runtime,
       input: buildAgentLoopCoreInput({
         messages: filterAgentLoopCoreHistoryTools(loopMessages, runtime),
         systemPrompt: agentSystemPrompt,
         activePlan,
-        childrenInteractiveParams: createAgentLoopCoreChildInteractiveParams({
-          lastInteractive
-        })
+        childrenInteractiveParams
       }),
       assistantResponses: {
-        persistInputContext: !lastInteractive,
+        persistInputContext: !isResumingAgent,
         // Workflow Agent 的文本、普通工具和 plan/ask 元事件由 core 按事件统一维护。
         eventTarget: assistantResponses,
         showReasoning: aiChatReasoning !== false,
@@ -535,34 +584,158 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       hideReason: aiChatReasoning === false
     });
     const outputAssistantResponses = finalOutput.assistantResponses;
+    const agentMemories = buildAgentMemories();
 
-    if (outputSummary.status === 'interactive' && outputSummary.interactive) {
-      const interactiveMemories = buildAgentMemories({
-        [getWorkflowNodeMemoryKey({ memoryContext, runningAppInfo, nodeId })]: [
-          ...requestMessages,
-          {
-            dataId: responseChatItemId,
-            obj: ChatRoleEnum.AI,
-            value: outputAssistantResponses
-          }
-        ] satisfies ChatItemMiniType[]
-      });
+    // 4.1 暂停或尚有同批次未恢复的兄弟暂停工具：将私有状态写入 checkpointContext.nodeState，向上仅返回轻量 PendingInterruptEntry[]。
+    const hasInteractivePause = outputSummary.status === 'interactive' && Boolean(coreResult.pause);
+    const hasCarryoverPausedTools =
+      !hasInteractivePause &&
+      coreResult.status === 'done' &&
+      resumedToolSelection.remainingQueuedPausedTools.length > 0;
+
+    if (hasInteractivePause || hasCarryoverPausedTools) {
+      const nextTranscript: ChatItemMiniType[] = [
+        ...requestMessages,
+        {
+          dataId: responseChatItemId,
+          obj: ChatRoleEnum.AI,
+          value: outputAssistantResponses
+        }
+      ];
+      const nextActivePlan =
+        coreResult.activePlan ??
+        readAgentLoopCoreActivePlan({ histories: nextTranscript }) ??
+        activePlan;
       const interactiveNodeResponse = buildAgentNodeResponse({
         textOutput: finalOutput.answerText
       });
-      return {
-        [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
-          ? outputAssistantResponses
-          : undefined,
-        [DispatchNodeResponseKeyEnum.memories]: interactiveMemories,
-        ...(interactiveNodeResponse
-          ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
-          : {}),
-        [DispatchNodeResponseKeyEnum.interactive]: outputSummary.interactive
-      };
+
+      if (hasInteractivePause && coreResult.pause) {
+        const pausedToolsList = coreResult.pause.pausedTools ?? [
+          {
+            toolCallId: coreResult.pause.toolCallId,
+            interactive: coreResult.pause.interactive
+          }
+        ];
+
+        const directAsk = pausedToolsList
+          .map((item) => AgentAskInteractiveSchema.safeParse(item.interactive))
+          .find((parsed) => parsed.success);
+
+        if (directAsk?.success) {
+          const askInterrupt: PendingInterruptEntry = {
+            interruptId: getNanoid(),
+            scopePath:
+              checkpointContext?.scopePath ??
+              `${ROOT_WORKFLOW_SCOPE_PATH}/${encodeScopeSegment(nodeId)}`,
+            continuationMode: 'query',
+            priority: 1,
+            rootEntryNodeId: nodeId,
+            sourceNodeId: nodeId,
+            prompt: directAsk.data
+          };
+          checkpointContext?.writeNodeState({
+            transcript: nextTranscript,
+            ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
+            pauseReason: 'agentAsk',
+            originalUserChatInput: effectiveUserChatInput,
+            ...(agentMemories ? { childMemories: agentMemories } : {})
+          });
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
+              ? outputAssistantResponses
+              : undefined,
+            [DispatchNodeResponseKeyEnum.memories]: agentMemories,
+            ...(interactiveNodeResponse
+              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
+              : {}),
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts: [askInterrupt]
+            }
+          };
+        }
+
+        const newPausedTools: AgentQueuedPausedTool[] = [];
+        for (const pausedTool of pausedToolsList) {
+          const parsedEntries = PendingInterruptEntrySchema.array().safeParse(
+            pausedTool.interactive
+          );
+          if (!parsedEntries.success || parsedEntries.data.length === 0) continue;
+          newPausedTools.push({
+            toolCallId: pausedTool.toolCallId,
+            interrupts: parsedEntries.data.map((entry) => ({
+              ...entry,
+              parentToolCallId: pausedTool.toolCallId
+            }))
+          });
+        }
+
+        const allQueuedPausedTools: AgentQueuedPausedTool[] = [
+          ...newPausedTools,
+          ...resumedToolSelection.remainingQueuedPausedTools
+        ];
+        const pendingInterrupts = sortPendingInterrupts(
+          allQueuedPausedTools.flatMap((item) => item.interrupts)
+        );
+
+        if (pendingInterrupts.length > 0) {
+          checkpointContext?.writeNodeState({
+            transcript: nextTranscript,
+            ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
+            pauseReason: 'tool',
+            originalUserChatInput: effectiveUserChatInput,
+            queuedPausedTools: allQueuedPausedTools,
+            ...(agentMemories ? { childMemories: agentMemories } : {})
+          });
+          return {
+            [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
+              ? outputAssistantResponses
+              : undefined,
+            [DispatchNodeResponseKeyEnum.memories]: agentMemories,
+            ...(interactiveNodeResponse
+              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
+              : {}),
+            [DispatchNodeResponseKeyEnum.interactive]: {
+              type: 'suspended',
+              pendingInterrupts
+            }
+          };
+        }
+      }
+
+      if (hasCarryoverPausedTools) {
+        const remainingInterrupts = sortPendingInterrupts(
+          resumedToolSelection.remainingQueuedPausedTools.flatMap((item) => item.interrupts)
+        );
+        checkpointContext?.writeNodeState({
+          transcript: nextTranscript,
+          ...(nextActivePlan ? { activePlan: nextActivePlan } : {}),
+          pauseReason: 'tool',
+          originalUserChatInput: effectiveUserChatInput,
+          queuedPausedTools: resumedToolSelection.remainingQueuedPausedTools,
+          ...(agentMemories ? { childMemories: agentMemories } : {})
+        });
+        return {
+          [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
+            ? outputAssistantResponses
+            : undefined,
+          [DispatchNodeResponseKeyEnum.memories]: agentMemories,
+          ...(interactiveNodeResponse
+            ? { [DispatchNodeResponseKeyEnum.nodeResponse]: interactiveNodeResponse }
+            : {}),
+          [DispatchNodeResponseKeyEnum.interactive]: {
+            type: 'suspended',
+            pendingInterrupts: remainingInterrupts
+          }
+        };
+      }
     }
 
-    const doneMemories = buildAgentMemories(buildClearedNodeMemories());
+    if (!isWorkflowStopping(workflowContext)) {
+      checkpointContext?.clearScope();
+    }
+
     const errorText = outputSummary.errorText ?? '';
     const doneNodeResponse = buildAgentNodeResponse({
       textOutput: finalOutput.answerText,
@@ -574,14 +747,11 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         [NodeOutputKeyEnum.answerText]: finalOutput.answerText
       },
       [DispatchNodeResponseKeyEnum.toolResponse]: finalOutput.answerText,
-      [DispatchNodeResponseKeyEnum.memories]: doneMemories,
+      [DispatchNodeResponseKeyEnum.memories]: agentMemories,
       [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
         ? finalOutput.assistantResponses
         : undefined,
-      ...(doneNodeResponse ? { [DispatchNodeResponseKeyEnum.nodeResponse]: doneNodeResponse } : {}),
-      ...(cleanedInteractiveHistories
-        ? { [DispatchNodeResponseKeyEnum.rewriteHistories]: cleanedInteractiveHistories }
-        : {})
+      ...(doneNodeResponse ? { [DispatchNodeResponseKeyEnum.nodeResponse]: doneNodeResponse } : {})
     };
     // 异常与错误分支输出必须同时返回，空错误文本也不能让节点走成功分支。
     return coreResult.status === 'error'
@@ -596,6 +766,9 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       : result;
   } catch (error) {
     // dispatch 层兜底：异常时清理当前节点的暂停恢复状态；内部详情已经由 sink 发布。
+    if (!isWorkflowStopping(workflowContext)) {
+      checkpointContext?.clearScope();
+    }
     getLogger(LogCategories.MODULE.AI.AGENT).error(`[Agent] dispatchRunAgent caught error`, {
       error
     });
@@ -603,11 +776,8 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       ...getNodeErrResponse({
         error,
         [DispatchNodeResponseKeyEnum.nodeResponse]: buildAgentNodeResponse(),
-        [DispatchNodeResponseKeyEnum.memories]: buildAgentMemories(buildClearedNodeMemories())
+        [DispatchNodeResponseKeyEnum.memories]: buildAgentMemories()
       }),
-      ...(cleanedInteractiveHistories
-        ? { [DispatchNodeResponseKeyEnum.rewriteHistories]: cleanedInteractiveHistories }
-        : {}),
       [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
         ? assistantResponses
         : undefined

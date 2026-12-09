@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 <Alert icon="💡" context="info">
 
 - **与「代码运行（Code Sandbox）」的区别**：工作流中的「代码运行」节点使用的是轻量化、无状态的独立 `Code Sandbox`；本页配置的是支持文件持久化、安装依赖、HTML 预览与交互终端的 **Agent 沙盒（虚拟机）**。
-- **V4.18.0+ 统一后台配置**：自 V4.18.0 起，`OpenSandbox` 成为唯一的 Agent 沙盒运行时（`sealosdevbox` 已下线）。所有配置统一保存在 **管理员 → 子服务 → Agent 沙盒**（主站与商业版实时共享），运行期不再读取旧版 `AGENT_SANDBOX_*` 环境变量（仅保留 `AGENT_SANDBOX_SHOW_FREE_TIP`）。V4.17.x 及更早版本请参考对应版本的 [环境变量说明（旧版）](/zh-CN/self-host/config/env)。
+- **V4.18.0+ 统一后台配置**：自 V4.18.0 起，`OpenSandbox` 成为唯一的 Agent 沙盒运行时（`sealosdevbox` 已下线）。所有配置统一保存在 **管理员 → 子服务 → Agent 沙盒**（主站与商业版实时共享），运行期不再读取旧版 `AGENT_SANDBOX_*` 环境变量（仅保留 `AGENT_SANDBOX_SHOW_FREE_TIP`）。V4.17.x 及更早版本请参考对应版本的 [环境变量说明（旧版）](/self-host/config/env)。
 
 </Alert>
 
@@ -21,7 +21,7 @@ import { Alert } from '@/components/docs/Alert';
 最新版官方 Docker Compose 模板已内置 `fastgpt-opensandbox-server`、`fastgpt-volume-manager` 与 `fastgpt-agent-sandbox-proxy`（默认映射宿主机 `3006` 端口），无需手动拼接 YAML：
 
 - [查看最新版 docker-compose.yml（PgVector，中国大陆镜像源）](/deploy/docker/main/cn/docker-compose.pg.yml)
-- 其他向量数据库与全球镜像源模板见 [Docker Compose 部署](/zh-CN/self-host/deploy/docker)
+- 其他向量数据库与全球镜像源模板见 [Docker Compose 部署](/self-host/deploy/docker)
 
 进入 Compose 目录执行以下命令，先预拉取运行时镜像再启动服务（避免首次开启对话时等待拉镜像）：
 
@@ -223,7 +223,7 @@ url = "http://proxy.corp.local:3128"
 
 - **环境变量自动回填**：升级至 V4.18.0 后，系统会自动将旧版 `AGENT_SANDBOX_*` 环境变量一次性导入数据库（以管理后台现有表单值为准），此后修改旧 ENV 不再生效。
 - **工作区路径兼容**：默认工作区由 `/workspace` 调整为 `/home/sandbox/workspace`，并内置 `/workspace` 软链保持脚本兼容。
-- **两步手动升级任务**：若存量部署包含历史 `sealosdevbox` 实例、旧 `/workspace` 卷或旧技能归档，请按 [V4.18.0 更新说明](/zh-CN/self-host/upgrading/4-18/4180) 先在 **管理员 → 版本升级** 手动执行 `20261117_migrate_sandbox_to_opensandbox`，验收恢复、读写与终端正常后再执行清理任务 `20261117_cleanup_legacy_sandbox_resources`。
+- **两步手动升级任务**：若存量部署包含历史 `sealosdevbox` 实例、旧 `/workspace` 卷或旧技能归档，请按 [V4.18.0 更新说明](/self-host/upgrading/4-18/4180) 先在 **管理员 → 版本升级** 手动执行 `20261117_migrate_sandbox_to_opensandbox`，验收恢复、读写与终端正常后再执行清理任务 `20261117_cleanup_legacy_sandbox_resources`。
 
 ---
 
@@ -267,7 +267,7 @@ url = "http://proxy.corp.local:3128"
 
 ### 9. 沙盒启动报 work directory is not writable
 
-若存储卷权限正常仍提示工作目录不可写，通常是宿主机 Docker 默认 `seccomp` 策略拦截了权限校验，具体诊断命令与 `[docker].seccomp_profile = "unconfined"` 解决方法见 [通用问题排查](/zh-CN/self-host/troubleshooting/faq)。
+若存储卷权限正常仍提示工作目录不可写，通常是宿主机 Docker 默认 `seccomp` 策略拦截了权限校验，具体诊断命令与 `[docker].seccomp_profile = "unconfined"` 解决方法见 [通用问题排查](/self-host/troubleshooting/faq)。
 
 ---
 
@@ -285,7 +285,7 @@ url = "http://proxy.corp.local:3128"
 
 ### Docker Compose 协同服务核心环境变量
 
-以下服务的关键环境变量已在官方 Compose 模板中预置，完整字典见 [V4.18.0+ 环境变量说明](/zh-CN/self-host/config/env4180)。
+以下服务的关键环境变量已在官方 Compose 模板中预置，完整字典见 [V4.18.0+ 环境变量说明](/self-host/config/env4180)。
 
 **Volume Manager（`fastgpt-volume-manager`）**
 

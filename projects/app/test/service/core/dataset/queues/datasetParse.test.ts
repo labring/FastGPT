@@ -214,6 +214,29 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ getFormatText: false }));
   });
 
+  it('preserves sparse XLSX backup rows and their metadata during reparsing', async () => {
+    const parse = await createParse({
+      trainingType: DatasetCollectionDataProcessModeEnum.backup,
+      paragraphChunkAIMode: ParagraphChunkAIModeEnum.force
+    });
+    mocks.read.mockResolvedValueOnce({
+      title: 'backup.xlsx',
+      rawText: '',
+      importedTable: {
+        chunks: [{ q: 'Question', a: 'Answer', indexes: ['Index'], metadata: { rank: 1 } }],
+        rawTextLength: 32
+      }
+    });
+    const prepared = await parse();
+    expect(prepared).toMatchObject({
+      collectionUpdate: { name: 'backup.xlsx', rawTextLength: 32 },
+      trainingData: [{ q: 'Question', a: 'Answer', metadata: { rank: 1 } }]
+    });
+    expect(prepared?.collectionUpdate).not.toHaveProperty('hashRawText');
+    expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ backupParse: true }));
+    expect(mocks.paragraph).not.toHaveBeenCalled();
+  });
+
   it('does not request raw CSV for non-CSV chunk collections', async () => {
     const parse = await createParse({ trainingType: DatasetCollectionDataProcessModeEnum.chunk });
     await parse();

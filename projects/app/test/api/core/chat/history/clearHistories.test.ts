@@ -4,22 +4,46 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 describe('clearHistories api test', () => {
   let testUser: Awaited<ReturnType<typeof getUser>>;
   let appId: string;
   let chatIds: string[];
 
+  const seedActiveCheckpoint = (targetChatId: string, teamId = testUser.teamId) =>
+    workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: targetChatId,
+      aiChatItemDataId: getNanoid(),
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: getNanoid(),
+          scopePath: 'root/select_1',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
+
   beforeEach(async () => {
     testUser = await getUser('test-user-clear-histories');
 
-    // Create test app
     const app = await MongoApp.create({
       name: 'Test App',
       type: AppTypeEnum.simple,
@@ -28,8 +52,7 @@ describe('clearHistories api test', () => {
       modules: []
     });
     appId = String(app._id);
-    // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -37,9 +60,7 @@ describe('clearHistories api test', () => {
       resourceType: PerResourceTypeEnum.app
     });
 
-    // Create multiple chats
     chatIds = [getNanoid(), getNanoid(), getNanoid()];
-
     await Promise.all(
       chatIds.map((chatId) =>
         MongoChat.create({
@@ -54,155 +75,113 @@ describe('clearHistories api test', () => {
     );
   });
 
-  it('should clear all chat histories with token auth successfully', async () => {
-    const res = await Call<any, any, any>(handler, {
-      auth: testUser,
-      query: {
-        appId
-      }
-    });
-
-    expect(res.code).toBe(200);
-    expect(res.error).toBeUndefined();
-
-    // Verify that all chats were soft deleted
-    const chats = await MongoChat.find(
-      {
-        appId,
-        chatId: { $in: chatIds }
-      },
-      { deleteTime: 1 }
-    );
-
-    chats.forEach((chat) => {
-      expect(chat.deleteTime).toBeDefined();
-      expect(chat.deleteTime).toBeInstanceOf(Date);
-    });
-  });
-
-  it('should only clear chats for the specific user', async () => {
-    // Create another user's chat
+  it('should clear only the current user chats and their active checkpoints with token auth', async () => {
     const otherUser = await getUser('other-user-clear-histories');
     const otherChatId = getNanoid();
 
-    await MongoChat.create({
-      teamId: otherUser.teamId,
-      tmbId: otherUser.tmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      appId,
-      chatId: otherChatId,
-      source: ChatSourceEnum.online
-    });
+    await Promise.all([
+      MongoChat.create({
+        teamId: otherUser.teamId,
+        tmbId: otherUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: otherChatId,
+        source: ChatSourceEnum.online
+      }),
+      seedActiveCheckpoint(chatIds[0]),
+      seedActiveCheckpoint(otherChatId, otherUser.teamId)
+    ]);
 
-    // Clear current user's chats
-    const res = await Call<any, any, any>(handler, {
-      auth: testUser,
-      query: {
-        appId
-      }
-    });
-
+    const res = await Call<any, any, any>(handler, { auth: testUser, query: { appId } });
     expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
 
-    // Verify that current user's chats were deleted
-    const userChats = await MongoChat.find(
-      {
-        appId,
-        chatId: { $in: chatIds }
-      },
-      { deleteTime: 1 }
-    );
-
-    userChats.forEach((chat) => {
-      expect(chat.deleteTime).toBeDefined();
-    });
-
-    // Verify that other user's chat was NOT deleted
-    const otherChat = await MongoChat.findOne(
-      {
-        appId,
+    const [userChats, otherChat, clearedCkpt, otherCkpt] = await Promise.all([
+      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
+      MongoChat.findOne({ appId, chatId: otherChatId }, { deleteTime: 1 }).lean(),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: chatIds[0]
+      }),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
         chatId: otherChatId
-      },
-      { deleteTime: 1 }
-    );
+      })
+    ]);
 
+    expect(userChats).toHaveLength(chatIds.length);
+    userChats.forEach((chat) => expect(chat.deleteTime).toBeInstanceOf(Date));
+    expect(clearedCkpt).toBeNull();
     expect(otherChat?.deleteTime).toBeNull();
+    expect(otherCkpt).not.toBeNull();
   });
 
-  it('should filter by source when clearing API chats', async () => {
-    // Create API source chat
+  it('should filter by source when clearing API chats and only clean matched checkpoints', async () => {
     const apiChatId = getNanoid();
-    await MongoChat.create({
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      appId,
-      chatId: apiChatId,
-      source: ChatSourceEnum.api
-    });
+    await Promise.all([
+      MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: apiChatId,
+        source: ChatSourceEnum.api
+      }),
+      seedActiveCheckpoint(apiChatId),
+      seedActiveCheckpoint(chatIds[0])
+    ]);
 
-    // Clear with API key (simulated by authType in query)
     const res = await Call<any, any, any>(handler, {
-      auth: { ...testUser, authType: 'apikey' },
-      query: {
-        appId
-      }
+      auth: { ...testUser, authType: AuthUserTypeEnum.apikey },
+      query: { appId }
     });
-
     expect(res.code).toBe(200);
 
-    // Verify API chat was cleared
-    const apiChat = await MongoChat.findOne(
-      {
-        appId,
+    const [apiChat, onlineChats, apiCkpt, onlineCkpt] = await Promise.all([
+      MongoChat.findOne({ appId, chatId: apiChatId }, { deleteTime: 1 }).lean(),
+      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
         chatId: apiChatId
-      },
-      { deleteTime: 1 }
-    );
-    expect(apiChat?.deleteTime).toBeDefined();
+      }),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: chatIds[0]
+      })
+    ]);
 
-    // Online chats should not be affected (different source)
-    const onlineChats = await MongoChat.find(
-      {
-        appId,
-        chatId: { $in: chatIds }
-      },
-      { deleteTime: 1 }
-    );
-
-    // Since we're using apikey auth, it will clear chats with api source
-    // The online chats should not be affected
-    onlineChats.forEach((chat) => {
-      expect(chat.deleteTime).toBeNull();
-    });
+    expect(apiChat?.deleteTime).toBeInstanceOf(Date);
+    expect(apiCkpt).toBeNull();
+    onlineChats.forEach((chat) => expect(chat.deleteTime).toBeNull());
+    expect(onlineCkpt).not.toBeNull();
   });
 
-  it('should fail when appId is missing', async () => {
-    const res = await Call<any, any, any>(handler, {
-      auth: testUser,
-      query: {}
-    });
-
-    expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
-  });
-
-  it('should fail when user does not have permission', async () => {
+  it('should reject missing appId or unauthorized user without deleting checkpoints', async () => {
+    await seedActiveCheckpoint(chatIds[0]);
     const unauthorizedUser = await getUser('unauthorized-user-clear-histories');
 
-    const res = await Call<any, any, any>(handler, {
-      auth: unauthorizedUser,
-      query: {
-        appId
-      }
-    });
-
-    expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
+    const [missingRes, unauthRes] = await Promise.all([
+      Call<any, any, any>(handler, { auth: testUser, query: {} }),
+      Call<any, any, any>(handler, { auth: unauthorizedUser, query: { appId } })
+    ]);
+    expect(missingRes.code).toBe(500);
+    expect(missingRes.error).toBeDefined();
+    expect(unauthRes.code).toBe(500);
+    expect(unauthRes.error).toBeDefined();
+    expect(
+      await workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: chatIds[0]
+      })
+    ).not.toBeNull();
   });
 
   it('should succeed even when there are no chats to clear', async () => {
-    // Create a new app with no chats
     const newApp = await MongoApp.create({
       name: 'Empty App',
       type: AppTypeEnum.simple,
@@ -210,15 +189,11 @@ describe('clearHistories api test', () => {
       tmbId: testUser.tmbId,
       modules: []
     });
-    const emptyAppId = String(newApp._id);
 
     const res = await Call<any, any, any>(handler, {
       auth: testUser,
-      query: {
-        appId: emptyAppId
-      }
+      query: { appId: String(newApp._id) }
     });
-
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
   });

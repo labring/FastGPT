@@ -898,6 +898,7 @@
   "error.sso_password_unavailable": "Şifre kullanılamıyor, lütfen kimlik doğrulama yöntemiyle giriş yap",
   "error.verify_code_too_frequently": "İşlemler çok sık, lütfen daha sonra tekrar dene",
   "error.verification_channel_unavailable": "Bu kimlik doğrulama yöntemi şu an kullanılamıyor",
+  "error.verified_account_mismatch": "Doğrulanan hesap mevcut giriş yapılan hesapla eşleşmiyor, lütfen mevcut hesapla tekrar dene",
   "error.too_many_request": "İstekler çok sık, lütfen daha sonra tekrar dene",
   "error.tool_not_exist": "Kaldırıldı",
   "error.link_invalid_or_expired_desc": "Bu erişim bağlantısı geçersiz veya süresi dolmuş. Lütfen yeni bir erişim adresi talep edin.",

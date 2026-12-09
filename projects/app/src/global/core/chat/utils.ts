@@ -39,6 +39,7 @@ const hasSandboxToolInChatValue = (historyItem: ChatItemMiniType) => {
   if (historyItem.obj !== ChatRoleEnum.AI) return false;
 
   return historyItem.value.some((item) => {
+    if (item.displayOnly) return false;
     if (isSandboxChatTool(item.tool)) return true;
 
     return item.tools?.some(isSandboxChatTool) === true;
@@ -128,32 +129,6 @@ export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemMiniType>(
   };
 };
 
-/**
- * 聊天列表预览只需要从 nodeResponse rows 中提取标签和错误摘要。
- *
- * 不包含 `historyPreview` 和 `error`：前者只用于详情弹窗，后者可能是大对象；列表错误展示优先
- * 使用轻量的 `errorText`，chat item 自身还有 `errorMsg` 兜底。
- */
-export const chatItemResponsePreviewProjection = {
-  chatItemDataId: 1,
-  'data.id': 1,
-  'data.parentId': 1,
-  'data.moduleType': 1,
-  'data.moduleName': 1,
-  'data.quoteList.id': 1,
-  'data.quoteList.collectionId': 1,
-  'data.quoteList.datasetId': 1,
-  'data.quoteList.sourceId': 1,
-  'data.quoteList.sourceName': 1,
-  'data.quoteList.chunkIndex': 1,
-  'data.quoteList.score': 1,
-  'data.toolId': 1,
-  'data.toolRes.citeLinks': 1,
-  'data.errorText': 1,
-  'data.errorCaptured': 1,
-  'data.isToolCall': 1
-} as const;
-
 export function transformPreviewHistories(
   histories: ChatItemMiniType[],
   responseDetail: boolean
@@ -206,59 +181,51 @@ export function addStatisticalDataToHistoryItem(historyItem: ChatItemMiniType) {
   );
 
   // Flat children
-  const flatResData = getFlatAppResponses(historyItem.responseData || []);
+  const flatResData = getFlatAppResponses(historyItem.responseData);
 
   // get llm module account and history preview length and total quote list and external link list and error text
-  const {
-    useAgentSandbox: resolvedUseAgentSandbox,
-    llmModuleAccount,
-    historyPreviewLength,
-    totalQuoteList,
-    toolCiteLinks
-  } = flatResData.reduce(
-    (acc, item) => {
-      // LLM
-      if (isLLMNode(item)) {
-        acc.llmModuleAccount = acc.llmModuleAccount + 1;
-        if (acc.historyPreviewLength === undefined) {
-          acc.historyPreviewLength = item.historyPreview?.length;
+  const { llmModuleAccount, historyPreviewLength, totalQuoteList, toolCiteLinks } =
+    flatResData.reduce(
+      (acc, item) => {
+        // LLM
+        if (isLLMNode(item)) {
+          acc.llmModuleAccount = acc.llmModuleAccount + 1;
+          if (acc.historyPreviewLength === undefined) {
+            acc.historyPreviewLength = item.historyPreview?.length;
+          }
         }
-      }
 
-      // Dataset search result
-      if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode && item.quoteList) {
-        acc.totalQuoteList.push(...item.quoteList.filter(Boolean));
-      }
+        // Dataset search result
+        if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode && item.quoteList) {
+          acc.totalQuoteList.push(...item.quoteList.filter(Boolean));
+        }
 
-      // Tool call
-      if (item.moduleType === FlowNodeTypeEnum.tool) {
-        const citeLinks = item?.toolRes?.citeLinks;
-        if (citeLinks && Array.isArray(citeLinks)) {
-          citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
-            if (url) {
-              const key = `${name}::${url}`;
-              if (!acc.linkDedupe.has(key)) {
-                acc.linkDedupe.add(key);
-                acc.toolCiteLinks.push({ name, url });
+        // Tool call
+        if (item.moduleType === FlowNodeTypeEnum.tool) {
+          const citeLinks = item?.toolRes?.citeLinks;
+          if (citeLinks && Array.isArray(citeLinks)) {
+            citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
+              if (url) {
+                const key = `${name}::${url}`;
+                if (!acc.linkDedupe.has(key)) {
+                  acc.linkDedupe.add(key);
+                  acc.toolCiteLinks.push({ name, url });
+                }
               }
-            }
-          });
-        } else if (isSandboxToolId(item.toolId)) {
-          acc.useAgentSandbox = true;
+            });
+          }
         }
-      }
 
-      return acc;
-    },
-    {
-      useAgentSandbox,
-      totalQuoteList: [] as SearchDataResponseQuoteListItemType[],
-      toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
-      linkDedupe: initialLinkDedupe,
-      llmModuleAccount: 0,
-      historyPreviewLength: undefined as number | undefined
-    }
-  );
+        return acc;
+      },
+      {
+        totalQuoteList: [] as SearchDataResponseQuoteListItemType[],
+        toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
+        linkDedupe: initialLinkDedupe,
+        llmModuleAccount: 0,
+        historyPreviewLength: undefined as number | undefined
+      }
+    );
   const errorText = getChatItemErrorText(historyItem.responseData) ?? historyItem.errorText;
 
   // Filter new quote list to only include citations actually referenced in the response text,
@@ -283,7 +250,7 @@ export function addStatisticalDataToHistoryItem(historyItem: ChatItemMiniType) {
 
   return {
     ...historyItem,
-    useAgentSandbox: resolvedUseAgentSandbox,
+    useAgentSandbox,
     totalQuoteList: filteredQuoteList,
     ...(toolCiteLinks.length ? { toolCiteLinks } : {}),
     ...(errorText ? { errorText } : {}),

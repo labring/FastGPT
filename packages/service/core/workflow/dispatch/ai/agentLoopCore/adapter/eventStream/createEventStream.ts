@@ -1,9 +1,8 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { textAdaptGptResponse } from '@fastgpt/global/core/workflow/runtime/utils';
+import { WorkflowContext } from '../../../../context';
 import type { AgentLoopCoreEventStream, CreateAgentLoopCoreEventStreamParams } from './type';
-
-const AGENT_PLAN_STREAM_RESPONSE_ID = 'agent-plan-stream';
 
 /**
  * 创建 agent-loop 到 workflow SSE 的共享流式适配器。
@@ -22,26 +21,19 @@ export const createAgentLoopCoreEventStream = ({
   // response id 只用于流式 UI 识别 value 边界，不写入最终聊天记录。
   const responseIdPrefix = `answer-${getNanoid(8)}`;
   let responseIdIndex = 0;
-  let pendingResponseId: string | undefined;
   let activeResponseId: string | undefined;
 
-  const startNewAnswerBlock = () => {
-    pendingResponseId = `${responseIdPrefix}-${++responseIdIndex}`;
-  };
+  // 兜底流 ID 仅在历史/无 planId 计划出现时确保同实例隔离。
+  const fallbackPlanStreamId = `plan-${getNanoid(8)}`;
 
-  const getAnswerResponseId = () => {
-    if (pendingResponseId) {
-      activeResponseId = pendingResponseId;
-      pendingResponseId = undefined;
-    }
-    return activeResponseId;
+  const startNewAnswerBlock = () => {
+    activeResponseId = `${responseIdPrefix}-${++responseIdIndex}`;
   };
 
   const streamReasoningText = (text: string) => {
     if (!streamReasoning) return;
-    const responseId = getAnswerResponseId();
     workflowStreamResponse?.({
-      ...(responseId ? { id: responseId } : {}),
+      ...(activeResponseId ? { id: activeResponseId } : {}),
       event: SseResponseEventEnum.answer,
       data: textAdaptGptResponse({
         reasoning_content: text
@@ -51,9 +43,8 @@ export const createAgentLoopCoreEventStream = ({
 
   const streamAnswerText = (text: string) => {
     if (!streamAnswer) return;
-    const responseId = getAnswerResponseId();
     workflowStreamResponse?.({
-      ...(responseId ? { id: responseId } : {}),
+      ...(activeResponseId ? { id: activeResponseId } : {}),
       event: SseResponseEventEnum.answer,
       data: textAdaptGptResponse({
         text
@@ -78,7 +69,8 @@ export const createAgentLoopCoreEventStream = ({
           functionName: call.function.name,
           params: options?.hideDetails ? '' : (call.function.arguments ?? ''),
           ...(options?.hideDetails ? { hideDetails: true } : {})
-        }
+        },
+        ...(WorkflowContext.getStore()?.runtimeControl.isToolCall ? { displayOnly: true } : {})
       }
     });
   };
@@ -124,25 +116,11 @@ export const createAgentLoopCoreEventStream = ({
     });
   };
 
-  const streamPlanStatus: AgentLoopCoreEventStream['streamPlanStatus'] = (status) => {
-    if (!streamAnswer) return;
-
-    workflowStreamResponse?.({
-      id: AGENT_PLAN_STREAM_RESPONSE_ID,
-      event: SseResponseEventEnum.planStatus,
-      data: {
-        planStatus: {
-          status
-        }
-      }
-    });
-  };
-
   const streamPlan: AgentLoopCoreEventStream['streamPlan'] = (plan) => {
     if (!streamAnswer) return;
 
     workflowStreamResponse?.({
-      id: AGENT_PLAN_STREAM_RESPONSE_ID,
+      id: plan.planId || fallbackPlanStreamId,
       event: SseResponseEventEnum.plan,
       data: {
         plan
@@ -170,7 +148,6 @@ export const createAgentLoopCoreEventStream = ({
     streamToolCall,
     streamToolParams,
     streamToolResponse,
-    streamPlanStatus,
     streamPlan,
     streamFlowNodeStatus
   };

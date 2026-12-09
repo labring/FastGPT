@@ -76,7 +76,17 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
       });
       statusToolSet = credentialContext.toolSet;
       statusOAuth = credentialContext.oauth;
-    } catch {}
+    } catch (error) {
+      if (
+        !(error instanceof McpOAuthApiError) ||
+        (error.oauthCode !== McpOAuthErrorCodeEnum.reauthRequired &&
+          error.oauthCode !== McpOAuthErrorCodeEnum.appMissing &&
+          error.oauthCode !== McpOAuthErrorCodeEnum.notToolset &&
+          error.oauthCode !== McpOAuthErrorCodeEnum.nodeNotFound)
+      ) {
+        throw error;
+      }
+    }
   }
 
   const status = deriveMcpOAuthStatus({

@@ -6,7 +6,12 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types, type Model } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
+import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { connectionMongo, Types, type Model } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -17,9 +22,8 @@ import {
   createApiFileCollectionsBatch
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
-import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import * as datasetPermissionState from '@fastgpt/service/support/permission/collection/datasetSwitch';
@@ -39,14 +43,48 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import {
-  createResourcePermissions,
-  updateResourceCollaborators
-} from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  countResourcePermissionDocs,
+  findResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { usageItemRepoOverrides, resourcePermissionRepoOverrides, realResourcePermissionRepo } =
+  vi.hoisted(() => ({
+    usageItemRepoOverrides: {} as Partial<UsageItemRepository>,
+    resourcePermissionRepoOverrides: {} as Partial<ResourcePermissionRepository>,
+    realResourcePermissionRepo: {
+      current: undefined as ResourcePermissionRepository | undefined
+    }
+  }));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, { ResourcePermissionRepoToken: permToken }, actual] =
+    await Promise.all([
+      import('@fastgpt/service/test/utils/dalRepoMock'),
+      import('@fastgpt/dal/db/repos/resourcePermission/repo'),
+      vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+    ]);
+  realResourcePermissionRepo.current = actual.injectRepo(permToken);
+  const withUsage = createDalRepoContainerMock({
+    actual,
+    tokenName: 'UsageItemRepository',
+    overrides: usageItemRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withUsage,
+    tokenName: 'ResourcePermissionRepository',
+    overrides: resourcePermissionRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(usageItemRepoOverrides);
+  resetDalRepoOverrides(resourcePermissionRepoOverrides);
+});
 
 const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]) =>
   new Map(collaborators.map((collaborator) => [collaborator.tmbId, collaborator.permission]));
@@ -114,7 +152,7 @@ const createCollection = async ({
       inheritPermission: collection.inheritPermission
     };
     if (legacySnapshot) {
-      await createResourcePermissions({
+      await resourcePermissionService.createResourcePermissions({
         resource,
         resourceType: PerResourceTypeEnum.collection,
         parentResourceType: parentId ? PerResourceTypeEnum.collection : PerResourceTypeEnum.dataset,
@@ -141,7 +179,7 @@ const setCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource,
       resourceModel,
       resourceType,
@@ -299,12 +337,21 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       { tmbId: String(users.members[0].tmbId), permission: OwnerRoleVal },
       { tmbId: String(users.owner.tmbId), permission: WriteRoleVal }
     ];
-    await resourcePermissionRepo.replaceResources({
-      teamId,
-      resourceType: PerResourceTypeEnum.collection,
-      resources: [{ resourceId: String(source._id), collaborators }]
-    });
-    const reads = vi.spyOn(resourcePermissionRepo, 'findByResourceIds');
+    await runInTransaction(
+      (tx) =>
+        injectRepo(ResourcePermissionRepoToken).replaceResources({
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          resources: [{ resourceId: String(source._id), collaborators }],
+          tx
+        }),
+      { repos: [ResourcePermissionRepoToken] }
+    );
+    const reads = vi.fn(
+      (params: Parameters<ResourcePermissionRepository['findByResourceIds']>[0]) =>
+        realResourcePermissionRepo.current!.findByResourceIds(params)
+    );
+    resourcePermissionRepoOverrides.findByResourceIds = reads;
     const created = await createCollections({
       collections: [null, String(source._id)].map((parentId, index) => ({
         teamId,
@@ -317,7 +364,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       }))
     });
     expect(reads.mock.calls.map(([query]) => query.resourceIds)).toEqual([[String(source._id)]]);
-    reads.mockRestore();
+    resetDalRepoOverrides(resourcePermissionRepoOverrides);
     expect(created.map((row) => row.inheritPermission)).toEqual([false, true]);
     for (const row of created) {
       expect(String(row.tmbId)).toBe(String(users.members[0].tmbId));
@@ -397,7 +444,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       }))
     });
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId: props.teamId,
         resourceType: PerResourceTypeEnum.collection
       })
@@ -431,10 +478,25 @@ describe.sequential('createCollections / createCollectionPermission', () => {
         { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
       ]
     });
-    const parentReads = vi.spyOn(resourcePermissionRepo, 'findByResourceIds');
-    const rootReads = vi.spyOn(resourcePermissionRepo, 'findByResource');
-    const writes = vi.spyOn(resourcePermissionRepo, 'insertResources');
-    const deletes = vi.spyOn(MongoResourcePermission, 'deleteMany');
+    const parentReads = vi.fn(
+      (params: Parameters<ResourcePermissionRepository['findByResourceIds']>[0]) =>
+        realResourcePermissionRepo.current!.findByResourceIds(params)
+    );
+    const rootReads = vi.fn(
+      (params: Parameters<ResourcePermissionRepository['findByResource']>[0]) =>
+        realResourcePermissionRepo.current!.findByResource(params)
+    );
+    const writes = vi.fn((params: Parameters<ResourcePermissionRepository['insertResources']>[0]) =>
+      realResourcePermissionRepo.current!.insertResources(params)
+    );
+    const deletes = vi.fn(
+      (params: Parameters<ResourcePermissionRepository['replaceResources']>[0]) =>
+        realResourcePermissionRepo.current!.replaceResources(params)
+    );
+    resourcePermissionRepoOverrides.findByResourceIds = parentReads;
+    resourcePermissionRepoOverrides.findByResource = rootReads;
+    resourcePermissionRepoOverrides.insertResources = writes;
+    resourcePermissionRepoOverrides.replaceResources = deletes;
     try {
       const collections = await createCollections({
         collections: Array.from({ length: 200 }, (_, index) => ({
@@ -451,14 +513,21 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       expect(rootReads).not.toHaveBeenCalled();
       expect(writes).toHaveBeenCalledTimes(1);
       expect(deletes).not.toHaveBeenCalled();
-      const rows = await MongoResourcePermission.find({
+      const rows = await findResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: { $in: collections.map((collection) => String(collection._id)) }
-      }).lean();
+      });
       for (const collection of collections) {
         expect(
-          toPermissionMap(rows.filter((row) => String(row.resourceId) === String(collection._id)))
+          toPermissionMap(
+            rows
+              .filter((row) => String(row.resourceId) === String(collection._id))
+              .map((row) => ({
+                tmbId: row.tmbId ? String(row.tmbId) : undefined,
+                permission: Number(row.permission)
+              }))
+          )
         ).toEqual(
           new Map([
             [String(users.owner.tmbId), OwnerRoleVal],
@@ -499,7 +568,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
     ).rejects.toBe(DatasetErrEnum.collectionPermissionDisabled);
     expect(await MongoDatasetCollection.countDocuments({ datasetId: dataset._id })).toBe(0);
     expect(
-      await MongoResourcePermission.countDocuments({ resourceType: PerResourceTypeEnum.collection })
+      await countResourcePermissionDocs({ resourceType: PerResourceTypeEnum.collection })
     ).toBe(0);
   });
 
@@ -535,7 +604,9 @@ describe.sequential('createCollections / createCollectionPermission', () => {
         )
     });
     const error = new Error('queue unavailable');
-    const queueWrite = vi.spyOn(MongoUsageItem, 'insertMany').mockRejectedValueOnce(error);
+    usageItemRepoOverrides.createMany = vi
+      .fn<UsageItemRepository['createMany']>()
+      .mockRejectedValueOnce(error);
     const { mongoSessionRun: runRealTransaction } = await vi.importActual<
       typeof import('@fastgpt/service/common/mongo/sessionRun')
     >('@fastgpt/service/common/mongo/sessionRun');
@@ -560,16 +631,20 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       ).rejects.toBe(error);
       expect(await MongoDatasetCollection.countDocuments({ datasetId })).toBe(0);
       expect(
-        await MongoResourcePermission.countDocuments({
+        await countResourcePermissionDocs({
           teamId,
           resourceType: PerResourceTypeEnum.collection
         })
       ).toBe(0);
       expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
-      expect(await MongoUsageItem.countDocuments({ teamId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usage_items')
+          .countDocuments({ teamId: new Types.ObjectId(teamId) })
+      ).toBe(0);
     } finally {
       modelHandle.mockRestore();
-      queueWrite.mockRestore();
+      resetDalRepoOverrides(usageItemRepoOverrides);
     }
   });
 });
@@ -963,17 +1038,22 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
       );
     }
     const readers = users.members.map((user) => String(user.tmbId));
-    await resourcePermissionRepo.replaceResources({
-      teamId,
-      resourceType: PerResourceTypeEnum.collection,
-      resources: folders.map((folder, index) => ({
-        resourceId: String(folder._id),
-        collaborators: [
-          { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
-          { tmbId: readers[index], permission: ReadRoleVal }
-        ]
-      }))
-    });
+    await runInTransaction(
+      (tx) =>
+        injectRepo(ResourcePermissionRepoToken).replaceResources({
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          resources: folders.map((folder, index) => ({
+            resourceId: String(folder._id),
+            collaborators: [
+              { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
+              { tmbId: readers[index], permission: ReadRoleVal }
+            ]
+          })),
+          tx
+        }),
+      { repos: [ResourcePermissionRepoToken] }
+    );
     const file = await createCollection({
       user: users.owner,
       datasetId,
@@ -1109,17 +1189,22 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
       type: DatasetCollectionTypeEnum.folder,
       parentId: String(a._id)
     });
-    await resourcePermissionRepo.replaceResources({
-      teamId,
-      resourceType: PerResourceTypeEnum.collection,
-      resources: [a, t].map((row) => ({
-        resourceId: String(row._id),
-        collaborators: [
-          { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
-          { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
-        ]
-      }))
-    });
+    await runInTransaction(
+      (tx) =>
+        injectRepo(ResourcePermissionRepoToken).replaceResources({
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          resources: [a, t].map((row) => ({
+            resourceId: String(row._id),
+            collaborators: [
+              { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
+              { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
+            ]
+          })),
+          tx
+        }),
+      { repos: [ResourcePermissionRepoToken] }
+    );
     const descendant = await createCollection({
       user: users.owner,
       datasetId,
@@ -1269,7 +1354,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
         { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
       ]
     });
-    await resourcePermissionRepo.deleteByResources({
+    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: [emptyParent, ancestor, intermediate, movingChild].map((node) =>
@@ -1597,7 +1682,7 @@ describe.sequential('syncDatasetToCollections', () => {
         newEffectiveClbs: newOuterClbs,
         session
       });
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: String(outerFolder._id), type: outerFolder.type, teamId },
         resourceModel: MongoDataset,
         resourceType: PerResourceTypeEnum.dataset,
@@ -1727,7 +1812,11 @@ describe.sequential('syncDatasetToCollections', () => {
     });
 
     const findSpy = vi.spyOn(MongoDataset, 'find');
-    const aclReadSpy = vi.spyOn(resourcePermissionRepo, 'findByResourceIds');
+    const aclReadSpy = vi.fn(
+      (params: Parameters<ResourcePermissionRepository['findByResourceIds']>[0]) =>
+        realResourcePermissionRepo.current!.findByResourceIds(params)
+    );
+    resourcePermissionRepoOverrides.findByResourceIds = aclReadSpy;
     try {
       const rootClbs = [{ tmbId: ownerTmbId, permission: OwnerRoleVal }];
       await mongoSessionRun((session) =>

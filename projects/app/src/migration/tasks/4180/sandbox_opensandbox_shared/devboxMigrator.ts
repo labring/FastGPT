@@ -8,7 +8,7 @@ import {
   buildSandboxArchiveObjectKey,
   getS3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { SealosMigrationClient } from './sealosClient';
 import {
   buildTarZstArchiveInfo,

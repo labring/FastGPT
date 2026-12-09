@@ -10,6 +10,7 @@ import type { SandboxClient } from '../../../sandbox/application/runtime/client'
 import type { SandboxToolCallValidator } from '../../../sandbox/application/toolCall/type';
 import type { AgentLoopDatasetSearchExecutor } from './systemTool/datasetSearch';
 import type { AgentAskPayload } from '@fastgpt/global/core/ai/agent/type';
+import type { LLMAttachedMediaMap } from '../../request/types';
 import type { AgentLoopUsage } from './usage';
 
 export type AgentLoopToolCatalog = {
@@ -59,6 +60,8 @@ export type AgentLoopToolExecuteParams = {
 export type AgentLoopReadFileExecuteParams = {
   call: ChatCompletionMessageToolCall;
   messages: ChatCompletionMessageParam[];
+  /** 本轮实际归一化并出站送达模型的媒体原始 URL -> 媒体类型映射。 */
+  attachedMediaUrls?: LLMAttachedMediaMap;
 };
 
 export type AgentLoopToolExecutionResult<TChildrenResponse = unknown> = {

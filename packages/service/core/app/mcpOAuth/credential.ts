@@ -131,6 +131,87 @@ export const resolveMcpOAuthNode = (
 
 export const getNodeMcpToolSet = (node: ToolSetNodeType) => node?.toolConfig?.mcpToolSet;
 
+type CredentialVersionResolver = (appId: string) => Promise<AppVersionSchemaType>;
+
+const resolveMcpOAuthCredentialContextWithResolver = async ({
+  appId,
+  nodeId,
+  version,
+  node,
+  toolSet,
+  resolveVersion,
+  visited = new Set<string>()
+}: {
+  appId: string;
+  nodeId: string;
+  version: AppVersionSchemaType;
+  node: ToolSetNodeType;
+  toolSet: NonNullable<ReturnType<typeof getNodeMcpToolSet>>;
+  resolveVersion: CredentialVersionResolver;
+  visited?: Set<string>;
+}): Promise<{
+  appId: string;
+  nodeId: string;
+  version: AppVersionSchemaType;
+  node: ToolSetNodeType;
+  toolSet: NonNullable<ReturnType<typeof getNodeMcpToolSet>>;
+  oauth: NonNullable<ReturnType<typeof getNodeMcpToolSet>>['oauth'];
+}> => {
+  const oauth = toolSet.oauth;
+  const owner = oauth?.credentialOwner;
+  if (!owner || (owner.appId === appId && owner.nodeId === node.nodeId)) {
+    return { appId, nodeId, version, node, toolSet, oauth };
+  }
+
+  const currentKey = `${appId}:${node.nodeId}`;
+  if (visited.has(currentKey)) {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+      message: 'OAuth credential owner reference is cyclic'
+    });
+  }
+  visited.add(currentKey);
+
+  let resource: string;
+  try {
+    if (!toolSet.url || typeof owner.resource !== 'string') throw new Error('missing resource');
+    resource = normalizeMcpResource(owner.resource);
+    if (resource !== normalizeMcpResource(toolSet.url)) throw new Error('resource mismatch');
+  } catch {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+      message: 'OAuth credential owner does not match the MCP resource'
+    });
+  }
+
+  const ownerVersion = await resolveVersion(owner.appId);
+  const ownerNode = resolveMcpOAuthNode(ownerVersion, owner.nodeId);
+  const ownerToolSet = getNodeMcpToolSet(ownerNode);
+  const ownerOAuth = ownerToolSet?.oauth;
+  if (
+    !ownerToolSet ||
+    ownerToolSet.authMode !== 'oauth' ||
+    typeof ownerToolSet.url !== 'string' ||
+    normalizeMcpResource(ownerToolSet.url) !== resource ||
+    !ownerOAuth ||
+    (!ownerOAuth.token && !ownerOAuth.credentialOwner) ||
+    typeof ownerOAuth.resource !== 'string' ||
+    normalizeMcpResource(ownerOAuth.resource) !== resource
+  ) {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+      message: 'OAuth credential owner is no longer available'
+    });
+  }
+
+  return resolveMcpOAuthCredentialContextWithResolver({
+    appId: owner.appId,
+    nodeId: owner.nodeId,
+    version: ownerVersion,
+    node: ownerNode,
+    toolSet: ownerToolSet,
+    resolveVersion,
+    visited
+  });
+};
+
 export const resolveMcpOAuthCredentialContext = async ({
   appId,
   nodeId,
@@ -144,46 +225,14 @@ export const resolveMcpOAuthCredentialContext = async ({
   node: ToolSetNodeType;
   toolSet: NonNullable<ReturnType<typeof getNodeMcpToolSet>>;
 }) => {
-  const oauth = toolSet.oauth;
-  const owner = oauth?.credentialOwner;
-  if (!owner || (owner.appId === appId && owner.nodeId === node.nodeId)) {
-    return { appId, nodeId, version, node, toolSet, oauth };
-  }
-
-  let resource: string;
-  try {
-    if (!toolSet.url || typeof owner.resource !== 'string') throw new Error('missing resource');
-    resource = normalizeMcpResource(owner.resource);
-    if (resource !== normalizeMcpResource(toolSet.url)) throw new Error('resource mismatch');
-  } catch {
-    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
-      message: 'OAuth credential owner does not match the MCP resource'
-    });
-  }
-
-  const ownerVersion = await getMcpToolSetVersionDoc(owner.appId);
-  const ownerNode = resolveMcpOAuthNode(ownerVersion, owner.nodeId);
-  const ownerToolSet = getNodeMcpToolSet(ownerNode);
-  const ownerOAuth = ownerToolSet?.oauth;
-  if (
-    ownerToolSet?.authMode !== 'oauth' ||
-    !ownerOAuth?.token ||
-    typeof ownerOAuth.resource !== 'string' ||
-    normalizeMcpResource(ownerOAuth.resource) !== resource
-  ) {
-    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
-      message: 'OAuth credential owner is no longer available'
-    });
-  }
-
-  return {
-    appId: owner.appId,
-    nodeId: owner.nodeId,
-    version: ownerVersion,
-    node: ownerNode,
-    toolSet: ownerToolSet,
-    oauth: ownerOAuth
-  };
+  return resolveMcpOAuthCredentialContextWithResolver({
+    appId,
+    nodeId,
+    version,
+    node,
+    toolSet,
+    resolveVersion: getMcpToolSetVersionDoc
+  });
 };
 
 /** start 前置校验：oauth 模式、URL 存在、节点 OAuth 配置 ≤16KB。 */
@@ -468,14 +517,129 @@ export const getMcpOAuthStatus = async ({
   return { version, node, toolSet, status };
 };
 
+const MCP_OAUTH_VERSION_PROJECTION =
+  'appId nodes.flowNodeType nodes.nodeId nodes.toolConfig.mcpToolSet.authMode nodes.toolConfig.mcpToolSet.url nodes.toolConfig.mcpToolSet.oauth';
+
+const getCredentialOwnerRefs = (version: Pick<AppVersionSchemaType, 'nodes'>) =>
+  getToolSetNodes(version)
+    .map((node) => getNodeMcpToolSet(node)?.oauth?.credentialOwner?.appId)
+    .filter((appId): appId is string => typeof appId === 'string');
+
+/** 批量预加载可见 MCP 应用及其 OAuth owner 版本，避免列表判断逐应用查询。 */
+const loadCredentialOwnerVersions = async (
+  sourceVersions: { appId: string; version: AppVersionSchemaType }[]
+) => {
+  const versionByAppId = new Map(sourceVersions.map(({ appId, version }) => [appId, version]));
+  const pending = new Set(
+    sourceVersions.flatMap(({ version }) => getCredentialOwnerRefs(version))
+  );
+  const appTypeById = new Map(sourceVersions.map(({ appId }) => [appId, AppTypeEnum.mcpToolSet]));
+
+  for (let depth = 0; pending.size > 0 && depth < 8; depth += 1) {
+    const appIds = [...pending].filter((appId) => !versionByAppId.has(appId));
+    pending.clear();
+    if (!appIds.length) continue;
+
+    const apps = await MongoApp.find(
+      { _id: { $in: appIds } },
+      '_id type publishedVersionId'
+    ).lean();
+    const appById = new Map(apps.map((app) => [String(app._id), app]));
+    apps.forEach((app) => appTypeById.set(String(app._id), app.type));
+
+    const publishedVersionIds = apps
+      .map((app) => app.publishedVersionId)
+      .filter((id): id is NonNullable<typeof id> => !!id);
+    const [publishedVersions, fallbackVersions] = await Promise.all([
+      publishedVersionIds.length
+        ? MongoAppVersion.find(
+            { _id: { $in: publishedVersionIds }, appId: { $in: appIds } },
+            MCP_OAUTH_VERSION_PROJECTION
+          ).lean()
+        : [],
+      MongoAppVersion.find(
+        { appId: { $in: appIds }, isPublish: true },
+        MCP_OAUTH_VERSION_PROJECTION
+      )
+        .sort({ time: -1, _id: -1 })
+        .lean()
+    ]);
+    const publishedByAppId = new Map(
+      publishedVersions.map((version) => [String(version.appId), version])
+    );
+    const fallbackByAppId = new Map<string, (typeof fallbackVersions)[number]>();
+    fallbackVersions.forEach((version) => {
+      const appId = String(version.appId);
+      if (!fallbackByAppId.has(appId)) fallbackByAppId.set(appId, version);
+    });
+
+    for (const appId of appIds) {
+      const app = appById.get(appId);
+      if (!app || app.type !== AppTypeEnum.mcpToolSet) continue;
+      const version = publishedByAppId.get(appId) ?? fallbackByAppId.get(appId);
+      if (!version) continue;
+      const normalizedVersion = version as AppVersionSchemaType;
+      versionByAppId.set(appId, normalizedVersion);
+      getCredentialOwnerRefs(normalizedVersion).forEach((ownerAppId) => {
+        if (!versionByAppId.has(ownerAppId)) pending.add(ownerAppId);
+      });
+    }
+  }
+
+  return { versionByAppId, appTypeById };
+};
+
 /** 引用方只读取已发布工具集的可用性，不传递凭据，也不在列举工具时触发刷新。 */
-export function needsMcpAuthorization(version: Pick<AppVersionSchemaType, 'nodes'>) {
-  return getToolSetNodes(version).some((node) => {
+export async function needsMcpAuthorization({
+  version,
+  appId,
+  resolveVersion = getMcpToolSetVersionDoc
+}: {
+  version: Pick<AppVersionSchemaType, 'nodes'>;
+  appId?: string;
+  resolveVersion?: CredentialVersionResolver;
+}) {
+  for (const node of getToolSetNodes(version)) {
     const toolSet = getNodeMcpToolSet(node);
-    if (toolSet?.authMode !== 'oauth') return false;
-    const status = deriveMcpOAuthStatus({ authMode: 'oauth', toolSet, oauth: toolSet.oauth });
-    return !status.authorized && status.state !== McpOAuthStatusEnum.refreshing;
-  });
+    if (toolSet?.authMode !== 'oauth') continue;
+
+    let statusToolSet = toolSet;
+    let statusOAuth = toolSet.oauth;
+    if (toolSet.oauth?.credentialOwner && appId) {
+      try {
+        const context = await resolveMcpOAuthCredentialContextWithResolver({
+          appId,
+          nodeId: node.nodeId,
+          version: version as AppVersionSchemaType,
+          node,
+          toolSet,
+          resolveVersion
+        });
+        statusToolSet = context.toolSet;
+        statusOAuth = context.oauth;
+      } catch (error) {
+        const oauthCode = error instanceof McpOAuthApiError ? error.oauthCode : undefined;
+        if (
+          oauthCode === McpOAuthErrorCodeEnum.reauthRequired ||
+          oauthCode === McpOAuthErrorCodeEnum.appMissing ||
+          oauthCode === McpOAuthErrorCodeEnum.notToolset ||
+          oauthCode === McpOAuthErrorCodeEnum.nodeNotFound ||
+          oauthCode === McpOAuthErrorCodeEnum.nodeAmbiguous
+        ) {
+          return true;
+        }
+        throw error;
+      }
+    }
+
+    const status = deriveMcpOAuthStatus({
+      authMode: 'oauth',
+      toolSet: statusToolSet,
+      oauth: statusOAuth
+    });
+    if (!status.authorized && status.state !== McpOAuthStatusEnum.refreshing) return true;
+  }
+  return false;
 }
 
 /** 仅为本页有权限的 MCP 应用匹配其发布版本。 */
@@ -489,17 +653,30 @@ export async function getUnavailableMcpAppIds(
   const pointers = new Map(sources.map((app) => [String(app._id), String(app.publishedVersionId)]));
   const versions = await MongoAppVersion.find(
     { _id: { $in: [...pointers.values()] } },
-    'appId nodes.flowNodeType nodes.nodeId nodes.toolConfig.mcpToolSet.authMode nodes.toolConfig.mcpToolSet.url nodes.toolConfig.mcpToolSet.oauth'
+    MCP_OAUTH_VERSION_PROJECTION
   ).lean();
-  return new Set(
-    versions
-      .filter(
-        (version) =>
-          pointers.get(String(version.appId)) === String(version._id) &&
-          needsMcpAuthorization(version)
-      )
-      .map((version) => String(version.appId))
-  );
+  const sourceVersions = versions
+    .filter((version) => pointers.get(String(version.appId)) === String(version._id))
+    .map((version) => ({ appId: String(version.appId), version: version as AppVersionSchemaType }));
+  const { versionByAppId, appTypeById } = await loadCredentialOwnerVersions(sourceVersions);
+  const unavailable = new Set<string>();
+  for (const { appId, version } of sourceVersions) {
+    const needsAuthorization = await needsMcpAuthorization({
+      version,
+      appId,
+      resolveVersion: async (ownerAppId) => {
+        const ownerVersion = versionByAppId.get(ownerAppId);
+        if (!ownerVersion || appTypeById.get(ownerAppId) !== AppTypeEnum.mcpToolSet) {
+          throw new McpOAuthApiError(McpOAuthErrorCodeEnum.appMissing, {
+            message: 'OAuth credential owner app was not found'
+          });
+        }
+        return ownerVersion;
+      }
+    });
+    if (needsAuthorization) unavailable.add(appId);
+  }
+  return unavailable;
 }
 
 /**

@@ -75,7 +75,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
     params: AgentLoopToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
   executeInteractiveTool?: (
-    params: AgentLoopInteractiveToolExecuteParams<TChildrenResponse>
+    params: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
   usagePush?: (usages: AgentLoopUsage[]) => void;
   emitEvent?: (event: AgentLoopEvent) => void;

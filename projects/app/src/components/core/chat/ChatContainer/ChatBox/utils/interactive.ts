@@ -1,75 +1,62 @@
-import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import type { ChatHistoryItemResType, ChatItemObjItemType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  isAgentAskInteractive,
-  isValidInteractive,
-  extractDeepestInteractive,
-  getLastInteractiveValue
-} from '@fastgpt/global/core/workflow/runtime/utils';
-import type {
-  UserInputInteractive,
-  WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { UserInputInteractiveSchema } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
-import { WorkflowBuilderPreviewInteractiveSchema } from '@fastgpt/global/core/workflow/builder/type';
-import { checkInteractiveResponseStatus } from '@fastgpt/global/core/chat/utils';
+import { isAgentAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { resolveFormInputFileValues } from '../../../components/FormInputResult';
 import type { ChatSiteItemType } from '../type';
+import {
+  findActivePendingInteractive,
+  isPendingInteractiveCard,
+  parseClientInteractiveCard
+} from './interactiveCard';
+
+/** 按服务端签发的 interruptId 从历史记录中精确查找对应的交互卡片。 */
+export const findInteractiveByInterruptId = (
+  histories: readonly ChatItemObjItemType[],
+  interruptId: string
+): ClientInteractiveCard | undefined => {
+  for (let i = histories.length - 1; i >= 0; i--) {
+    const history = histories[i];
+    if (history.obj !== ChatRoleEnum.AI) continue;
+
+    for (let j = history.value.length - 1; j >= 0; j--) {
+      const interactive = history.value[j]?.interactive;
+      if (!interactive || interactive.interruptId !== interruptId) continue;
+
+      const card = parseClientInteractiveCard(interactive);
+      if (card) return card;
+    }
+  }
+
+  return;
+};
 
 /** 判断当前 Agent Ask 是否正在等待多题选择回答。 */
-export const isPendingAgentAsk = (interactive?: WorkflowInteractiveResponseType) => {
-  if (!interactive) return false;
-
-  const finalInteractive = extractDeepestInteractive(interactive);
-  return (
-    isAgentAskInteractive(finalInteractive) &&
-    AgentAskInteractiveSchema.safeParse(finalInteractive).success
-  );
+export const isPendingAgentAsk = (interactive?: ClientInteractiveCard) => {
+  const card = parseClientInteractiveCard(interactive);
+  return Boolean(card && isPendingInteractiveCard(card) && isAgentAskInteractive(card));
 };
 
 /** 判断当前是否正在等待 Workflow Builder 的 Mermaid 方案确认。 */
-export const isPendingWorkflowBuilderPreview = (interactive?: WorkflowInteractiveResponseType) => {
-  if (!interactive) return false;
-
-  const finalInteractive = extractDeepestInteractive(interactive);
-  return WorkflowBuilderPreviewInteractiveSchema.safeParse(finalInteractive).success;
+export const isPendingWorkflowBuilderPreview = (interactive?: ClientInteractiveCard) => {
+  const card = parseClientInteractiveCard(interactive);
+  return Boolean(card && isPendingInteractiveCard(card) && card.type === 'workflowBuilderPreview');
 };
 
-/**
- * 判断同条 AI 消息中的 userInput 是否已提交。
- *
- * 旧聊天记录可能未持久化 `submitted`，但运行结果仍会保留 formInputResult；
- * 非最后一条消息也必然已完成，避免历史 ask 误显示为等待状态。
- */
-export const isUserInputInteractiveSubmitted = ({
-  interactive,
-  responseData,
-  isLastChild
-}: {
-  interactive: UserInputInteractive;
-  responseData?: ChatHistoryItemResType[];
-  isLastChild: boolean;
-}) => {
-  if (!UserInputInteractiveSchema.safeParse(interactive).success) return true;
-  if (interactive.params.submitted || !isLastChild) return true;
-
-  return !!responseData?.some((item) => {
-    const formInputResult = item.formInputResult;
-    if (!formInputResult || typeof formInputResult !== 'object' || Array.isArray(formInputResult)) {
-      return false;
-    }
-
-    return interactive.params.inputForm.some((input) => input.key in formInputResult);
-  });
-};
+const isSubmittedUserInputCard = (
+  card: ClientInteractiveCard
+): card is Extract<ClientInteractiveCard, { type: 'userInput' }> =>
+  card.type === 'userInput' &&
+  card.status !== 'expired' &&
+  card.status !== 'cancelled' &&
+  (card.status === 'submitted' || Boolean(card.params.submitted));
 
 /**
  * 恢复流收到 `flowNodeResponse` 且带 `formInputResult` 时，把节点结果写回已提交的表单交互节点。
  *
  * 匹配目标交互节点（二者满足其一即可）：
- * 1. `entryNodeIds` 包含 `nodeResponse.nodeId`；
+ * 1. `card.sourceNodeId === nodeResponse.nodeId`；
  * 2. 全历史仅有一个 submitted 表单交互，且其字段 key 与 `formInputResult` 有交集（dataId 变化时的兜底）。
  *
  * `fileSelect` 字段优先保留历史中持久化的 key/url + name/type；
@@ -96,13 +83,8 @@ export const refreshSubmittedFormInteractiveValues = ({
     return (
       count +
       history.value.filter((value) => {
-        if (!value.interactive) return false;
-        const finalInteractive = extractDeepestInteractive(value.interactive);
-        return (
-          finalInteractive?.type === 'userInput' &&
-          UserInputInteractiveSchema.safeParse(finalInteractive).success &&
-          !!finalInteractive.params.submitted
-        );
+        const card = parseClientInteractiveCard(value.interactive);
+        return Boolean(card && isSubmittedUserInputCard(card));
       }).length
     );
   }, 0);
@@ -112,25 +94,18 @@ export const refreshSubmittedFormInteractiveValues = ({
     if (history.obj !== ChatRoleEnum.AI) return history;
 
     const nextValues = history.value.map((value) => {
-      if (!value.interactive) return value;
+      const card = parseClientInteractiveCard(value.interactive);
+      if (!card || !isSubmittedUserInputCard(card)) return value;
 
-      const finalInteractive = extractDeepestInteractive(value.interactive);
-      if (
-        finalInteractive?.type !== 'userInput' ||
-        !UserInputInteractiveSchema.safeParse(finalInteractive).success
-      ) {
-        return value;
-      }
-      if (!finalInteractive.params.submitted) return value;
-
-      // 优先 nodeId 精确匹配；仅一个 submitted 表单时允许 key 交集兜底（覆盖 dataId 漂移）。
-      const matchedByNodeId = finalInteractive.entryNodeIds?.includes(nodeResponse.nodeId);
+      // 优先 sourceNodeId 精确匹配；仅一个 submitted 表单时允许 key 交集兜底（覆盖 dataId 漂移）。
+      const matchedByNodeId =
+        Boolean(card.sourceNodeId) && card.sourceNodeId === nodeResponse.nodeId;
       const matchedByOnlySubmittedForm =
         submittedFormInteractiveCount === 1 &&
-        finalInteractive.params.inputForm.some((input) => formInputKeys.includes(input.key));
+        card.params.inputForm.some((input) => formInputKeys.includes(input.key));
       if (!matchedByNodeId && !matchedByOnlySubmittedForm) return value;
 
-      const nextInputForm = finalInteractive.params.inputForm.map((input) => {
+      const nextInputForm = card.params.inputForm.map((input) => {
         if (!(input.key in formInputValueMap)) return input;
 
         const nextValue = (() => {
@@ -155,9 +130,10 @@ export const refreshSubmittedFormInteractiveValues = ({
       return {
         ...value,
         interactive: {
-          ...finalInteractive,
+          ...card,
+          status: 'submitted' as const,
           params: {
-            ...finalInteractive.params,
+            ...card.params,
             inputForm: nextInputForm,
             submitted: true
           }
@@ -174,54 +150,32 @@ export const refreshSubmittedFormInteractiveValues = ({
   return hasUpdated ? nextHistories : histories;
 };
 
-// 用于判断当前对话框状态。如果是 child interactive，需要递归找到最深层交互。
+/** 读取当前会话是否处于待交互状态以及是否允许普通文本输入。 */
 export const getInteractiveByHistories = (
   chatHistories: ChatSiteItemType[]
 ): {
-  interactive: WorkflowInteractiveResponseType | undefined;
+  interactive: ClientInteractiveCard | undefined;
   canSendQuery: boolean;
 } => {
-  const lastInreactive = getLastInteractiveValue(chatHistories);
-  if (!lastInreactive) {
+  const active = findActivePendingInteractive(chatHistories);
+  if (!active) {
     return {
       interactive: undefined,
       canSendQuery: true
     };
   }
 
-  const finalInteractive = extractDeepestInteractive(lastInreactive);
-
-  // 如果用户已经完成选择，则不认为是交互模式，允许发起新一轮对话。
-  if (finalInteractive.type === 'userSelect' && !finalInteractive.params.userSelectedVal) {
+  const { card } = active;
+  if (isAgentAskInteractive(card)) {
     return {
-      interactive: finalInteractive,
-      canSendQuery: false
-    };
-  } else if (finalInteractive.type === 'userInput' && !finalInteractive.params.submitted) {
-    return {
-      interactive: finalInteractive,
-      canSendQuery: false
-    };
-  } else if (finalInteractive.type === 'paymentPause' && !finalInteractive.params.continue) {
-    return {
-      interactive: finalInteractive,
-      canSendQuery: false
-    };
-  } else if (isAgentAskInteractive(finalInteractive)) {
-    return {
-      interactive: finalInteractive,
+      interactive: card,
       canSendQuery: true
-    };
-  } else if (finalInteractive.type === 'workflowBuilderPreview') {
-    return {
-      interactive: finalInteractive,
-      canSendQuery: false
     };
   }
 
   return {
-    interactive: undefined,
-    canSendQuery: true
+    interactive: card,
+    canSendQuery: false
   };
 };
 
@@ -234,23 +188,25 @@ export const getInteractiveByHistories = (
 export const resolveInteractiveResponseChatItemId = ({
   histories,
   interactive,
-  interactiveVal,
   responseChatItemId
 }: {
   histories: ChatSiteItemType[];
-  interactive?: WorkflowInteractiveResponseType;
-  interactiveVal: string;
+  interactive?: ClientInteractiveCard;
   responseChatItemId: string;
 }) => {
   if (!interactive) return responseChatItemId;
 
-  const status = checkInteractiveResponseStatus({ interactive, input: interactiveVal });
-  if (status === 'query') return responseChatItemId;
+  if (interactive.continuationMode === 'query') return responseChatItemId;
 
   const previousAiItem = histories.findLast((item) => item.obj === ChatRoleEnum.AI);
   return previousAiItem?.dataId || responseChatItemId;
 };
 
+/**
+ * 提交交互响应时同步更新本地聊天记录：
+ * - query 模式保留原 AI 消息不可变与新建的 Human/AI 占位；
+ * - submit 模式移除临时 Human/AI 占位，并按 `card.interruptId` 精确定位并回写已提交状态。
+ */
 export const rewriteHistoriesByInteractiveResponse = ({
   histories,
   interactiveVal,
@@ -258,52 +214,59 @@ export const rewriteHistoriesByInteractiveResponse = ({
 }: {
   histories: ChatSiteItemType[];
   interactiveVal: string;
-  interactive: WorkflowInteractiveResponseType;
+  interactive: ClientInteractiveCard;
 }): ChatSiteItemType[] => {
-  const status = checkInteractiveResponseStatus({ interactive, input: interactiveVal });
+  const mode = interactive.continuationMode;
 
   const formatHistories = (() => {
-    if (status === 'query') {
+    if (mode === 'query') {
       return histories;
     }
     return histories.slice(0, -2);
   })();
 
-  const newHistories = formatHistories.map((item, i) => {
+  return formatHistories.map((item, i) => {
     if (i !== formatHistories.length - 1) return item;
 
-    if (status === 'query') {
+    if (mode === 'query') {
       return {
         ...item,
         status: ChatStatusEnum.loading
       } as ChatSiteItemType;
     }
 
-    const value = item.value.map((val, i) => {
-      if (i !== item.value.length - 1) {
+    if (item.obj !== ChatRoleEnum.AI) {
+      return {
+        ...item,
+        status: ChatStatusEnum.loading
+      } as ChatSiteItemType;
+    }
+
+    const value = item.value.map((val) => {
+      if (!val.interactive || val.interactive.interruptId !== interactive.interruptId) {
         return val;
       }
-      if (!('interactive' in val) || !val.interactive) return val;
 
-      const finalInteractive = extractDeepestInteractive(val.interactive);
-      if (!isValidInteractive(finalInteractive)) return val;
+      const card = parseClientInteractiveCard(val.interactive);
+      if (!card) return val;
 
-      if (finalInteractive.type === 'userSelect') {
+      if (card.type === 'userSelect') {
         return {
           ...val,
           interactive: {
-            ...finalInteractive,
+            ...card,
+            status: 'submitted' as const,
             params: {
-              ...finalInteractive.params,
-              userSelectedVal: finalInteractive.params.userSelectOptions.find(
-                (item) => item.value === interactiveVal
+              ...card.params,
+              userSelectedVal: card.params.userSelectOptions.find(
+                (option) => option.value === interactiveVal
               )?.value
             }
           }
         };
       }
 
-      if (finalInteractive.type === 'userInput') {
+      if (card.type === 'userInput') {
         const submittedData: Record<string, any> = (() => {
           try {
             return JSON.parse(interactiveVal);
@@ -312,18 +275,19 @@ export const rewriteHistoriesByInteractiveResponse = ({
           }
         })();
 
-        // 更新 inputForm 中的 value。
-        const updatedInputForm = finalInteractive.params.inputForm.map((item) => ({
-          ...item,
-          value: submittedData[item.key] ?? item.value
+        // 更新 inputForm 中的 value，并同步将卡片状态标记为 submitted。
+        const updatedInputForm = card.params.inputForm.map((formItem) => ({
+          ...formItem,
+          value: submittedData[formItem.key] ?? formItem.value
         }));
 
         return {
           ...val,
           interactive: {
-            ...finalInteractive,
+            ...card,
+            status: 'submitted' as const,
             params: {
-              ...finalInteractive.params,
+              ...card.params,
               inputForm: updatedInputForm,
               submitted: true
             }
@@ -331,13 +295,14 @@ export const rewriteHistoriesByInteractiveResponse = ({
         };
       }
 
-      if (finalInteractive.type === 'paymentPause') {
+      if (card.type === 'paymentPause') {
         return {
           ...val,
           interactive: {
-            ...finalInteractive,
+            ...card,
+            status: 'submitted' as const,
             params: {
-              ...finalInteractive.params,
+              ...card.params,
               continue: true
             }
           }
@@ -353,6 +318,4 @@ export const rewriteHistoriesByInteractiveResponse = ({
       value
     } as ChatSiteItemType;
   });
-
-  return newHistories;
 };

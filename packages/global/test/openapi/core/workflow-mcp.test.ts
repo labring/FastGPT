@@ -7,7 +7,7 @@ import {
 } from '../../../openapi/core/workflow/api';
 import type { ChatHistoryItemResType } from '../../../core/chat/type';
 import type { RuntimeNodeItemType } from '../../../core/workflow/runtime/type';
-import type { InteractiveNodeResponseType } from '../../../core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '../../../core/workflow/template/system/interactive/type';
 import {
   McpCreateBodySchema,
   McpListResponseSchema,
@@ -92,10 +92,10 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
             {
               interactive: {
                 type: 'userSelect',
-                params: { userSelectOptions: [{ key: 'option1', value: 'Confirm' }] },
-                entryNodeIds: ['user-select'],
-                memoryEdges: [],
-                nodeOutputs: []
+                interruptId: 'int-debug-1',
+                continuationMode: 'submit',
+                status: 'pending',
+                params: { userSelectOptions: [{ key: 'option1', value: 'Confirm' }] }
               }
             }
           ]
@@ -175,7 +175,7 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
     >().toEqualTypeOf<ChatHistoryItemResType>();
     expectTypeOf<
       NonNullable<DebugNodeResponse['interactiveResponse']>
-    >().toEqualTypeOf<InteractiveNodeResponseType>();
+    >().toEqualTypeOf<ClientInteractiveCard>();
   });
 
   it('validates MCP tool calls and preserves JSON Schema extensions', () => {

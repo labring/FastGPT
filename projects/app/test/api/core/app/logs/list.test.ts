@@ -1,3 +1,4 @@
+import { readXlsxRows } from '@test/utils/xlsx';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import exportLogs from '@/pages/api/core/app/logs/exportLogs';
@@ -12,7 +13,8 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -32,6 +34,18 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 
 vi.unmock('@fastgpt/service/common/response');
+const chatItemResponseRepoOverrides = vi.hoisted((): Partial<ChatItemResponseRepository> => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemResponseRepository',
+    overrides: chatItemResponseRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/rateLimit/interface/member')>()),
   // 连续导出验证查询一致性；成员导出的频控由 rateLimit 自身的用例覆盖。
@@ -39,6 +53,11 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (importOrigi
 }));
 
 type EmptyQuery = Record<string, never>;
+
+const expectXlsxRows = (rows: string[][], expected: unknown[][]) => {
+  const prefixes = rows.map((row) => row.slice(0, expected[0].length));
+  expect(prefixes).toEqual(expect.arrayContaining(expected));
+};
 
 describe('logs list API - errorFilter', () => {
   let testAppId: string;
@@ -96,7 +115,7 @@ describe('logs list API - errorFilter', () => {
     };
   });
 
-  it('历史及未知来源在未筛选列表、未知筛选和 CSV 中一致归类，且不改原记录', async () => {
+  it('历史及未知来源在未筛选列表、未知筛选和 XLSX 中一致归类，且不改原记录', async () => {
     const now = new Date();
     const records = [
       { chatId: 'legacy-source' },
@@ -156,11 +175,14 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      for (const chatId of unknownIds) expect(exported.raw).toContain(`\n${chatId},未知,`);
+      const rows = readXlsxRows(exported.buffer)
+        .slice(1)
+        .map((row) => row.slice(0, 2));
+      for (const chatId of unknownIds) expect(rows).toContainEqual([chatId, '未知']);
       if (sources) {
-        expect(exported.raw).not.toContain('known-source');
+        expect(rows.some(([chatId]) => chatId === 'known-source')).toBe(false);
       } else {
-        expect(exported.raw).toContain('\nknown-source,API调用,');
+        expect(rows).toContainEqual(['known-source', 'API调用']);
       }
     }
     for (const record of records) {
@@ -168,7 +190,7 @@ describe('logs list API - errorFilter', () => {
     }
   });
 
-  it('扩展渠道当前名、兼容旧名，来源筛选与CSV使用最新分类', async () => {
+  it('扩展渠道当前名、兼容旧名，来源筛选与 XLSX 使用最新分类', async () => {
     const key = await injectRepo(OpenApiRepoToken).create({
       data: {
         type: ApiKeyTypeEnum.personal,
@@ -274,14 +296,17 @@ describe('logs list API - errorFilter', () => {
         ]
       }
     });
-    expect(exported.raw).toContain('channel-api,API调用,当前名称');
-    expect(exported.raw).toContain("channel-old,'-,历史入口");
-    expect(exported.raw).toContain("channel-deleted,API调用,'-");
-    expect(exported.raw).toContain("channel-online,在线使用,'-");
-    expect(exported.raw).toContain("channel-online-legacy,在线使用,'-");
-    expect(exported.raw).toContain("channel-test,在线调试,'-");
-    expect(exported.raw).toContain("channel-cron,定时任务,'-");
-    expect(exported.raw).not.toContain('不应作为渠道名的旧应用名');
+    const exportedRows = readXlsxRows(exported.buffer);
+    expectXlsxRows(exportedRows, [
+      ['channel-api', 'API调用', '当前名称'],
+      ['channel-old', '-', '历史入口'],
+      ['channel-deleted', 'API调用', '-'],
+      ['channel-online', '在线使用', '-'],
+      ['channel-online-legacy', '在线使用', '-'],
+      ['channel-test', '在线调试', '-'],
+      ['channel-cron', '定时任务', '-']
+    ]);
+    expect(exportedRows.some(([, , name]) => name === '不应作为渠道名的旧应用名')).toBe(false);
     expect(
       (await Call(listApi.default, { auth: authUser, headers: {}, body: { ...body, sources: [] } }))
         .data.total
@@ -972,9 +997,13 @@ describe('logs list API - errorFilter', () => {
       }
     });
     expect(exported.code).toBe(200);
-    expect(exported.raw).toContain(`"customer,""42""",${testTmbId}:Test Member Logs List,match,`);
-    expect(exported.raw).not.toMatch(/wrong-|no-feedback/);
-    expect(exported.raw.split('\n')).toHaveLength(2);
+    const rows = readXlsxRows(exported.buffer);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].slice(0, 3)).toEqual([
+      'customer,"42"',
+      `${testTmbId}:Test Member Logs List`,
+      'match'
+    ]);
   });
 
   it('exports identities as id:name and keeps only the ID when no member name is available', async () => {
@@ -1008,9 +1037,11 @@ describe('logs list API - errorFilter', () => {
     const named = await exportIdentities();
     expect(named.code).toBe(200);
     const memberIdentity = `${testTmbId}:Test Member Logs List`;
-    expect(named.raw).toContain(`\n${memberIdentity},${memberIdentity},member-identity,`);
-    expect(named.raw).toContain(`\ncustomer-42,${memberIdentity},external-identity,`);
-    expect(named.raw).toContain(`\n${missingId},${missingId},missing-identity,`);
+    expectXlsxRows(readXlsxRows(named.buffer), [
+      [memberIdentity, memberIdentity, 'member-identity'],
+      ['customer-42', memberIdentity, 'external-identity'],
+      [missingId, missingId, 'missing-identity']
+    ]);
 
     for (const name of ['   ', undefined]) {
       await MongoTeamMember.updateOne(
@@ -1019,8 +1050,10 @@ describe('logs list API - errorFilter', () => {
       );
       const nameless = await exportIdentities();
       expect(nameless.code).toBe(200);
-      expect(nameless.raw).toContain(`\n${testTmbId},${testTmbId},member-identity,`);
-      expect(nameless.raw).toContain(`\ncustomer-42,${testTmbId},external-identity,`);
+      expectXlsxRows(readXlsxRows(nameless.buffer), [
+        [testTmbId, testTmbId, 'member-identity'],
+        ['customer-42', testTmbId, 'external-identity']
+      ]);
     }
   });
 
@@ -1069,7 +1102,7 @@ describe('logs list API - errorFilter', () => {
     ]);
   });
 
-  it('keeps feedback and unread filters consistent in the list and CSV', async () => {
+  it('keeps feedback and unread filters consistent in the list and XLSX export', async () => {
     const base = {
       appId: testAppId,
       teamId: testTeamId,
@@ -1120,10 +1153,9 @@ describe('logs list API - errorFilter', () => {
       });
       expect(exported.code).toBe(200);
       expect(
-        exported.raw
-          .split('\n')
+        readXlsxRows(exported.buffer)
           .slice(1)
-          .map((line) => line.split(',')[0])
+          .map(([chatId]) => chatId)
           .sort()
       ).toEqual(expected);
     }
@@ -1157,7 +1189,8 @@ describe('logs list API - errorFilter', () => {
 
     const chatAggregateSpy = vi.spyOn(MongoChat, 'aggregate');
     const versionFindSpy = vi.spyOn(MongoAppVersion, 'find');
-    const responseAggregateSpy = vi.spyOn(MongoChatItemResponse, 'aggregate');
+    const sumPointsSpy = vi.fn().mockResolvedValue(new Map<string, number>());
+    chatItemResponseRepoOverrides.sumPointsByChatIds = sumPointsSpy;
     try {
       const exported = await StreamCall(exportLogs, {
         auth: authUser,
@@ -1172,14 +1205,16 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      expect(exported.raw).toContain('\nchat-with-version-1,version-with-id,');
-      expect(exported.raw).toContain('\nchat-with-version-2,version-with-id,');
-      expect(exported.raw).toContain('\nchat-without-version,,');
-      expect(exported.raw).toContain('\nchat-deleted-version,,');
+      expectXlsxRows(readXlsxRows(exported.buffer), [
+        ['chat-with-version-1', 'version-with-id'],
+        ['chat-with-version-2', 'version-with-id'],
+        ['chat-without-version', ''],
+        ['chat-deleted-version', '']
+      ]);
 
       expect(chatAggregateSpy).not.toHaveBeenCalled();
       expect(versionFindSpy).toHaveBeenCalledTimes(1);
-      expect(responseAggregateSpy).not.toHaveBeenCalled();
+      expect(sumPointsSpy).not.toHaveBeenCalled();
 
       versionFindSpy.mockClear();
       const exportedWithoutVersion = await StreamCall(exportLogs, {
@@ -1196,11 +1231,11 @@ describe('logs list API - errorFilter', () => {
       });
       expect(exportedWithoutVersion.code).toBe(200);
       expect(versionFindSpy).not.toHaveBeenCalled();
-      expect(responseAggregateSpy).not.toHaveBeenCalled();
+      expect(sumPointsSpy).not.toHaveBeenCalled();
     } finally {
       chatAggregateSpy.mockRestore();
       versionFindSpy.mockRestore();
-      responseAggregateSpy.mockRestore();
+      resetDalRepoOverrides(chatItemResponseRepoOverrides);
     }
   });
 
@@ -1243,9 +1278,9 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      const dataRows = exported.raw.split('\n').slice(1);
+      const dataRows = readXlsxRows(exported.buffer).slice(1);
       expect(dataRows).toHaveLength(203);
-      expect(dataRows.every((line) => line.includes(',v-replica-sync,'))).toBe(true);
+      expect(dataRows.every((line) => line[1] === 'v-replica-sync')).toBe(true);
       expect(versionFindSpy).toHaveBeenCalledTimes(1);
     } finally {
       versionFindSpy.mockRestore();
@@ -1304,11 +1339,11 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      const dataRows = exported.raw.split('\n').slice(1);
+      const dataRows = readXlsxRows(exported.buffer).slice(1);
       expect(dataRows).toHaveLength(403);
       // 第 1 批 200 行查空留空，第 2/3 批共 203 行自动恢复为 v-recovered
-      expect(dataRows.slice(0, 200).every((line) => line.split(',')[1] === '')).toBe(true);
-      expect(dataRows.slice(200).every((line) => line.split(',')[1] === 'v-recovered')).toBe(true);
+      expect(dataRows.slice(0, 200).every((line) => line[1] === '')).toBe(true);
+      expect(dataRows.slice(200).every((line) => line[1] === 'v-recovered')).toBe(true);
       // 仅查 2 次：第 1 批查空 + 第 2 批命中并缓存；第 3 批 0 次查库
       expect(findCalls).toBe(2);
     } finally {
@@ -1368,13 +1403,11 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      const dataRows = exported.raw.split('\n').slice(1);
+      const dataRows = readXlsxRows(exported.buffer).slice(1);
       expect(dataRows).toHaveLength(803);
       // 前 3 批（600 行）查空或退避留空；第 4/5 批（203 行）在追平后恢复为 v-recovered-2x
-      expect(dataRows.slice(0, 600).every((line) => line.split(',')[1] === '')).toBe(true);
-      expect(dataRows.slice(600).every((line) => line.split(',')[1] === 'v-recovered-2x')).toBe(
-        true
-      );
+      expect(dataRows.slice(0, 600).every((line) => line[1] === '')).toBe(true);
+      expect(dataRows.slice(600).every((line) => line[1] === 'v-recovered-2x')).toBe(true);
       // 共查 3 次：第 1、2 批查空 + 第 4 批命中并缓存；第 3 批退避跳过，第 5 批直接命中缓存
       expect(findCalls).toBe(3);
     } finally {
@@ -1415,9 +1448,9 @@ describe('logs list API - errorFilter', () => {
         }
       });
       expect(exported.code).toBe(200);
-      const dataRows = exported.raw.split('\n').slice(1);
+      const dataRows = readXlsxRows(exported.buffer).slice(1);
       expect(dataRows).toHaveLength(1003);
-      expect(dataRows.every((line) => line.split(',')[1] === '')).toBe(true);
+      expect(dataRows.every((line) => line[1] === '')).toBe(true);
       // 1003 行共 6 批：按 1 -> 2 -> 4 批次指数退避，仅在第 1/2/4 批查库（3 次而非 6 次）
       expect(versionFindSpy).toHaveBeenCalledTimes(3);
     } finally {
@@ -1510,12 +1543,15 @@ describe('logs list API - errorFilter', () => {
       }
     });
     expect(exportedZh.code).toBe(200);
-    expect(exportedZh.raw.split('\n')).toHaveLength(6);
-    expect(exportedZh.raw).toContain("\nip-legacy-number,'-,");
-    expect(exportedZh.raw).toContain("\nip-legacy-object,'-,");
-    expect(exportedZh.raw).toContain('\nip-public,新加坡，新加坡: 139.162.20.230,');
-    expect(exportedZh.raw).toContain('\nip-private,其他: 192.168.1.1,');
-    expect(exportedZh.raw).toContain("\nip-missing,'-,");
+    const zhRows = readXlsxRows(exportedZh.buffer);
+    expect(zhRows).toHaveLength(6);
+    expectXlsxRows(zhRows, [
+      ['ip-legacy-number', '-'],
+      ['ip-legacy-object', '-'],
+      ['ip-public', '新加坡，新加坡: 139.162.20.230'],
+      ['ip-private', '其他: 192.168.1.1'],
+      ['ip-missing', '-']
+    ]);
 
     const exportedEn = await StreamCall(exportLogs, {
       auth: authUser,
@@ -1530,12 +1566,15 @@ describe('logs list API - errorFilter', () => {
       }
     });
     expect(exportedEn.code).toBe(200);
-    expect(exportedEn.raw.split('\n')).toHaveLength(6);
-    expect(exportedEn.raw).toContain("\nip-legacy-number,'-,");
-    expect(exportedEn.raw).toContain("\nip-legacy-object,'-,");
-    expect(exportedEn.raw).toMatch(/\nip-public,"Singapore, ?Singapore: 139\.162\.20\.230",/);
-    expect(exportedEn.raw).toContain('\nip-private,Other: 192.168.1.1,');
-    expect(exportedEn.raw).toContain("\nip-missing,'-,");
+    const enRows = readXlsxRows(exportedEn.buffer);
+    expect(enRows).toHaveLength(6);
+    expectXlsxRows(enRows, [
+      ['ip-legacy-number', '-'],
+      ['ip-legacy-object', '-'],
+      ['ip-public', expect.stringMatching(/^Singapore, ?Singapore: 139\.162\.20\.230$/)],
+      ['ip-private', 'Other: 192.168.1.1'],
+      ['ip-missing', '-']
+    ]);
   });
 
   it('exportLogs preserves feedback.dataId for both legacy and new adminFeedback records', async () => {
@@ -1622,9 +1661,13 @@ describe('logs list API - errorFilter', () => {
     });
 
     expect(exported.code).toBe(200);
-    expect(exported.raw).toContain(`""""dataId"""":""""${legacyFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""dataId"""":""""${newFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""feedbackDataId"""":""""${newFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""collectionId"""":""""${collectionId}""""`);
+    const [, ...rows] = readXlsxRows(exported.buffer);
+    const annotations = new Map(rows.map(([chatId, feedback]) => [chatId, JSON.parse(feedback)]));
+    expect(annotations.get(legacyChatId)).toMatchObject([
+      { feedback: { dataId: legacyFeedbackId } }
+    ]);
+    expect(annotations.get(newChatId)).toMatchObject([
+      { feedback: { dataId: newFeedbackId, feedbackDataId: newFeedbackId, collectionId } }
+    ]);
   });
 });

@@ -27,13 +27,19 @@ import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  findOneResourcePermissionDoc,
+  findResourcePermissionDocs,
+  insertResourcePermissionDocs,
+  type ResourcePermissionRawDocInput
+} from '@test/utils/resourcePermissionFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -45,11 +51,11 @@ const ownerOf = async (model: { findById: (id: unknown) => any }, id: unknown) =
   String((await model.findById(id).lean())?.tmbId);
 
 const permOf = async (query: Record<string, unknown>) =>
-  (await MongoResourcePermission.findOne(query).lean())?.permission ?? null;
+  (await findOneResourcePermissionDoc(query))?.permission ?? null;
 
 const createTeamHelpers = (teamId: string) => ({
-  perms: (rows: Record<string, unknown>[]) =>
-    MongoResourcePermission.create(rows.map((row) => ({ teamId, ...row }))),
+  perms: (rows: Omit<ResourcePermissionRawDocInput, 'teamId'>[]) =>
+    insertResourcePermissionDocs(rows.map((row) => ({ teamId, ...row }))),
   app: (tmbId: string, name: string, extra: Record<string, unknown> = {}) =>
     MongoApp.create({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
   col: (
@@ -80,14 +86,22 @@ describe('transferTeamMemberResources', () => {
     const teamId = owner.teamId;
     const seed = createTeamHelpers(teamId);
 
-    const [groupA, groupB] = await MongoMemberGroupModel.create([
-      { teamId, name: 'Group A' },
-      { teamId, name: 'Group B' }
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const [groupA, groupB] = await Promise.all([
+      memberGroupRepo.create({ data: { teamId, name: 'Group A' } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Group B' } })
     ]);
-    await MongoGroupMemberModel.create([
-      { groupId: groupA._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner },
-      { groupId: groupA._id, tmbId: target.tmbId, role: GroupMemberRole.member },
-      { groupId: groupB._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
+    await Promise.all([
+      groupMemberRepo.create({
+        data: { groupId: groupA._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
+      }),
+      groupMemberRepo.create({
+        data: { groupId: groupA._id, tmbId: target.tmbId, role: GroupMemberRole.member }
+      }),
+      groupMemberRepo.create({
+        data: { groupId: groupB._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
+      })
     ]);
 
     const [
@@ -298,9 +312,9 @@ describe('transferTeamMemberResources', () => {
 
     // 成员组所有权转移且不留双 owner；MCP Key 彻底删除。
     for (const group of [groupA, groupB]) {
-      const rows = await MongoGroupMemberModel.find({ groupId: group._id }).lean();
+      const rows = await groupMemberRepo.listByGroupIds({ groupIds: [group._id] });
       expect(rows).toHaveLength(1);
-      expect(String(rows[0].tmbId)).toBe(target.tmbId);
+      expect(rows[0].tmbId).toBe(target.tmbId);
       expect(rows[0].role).toBe(GroupMemberRole.owner);
     }
     expect(await mcpKeyRepo.findById({ id: mcpKey._id })).toBeNull();
@@ -327,7 +341,7 @@ describe('transferTeamMemberResources', () => {
     expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(owner.tmbId);
 
     // 离职者仅保留外部托管集合 ACL；接收人 ACL 按规则合并或跳过。
-    const remaining = await MongoResourcePermission.find({ teamId, tmbId: leaving.tmbId }).lean();
+    const remaining = await findResourcePermissionDocs({ teamId, tmbId: leaving.tmbId });
     expect(remaining).toHaveLength(1);
     expect(String(remaining[0].resourceId)).toBe(String(managedCol._id));
     expect(remaining[0].permission).toBe(WritePermissionVal);
@@ -403,7 +417,7 @@ describe('transferTeamMemberResources', () => {
         resourceId: otherApp._id
       })
     ).toBeNull();
-    expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: leaving.tmbId })).toBe(0);
+    expect(await countResourcePermissionDocs({ teamId, tmbId: leaving.tmbId })).toBe(0);
     const openApiRepo = injectRepo(OpenApiRepoToken);
     expect((await openApiRepo.findById({ id: personalKey._id }))?.disabled).toBe(true);
     expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(other.tmbId);

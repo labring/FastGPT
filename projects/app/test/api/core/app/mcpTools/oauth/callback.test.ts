@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   buildMcpOAuthState,
   getMcpOAuthBindCookieName,
@@ -41,6 +42,7 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/mcpOAuth', () => ({
 
 import * as callbackApi from '@/pages/api/core/app/mcpTools/oauth/callback';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import type { McpOAuthClientSource } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 
 const mockedAuthAppByTmbId = vi.mocked(authAppByTmbId);
@@ -142,8 +144,18 @@ describe('GET /api/core/app/mcpTools/oauth/callback', () => {
     const fixture = await createToolsetFixture({ oauth });
     appIds.push(new Types.ObjectId(fixture.appId));
     mockedAuthAppByTmbId.mockResolvedValue({
-      app: { ...fixture.app, type: 'toolSet', teamId: new Types.ObjectId(fixture.teamId) }
-    } as Awaited<ReturnType<typeof authAppByTmbId>>);
+      app: {
+        _id: fixture.appId,
+        type: AppTypeEnum.mcpToolSet,
+        name: 'oauth-toolset',
+        tmbId: fixture.tmbId,
+        teamId: fixture.teamId,
+        updateTime: new Date(),
+        avatar: '',
+        intro: '',
+        permission: new AppPermission({ isOwner: true })
+      }
+    });
 
     const oauthClient = oauth.client as { clientId?: unknown } | undefined;
     const clientId = typeof oauthClient?.clientId === 'string' ? oauthClient.clientId : 'client-1';

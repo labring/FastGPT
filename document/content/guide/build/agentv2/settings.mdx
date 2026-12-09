@@ -22,7 +22,7 @@ description: 掌握对话 Agent V2 系统指令编写、工具集挂载、虚拟
 - **格式规范**：规定输出文本的排版要求（如分条列出、保留核心数据、输出标准表格等）。
 - **资源快速引用**：在提示词输入框中输入 `@` 符号，系统将弹出上下文资源菜单，菜单分为 **系统工具**（含 **虚拟机**、**文件解析**、**知识库检索** 及其他系统工具）、**我的工具**、**我的 agents** 与 **关联技能**。
 
-点击模型选择器右侧的设置按钮可打开模型配置弹窗；对话 Agent V2 的模型配置弹窗提供 **AI 模型** 选择与 **思考配置**。通用模型参数说明请参考 [AI 基础设置](/zh-CN/guide/build/general/ai_settings)。
+点击模型选择器右侧的设置按钮可打开模型配置弹窗；对话 Agent V2 的模型配置弹窗提供 **AI 模型** 选择与 **思考配置**。通用模型参数说明请参考 [AI 基础设置](/guide/build/general/ai_settings)。
 
 ---
 
@@ -39,9 +39,9 @@ description: 掌握对话 Agent V2 系统指令编写、工具集挂载、虚拟
 
 开启虚拟机（VM）为 Agent 提供代码运行、持久化文件读写与环境隔离能力：
 
-- **启用条件**：后台已配置并连通 OpenSandbox（详见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)），且当前团队拥有对应的虚拟机使用权限与额度。
+- **启用条件**：后台已配置并连通 OpenSandbox（详见 [OpenSandbox 配置](/self-host/config/sandbox/opensandbox)），且当前团队拥有对应的虚拟机使用权限与额度。
 - **运行特征**：系统为每个会话分配独立会话工作目录，用户对话上传的附件自动同步入沙箱中，供 Agent 编写并执行 Python/Node.js 代码进行分析。
-- 详细生命周期与启动脚本配置请参考 [虚拟机沙箱指南](/zh-CN/guide/build/agentv2/vm)。
+- 详细生命周期与启动脚本配置请参考 [虚拟机沙箱指南](/guide/build/agentv2/vm)。
 
 ---
 
@@ -51,12 +51,12 @@ description: 掌握对话 Agent V2 系统指令编写、工具集挂载、虚拟
 
 - **关联已发布技能**：在 **关联技能** 区域点击 **+ 选择**，在弹窗中点击当前团队已发布技能右侧的 **添加**。
 - **环境联动**：关联技能后，系统自动激活虚拟机沙箱并载入对应的技能版本包。
-- 自定义编写、调试与打包技能请参考 [技能开发与调试](/zh-CN/guide/build/skill/development)。
+- 自定义编写、调试与打包技能请参考 [技能开发与调试](/guide/build/skill/development)。
 
 ![关联 Skill 后启用虚拟机并完成调试](/imgs/optimized/current/skill-agent-result.png.webp)
 
 ## 下一步
 
-- 调试与链路追踪：查阅 [Agent 交互调试与分析](/zh-CN/guide/build/agentv2/debug)。
-- 沙箱环境细节：学习 [虚拟机架构与生命周期](/zh-CN/guide/build/agentv2/vm)。
-- 工作流深度集成：查阅 [工作流 Agent 节点](/zh-CN/guide/build/workflow/nodes/agent)。
+- 调试与链路追踪：查阅 [Agent 交互调试与分析](/guide/build/agentv2/debug)。
+- 沙箱环境细节：学习 [虚拟机架构与生命周期](/guide/build/agentv2/vm)。
+- 工作流深度集成：查阅 [工作流 Agent 节点](/guide/build/workflow/nodes/agent)。

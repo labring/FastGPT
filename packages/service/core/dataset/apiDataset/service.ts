@@ -15,12 +15,12 @@ import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { MongoDatasetCollection } from '../collection/schema';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getApiDatasetRequest } from './index';
 import {
@@ -121,12 +121,14 @@ export const cleanDatasetLegacySystemRootInSession = async ({
       )
     );
 
-    await resourcePermissionRepo.deleteByResourceIdsForTeams({
-      teamIds,
-      resourceType: PerResourceTypeEnum.collection,
-      resourceIds: sentinelIds,
-      tx
-    });
+    if (teamIds.length > 0) {
+      await injectRepo(ResourcePermissionRepoToken).deleteByResourceIdsForTeams({
+        teamIds: teamIds.map(String),
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: sentinelIds.map(String),
+        tx
+      });
+    }
 
     if (backfillSyncAll && dataset) {
       await datasetRepo.markSyncAllEnabled({ datasetId: dataset._id, tx });

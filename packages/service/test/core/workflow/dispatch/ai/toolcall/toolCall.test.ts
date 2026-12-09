@@ -522,10 +522,21 @@ describe('runToolCall compression node responses', () => {
   });
 
   it('keeps partial responses when a child workflow pauses', async () => {
-    const childrenResponse = {
-      type: 'userSelect',
-      entryNodeIds: ['search']
-    };
+    const childInterrupts = [
+      {
+        interruptId: 'int_search',
+        scopePath: 'root/toolcall_node/call_child',
+        rootEntryNodeId: 'toolcall_node',
+        sourceNodeId: 'search',
+        priority: 1 as const,
+        continuationMode: 'submit' as const,
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: 'Choose', userSelectOptions: [] }
+        },
+        parentToolCallId: 'call_child'
+      }
+    ];
     runAgentLoopMock.mockImplementationOnce(async (options) => {
       const call = {
         id: 'call_child',
@@ -555,23 +566,15 @@ describe('runToolCall compression node responses', () => {
         status: 'paused',
         pause: {
           toolCallId: 'call_child',
-          interactive: {
-            type: 'toolChildrenInteractive',
-            params: { childrenResponse, toolCallId: 'call_child' }
-          }
+          interactive: childInterrupts
         }
       };
     });
 
     const result = await runToolCall(createProps());
 
-    expect(result.toolWorkflowInteractiveResponse).toEqual({
-      type: 'toolChildrenInteractive',
-      params: {
-        childrenResponse,
-        toolCallId: 'call_child'
-      }
-    });
+    expect(result.pausedToolCallId).toBe('call_child');
+    expect(result.toolWorkflowPendingInterrupts).toEqual(childInterrupts);
     expect(result.assistantResponses).toEqual([
       expect.objectContaining({
         text: { content: 'before pause' },

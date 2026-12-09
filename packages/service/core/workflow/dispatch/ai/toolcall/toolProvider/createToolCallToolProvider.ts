@@ -1,6 +1,5 @@
-import { createWorkflowToolInteractive } from '../../agentLoopCore/adapter/interactive/child';
 import { createWorkflowRuntimeSummary } from '../../../utils/summary';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { AgentLoopInteractiveToolExecuteParams } from '../../../../../ai/llm/agentLoop/interface';
 import type { DispatchToolModuleProps } from '../type';
 import { useToolCatalog } from '../hooks/useToolCatalog';
@@ -73,59 +72,66 @@ export const createToolCallToolProvider = async ({
    * 暂停快照不包含变量副本，提交后下一轮才能从父级恢复且无需重跑暂停前节点。
    * 完成后立即提交，不等待更早发起的调用；同名变量按实际写回顺序覆盖。
    */
-  const runWorkflowTool: CreateAgentLoopCoreWorkflowToolRunnerParams<WorkflowInteractiveResponseType>['runWorkflowTool'] =
-    async ({ runtimeNodes, runtimeEdges, lastInteractive }) => {
-      const stateSnapshot = new WorkflowRunStateSnapshot({
-        workflowStreamResponse: parentContext.workflowStreamResponse,
-        variableContext: parentVariableContext
-      });
-      const currentChildTracker =
-        WorkflowContext.getStore()?.childSchedulerTracker ?? parentContext.childSchedulerTracker;
-      const childContext = parentContext.getChildContext({
-        workflowStreamResponse: stateSnapshot.workflowStreamResponse,
-        memoryContext: memoryContext.fork(),
-        childSchedulerTracker: currentChildTracker,
-        runtimeControl: { isToolCall: true },
-        variableContext: stateSnapshot.variableContext,
-        nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
-          workflowRuntimeSummary: createWorkflowRuntimeSummary(),
-          ...(workflowProps.nodeResponseParentId !== undefined
-            ? { defaultParentId: workflowProps.nodeResponseParentId }
-            : {})
-        })
-      });
-      const result = await runWithContext(childContext, () =>
-        runWorkflow({
-          ...workflowProps,
-          // 继承父流程的流式能力；是否禁流由子节点的 forbidStream 控制。
-          // 简易应用在表单转换时强制禁流，不能在共用 ToolCall 层关闭所有工作流的输出。
-          ...(lastInteractive ? { lastInteractive } : {}),
-          runtimeNodes,
-          runtimeEdges,
-          // 工具调用自身不再生成 wrapper，子工作流节点直接挂到外层 ToolCall 节点。
-          nodeResponseParentId: workflowProps.nodeResponseParentId
-        })
-      );
-      memoryContext.merge(result[DispatchNodeResponseKeyEnum.memories]);
-      toolRunTimes += result[DispatchNodeResponseKeyEnum.runTimes] ?? 0;
-      onWorkflowRuntimeSummary?.(result.workflowRuntimeSummary);
+  const runWorkflowTool: CreateAgentLoopCoreWorkflowToolRunnerParams<
+    PendingInterruptEntry[]
+  >['runWorkflowTool'] = async ({ callId, runtimeNodes, runtimeEdges, isInteractiveResume }) => {
+    const stateSnapshot = new WorkflowRunStateSnapshot({
+      workflowStreamResponse: parentContext.workflowStreamResponse,
+      variableContext: parentVariableContext
+    });
+    const currentChildTracker =
+      WorkflowContext.getStore()?.childSchedulerTracker ?? parentContext.childSchedulerTracker;
+    const toolCheckpointContext = parentContext.checkpointContext?.forkScope(callId, {
+      bypass: !isInteractiveResume
+    });
+    const childContext = parentContext.getChildContext({
+      workflowStreamResponse: stateSnapshot.workflowStreamResponse,
+      memoryContext: memoryContext.fork(),
+      checkpointContext: toolCheckpointContext,
+      childSchedulerTracker: currentChildTracker,
+      runtimeControl: { isToolCall: true },
+      variableContext: stateSnapshot.variableContext,
+      nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
+        workflowRuntimeSummary: createWorkflowRuntimeSummary(),
+        ...(workflowProps.nodeResponseParentId !== undefined
+          ? { defaultParentId: workflowProps.nodeResponseParentId }
+          : {})
+      })
+    });
+    const result = await runWithContext(childContext, () =>
+      runWorkflow({
+        ...workflowProps,
+        checkpointContext: toolCheckpointContext,
+        runtimeNodes,
+        runtimeEdges,
+        // 工具调用自身不再生成 wrapper，子工作流节点直接挂到外层 ToolCall 节点。
+        nodeResponseParentId: workflowProps.nodeResponseParentId
+      })
+    );
+    memoryContext.merge(result[DispatchNodeResponseKeyEnum.memories]);
+    toolRunTimes += result[DispatchNodeResponseKeyEnum.runTimes] ?? 0;
+    onWorkflowRuntimeSummary?.(result.workflowRuntimeSummary);
 
-      if (!result.workflowRuntimeSummary.errorCount && !isWorkflowStopping(parentContext)) {
-        // 在父 Context 中提交变量差量；节点输出仍由 tool runner 独立提交。
-        await runWithContext(parentContext, () => stateSnapshot.commit());
-      } else {
-        stateSnapshot.discard();
-      }
+    if (!result.workflowSuspendResult && !isWorkflowStopping(parentContext)) {
+      toolCheckpointContext?.clearScope();
+    }
 
-      return {
-        flowResponses: result.flatNodeResponses ?? [],
-        workflowRuntimeSummary: result.workflowRuntimeSummary,
-        flowUsages: result.flowUsages,
-        assistantResponses: result[DispatchNodeResponseKeyEnum.assistantResponses],
-        workflowInteractiveResponse: result.workflowInteractiveResponse,
-        toolResponses: result[DispatchNodeResponseKeyEnum.toolResponse]
-      };
+    if (!result.workflowRuntimeSummary.errorCount && !isWorkflowStopping(parentContext)) {
+      // 在父 Context 中提交变量差量；节点输出仍由 tool runner 独立提交。
+      await runWithContext(parentContext, () => stateSnapshot.commit());
+    } else {
+      stateSnapshot.discard();
+    }
+
+    return {
+      flowResponses: result.flatNodeResponses ?? [],
+      workflowRuntimeSummary: result.workflowRuntimeSummary,
+      flowUsages: result.flowUsages,
+      assistantResponses: result[DispatchNodeResponseKeyEnum.assistantResponses],
+      workflowInteractiveResponse: result.workflowSuspendResult?.pendingInterrupts,
+      toolResponses: result[DispatchNodeResponseKeyEnum.toolResponse]
     };
+  };
   const { runTool, runInteractiveTool } = createAgentLoopCoreWorkflowToolRunner({
     runtimeNodes,
     runtimeEdges,
@@ -136,7 +142,7 @@ export const createToolCallToolProvider = async ({
   const readFileMaxFileAmount = fileContext.limits.maxFileAmount;
   const readFileExecutor = createAgentLoopCoreReadFileExecutor({
     enabled: true,
-    execute: async ({ files }) =>
+    execute: async ({ files, attachedMediaUrls }) =>
       dispatchWorkflowReadFiles({
         files,
         teamId: workflowProps.runningUserInfo.teamId,
@@ -144,6 +150,7 @@ export const createToolCallToolProvider = async ({
         customPdfParse: workflowProps.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: workflowProps.usageId,
         maxFileAmount: readFileMaxFileAmount,
+        attachedMediaUrls,
         signal: parentContext.stopSignal
       })
   });
@@ -156,22 +163,24 @@ export const createToolCallToolProvider = async ({
       const result = await runTool(params);
       return {
         ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: params.call.id
-        })
+        interactive: result.interactive?.length
+          ? result.interactive.map((entry) => ({
+              ...entry,
+              parentToolCallId: params.call.id
+            }))
+          : undefined
       };
     },
-    executeInteractiveTool: async (
-      params: AgentLoopInteractiveToolExecuteParams<WorkflowInteractiveResponseType>
-    ) => {
+    executeInteractiveTool: async (params: AgentLoopInteractiveToolExecuteParams) => {
       const result = await runInteractiveTool(params);
       return {
         ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: params.toolCallId
-        })
+        interactive: result.interactive?.length
+          ? result.interactive.map((entry) => ({
+              ...entry,
+              parentToolCallId: params.toolCallId
+            }))
+          : undefined
       };
     },
     readFileExecutor,

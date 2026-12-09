@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SESSION_TTL_SECONDS } from '@fastgpt/dal/redis/caches';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -12,9 +11,9 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import * as sessionService from '@fastgpt/service/support/user/session';
+import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
@@ -25,12 +24,23 @@ describe('getWhoamiDetail', () => {
     vi.restoreAllMocks();
   });
 
-  it('returns session identity, permissions, and TTL bounds from certificate sessionCreatedAt', async () => {
+  const makeLifecycle = (sessionId: string, createdAt: number): SessionLifecycle => ({
+    sessionId,
+    serverTime: createdAt,
+    createdAt,
+    accessExpiresAt: createdAt + 900_000,
+    refreshExpiresAt: createdAt + 7 * 24 * 60 * 60 * 1000,
+    absoluteExpiresAt: createdAt + 30 * 24 * 60 * 60 * 1000,
+    generation: 1,
+    contextVersion: 1
+  });
+
+  it('returns session identity, permissions, and lifecycle bounds from certificate session', async () => {
     const {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -38,6 +48,7 @@ describe('getWhoamiDetail', () => {
     });
 
     const createdAt = 1_762_752_000_000;
+    const ownerLifecycle = makeLifecycle(`${owner.userId}:sess-1`, createdAt);
     const ownerRes = await getWhoamiDetail({
       certificate: {
         userId: owner.userId,
@@ -45,8 +56,8 @@ describe('getWhoamiDetail', () => {
         tmbId: owner.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: false,
-        sessionId: `${owner.userId}:sess-1`,
-        sessionCreatedAt: createdAt
+        sessionId: ownerLifecycle.sessionId,
+        session: ownerLifecycle
       }
     });
 
@@ -69,13 +80,14 @@ describe('getWhoamiDetail', () => {
       },
       isRoot: false,
       session: {
-        createdAt,
-        expiresAt: createdAt + SESSION_TTL_SECONDS * 1000
+        ...ownerLifecycle,
+        expiresAt: ownerLifecycle.refreshExpiresAt
       }
     });
 
     // 历史遗留非 owner 角色字符串应被规范化为 null，同时保留真实权限位。
     await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { role: 'legacy-role' } });
+    const memberLifecycle = makeLifecycle(`${member.userId}:sess-2`, createdAt);
     const memberRes = await getWhoamiDetail({
       certificate: {
         userId: member.userId,
@@ -83,8 +95,8 @@ describe('getWhoamiDetail', () => {
         tmbId: member.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: false,
-        sessionId: `${member.userId}:sess-2`,
-        sessionCreatedAt: createdAt
+        sessionId: memberLifecycle.sessionId,
+        session: memberLifecycle
       }
     });
 
@@ -103,18 +115,12 @@ describe('getWhoamiDetail', () => {
     });
   });
 
-  it('upgrades permission summary to owner for root sessions and falls back to authUserSession when sessionCreatedAt is omitted', async () => {
+  it('upgrades permission summary to owner for root sessions', async () => {
     const {
       members: [member]
     } = await getFakeUsers(1);
     const createdAt = 1_762_752_111_000;
-    vi.spyOn(sessionService, 'authUserSession').mockResolvedValueOnce({
-      userId: member.userId,
-      teamId: member.teamId,
-      tmbId: member.tmbId,
-      isRoot: true,
-      createdAt
-    });
+    const rootLifecycle = makeLifecycle(`${member.userId}:sess-root`, createdAt);
 
     const result = await getWhoamiDetail({
       certificate: {
@@ -123,7 +129,8 @@ describe('getWhoamiDetail', () => {
         tmbId: member.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: true,
-        sessionId: `${member.userId}:sess-root`
+        sessionId: rootLifecycle.sessionId,
+        session: rootLifecycle
       }
     });
 
@@ -138,8 +145,8 @@ describe('getWhoamiDetail', () => {
         }
       },
       session: {
-        createdAt,
-        expiresAt: createdAt + SESSION_TTL_SECONDS * 1000
+        ...rootLifecycle,
+        expiresAt: rootLifecycle.refreshExpiresAt
       }
     });
   });
@@ -162,7 +169,6 @@ describe('getWhoamiDetail', () => {
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
-    vi.spyOn(sessionService, 'authUserSession').mockRejectedValueOnce(ERROR_ENUM.unAuthorization);
     await expect(
       getWhoamiDetail({
         certificate: {
@@ -197,7 +203,7 @@ describe('getWhoamiDetail', () => {
           tmbId: member.tmbId,
           authType: AuthUserTypeEnum.token,
           isRoot: false,
-          sessionCreatedAt: 1000
+          session: makeLifecycle(`${member.userId}:left`, 1000)
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
@@ -214,7 +220,7 @@ describe('getWhoamiDetail', () => {
           tmbId: owner.tmbId,
           authType: AuthUserTypeEnum.token,
           isRoot: false,
-          sessionCreatedAt: 1000
+          session: makeLifecycle(`${owner.userId}:forbidden`, 1000)
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);

@@ -18,6 +18,8 @@ import { addAuditLog } from '../../audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../../types/http';
 import { MongoUser } from '../../schema';
+import { getPublicSessionCredentials } from '../../session/http';
+import { parseSessionDeviceInfo } from '../../session/device';
 
 /**
  * 登录流程内部传递的用户文档类型。
@@ -138,10 +140,11 @@ export const finishPasswordLogin = async ({
     teamId: userDetail.team.teamId,
     tmbId: userDetail.team.tmbId,
     isRoot: username === 'root',
-    ip: clientIp
+    ip: clientIp,
+    device: parseSessionDeviceInfo(req)
   });
 
-  setCookie(res, token);
+  setCookie({ res, credentials: token, req });
 
   void reportCRMVisitorIdentity({
     visitorId: visitorIdentity.visitorId,
@@ -163,6 +166,6 @@ export const finishPasswordLogin = async ({
 
   return {
     user: userDetail,
-    token
+    ...getPublicSessionCredentials(token, req)
   };
 };

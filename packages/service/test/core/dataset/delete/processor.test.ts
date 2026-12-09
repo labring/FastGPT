@@ -15,7 +15,10 @@ import {
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { getDatasetCollectionTagV2Collection } from '@test/utils/datasetCollectionTagV2Fixture';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
@@ -346,7 +349,7 @@ describe('datasetDeleteProcessor', () => {
       ]
     });
 
-    await MongoResourcePermission.insertMany([
+    await insertResourcePermissionDocs([
       {
         teamId: user.teamId,
         tmbId: user.tmbId,
@@ -392,28 +395,28 @@ describe('datasetDeleteProcessor', () => {
     );
 
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId: user.teamId,
         resourceType: PerResourceTypeEnum.dataset,
         resourceId: { $in: [rootDataset._id, childDataset._id] }
       })
     ).toBe(0);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId: user.teamId,
         resourceType: PerResourceTypeEnum.dataset,
         resourceId: retainedDataset._id
       })
     ).toBe(1);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId: user.teamId,
         resourceType: PerResourceTypeEnum.app,
         resourceId: rootDataset._id
       })
     ).toBe(1);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId: otherTeamUser.teamId,
         resourceType: PerResourceTypeEnum.dataset,
         resourceId: rootDataset._id

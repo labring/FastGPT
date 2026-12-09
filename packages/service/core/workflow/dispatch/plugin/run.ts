@@ -1,3 +1,4 @@
+import z from 'zod';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -22,10 +23,11 @@ import {
   getAppToolOwnUsage,
   getAppToolOutputError
 } from '../../../app/tool/runtime/utils';
-import { getNodeErrResponse } from '../utils';
+import { getNodeErrResponse, safePoints } from '../utils';
 import { serverGetWorkflowToolRunUserQuery } from '../../../app/tool/workflowTool/utils';
 import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { runWorkflow } from '../index';
+import type { RunWorkflowProps } from '../type';
 import { getUserChatInfo } from '../../../../support/user/team/utils';
 import { dispatchRunTool } from '../child/runTool';
 import type { AppToolRuntimeType } from '@fastgpt/global/core/app/tool/type';
@@ -38,11 +40,286 @@ import {
 } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
-import { runWithDerivedWorkflowFileContext, getWorkflowContext, runWithContext } from '../context';
+import {
+  runWithDerivedWorkflowFileContext,
+  getWorkflowContext,
+  isWorkflowStopping,
+  runWithContext
+} from '../context';
 import { createSystemToolResourceContext } from '../context/resource';
 import { loadChildWorkflowWithResource } from '../../resource/service';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
+import type { ChatItemMiniType, UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
+
+const PluginCheckpointStateSchema = z.object({
+  childVariables: z.record(z.string(), z.any()).optional(),
+  clearedVariableKeys: z.array(z.string()).optional(),
+  childMemories: z.record(z.string(), z.any()).optional()
+});
+
+export type RunPluginWorkflowParams = Omit<
+  RunWorkflowProps,
+  'runtimeNodes' | 'runtimeEdges' | 'chatConfig' | 'histories' | 'stream'
+> & {
+  stream?: boolean;
+  histories?: ChatItemMiniType[];
+  workflowTool: AppToolRuntimeType;
+  workflowToolResourceContext: WorkflowResourceContext;
+  rawVariables: Record<string, any>;
+  externalProviderTmbId: string;
+  queryFiles?: UserChatItemFileItemType[];
+  forbidStream?: boolean;
+  isToolCall?: boolean;
+  memoryScopeSegment?: string;
+  shouldStoreChildNodeResponses?: boolean;
+  mergeMemoryToParent?: boolean;
+};
+
+/**
+ * 统一执行插件子工作流（供画布 `dispatchRunPlugin` 与 Agent `dispatchPlugin` 共用）：
+ * - 通过 `checkpointContext`（`forkScope('child')` + 本地 `PluginCheckpointStateSchema`）保存/恢复插件变量与子记忆；
+ * - 欠费暂停恢复时不覆盖插件入参；
+ * - 暂停时不因 `!pluginOutput` 误报错误，且商业版插件自身固定费用仅在正常完成时计费一次。
+ */
+export const runPluginWorkflow = async ({
+  workflowTool,
+  workflowToolResourceContext,
+  rawVariables,
+  externalProviderTmbId,
+  queryFiles = [],
+  forbidStream = false,
+  isToolCall,
+  memoryScopeSegment,
+  shouldStoreChildNodeResponses = true,
+  mergeMemoryToParent = false,
+  ...workflowProps
+}: RunPluginWorkflowParams) => {
+  const parentContext = getWorkflowContext();
+  const parentVariableContext = parentContext.variableContext;
+  const parentMemoryContext = parentContext.memoryContext;
+  const parentCheckpointContext = parentContext.checkpointContext;
+
+  const isResumingChild = Boolean(parentCheckpointContext?.isOnResumePath());
+  const restoredState = isResumingChild
+    ? parentCheckpointContext?.readNodeState(PluginCheckpointStateSchema)
+    : undefined;
+  const checkpointVariables = restoredState
+    ? (() => {
+        const restored: Record<string, unknown> = { ...(restoredState.childVariables ?? {}) };
+        for (const key of restoredState.clearedVariableKeys ?? []) {
+          restored[key] = undefined;
+        }
+        return restored;
+      })()
+    : undefined;
+  const isPaymentPauseResume =
+    parentCheckpointContext?.answeringInterrupt?.prompt.type === 'paymentPause';
+
+  const outputFilterMap =
+    workflowTool.nodes
+      .find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginOutput)
+      ?.inputs.reduce<Record<string, boolean>>((acc, cur) => {
+        acc[cur.key] = cur.isToolOutput === false ? false : true;
+        return acc;
+      }, {}) ?? {};
+
+  const pluginInputs = getWorkflowToolInputsFromStoreNodes(workflowTool.nodes);
+  const workflowToolVariables = filterWorkflowToolInputVariables({
+    inputs: pluginInputs,
+    variables: rawVariables
+  });
+
+  const { externalProvider } = await getUserChatInfo(externalProviderTmbId);
+  const childRunningAppInfo = {
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: String(workflowTool.id),
+    name: workflowTool.name,
+    teamId: workflowTool.teamId || workflowProps.runningAppInfo.teamId,
+    tmbId: workflowTool.tmbId || workflowProps.runningAppInfo.tmbId,
+    isChildApp: true
+  };
+
+  const childMemoryContext = parentMemoryContext.fork(memoryScopeSegment, {
+    hasInteractiveResume: isResumingChild
+  });
+  if (restoredState?.childMemories) {
+    childMemoryContext.merge(restoredState.childMemories);
+  }
+  const childCheckpointContext = parentCheckpointContext?.forkScope('child');
+
+  const childFileInputs = [
+    ...queryFiles,
+    ...getWorkflowFileVariableInputs({
+      variablesConfig: workflowTool.chatConfig?.variables ?? [],
+      inputVariables: {},
+      checkpointVariables
+    }),
+    ...workflowTool.nodes.flatMap((node) =>
+      node.flowNodeType === FlowNodeTypeEnum.pluginInput
+        ? node.inputs.flatMap((input) =>
+            input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect)
+              ? getWorkflowFileInputsFromValue({
+                  value: workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
+                  moduleMaxFileAmount: input.maxFiles
+                })
+              : []
+          )
+        : []
+    )
+  ];
+
+  const baseRuntimeNodes = storeNodes2RuntimeNodes(
+    workflowTool.nodes,
+    isResumingChild ? [] : getWorkflowEntryNodeIds(workflowTool.nodes)
+  );
+
+  const workflowResult = await runWithDerivedWorkflowFileContext({
+    histories: workflowProps.histories ?? [],
+    files: childFileInputs,
+    resourceContext: workflowToolResourceContext,
+    fn: async ({ resolveInputFile, histories: childHistories, filterFiles }) => {
+      const childRuntimeNodes = baseRuntimeNodes.map((node) => {
+        if (node.flowNodeType === FlowNodeTypeEnum.pluginInput) {
+          return {
+            ...node,
+            showStatus: false,
+            inputs: node.inputs.map((input) => {
+              const hasExternalValue = Object.prototype.hasOwnProperty.call(
+                workflowToolVariables,
+                input.key
+              );
+              let val = hasExternalValue ? workflowToolVariables[input.key] : input.value;
+              val ??= input.defaultValue;
+              if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
+                val = anyValueDecrypt(val);
+              } else if (
+                input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
+                Array.isArray(val)
+              ) {
+                val = filterFiles(val);
+                if (hasExternalValue) {
+                  workflowToolVariables[input.key] = val.map((item: any) =>
+                    typeof item === 'string' ? item : item.url
+                  );
+                }
+              }
+
+              return {
+                ...input,
+                value: val
+              };
+            })
+          };
+        }
+        return {
+          ...node,
+          showStatus: false
+        };
+      });
+
+      const childVariableState = await WorkflowVariableState.create({
+        timezone: workflowProps.timezone,
+        runningAppInfo: childRunningAppInfo,
+        uid: workflowProps.uid,
+        chatId: workflowProps.chatId,
+        responseChatItemId: workflowProps.responseChatItemId,
+        histories: childHistories,
+        variablesConfig: workflowTool.chatConfig?.variables ?? [],
+        inputVariables: {},
+        checkpointVariables,
+        externalVariables: externalProvider?.externalWorkflowVariables,
+        sourceVariableState: parentVariableContext,
+        resolveInputFile
+      });
+      const runtimeVariables = childVariableState.toRuntimeRecord();
+
+      const derivedParentContext = getWorkflowContext();
+      // 隐藏的系统工具只收紧当前 child 的响应策略，不修改 parent 或并行兄弟的 Scope。
+      const childNodeResponseScope = derivedParentContext.nodeResponseSink.getChildContext({
+        workflowRuntimeSummary: createWorkflowRuntimeSummary(),
+        ...(workflowProps.nodeResponseParentId !== undefined
+          ? { defaultParentId: workflowProps.nodeResponseParentId }
+          : {}),
+        record: shouldStoreChildNodeResponses,
+        emit: shouldStoreChildNodeResponses
+      });
+      const childContext = derivedParentContext.getChildContext({
+        ...(forbidStream ? { workflowStreamResponse: undefined } : {}),
+        memoryContext: childMemoryContext,
+        checkpointContext: childCheckpointContext,
+        ...(isToolCall !== undefined ? { runtimeControl: { isToolCall } } : {}),
+        variableContext: childVariableState,
+        nodeResponseSink: childNodeResponseScope
+      });
+
+      const childQuery =
+        isResumingChild && !isPaymentPauseResume
+          ? workflowProps.query
+          : serverGetWorkflowToolRunUserQuery({
+              pluginInputs,
+              variables: {
+                ...runtimeVariables,
+                ...workflowToolVariables
+              },
+              ...(queryFiles.length > 0 ? { files: filterFiles(queryFiles) } : {})
+            }).value;
+
+      const result = await runWithContext(childContext, () =>
+        runWorkflow({
+          ...workflowProps,
+          checkpointContext: childCheckpointContext,
+          stream: forbidStream ? false : Boolean(workflowProps.stream),
+          runningAppInfo: childRunningAppInfo,
+          histories: childHistories,
+          query: childQuery,
+          chatConfig: workflowTool.chatConfig ?? {},
+          runtimeNodes: childRuntimeNodes,
+          runtimeEdges: storeEdges2RuntimeEdges(workflowTool.edges)
+        })
+      );
+
+      if (result.workflowSuspendResult) {
+        const childMemoryDelta = childMemoryContext.getDelta();
+        const storeVariables = childVariableState.toStoreRecord();
+        const clearedVariableKeys = Object.entries(storeVariables)
+          .filter(([, value]) => value === undefined)
+          .map(([key]) => key);
+        parentCheckpointContext?.writeNodeState({
+          childVariables: storeVariables,
+          ...(clearedVariableKeys.length > 0 ? { clearedVariableKeys } : {}),
+          ...(Object.keys(childMemoryDelta).length > 0 ? { childMemories: childMemoryDelta } : {})
+        });
+      } else if (!isWorkflowStopping(derivedParentContext)) {
+        parentCheckpointContext?.clearScope();
+      }
+
+      return result;
+    }
+  });
+
+  if (mergeMemoryToParent) {
+    parentMemoryContext.merge(workflowResult[DispatchNodeResponseKeyEnum.memories]);
+  }
+
+  const runtimeSummary = getWorkflowRuntimeSummary({
+    workflowRuntimeSummary: workflowResult.workflowRuntimeSummary
+  });
+  const isSuspended = Boolean(workflowResult.workflowSuspendResult);
+  const childrenPoints = workflowResult.flowUsages.reduce(
+    (sum, item) => sum + safePoints(item.totalPoints),
+    0
+  );
+
+  return {
+    ...workflowResult,
+    runtimeSummary,
+    isSuspended,
+    childrenPoints,
+    outputFilterMap,
+    workflowToolVariables
+  };
+};
 
 type RunPluginProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.forbidStream]?: boolean;
@@ -65,7 +342,6 @@ type RunPluginResponse = DispatchNodeResultType<
  * 子流程未捕获错误和商业工具业务错误均交给父节点错误分支，原始异常仅在产生处记录。
  */
 export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPluginResponse> => {
-  const parentVariableContext = getWorkflowContext().variableContext;
   const {
     node: { pluginId, version },
     runningAppInfo,
@@ -163,207 +439,73 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
         associatedPluginId: systemTool.associatedPluginId
       };
     }
-    const childWorkflowTool = workflowTool;
 
-    const outputFilterMap =
-      childWorkflowTool.nodes
-        .find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginOutput)
-        ?.inputs.reduce<Record<string, boolean>>((acc, cur) => {
-          acc[cur.key] = cur.isToolOutput === false ? false : true;
-          return acc;
-        }, {}) ?? {};
-    const pluginInputs = getWorkflowToolInputsFromStoreNodes(childWorkflowTool.nodes);
-    const workflowToolVariables = filterWorkflowToolInputVariables({
-      inputs: pluginInputs,
-      variables: data
-    });
-    const runtimeNodes = storeNodes2RuntimeNodes(
-      childWorkflowTool.nodes,
-      getWorkflowEntryNodeIds(childWorkflowTool.nodes)
-    ).map((node) => {
-      // Update workflowTool input value
-      if (node.flowNodeType === FlowNodeTypeEnum.pluginInput) {
-        return {
-          ...node,
-          showStatus: false,
-          inputs: node.inputs.map((input) => {
-            const hasExternalValue = Object.prototype.hasOwnProperty.call(
-              workflowToolVariables,
-              input.key
-            );
-            let val = hasExternalValue ? workflowToolVariables[input.key] : input.value;
-            val ??= input.defaultValue;
-            if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-              val = anyValueDecrypt(val);
-            } else if (
-              input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
-              Array.isArray(val) &&
-              hasExternalValue
-            ) {
-              workflowToolVariables[input.key] = val.map((item) =>
-                typeof item === 'string' ? item : item.url
-              );
-            }
-
-            return {
-              ...input,
-              value: val
-            };
-          })
-        };
-      }
-      return {
-        ...node,
-        showStatus: false
-      };
-    });
-
-    const { externalProvider } = await getUserChatInfo(runningAppInfo.tmbId);
-    const childRunningAppInfo = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(childWorkflowTool.id),
-      name: childWorkflowTool.name,
-      teamId: childWorkflowTool.teamId || runningAppInfo.teamId,
-      tmbId: childWorkflowTool.tmbId || runningAppInfo.tmbId,
-      isChildApp: true
-    };
-    const childFileInputs = [
-      ...files,
-      ...getWorkflowFileVariableInputs({
-        variablesConfig: childWorkflowTool.chatConfig?.variables,
-        inputVariables: {}
-      }),
-      ...childWorkflowTool.nodes.flatMap((node) =>
-        node.flowNodeType === FlowNodeTypeEnum.pluginInput
-          ? node.inputs.flatMap((input) =>
-              input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect)
-                ? getWorkflowFileInputsFromValue({
-                    value: workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
-                    moduleMaxFileAmount: input.maxFiles
-                  })
-                : []
-            )
-          : []
-      )
-    ];
-    const shouldStoreChildNodeResponses = !childWorkflowTool.associatedPluginId;
+    const shouldStoreChildNodeResponses = !workflowTool.associatedPluginId;
     const {
       flowUsages,
       assistantResponses,
       runTimes,
       system_memories,
-      workflowRuntimeSummary,
+      workflowSuspendResult,
+      runtimeSummary,
+      isSuspended,
+      childrenPoints,
+      outputFilterMap,
+      workflowToolVariables,
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
-    } = await runWithDerivedWorkflowFileContext({
-      histories: props.histories,
-      files: childFileInputs,
-      resourceContext: workflowToolResourceContext,
-      fn: async ({ resolveInputFile, histories: childHistories, filterFiles }) => {
-        const childRuntimeNodes = runtimeNodes.map((node) =>
-          node.flowNodeType === FlowNodeTypeEnum.pluginInput
-            ? {
-                ...node,
-                inputs: node.inputs.map((input) => ({
-                  ...input,
-                  value:
-                    input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
-                    Array.isArray(input.value)
-                      ? filterFiles(input.value)
-                      : input.value
-                }))
-              }
-            : node
-        );
-        const childVariableState = await WorkflowVariableState.create({
-          timezone: props.timezone,
-          runningAppInfo: childRunningAppInfo,
-          uid: props.uid,
-          chatId: props.chatId,
-          responseChatItemId: props.responseChatItemId,
-          histories: childHistories,
-          variablesConfig: childWorkflowTool.chatConfig?.variables ?? [],
-          inputVariables: {},
-          externalVariables: externalProvider?.externalWorkflowVariables,
-          sourceVariableState: parentVariableContext,
-          resolveInputFile
-        });
-        const runtimeVariables = childVariableState.toRuntimeRecord();
-        const childMemoryContext = getWorkflowContext().memoryContext.fork(
-          props.node?.nodeId ? `node:${props.node.nodeId}` : undefined
-        );
+    } = await runPluginWorkflow({
+      ...props,
+      workflowTool,
+      workflowToolResourceContext,
+      rawVariables: data,
+      externalProviderTmbId: runningAppInfo.tmbId,
+      queryFiles: files,
+      forbidStream: system_forbid_stream,
+      memoryScopeSegment: props.node?.nodeId ? `node:${props.node.nodeId}` : undefined,
+      shouldStoreChildNodeResponses
+    });
 
-        // 隐藏的系统工具只收紧当前 child 的响应策略，不修改 parent 或并行兄弟的 Scope。
-        const childNodeResponseScope = getWorkflowContext().nodeResponseSink.getChildContext({
-          workflowRuntimeSummary: createWorkflowRuntimeSummary(),
-          ...(props.nodeResponseParentId !== undefined
-            ? { defaultParentId: props.nodeResponseParentId }
-            : {}),
-          record: shouldStoreChildNodeResponses,
-          emit: shouldStoreChildNodeResponses
-        });
-        const childContext = getWorkflowContext().getChildContext({
-          ...(system_forbid_stream ? { workflowStreamResponse: undefined } : {}),
-          memoryContext: childMemoryContext,
-          variableContext: childVariableState,
-          nodeResponseSink: childNodeResponseScope
-        });
-        return runWithContext(childContext, () =>
-          runWorkflow({
-            ...props,
-            // Rewrite stream mode
-            ...(system_forbid_stream
-              ? {
-                  stream: false
-                }
-              : {}),
-            runningAppInfo: childRunningAppInfo,
-            histories: childHistories,
-            query: serverGetWorkflowToolRunUserQuery({
-              pluginInputs,
-              variables: {
-                ...runtimeVariables,
-                ...workflowToolVariables
-              },
-              files: filterFiles(files)
-            }).value,
-            chatConfig: childWorkflowTool.chatConfig ?? {},
-            runtimeNodes: childRuntimeNodes,
-            runtimeEdges: storeEdges2RuntimeEdges(childWorkflowTool.edges)
-          })
-        );
-      }
-    });
-    const runtimeSummary = getWorkflowRuntimeSummary({
-      workflowRuntimeSummary
-    });
     // 系统级 workflow tool 的内部模型调用对用户不可见，不计入当前用户 workflow/chat
     // 的 token summary；普通 plugin workflow 仍按 child summary 归属一次。
     const isToolModerationBlocked = Boolean(
       getWorkflowContext().runtimeControl.isToolCall && runtimeSummary.hasModerationBlock
     );
-    const pluginOutput = isToolModerationBlocked ? undefined : runtimeSummary.pluginOutput;
-    const pluginOutputError = isToolModerationBlocked
-      ? undefined
-      : getAppToolOutputError({
-          plugin: workflowTool,
-          pluginOutput
-        });
-    // 执行失败优先于工具业务输出；子流程已捕获的错误不继续向父流程传播；工具调用子流程命中内容审核时不作为错误上报。
-    const errorText = isToolModerationBlocked
-      ? undefined
-      : runtimeSummary.errorCount > 0
-        ? runtimeSummary.errorText || 'Run workflow tool failed'
-        : pluginOutputError;
+    const pluginOutput =
+      isToolModerationBlocked || isSuspended ? undefined : runtimeSummary.pluginOutput;
+    const pluginOutputError =
+      isToolModerationBlocked || isSuspended
+        ? undefined
+        : getAppToolOutputError({
+            plugin: workflowTool,
+            pluginOutput
+          });
+    // 执行失败优先于工具业务输出；暂停态不视作错误；工具调用子流程命中内容审核时不作为错误上报。
+    const errorText =
+      isToolModerationBlocked || isSuspended
+        ? undefined
+        : runtimeSummary.errorCount > 0
+          ? runtimeSummary.errorText || 'Run workflow tool failed'
+          : pluginOutputError;
 
-    const usagePoints = await computedAppToolUsage({
-      plugin: workflowTool,
-      childrenUsage: flowUsages,
-      error: !isToolModerationBlocked && (errorText !== undefined || !pluginOutput)
-    });
-    const ownUsagePoints = getAppToolOwnUsage({
-      plugin: workflowTool,
-      error: !isToolModerationBlocked && (errorText !== undefined || !pluginOutput)
-    });
+    // 暂停轮仅结算已产生的子流程积分（商业插件自身固定费用留待正常完成后结算一次，避免重复扣费）。
+    const isCommercialPlugin = source === AppToolSourceEnum.commercial;
+    const usagePoints = isSuspended
+      ? isCommercialPlugin
+        ? workflowTool.hasTokenFee
+          ? childrenPoints
+          : 0
+        : childrenPoints
+      : await computedAppToolUsage({
+          plugin: workflowTool,
+          childrenUsage: flowUsages,
+          error: !isToolModerationBlocked && (errorText !== undefined || !pluginOutput)
+        });
+    const ownUsagePoints = isSuspended
+      ? 0
+      : getAppToolOwnUsage({
+          plugin: workflowTool,
+          error: !isToolModerationBlocked && (errorText !== undefined || !pluginOutput)
+        });
     props.nodeSummary.mergeNodeSummary({
       ...(shouldStoreChildNodeResponses
         ? {
@@ -375,7 +517,6 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       ...(shouldStoreChildNodeResponses
         ? { citeCollectionIds: runtimeSummary.citeCollectionIds }
         : {}),
-      hasAgentSandbox: runtimeSummary.hasAgentSandbox,
       ...(getWorkflowContext().runtimeControl.isToolCall && runtimeSummary.hasModerationBlock
         ? { hasModerationBlock: true }
         : {}),
@@ -413,7 +554,12 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       // 嵌套运行时，如果 childApp stream=false，实际上不会有任何内容输出给用户，所以不需要存储
       assistantResponses: system_forbid_stream || isToolModerationBlocked ? [] : assistantResponses,
       system_memories,
-      // responseData, // debug
+      [DispatchNodeResponseKeyEnum.interactive]: workflowSuspendResult
+        ? {
+            type: 'suspended',
+            pendingInterrupts: workflowSuspendResult.pendingInterrupts
+          }
+        : undefined,
       [DispatchNodeResponseKeyEnum.runTimes]: runTimes,
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,

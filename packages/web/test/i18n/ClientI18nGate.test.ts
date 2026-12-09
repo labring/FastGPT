@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { act, useEffect } from 'react';
+import React, { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createRequire } from 'node:module';
 import { createInstance } from 'i18next';
@@ -51,22 +51,20 @@ describe('ClientI18nGate', () => {
     }, []);
     return React.createElement('span', null, t('common:Confirm'), '|', t('app:greeting'));
   };
-  const render = async () => {
-    await act(async () =>
-      root.render(
-        React.createElement(
-          I18nextProvider,
-          { i18n },
-          // eslint-disable-next-line react/no-children-prop
-          React.createElement(ClientI18nGate, {
-            defaultLanguage: 'en',
-            storageKey,
-            fallback: 'loading',
-            children: React.createElement(Page)
-          })
-        )
-      )
+  const createGateElement = () =>
+    React.createElement(
+      I18nextProvider,
+      { i18n },
+      // eslint-disable-next-line react/no-children-prop -- 测试文件为 .ts，通过 createElement 传入必选 children
+      React.createElement(ClientI18nGate, {
+        defaultLanguage: 'en',
+        storageKey,
+        fallback: 'loading',
+        children: React.createElement(Page)
+      })
     );
+  const render = async () => {
+    await act(async () => root.render(createGateElement()));
   };
   const resolve = async (language: localeType) => {
     await act(async () => pending.get(language)!.resolve(resources()));
@@ -228,5 +226,81 @@ describe('ClientI18nGate', () => {
     expect(i18n.language).toBe('ko-KR');
     expect(container.textContent).toBe('Confirm|Hello');
     expect(backendRead).not.toHaveBeenCalled();
+  });
+
+  it('在真实 click 微任务抢占下切往已缓存语言时不卸载子树且不触发反向回弹循环', async () => {
+    await render();
+    await resolve('en');
+    await resolve('zh-CN');
+    expect(mounted).toHaveBeenCalledTimes(1);
+
+    const changeCalls: string[] = [];
+    const originalChangeLanguage = i18n.changeLanguage.bind(i18n);
+    vi.spyOn(i18n, 'changeLanguage').mockImplementation((lng, cb) => {
+      changeCalls.push(String(lng));
+      // 熔断保护：避免回退修复代码时测试陷入无限微任务死循环。
+      if (changeCalls.length > 6) {
+        return Promise.resolve(i18n.t);
+      }
+      return originalChangeLanguage(lng, cb);
+    });
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+    const originalEventDescriptor = Object.getOwnPropertyDescriptor(window, 'event');
+    Object.defineProperty(window, 'event', {
+      value: new MouseEvent('click'),
+      configurable: true
+    });
+
+    try {
+      await changeLanguageAtomically({ i18n, language: 'zh-CN', storageKey });
+      // 让 React 同步回调与 passive effects 有机会在同一次 click 微任务检查点内推进。
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 20));
+      await changeLanguageAtomically({ i18n, language: 'en', storageKey });
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 20));
+    } finally {
+      if (originalEventDescriptor) {
+        Object.defineProperty(window, 'event', originalEventDescriptor);
+      } else {
+        Reflect.deleteProperty(window, 'event');
+      }
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    }
+
+    expect(changeCalls).toEqual(['zh-CN', 'en']);
+    expect(i18n.language).toBe('en');
+    expect(languageUtils.getClientLanguagePreference(storageKey)).toBe('en');
+    expect(mounted).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe('Confirm|Hello');
+    expect(backendRead).not.toHaveBeenCalled();
+  });
+
+  it('ready 分支在组件卸载或语言切换后不再用过期微任务覆写权威存储', async () => {
+    for (const language of ['en', 'zh-CN']) {
+      for (const [namespace, resource] of Object.entries(resources())) {
+        i18n.addResourceBundle(language, namespace, resource);
+      }
+    }
+
+    // 利用同一次 passive effects 刷新中紧随 ClientI18nGate 之后执行的父级 effect：
+    // 在 ready 分支刚排入微任务、微任务尚未执行前同步卸载门禁并切到新语言。
+    const Harness = () => {
+      const [showGate, setShowGate] = useState(true);
+
+      useEffect(() => {
+        if (!showGate) return;
+        setShowGate(false);
+        languageUtils.persistLanguagePreference({ value: 'zh-CN', key: storageKey });
+      }, [showGate]);
+
+      if (!showGate) return null;
+      return createGateElement();
+    };
+
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+
+    expect(languageUtils.getClientLanguagePreference(storageKey)).toBe('zh-CN');
   });
 });

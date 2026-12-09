@@ -170,6 +170,54 @@ describe('wallet OpenAPI contracts', () => {
     );
   });
 
+  it('validates and normalizes partial customConfig on CreateCouponBodySchema', () => {
+    const buildBody = (customConfig: unknown) => ({
+      type: CouponTypeEnum.activity,
+      subscriptions: [
+        {
+          type: SubTypeEnum.standard,
+          level: 'custom',
+          durationDay: 30,
+          totalPoints: 5000,
+          customConfig
+        }
+      ]
+    });
+
+    expect(
+      CreateCouponBodySchema.parse(
+        buildBody({
+          maxTeamMember: 25,
+          customDomain: 0,
+          enableSandbox: false,
+          ticketResponseTime: null,
+          maxAppAmount: undefined
+        })
+      ).subscriptions[0].customConfig
+    ).toEqual({
+      maxTeamMember: 25,
+      customDomain: 0,
+      enableSandbox: false
+    });
+
+    expect(
+      CreateCouponBodySchema.parse(buildBody({ ticketResponseTime: null })).subscriptions[0]
+        .customConfig
+    ).toBeUndefined();
+
+    expect(CreateCouponBodySchema.safeParse(buildBody({ maxTeamMember: '25' })).success).toBe(
+      false
+    );
+    expect(
+      CreateCouponBodySchema.safeParse(buildBody({ maxTeamMember: 'not-a-number' })).success
+    ).toBe(false);
+    expect(CreateCouponBodySchema.safeParse(buildBody({ enableSandbox: 'yes' })).success).toBe(
+      false
+    );
+    expect(CreateCouponBodySchema.safeParse(buildBody('not-an-object')).success).toBe(false);
+    expect(CreateCouponBodySchema.safeParse(buildBody('')).success).toBe(false);
+  });
+
   it('preserves paid amount across the database and admin response contracts', () => {
     const bill = {
       _id: '68ee0bd23d17260b7829b137',

@@ -4,10 +4,11 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   PerResourceTypeEnum,
@@ -21,10 +22,35 @@ describe('delHistory api test', () => {
   let appId: string;
   let chatId: string;
 
+  const seedActiveCheckpoint = (params: {
+    sourceType: ChatSourceTypeEnum;
+    sourceId: string;
+    chatId: string;
+  }) =>
+    workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId: testUser.teamId,
+      ...params,
+      aiChatItemDataId: getNanoid(),
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: getNanoid(),
+          scopePath: 'root/select_1',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
+
   beforeEach(async () => {
     testUser = await getUser('test-user-del-history');
 
-    // Create test app
     const app = await MongoApp.create({
       name: 'Test App',
       type: AppTypeEnum.simple,
@@ -33,8 +59,7 @@ describe('delHistory api test', () => {
       modules: []
     });
     appId = String(app._id);
-    // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -43,8 +68,6 @@ describe('delHistory api test', () => {
     });
 
     chatId = getNanoid();
-
-    // Create chat
     await MongoChat.create({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
@@ -55,99 +78,93 @@ describe('delHistory api test', () => {
     });
   });
 
-  it('should soft delete chat history successfully', async () => {
-    // Verify chat exists before deletion
-    const chatBefore = await MongoChat.findOne(
-      {
+  it('should soft delete chat history and its active checkpoint without affecting sibling chats', async () => {
+    const siblingChatId = getNanoid();
+    await Promise.all([
+      MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
         appId,
-        chatId
-      },
-      {
-        deleteTime: 1
-      }
-    ).lean();
-    expect(chatBefore).toBeDefined();
-    expect(chatBefore?.deleteTime).toBeNull();
+        chatId: siblingChatId,
+        source: ChatSourceEnum.test
+      }),
+      seedActiveCheckpoint({ sourceType: ChatSourceTypeEnum.app, sourceId: appId, chatId }),
+      seedActiveCheckpoint({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: siblingChatId
+      })
+    ]);
 
     const res = await Call<any, { appId: string; chatId: string }, any>(handler, {
       auth: testUser,
-      query: {
-        appId,
-        chatId
-      }
+      query: { appId, chatId }
     });
-
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    // Verify that chat was soft deleted (deleteTime is set)
-    const deletedChat = await MongoChat.findOne(
-      {
-        appId,
+    const [deletedChat, deletedCkpt, siblingChat, siblingCkpt] = await Promise.all([
+      MongoChat.findOne({ appId, chatId }, { deleteTime: 1 }).lean(),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
         chatId
-      },
-      { deleteTime: 1 }
-    ).lean();
-
-    expect(deletedChat).toBeDefined();
-    expect(deletedChat?.deleteTime).not.toBeNull();
+      }),
+      MongoChat.findOne({ appId, chatId: siblingChatId }, { deleteTime: 1 }).lean(),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: siblingChatId
+      })
+    ]);
+    expect(deletedChat?.deleteTime).toBeInstanceOf(Date);
+    expect(deletedCkpt).toBeNull();
+    expect(siblingChat?.deleteTime).toBeNull();
+    expect(siblingCkpt).not.toBeNull();
   });
 
-  it('should fail when chatId is missing', async () => {
-    const res = await Call<any, { appId: string; chatId?: string }, any>(handler, {
+  it.each([
+    { label: 'chatId', getQuery: () => ({ appId }) },
+    { label: 'appId', getQuery: () => ({ chatId }) }
+  ])('should fail when $label is missing', async ({ getQuery }) => {
+    const res = await Call<any, Record<string, string>, any>(handler, {
       auth: testUser,
-      query: {
-        appId
-      }
+      query: getQuery()
     });
-
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
   });
 
-  it('should fail when appId is missing', async () => {
-    const res = await Call<any, { appId?: string; chatId: string }, any>(handler, {
-      auth: testUser,
-      query: {
-        chatId
-      }
-    });
-
-    expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
-  });
-
-  it('should fail when user does not have permission', async () => {
+  it('should fail when user does not have permission and preserve active checkpoint', async () => {
+    await seedActiveCheckpoint({ sourceType: ChatSourceTypeEnum.app, sourceId: appId, chatId });
     const unauthorizedUser = await getUser('unauthorized-user-del-history');
 
     const res = await Call<any, { appId: string; chatId: string }, any>(handler, {
       auth: unauthorizedUser,
-      query: {
-        appId,
-        chatId
-      }
+      query: { appId, chatId }
     });
-
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
+    expect(
+      await workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId
+      })
+    ).not.toBeNull();
   });
 
   it('should succeed even if chat does not exist', async () => {
-    const nonExistentChatId = getNanoid();
-
     const res = await Call<any, { appId: string; chatId: string }, any>(handler, {
       auth: testUser,
-      query: {
-        appId,
-        chatId: nonExistentChatId
-      }
+      query: { appId, chatId: getNanoid() }
     });
-
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
   });
 
-  it('should soft delete skill edit history by skillId with write permission', async () => {
+  it('should soft delete skill edit history and its checkpoint by skillId with write permission', async () => {
     const skill = await MongoAgentSkills.create({
       name: 'Delete Skill History',
       source: AgentSkillSourceEnum.personal,
@@ -174,48 +191,40 @@ describe('delHistory api test', () => {
         appId: skillId,
         chatId: legacyChatId,
         source: ChatSourceEnum.test
+      }),
+      seedActiveCheckpoint({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        chatId: skillChatId
       })
     ]);
     await MongoChat.updateOne(
-      {
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        appId: skillId,
-        chatId: legacyChatId
-      },
+      { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: legacyChatId },
       { $unset: { sourceType: '' } }
     );
 
     const res = await Call<any, { skillId: string; chatId: string }, any>(handler, {
       auth: testUser,
-      query: {
-        skillId,
-        chatId: skillChatId
-      }
+      query: { skillId, chatId: skillChatId }
     });
-
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    const [deletedSkillChat, legacyChat] = await Promise.all([
+    const [deletedSkillChat, legacyChat, deletedSkillCkpt] = await Promise.all([
       MongoChat.findOne(
-        {
-          sourceType: ChatSourceTypeEnum.skillEdit,
-          appId: skillId,
-          chatId: skillChatId
-        },
+        { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: skillChatId },
         { deleteTime: 1 }
       ).lean(),
-      MongoChat.findOne(
-        {
-          appId: skillId,
-          chatId: legacyChatId
-        },
-        { deleteTime: 1 }
-      ).lean()
+      MongoChat.findOne({ appId: skillId, chatId: legacyChatId }, { deleteTime: 1 }).lean(),
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        chatId: skillChatId
+      })
     ]);
-
     expect(deletedSkillChat?.deleteTime).toBeInstanceOf(Date);
     expect(legacyChat?.deleteTime).toBeNull();
+    expect(deletedSkillCkpt).toBeNull();
   });
 
   it('should reject read-only skill collaborator when deleting skill edit history', async () => {
@@ -230,7 +239,7 @@ describe('delHistory api test', () => {
     const skillChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: testUser.teamId,
         resourceId: skillId,
@@ -249,20 +258,12 @@ describe('delHistory api test', () => {
 
     const res = await Call<any, { skillId: string; chatId: string }, any>(handler, {
       auth: readonlyUser,
-      query: {
-        skillId,
-        chatId: skillChatId
-      }
+      query: { skillId, chatId: skillChatId }
     });
-
     expect(res.code).not.toBe(200);
 
     const chat = await MongoChat.findOne(
-      {
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        appId: skillId,
-        chatId: skillChatId
-      },
+      { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: skillChatId },
       { deleteTime: 1 }
     ).lean();
     expect(chat?.deleteTime).toBeNull();

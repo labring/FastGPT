@@ -41,7 +41,7 @@ describe('/api/admin/pkg/delete', () => {
     deleteMocks.deleteMarketplacePkg.mockReset();
   });
 
-  it('deletes a marketplace package by pluginId, version and source', async () => {
+  it('deletes a marketplace package by pluginId, version, source and optional etag', async () => {
     deleteMocks.deleteMarketplacePkg.mockResolvedValue({
       pluginId: 'tool-a',
       version: '1.0.0',
@@ -57,7 +57,8 @@ describe('/api/admin/pkg/delete', () => {
         body: {
           pluginId: 'tool-a',
           version: '1.0.0',
-          source: 'community'
+          source: 'community',
+          etag: 'etag-1'
         }
       } as any,
       res as any
@@ -66,7 +67,8 @@ describe('/api/admin/pkg/delete', () => {
     expect(deleteMocks.deleteMarketplacePkg).toHaveBeenCalledWith({
       pluginId: 'tool-a',
       version: '1.0.0',
-      source: 'community'
+      source: 'community',
+      etag: 'etag-1'
     });
     expect(res.body).toEqual({
       code: 200,
@@ -75,6 +77,63 @@ describe('/api/admin/pkg/delete', () => {
         version: '1.0.0',
         source: 'community'
       }
+    });
+  });
+
+  it('returns 409 when delete fails due to etag conflict', async () => {
+    const { MarketplaceDeleteConflictError } =
+      await import('../../../../../src/service/plugin/repo');
+    deleteMocks.deleteMarketplacePkg.mockRejectedValue(
+      new MarketplaceDeleteConflictError('Marketplace tool version etag mismatch: tool-a@1.0.0')
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/delete');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' },
+        body: {
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-stale'
+        }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      code: 409,
+      message: 'Marketplace tool version etag mismatch: tool-a@1.0.0'
+    });
+  });
+
+  it('returns 503 when delete fails due to version lock timeout', async () => {
+    const { MarketplaceVersionLockTimeoutError } =
+      await import('../../../../../src/service/plugin/versionLock');
+    deleteMocks.deleteMarketplacePkg.mockRejectedValue(
+      new MarketplaceVersionLockTimeoutError('Marketplace version lock busy for tool-a@1.0.0')
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/delete');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' },
+        body: {
+          pluginId: 'tool-a',
+          version: '1.0.0'
+        }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toEqual({
+      code: 503,
+      message: 'Marketplace version lock busy for tool-a@1.0.0'
     });
   });
 

@@ -19,7 +19,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { getWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context';
-import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 
 const mocks = vi.hoisted(() => ({
   runWorkflow: vi.fn(),
@@ -543,23 +543,42 @@ describe('agent sub app dispatchPlugin', () => {
     );
   });
 
-  it('returns plugin child interactive state and forwards lastInteractive on resume', async () => {
-    const memoryContext = WorkflowMemoryContext.fromRecord();
-    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: 'child-plugin' };
-    const childMemory = memoryContext.fork('app:child-plugin');
-    memoryContext.merge(
-      childMemory.createVariableCheckpoint({ runningAppInfo: source, variables: { counter: 41 } })
-    );
-    const previousInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['select_1'],
-      memoryEdges: [{ source: 'before', target: 'select_1', status: 'active' }],
-      nodeOutputs: [{ nodeId: 'select_1', key: 'result', value: 'restored' }]
+  it('returns plugin child interactive state and restores child variables from checkpointContext on resume', async () => {
+    const previousInterrupt = {
+      interruptId: 'int_select_1',
+      scopePath: 'root/child',
+      sourceNodeId: 'select_1',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Choose', userSelectOptions: [] }
+      }
     };
-    const nextInteractive = {
-      type: 'userInput',
-      entryNodeIds: ['input_2']
+    const nextInterrupt = {
+      interruptId: 'int_input_2',
+      scopePath: 'root/child',
+      sourceNodeId: 'input_2',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: 'Fill', inputForm: [] }
+      }
     };
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: {
+            nodeState: {
+              childVariables: { counter: 41 }
+            }
+          }
+        },
+        pendingInterrupts: [previousInterrupt]
+      },
+      answeringInterrupt: previousInterrupt
+    });
     mocks.authAppByTmbId.mockResolvedValue({
       app: {
         _id: 'child-plugin',
@@ -594,14 +613,20 @@ describe('agent sub app dispatchPlugin', () => {
       }
     });
     mocks.runWorkflow.mockImplementationOnce(async (args: any) => {
-      const state = getCapturedTestWorkflowContext(args).variableContext;
+      const captured = getCapturedTestWorkflowContext(args);
+      expect(captured.checkpointContext?.scopePath).toBe('root/child');
+      expect(captured.checkpointContext?.isOnResumePath()).toBe(true);
+      const state = captured.variableContext;
       expect(state.get('counter')).toBe(41);
       await state.set('counter', 42);
       return {
         assistantResponses: [{ text: { content: 'waiting for plugin input' } }],
         flowUsages: [],
         workflowRuntimeSummary: undefined,
-        workflowInteractiveResponse: nextInteractive
+        workflowSuspendResult: {
+          scopes: {},
+          pendingInterrupts: [nextInterrupt]
+        }
       };
     });
 
@@ -628,36 +653,31 @@ describe('agent sub app dispatchPlugin', () => {
       chatId: 'chat',
       responseChatItemId: 'response',
       variableContext: await createVariableState(),
-
+      checkpointContext,
       maxRunTimes: 20,
       workflowDispatchDeep: 0,
-      lastInteractive: previousInteractive,
-      memoryContext,
       query: [{ text: { content: '{"selection":"Confirm"}' } }]
     } as any);
 
     expect(mocks.runWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
-        lastInteractive: previousInteractive,
         query: [{ text: { content: '{"selection":"Confirm"}' } }],
-        runtimeEdges: previousInteractive.memoryEdges,
         runtimeNodes: [
           expect.objectContaining({
             nodeId: 'select_1',
-            isEntry: true,
-            outputs: [{ key: 'result', value: 'restored' }]
+            isEntry: false
           })
         ]
       })
     );
     expect(result).toMatchObject({
       response: 'waiting for plugin input',
-      interactive: nextInteractive
+      interactive: [nextInterrupt]
     });
     expect(result.assistantMessages).toBeUndefined();
-    expect(
-      memoryContext.fork('app:child-plugin').readVariableCheckpoint({ runningAppInfo: source })
-    ).toEqual({ counter: 42 });
+    expect(checkpointContext.snapshotScopes().root?.nodeState).toMatchObject({
+      childVariables: { counter: 42 }
+    });
   });
 });
 
@@ -683,16 +703,35 @@ describe('agent sub app dispatchApp', () => {
   });
 
   it('returns child response and interactive state without child transcript messages', async () => {
-    const previousInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['select_1'],
-      memoryEdges: [{ source: 'before', target: 'select_1', status: 'active' }],
-      nodeOutputs: [{ nodeId: 'select_1', key: 'result', value: 'restored' }]
+    const previousInterrupt = {
+      interruptId: 'int_select_1',
+      scopePath: 'root/child',
+      sourceNodeId: 'select_1',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Choose', userSelectOptions: [] }
+      }
     };
-    const nextInteractive = {
-      type: 'userInput',
-      entryNodeIds: ['input_2']
+    const nextInterrupt = {
+      interruptId: 'int_input_2',
+      scopePath: 'root/child',
+      sourceNodeId: 'input_2',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: 'Fill', inputForm: [] }
+      }
     };
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {},
+        pendingInterrupts: [previousInterrupt]
+      },
+      answeringInterrupt: previousInterrupt
+    });
     mocks.getAppVersionById.mockResolvedValue({
       resources: [],
       nodes: [
@@ -727,7 +766,10 @@ describe('agent sub app dispatchApp', () => {
       ],
       flowUsages: [],
       workflowRuntimeSummary: undefined,
-      workflowInteractiveResponse: nextInteractive
+      workflowSuspendResult: {
+        scopes: {},
+        pendingInterrupts: [nextInterrupt]
+      }
     });
 
     const result = await dispatchApp({
@@ -754,23 +796,24 @@ describe('agent sub app dispatchApp', () => {
       chatId: 'chat',
       responseChatItemId: 'response',
       variableContext: await createVariableState(),
-
+      checkpointContext,
       maxRunTimes: 20,
       workflowDispatchDeep: 0,
-      lastInteractive: previousInteractive,
       query: [{ text: { content: '{"ces ":"33"}' } }]
     } as any);
 
+    const callArgs = mocks.runWorkflow.mock.calls[0][0];
+    expect(getCapturedTestWorkflowContext(callArgs).checkpointContext?.scopePath).toBe(
+      'root/child'
+    );
+    expect(getCapturedTestWorkflowContext(callArgs).checkpointContext?.isOnResumePath()).toBe(true);
     expect(mocks.runWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
-        lastInteractive: previousInteractive,
         query: [{ text: { content: '{"ces ":"33"}' } }],
-        runtimeEdges: previousInteractive.memoryEdges,
         runtimeNodes: [
           expect.objectContaining({
             nodeId: 'select_1',
-            isEntry: true,
-            outputs: [{ key: 'result', value: 'restored' }]
+            isEntry: false
           })
         ]
       })
@@ -787,7 +830,7 @@ describe('agent sub app dispatchApp', () => {
       toolRes: 'child answer'
     });
     expect(result.assistantMessages).toBeUndefined();
-    expect(result.interactive).toBe(nextInteractive);
+    expect(result.interactive).toEqual([nextInterrupt]);
   });
 
   it('does not allow workflow tool arguments to override internal variables', async () => {
@@ -850,7 +893,7 @@ describe('agent sub app dispatchApp', () => {
     ).toBe('internal default');
   });
 
-  it('forwards fileUrlList into child query and propagates sandbox usage', async () => {
+  it('forwards fileUrlList into child query and runs child workflow in tool-call scope', async () => {
     const fileUrl = 'https://files.example.com/input.pdf';
     mocks.getAppVersionById.mockResolvedValue({
       resources: [],
@@ -861,10 +904,7 @@ describe('agent sub app dispatchApp', () => {
     mocks.runWorkflow.mockResolvedValue({
       assistantResponses: [{ text: { content: 'final child agent answer' } }],
       flowUsages: [],
-      workflowRuntimeSummary: {
-        ...summarizeRuntimeNodeResponses(undefined, []),
-        hasAgentSandbox: true
-      }
+      workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [])
     });
 
     const result = await dispatchApp({
@@ -896,8 +936,8 @@ describe('agent sub app dispatchApp', () => {
         expect.objectContaining({ text: { content: 'analyze this file' } })
       ])
     );
+    expect(getCapturedTestWorkflowContext(callArgs).runtimeControl.isToolCall).toBe(true);
     expect(result.response).toBe('final child agent answer');
-    expect(result.nodeSummary?.hasAgentSandbox).toBe(true);
   });
 });
 

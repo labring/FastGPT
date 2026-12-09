@@ -1,3 +1,4 @@
+import { browserSession } from '@fastgpt/web/common/auth/session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/web/support/user/api';
 import { GET, POST } from '@/web/common/api/request';
@@ -31,6 +32,26 @@ describe('user api', () => {
       url: '/proApi/support/user/inform/sendAuthCode',
       data
     });
+  });
+
+  it('waits for in-flight refresh before calling session logout', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const waiting = vi.spyOn(browserSession, 'waitForRefresh').mockReturnValue(pending);
+    try {
+      const logout = api.loginOut();
+      expect(POST).not.toHaveBeenCalled();
+      release();
+      await logout;
+      expect(POST).toHaveBeenCalledWith({
+        url: '/support/user/account/session/logout',
+        data: {}
+      });
+    } finally {
+      waiting.mockRestore();
+    }
   });
 
   it('should get token login', async () => {
@@ -96,7 +117,7 @@ describe('user api', () => {
     };
     await api.postLoginByCode(data);
     expect(POST).toHaveBeenCalledWith({
-      url: '/proApi/support/user/account/login/code',
+      url: '/proApi/support/user/account/session/login/code',
       data
     });
   });
@@ -123,7 +144,7 @@ describe('user api', () => {
     };
     await api.getWXLoginResult(params);
     expect(POST).toHaveBeenCalledWith({
-      url: '/proApi/support/user/account/login/wx/getResult',
+      url: '/proApi/support/user/account/session/login/wx/getResult',
       data: params,
       config: { maxQuantity: 1 }
     });
@@ -158,9 +179,5 @@ describe('user api', () => {
       params: { searchKey: 'test', members: true, orgs: true, groups: true },
       config: { maxQuantity: 1 }
     });
-  });
-
-  it('should export members', async () => {
-    await api.ExportMembers();
   });
 });

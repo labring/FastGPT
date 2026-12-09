@@ -12,7 +12,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
@@ -61,7 +61,7 @@ const grantAppReadPermission = async ({
   tmbId: string;
   appId: unknown;
 }) => {
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     tmbId,
     resourceType: PerResourceTypeEnum.app,

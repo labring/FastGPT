@@ -42,8 +42,7 @@ describe('useToolMessages', () => {
       userChatInput: 'question',
       fileLinks: ['https://files.example.com/report.pdf'],
       parseHistoryFiles: true,
-      lastInteractive: undefined,
-      isEntry: true,
+      isInteractiveResume: false,
       chatConfig: {
         fileSelectConfig: {
           maxFiles: 1
@@ -93,8 +92,7 @@ describe('useToolMessages', () => {
         'https://files.example.com/demo.mp4'
       ],
       parseHistoryFiles: true,
-      lastInteractive: undefined,
-      isEntry: true,
+      isInteractiveResume: false,
       chatConfig: {},
       useSandbox: false
     });
@@ -157,10 +155,7 @@ describe('useToolMessages', () => {
       userChatInput: 'new question',
       fileLinks: [],
       parseHistoryFiles: false,
-      lastInteractive: {
-        toolCallId: 'call_1'
-      } as any,
-      isEntry: true,
+      isInteractiveResume: true,
       chatConfig: {},
       useSandbox: false
     });
@@ -197,8 +192,7 @@ describe('useToolMessages', () => {
       userChatInput: 'current question',
       fileLinks: ['https://files.example.com/current.pdf'],
       parseHistoryFiles: false,
-      lastInteractive: undefined,
-      isEntry: true,
+      isInteractiveResume: false,
       chatConfig: {},
       useSandbox: false
     });
@@ -241,8 +235,7 @@ describe('useToolMessages', () => {
       userChatInput: 'current question',
       fileLinks: [],
       parseHistoryFiles: true,
-      lastInteractive: undefined,
-      isEntry: true,
+      isInteractiveResume: false,
       chatConfig: {},
       useSandbox: false
     });
@@ -274,7 +267,6 @@ describe('useToolMessages', () => {
           userChatInput: 'analyze csv',
           fileLinks: [fileUrl],
           parseHistoryFiles: false,
-          lastInteractive: undefined,
           isEntry: true,
           chatConfig: {},
           useSandbox: true

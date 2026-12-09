@@ -8,7 +8,7 @@ import { McpToolSetOAuthConfigSchema } from '../../app/tool/mcpTool/oauthConfig'
 import { McpOAuthAuthModeSchema } from '../../app/tool/mcpTool/oauth';
 import { ToolSetToolSummarySchema } from '../../app/tool/toolSet/type';
 import { ParentIdSchema } from '../../../common/parentFolder/type';
-import { InteractiveNodeResponseTypeSchema } from '../template/system/interactive/type';
+import { ClientInteractiveCardSchema } from '../template/system/interactive/type';
 import { StoreSecretValueTypeSchema } from '../../../common/secret/type';
 import { PluginStatusSchema, PluginTextSchema } from '../../plugin/type';
 import { SourceMemberSchema } from '../../../support/user/type';
@@ -445,7 +445,7 @@ export const FlowNodeItemSchema = FlowNodeTemplateTypeSchema.extend({
       showResult: BoolSchema.optional(),
       response: z.any().optional(),
       isExpired: BoolSchema.optional(),
-      interactiveResponse: InteractiveNodeResponseTypeSchema.optional()
+      interactiveResponse: ClientInteractiveCardSchema.optional()
     })
     .optional(),
   isFolded: BoolSchema.optional()

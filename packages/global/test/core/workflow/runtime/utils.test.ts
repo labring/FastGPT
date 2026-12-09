@@ -2,18 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   isAgentAskInteractive,
   isAskInteractive,
-  isValidInteractive,
-  extractDeepestInteractive,
   getMaxHistoryLimitFromNodes,
   valueTypeFormat,
-  getLastInteractiveValue,
   storeEdges2RuntimeEdges,
   getWorkflowEntryNodeIds,
   filterWorkflowEdges,
   formatVariableValByType,
   textAdaptGptResponse,
-  rewriteNodeOutputByHistories
+  attachClientInteractiveCard
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import {
+  encodeEdgeStateKey,
+  encodeScopeSegment
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getReferenceVariableValue as baseGetReferenceVariableValue,
   storeNodes2RuntimeNodes
@@ -28,11 +29,7 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  WorkflowInteractiveResponseTypeSchema,
-  type WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type {
   RuntimeEdgeItemType,
@@ -40,7 +37,7 @@ import type {
 } from '@fastgpt/global/core/workflow/type/edge';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 
 const getReferenceVariableValue = ({
   variables = {},
@@ -65,22 +62,6 @@ describe('isAskInteractive', () => {
   ])('classifies the current Ask interaction: $interactive', ({ interactive, expected }) => {
     expect(isAskInteractive(interactive)).toBe(expected);
   });
-
-  it.each(['agentAsk', 'workflowBuilderPreview'] as const)(
-    'requires nested %s interactions to be extracted before classifying them',
-    (type) => {
-      const interactive: WorkflowInteractiveResponseType = {
-        type: 'childrenInteractive',
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: { childrenResponse: { type } }
-      };
-
-      expect(isAskInteractive(interactive)).toBe(false);
-      expect(isAskInteractive(extractDeepestInteractive(interactive))).toBe(true);
-    }
-  );
 });
 
 describe('isAgentAskInteractive', () => {
@@ -92,110 +73,6 @@ describe('isAgentAskInteractive', () => {
     { interactive: null, expected: false }
   ])('classifies the current interaction: $interactive', ({ interactive, expected }) => {
     expect(isAgentAskInteractive(interactive)).toBe(expected);
-  });
-
-  it('requires nested interactions to be extracted before classifying their type', () => {
-    const runtime = { entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
-    const interactive: WorkflowInteractiveResponseType = {
-      ...runtime,
-      type: 'childrenInteractive',
-      params: {
-        childrenResponse: {
-          ...runtime,
-          type: 'agentAsk',
-
-          params: {
-            toolCallId: 'ask-1',
-            arguments: JSON.stringify({ reason: '', blockerType: 'user_choice', questions: [] })
-          }
-        }
-      }
-    };
-    expect(isAgentAskInteractive(interactive)).toBe(false);
-    expect(isAgentAskInteractive(extractDeepestInteractive(interactive))).toBe(true);
-  });
-});
-
-describe('extractDeepestInteractive', () => {
-  it('should return the same interactive when no childrenResponse', () => {
-    const interactive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'test',
-        userSelectOptions: []
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const result = extractDeepestInteractive(interactive);
-    expect(result).toBe(interactive);
-  });
-
-  it('should extract deepest interactive from nested childrenResponse', () => {
-    const deepest = {
-      type: 'userInput',
-      entryNodeIds: ['node3'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'deepest',
-        inputForm: [],
-        submitted: false
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const nested = {
-      type: 'childrenInteractive',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        childrenResponse: deepest
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const result = extractDeepestInteractive(nested);
-    expect(result).toBe(deepest);
-  });
-
-  it('should handle multiple levels of nesting', () => {
-    const level3 = {
-      type: 'userSelect',
-      entryNodeIds: ['node3'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'level3',
-        userSelectOptions: []
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const level2 = {
-      type: 'loopInteractive',
-      entryNodeIds: ['node2'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        loopResult: [],
-        childrenResponse: level3,
-        currentIndex: 0
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const level1 = {
-      type: 'childrenInteractive',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        childrenResponse: level2
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const result = extractDeepestInteractive(level1);
-    expect(result).toBe(level3);
   });
 });
 
@@ -842,367 +719,7 @@ describe('valueTypeFormat', () => {
   });
 });
 
-describe('isValidInteractive', () => {
-  it.each(['userSelect', 'userInput', 'paymentPause', 'agentAsk', 'workflowBuilderPreview'])(
-    'ignores missing, malformed and obsolete %s payloads without blocking chat',
-    (type) => {
-      for (const params of [undefined, null, 'legacy', {}, { questions: [] }]) {
-        const interactive = { type, params };
-        // paymentPause 的空对象是合法载荷，所有展示字段均可选。
-        const valid = type === 'paymentPause' && typeof params === 'object' && params !== null;
-        expect(isValidInteractive(interactive)).toBe(valid);
-        const histories = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
-        expect(Reflect.apply(getLastInteractiveValue, undefined, [histories])).toBe(
-          valid ? interactive : undefined
-        );
-      }
-    }
-  );
-
-  it.each([undefined, null, {}, { type: 'unknown' }])('ignores invalid leaves: %j', (value) => {
-    expect(isValidInteractive(value)).toBe(false);
-  });
-
-  it.each([undefined, null, 'legacy', {}])(
-    'ignores invalid nested responses: %j',
-    (childrenResponse) => {
-      const interactive = {
-        type: 'childrenInteractive',
-        params: { childrenResponse }
-      };
-      expect(
-        Reflect.apply(getLastInteractiveValue, undefined, [
-          [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
-        ])
-      ).toBeUndefined();
-    }
-  );
-
-  it('validates node payloads without requiring or removing scheduler metadata', () => {
-    const interactive = {
-      type: 'userSelect',
-      params: { userSelectOptions: [{ key: 'a', value: 'A' }] }
-    } as WorkflowInteractiveResponseType;
-    expect(isValidInteractive(interactive)).toBe(true);
-    expect(getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: [{ interactive }] }])).toBe(
-      interactive
-    );
-  });
-});
-
-describe('getLastInteractiveValue', () => {
-  it('should return undefined when no AI message', () => {
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.Human,
-        value: [{ text: { content: 'hello' } }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('should return undefined when AI message has no interactive', () => {
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' } }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('ignores a childrenInteractive without a valid leaf', () => {
-    const interactive = {
-      type: 'childrenInteractive',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: { childrenResponse: {} }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('should return interactive for userSelect without selection', () => {
-    const interactive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Choose one',
-        userSelectOptions: [{ key: 'a', value: 'A' }]
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBe(interactive);
-  });
-
-  it('should return undefined for userSelect with selection', () => {
-    const interactive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Choose one',
-        userSelectOptions: [{ key: 'a', value: 'A' }],
-        userSelectedVal: 'A'
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('should return interactive for userInput without submission', () => {
-    const interactive = {
-      type: 'userInput',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Enter info',
-        inputForm: []
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBe(interactive);
-  });
-
-  it('should return undefined for userInput with submission', () => {
-    const interactive = {
-      type: 'userInput',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Enter info',
-        inputForm: [],
-        submitted: true
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('derives a pending Ask from adjacent messages without mutating its questions', () => {
-    const interactive: WorkflowInteractiveResponseType = {
-      type: 'agentAsk',
-
-      entryNodeIds: [],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        toolCallId: 'ask-1',
-        arguments: JSON.stringify({
-          reason: '',
-          blockerType: 'user_choice',
-          questions: [
-            {
-              question: 'Choose?',
-              options: [
-                { summary: 'A', value: 'A' },
-                { summary: 'B', value: 'B' }
-              ]
-            }
-          ]
-        })
-      }
-    };
-    const ai: ChatItemMiniType = { obj: ChatRoleEnum.AI, value: [{ interactive }] };
-    const user: ChatItemMiniType = {
-      obj: ChatRoleEnum.Human,
-      value: [
-        {
-          select: {
-            type: 'agentAsk',
-            questions: [{ question: 'Choose?', value: 'A' }]
-          }
-        }
-      ]
-    };
-    expect(getLastInteractiveValue([ai])).toBe(interactive);
-    expect(getLastInteractiveValue([ai, user])).toBeUndefined();
-    expect(
-      getLastInteractiveValue([ai, user, { obj: ChatRoleEnum.AI, value: [] }])
-    ).toBeUndefined();
-    expect(getLastInteractiveValue([ai])).toBe(interactive);
-  });
-
-  it('should return interactive for paymentPause without continue', () => {
-    const interactive = {
-      type: 'paymentPause',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Payment required'
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBe(interactive);
-  });
-
-  it('should return undefined for paymentPause with continue', () => {
-    const interactive = {
-      type: 'paymentPause',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        description: 'Payment required',
-        continue: true
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toBeUndefined();
-  });
-
-  it('should return an unanswered top-level agentAsk', () => {
-    const interactive = {
-      type: 'agentAsk',
-
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        toolCallId: 'call_ask',
-        arguments: JSON.stringify({
-          reason: '',
-          blockerType: 'user_choice',
-          questions: [
-            {
-              question: 'What do you want?',
-              options: [
-                { summary: 'Use repo', value: 'Use repo' },
-                { summary: 'Use docs', value: 'Use docs' },
-                { summary: 'Use defaults', value: 'Use defaults' }
-              ]
-            }
-          ]
-        })
-      }
-    } as WorkflowInteractiveResponseType;
-
-    const histories: ChatItemMiniType[] = [
-      {
-        obj: ChatRoleEnum.AI,
-        value: [{ text: { content: 'response' }, interactive }]
-      }
-    ];
-    expect(getLastInteractiveValue(histories)).toMatchObject({
-      type: 'agentAsk',
-
-      params: {
-        toolCallId: 'call_ask',
-        arguments: JSON.stringify({
-          reason: '',
-          blockerType: 'user_choice',
-          questions: [
-            {
-              question: 'What do you want?',
-              options: [
-                { summary: 'Use repo', value: 'Use repo' },
-                { summary: 'Use docs', value: 'Use docs' },
-                { summary: 'Use defaults', value: 'Use defaults' }
-              ]
-            }
-          ]
-        })
-      }
-    });
-  });
-
-  it('ignores malformed old Ask records without failing history loading', () => {
-    const interactive = {
-      type: 'agentAsk',
-      params: { options: ['A', 'B'] }
-    };
-    expect(
-      Reflect.apply(getLastInteractiveValue, undefined, [
-        [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
-      ])
-    ).toBeUndefined();
-  });
-
-  it.each([false, true])(
-    'derives preview state from an adjacent user (answered: %s)',
-    (answered) => {
-      const interactive: WorkflowInteractiveResponseType = {
-        type: 'workflowBuilderPreview',
-
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: {
-          toolCallId: 'preview-1',
-          arguments: JSON.stringify({
-            title: 'Confirm?',
-            mermaid: 'flowchart LR; A --> B',
-            sections: [{ title: 'Goal', content: 'Build the workflow' }]
-          })
-        }
-      };
-      const messages: ChatItemMiniType[] = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
-      if (answered)
-        messages.push({
-          obj: ChatRoleEnum.Human,
-          value: [
-            {
-              select: {
-                type: 'workflowBuilderPreview',
-                action: 'confirm'
-              }
-            }
-          ]
-        });
-      expect(getLastInteractiveValue(messages)).toBe(answered ? undefined : interactive);
-      expect(interactive.params).not.toHaveProperty('decision');
-    }
-  );
-
+describe('storeEdges2RuntimeEdges', () => {
   it('should convert store edges to runtime edges with waiting status', () => {
     const edges: StoreEdgeItemType[] = [
       { source: 'node1', sourceHandle: 'out1', target: 'node2', targetHandle: 'in1' }
@@ -1219,144 +736,13 @@ describe('getLastInteractiveValue', () => {
     ]);
   });
 
-  it('should return memory edges from lastInteractive if available', () => {
-    const edges: StoreEdgeItemType[] = [
-      { source: 'node1', sourceHandle: 'out1', target: 'node2', targetHandle: 'in1' }
-    ];
-    const memoryEdges: RuntimeEdgeItemType[] = [
-      {
-        source: 'node3',
-        sourceHandle: 'out3',
-        target: 'node4',
-        targetHandle: 'in4',
-        status: 'active'
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['node3'],
-      memoryEdges,
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = storeEdges2RuntimeEdges(edges, lastInteractive);
-    expect(result).toEqual(memoryEdges);
-    expect(result).not.toBe(memoryEdges);
-    expect(result[0]).not.toBe(memoryEdges[0]);
-
-    result[0].status = 'waiting';
-    expect(memoryEdges[0].status).toBe('active');
-  });
-
-  it('should keep persisted selected tool parent edges when resuming', () => {
-    const edges: StoreEdgeItemType[] = [
-      {
-        source: 'tool-call',
-        sourceHandle: NodeOutputKeyEnum.selectedTools,
-        target: 'tool-set',
-        targetHandle: NodeOutputKeyEnum.selectedTools
-      }
-    ];
-    const memoryEdges: RuntimeEdgeItemType[] = [
-      {
-        source: 'tool-call',
-        sourceHandle: NodeOutputKeyEnum.selectedTools,
-        target: 'tool-set0',
-        targetHandle: NodeOutputKeyEnum.selectedTools,
-        status: 'active'
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['tool-call'],
-      memoryEdges,
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = storeEdges2RuntimeEdges(edges, lastInteractive);
-
-    expect(result).toEqual([
-      memoryEdges[0],
-      {
-        ...edges[0],
-        status: 'waiting'
-      }
-    ]);
-  });
-
-  it('should return converted edges when lastInteractive has empty memoryEdges', () => {
-    const edges: StoreEdgeItemType[] = [
-      { source: 'node1', sourceHandle: 'out1', target: 'node2', targetHandle: 'in1' }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = storeEdges2RuntimeEdges(edges, lastInteractive);
-    expect(result).toEqual([
-      {
-        source: 'node1',
-        sourceHandle: 'out1',
-        target: 'node2',
-        targetHandle: 'in1',
-        status: 'waiting'
-      }
-    ]);
-  });
-
   it('should handle undefined edges', () => {
     const result = storeEdges2RuntimeEdges(undefined as any);
     expect(result).toEqual([]);
   });
-
-  it('should use fallback [] when lastInteractive.memoryEdges is undefined', () => {
-    const edges: StoreEdgeItemType[] = [
-      { source: 'n1', sourceHandle: 'out1', target: 'n2', targetHandle: 'in1' }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: [],
-      memoryEdges: undefined,
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    };
-
-    const result = Reflect.apply(storeEdges2RuntimeEdges, undefined, [edges, lastInteractive]);
-    expect(result).toEqual([
-      { source: 'n1', sourceHandle: 'out1', target: 'n2', targetHandle: 'in1', status: 'waiting' }
-    ]);
-  });
 });
 
 describe('getWorkflowEntryNodeIds', () => {
-  it('should return entry node ids from lastInteractive if available', () => {
-    const nodes: RuntimeNodeItemType[] = [
-      {
-        nodeId: 'node1',
-        name: 'test',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: []
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['node2', 'node3'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = getWorkflowEntryNodeIds(nodes, lastInteractive);
-    expect(result).toEqual(['node2', 'node3']);
-  });
-
   it('should return workflow start node ids', () => {
     const nodes: RuntimeNodeItemType[] = [
       {
@@ -1438,28 +824,6 @@ describe('getWorkflowEntryNodeIds', () => {
       }
     ];
     const result = getWorkflowEntryNodeIds(nodes);
-    expect(result).toEqual(['start1']);
-  });
-
-  it('should fall through to node scan when lastInteractive.entryNodeIds is undefined', () => {
-    const nodes: RuntimeNodeItemType[] = [
-      {
-        nodeId: 'start1',
-        name: 'start',
-        flowNodeType: FlowNodeTypeEnum.workflowStart,
-        inputs: [],
-        outputs: []
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: undefined,
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: { description: '', userSelectOptions: [] }
-    };
-
-    const result = Reflect.apply(getWorkflowEntryNodeIds, undefined, [nodes, lastInteractive]);
     expect(result).toEqual(['start1']);
   });
 });
@@ -1954,134 +1318,95 @@ describe('textAdaptGptResponse', () => {
   });
 });
 
-describe('rewriteNodeOutputByHistories', () => {
-  it('should return nodes as is when no lastInteractive', () => {
-    const nodes: RuntimeNodeItemType[] = [
+describe('attachClientInteractiveCard', () => {
+  const askArgs = JSON.stringify({
+    reason: 'Clarify',
+    blockerType: 'user_choice',
+    questions: [
       {
-        nodeId: 'node1',
-        name: 'test',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: [
-          { id: 'out1', key: 'output1', type: FlowNodeOutputTypeEnum.static, value: 'original' }
+        question: 'Which?',
+        options: [
+          { summary: 'A', value: 'a' },
+          { summary: 'B', value: 'b' }
         ]
       }
-    ];
-    const result = rewriteNodeOutputByHistories(nodes);
-    expect(result).toBe(nodes);
+    ]
   });
 
-  it('should return nodes as is when lastInteractive has no nodeOutputs', () => {
-    const nodes: RuntimeNodeItemType[] = [
-      {
-        nodeId: 'node1',
-        name: 'test',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: [
-          { id: 'out1', key: 'output1', type: FlowNodeOutputTypeEnum.static, value: 'original' }
-        ]
-      }
-    ];
-    const lastInteractive = {
+  it('attaches direct agentAsk into matching modelResponseId via shallow copy and appends child-tool Ask / userSelect as standalone items', () => {
+    const originalGroup: AIChatItemValueItemType = {
+      modelResponseId: 'resp-1',
+      reasoning: { content: 'Thinking...' },
+      toolCallIds: ['tool-1', 'ask-1'],
+      tools: [
+        {
+          id: 'tool-1',
+          toolName: 'Search',
+          toolAvatar: '',
+          functionName: 'search',
+          params: '{}',
+          response: 'ok'
+        }
+      ]
+    };
+    const values: AIChatItemValueItemType[] = [originalGroup];
+    const directAsk: ClientInteractiveCard = {
+      type: 'agentAsk',
+      params: { toolCallId: 'ask-1', arguments: askArgs },
+      interruptId: 'int-ask-1',
+      continuationMode: 'query',
+      status: 'pending'
+    };
+    const childAsk: ClientInteractiveCard = {
+      type: 'agentAsk',
+      params: { toolCallId: 'ask-1', arguments: askArgs },
+      interruptId: 'int-child-ask',
+      continuationMode: 'query',
+      status: 'pending',
+      parentToolCallId: 'parent-call-1'
+    };
+    const selectCard: ClientInteractiveCard = {
       type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: undefined,
-      params: { description: '', userSelectOptions: [] }
+      params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] },
+      interruptId: 'int-sel-1',
+      continuationMode: 'submit',
+      status: 'pending'
     };
 
-    const result = Reflect.apply(rewriteNodeOutputByHistories, undefined, [nodes, lastInteractive]);
-    expect(result).toBe(nodes);
+    attachClientInteractiveCard(values, directAsk);
+    attachClientInteractiveCard(values, childAsk);
+    attachClientInteractiveCard(values, selectCard);
+
+    expect(values).toHaveLength(3);
+    expect(values[0]).not.toBe(originalGroup);
+    expect(originalGroup.interactive).toBeUndefined();
+    expect(values[0]).toMatchObject({
+      modelResponseId: 'resp-1',
+      reasoning: { content: 'Thinking...' },
+      toolCallIds: ['tool-1', 'ask-1'],
+      interactive: directAsk
+    });
+    expect(values[1]).toEqual({ interactive: childAsk });
+    expect(values[2]).toEqual({ interactive: selectCard });
   });
+});
 
-  it.each(['newValue', 0, false, '', null])(
-    'restores custom output values from a validated interactive snapshot: %j',
-    (value) => {
-      const nodes: RuntimeNodeItemType[] = [
-        {
-          nodeId: 'node1',
-          name: 'test',
-          flowNodeType: FlowNodeTypeEnum.chatNode,
-          inputs: [],
-          outputs: [
-            { id: 'out1', key: 'output1', type: FlowNodeOutputTypeEnum.static, value: 'original' }
-          ]
-        }
-      ];
-      const lastInteractive = WorkflowInteractiveResponseTypeSchema.parse({
-        type: 'userSelect',
-        entryNodeIds: ['node1'],
-        memoryEdges: [],
-        nodeOutputs: [{ nodeId: 'node1', key: 'output1', value }],
-        params: { description: '', userSelectOptions: [] }
-      });
+describe('checkpoint key encoding helpers', () => {
+  it('encodes edge keys and scope segments without delimiter collisions', () => {
+    const key1 = encodeEdgeStateKey({
+      source: 'node:1|a',
+      sourceHandle: 'out->right',
+      target: 'node:2',
+      targetHandle: 'in|left'
+    });
+    const key2 = encodeEdgeStateKey({
+      source: 'node:1',
+      sourceHandle: 'a|out->right',
+      target: 'node:2',
+      targetHandle: 'in|left'
+    });
 
-      const result = rewriteNodeOutputByHistories(nodes, lastInteractive);
-      expect(result[0].outputs[0].value).toBe(value);
-    }
-  );
-
-  it('should keep original value when no matching nodeOutput', () => {
-    const nodes: RuntimeNodeItemType[] = [
-      {
-        nodeId: 'node1',
-        name: 'test',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: [
-          { id: 'out1', key: 'output1', type: FlowNodeOutputTypeEnum.static, value: 'original' }
-        ]
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [{ nodeId: 'node2', key: 'output2' as any, value: 'newValue' }],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = rewriteNodeOutputByHistories(nodes, lastInteractive);
-    expect(result[0].outputs[0].value).toBe('original');
-  });
-
-  it('should handle multiple nodes and outputs', () => {
-    const nodes: RuntimeNodeItemType[] = [
-      {
-        nodeId: 'node1',
-        name: 'test1',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: [
-          { id: 'out1', key: 'output1', type: FlowNodeOutputTypeEnum.static, value: 'original1' },
-          { id: 'out2', key: 'output2', type: FlowNodeOutputTypeEnum.static, value: 'original2' }
-        ]
-      },
-      {
-        nodeId: 'node2',
-        name: 'test2',
-        flowNodeType: FlowNodeTypeEnum.chatNode,
-        inputs: [],
-        outputs: [
-          { id: 'out3', key: 'output3', type: FlowNodeOutputTypeEnum.static, value: 'original3' }
-        ]
-      }
-    ];
-    const lastInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['node1'],
-      memoryEdges: [],
-      nodeOutputs: [
-        { nodeId: 'node1', key: 'output1' as any, value: 'new1' },
-        { nodeId: 'node2', key: 'output3' as any, value: 'new3' }
-      ],
-      params: { description: '', userSelectOptions: [] }
-    } as WorkflowInteractiveResponseType;
-
-    const result = rewriteNodeOutputByHistories(nodes, lastInteractive);
-    expect(result[0].outputs[0].value).toBe('new1');
-    expect(result[0].outputs[1].value).toBe('original2');
-    expect(result[1].outputs[0].value).toBe('new3');
+    expect(key1).not.toBe(key2);
+    expect(encodeScopeSegment('a/b|c')).toBe('a%2Fb%7Cc');
   });
 });

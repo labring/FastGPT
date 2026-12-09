@@ -11,15 +11,18 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import {
   authDatasetCollectionMove,
   authDatasetCollectionMoves
 } from '@fastgpt/service/support/permission/collection/moveAuth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers } from '@test/datas/users';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import {
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
 
 /** 真实资源/ACL，只复用全局身份替身；便于比较批量与单条入口的权限语义和实际查询规模。 */
@@ -40,13 +43,13 @@ const fixture = async (enabled = true) => {
     permission: number,
     resourceType = PerResourceTypeEnum.collection
   ) => {
-    await MongoResourcePermission.deleteMany({
+    await deleteResourcePermissionDocs({
       teamId,
       resourceType,
       resourceId,
       tmbId: actor.tmbId
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId,
       resourceType,
       resourceId,
@@ -86,6 +89,7 @@ const fixture = async (enabled = true) => {
 
 afterEach(() => {
   setDisableApiDatasetSuperAdmin(false);
+  vi.restoreAllMocks();
 });
 
 describe('authDatasetCollectionMoves', () => {
@@ -101,7 +105,7 @@ describe('authDatasetCollectionMoves', () => {
         parentId: source._id
       }))
     );
-    await MongoResourcePermission.insertMany(
+    await insertResourcePermissionDocs(
       files.map((file) => ({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
@@ -111,7 +115,11 @@ describe('authDatasetCollectionMoves', () => {
       }))
     );
     const finds = vi.spyOn(MongoDatasetCollection, 'find');
-    const aclReads = vi.spyOn(resourcePermissionRepo, 'findByResourceIdsAndCollaborators');
+    const resourcePermissionModel = connectionMongo.connection.models['resource_permissions'];
+    if (!resourcePermissionModel) {
+      throw new Error('Expected resource_permissions model to be registered');
+    }
+    const aclReads = vi.spyOn(resourcePermissionModel, 'find');
     vi.mocked(parseHeaderCert).mockClear();
     await authDatasetCollectionMoves({
       ...auth,
@@ -122,32 +130,37 @@ describe('authDatasetCollectionMoves', () => {
       }))
     });
     expect(parseHeaderCert).toHaveBeenCalledTimes(1);
-    const getInBatchSize = (query: unknown): number => {
-      if (typeof query !== 'object' || query === null || !('_id' in query)) {
-        throw new Error('Expected query with _id filter');
+    const getInBatchIds = (query: unknown, field: '_id' | 'resourceId'): unknown[] => {
+      if (typeof query !== 'object' || query === null || !(field in query)) {
+        throw new Error(`Expected query with ${field} filter`);
       }
-      const idFilter = query._id;
+      const idFilter = Reflect.get(query, field);
       if (
         typeof idFilter !== 'object' ||
         idFilter === null ||
         !('$in' in idFilter) ||
         !Array.isArray(idFilter.$in)
       ) {
-        throw new Error('Expected _id.$in array');
+        throw new Error(`Expected ${field}.$in array`);
       }
-      return idFilter.$in.length;
+      return idFilter.$in;
     };
-    expect(finds.mock.calls.map((args) => getInBatchSize((args as readonly unknown[])[0]))).toEqual(
-      [1000, 1000, 1, 2]
-    );
+    const isCollectionAclQuery = (query: unknown): boolean =>
+      typeof query === 'object' &&
+      query !== null &&
+      Reflect.get(query, 'resourceType') === PerResourceTypeEnum.collection;
     expect(
-      aclReads.mock.calls
-        .filter(([query]) => query.resourceType === PerResourceTypeEnum.collection)
-        .map(([query]) => query.resourceIds.length)
-    ).toEqual([1000, 1000, 3]);
-    const allAclIds = aclReads.mock.calls
-      .filter(([query]) => query.resourceType === PerResourceTypeEnum.collection)
-      .flatMap(([query]) => query.resourceIds);
+      finds.mock.calls.map((args) => getInBatchIds((args as readonly unknown[])[0], '_id').length)
+    ).toEqual([1000, 1000, 1, 2]);
+    const collectionAclCalls = aclReads.mock.calls
+      .map((args) => (args as readonly unknown[])[0])
+      .filter(isCollectionAclQuery);
+    expect(collectionAclCalls.map((query) => getInBatchIds(query, 'resourceId').length)).toEqual([
+      1000, 1000, 3
+    ]);
+    const allAclIds = collectionAclCalls.flatMap((query) =>
+      getInBatchIds(query, 'resourceId').map(String)
+    );
     expect(new Set(allAclIds).size).toBe(allAclIds.length);
     finds.mockRestore();
     aclReads.mockRestore();
@@ -253,7 +266,7 @@ describe('authDatasetCollectionMoves', () => {
   it('启用态集合 owner 无需读取自己的 ACL，新建目录目标沿用创建授权', async () => {
     const { auth, move, actor, file, source, datasetId } = await fixture();
     await MongoDatasetCollection.updateOne({ _id: file._id }, { tmbId: actor.tmbId });
-    await MongoResourcePermission.deleteMany({ resourceId: String(file._id) });
+    await deleteResourcePermissionDocs({ resourceId: String(file._id) });
     const plannedId = String(new Types.ObjectId());
     await expect(
       authDatasetCollectionMoves({

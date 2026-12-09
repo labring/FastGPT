@@ -46,6 +46,9 @@ const wrapMulterHandler = (handler: ReturnType<m.Multer['single']>): MulterReque
   };
 };
 
+/** multipart 达到该字节数时触发文件大小上限。 */
+export const getMultipartFileSizeLimitBytes = (megabytes: number) => megabytes * 1024 * 1024;
+
 type CreateMulterOptions = {
   getMaxFileAmount?: () => number;
 };
@@ -68,7 +71,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
   }),
 
   singleStore(maxFileSize: number = 500, options?: MulterFileFilterOptions): MulterRequestHandler {
-    const fileSize = maxFileSize * 1024 * 1024;
+    const fileSize = getMultipartFileSizeLimitBytes(maxFileSize);
     const fileFilter = options?.allowedExtensions?.length
       ? buildFileFilter(options.allowedExtensions)
       : undefined;
@@ -90,7 +93,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
     maxFileSize: number = 500,
     options?: MulterFileFilterOptions
   ): MulterRequestHandler {
-    const fileSize = maxFileSize * 1024 * 1024;
+    const fileSize = getMultipartFileSizeLimitBytes(maxFileSize);
     const fileFilter = options?.allowedExtensions?.length
       ? buildFileFilter(options.allowedExtensions)
       : undefined;

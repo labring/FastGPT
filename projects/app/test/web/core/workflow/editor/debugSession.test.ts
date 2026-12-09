@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { InteractiveNodeResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
   failDebugStep,
   openDebugSession,
@@ -11,9 +11,13 @@ import {
 
 const runningStatus = { status: 'running', message: '', showResult: false };
 
-/** 交互续跑响应：按最小合法契约构造 userSelect 交互。 */
-const userSelectResponse: InteractiveNodeResponseType = {
+/** 交互续跑响应：按扁平 ClientInteractiveCard 契约构造 userSelect 交互。 */
+const userSelectResponse: ClientInteractiveCard = {
   type: 'userSelect',
+  interruptId: 'int-debug-1',
+  continuationMode: 'submit',
+  status: 'pending',
+  sourceNodeId: 'b',
   params: { description: 'pick one', userSelectOptions: [{ key: 'a', value: 'a' }] }
 };
 

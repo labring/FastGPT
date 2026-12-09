@@ -18,15 +18,6 @@ export type UsageSchemaType = {
   /** @deprecated */
   list?: UsageItemType[];
 };
-export type UsageItemSchemaType = {
-  _id: string;
-  teamId: string;
-  usageId: string;
-  name: string;
-  amount: number;
-  time: Date;
-  itemType?: UsageItemTypeEnum; // Use in usage concat
-} & UsageItemCountType;
 
 export type UsageItemCountType = {
   modelId?: string;

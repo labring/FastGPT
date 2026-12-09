@@ -8,7 +8,7 @@ import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import * as collectionController from '@fastgpt/service/core/dataset/collection/controller';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type {
@@ -24,7 +24,7 @@ import { Call } from '@test/utils/request';
 
 /** 授予团队成员创建知识库的团队权限。 */
 const grantDatasetCreatePermission = (user: parseHeaderCertRet) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: 'team',
     teamId: user.teamId,
     resourceId: null,

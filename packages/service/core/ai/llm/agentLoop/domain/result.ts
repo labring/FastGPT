@@ -5,10 +5,17 @@ import type {
 import type { AgentPlanType, AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
 import type { AgentLoopUsage } from './usage';
 
-/** 工具暂停只携带原调用关联及业务交互，Loop 不分类或包装工作流状态。 */
+/** 单个触发暂停的工具调用项。 */
+export type AgentLoopPausedTool<TInteractive = unknown> = {
+  toolCallId: string;
+  interactive: AgentAskInteractive | TInteractive;
+};
+
+/** 工具暂停只携带原调用关联及业务交互；并发批次多工具暂停时通过 pausedTools 完整保留全部挂起工具。 */
 export type AgentLoopPause<TInteractive = unknown> = {
   toolCallId: string;
   interactive: AgentAskInteractive | TInteractive;
+  pausedTools?: AgentLoopPausedTool<TInteractive>[];
 };
 
 export type AgentLoopResultStatus = 'done' | 'paused' | 'aborted' | 'error';

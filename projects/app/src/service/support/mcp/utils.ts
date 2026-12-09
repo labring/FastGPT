@@ -335,7 +335,8 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
         userContent: workflowUserQuestion,
         variables: entryVariables,
         responseChatItemId,
-        fixedTitle: pluginFixedTitle
+        fixedTitle: pluginFixedTitle,
+        resolveInteractiveCheckpoint: false
       })
     );
     if (preparedRound.stopped) {

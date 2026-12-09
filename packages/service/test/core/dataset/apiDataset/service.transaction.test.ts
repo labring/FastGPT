@@ -12,7 +12,8 @@ const { disableApiDatasetSyncAllInSession } =
   await import('@fastgpt/service/core/dataset/apiDataset/service');
 const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
 const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 const seedLegacySystemRootFixture = async () => {
   const teamId = String(new Types.ObjectId());
@@ -59,7 +60,7 @@ const seedLegacySystemRootFixture = async () => {
     inheritPermission: true
   });
 
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceId: sentinelId,
@@ -97,7 +98,7 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
     expect(child?.inheritPermission).toBe(true);
     expect(child?.apiFileParentId).toBe(LEGACY_SYSTEM_ROOT_API_FILE_ID);
 
-    const sentinelAclCount = await MongoResourcePermission.countDocuments({
+    const sentinelAclCount = await countResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId
@@ -128,7 +129,7 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
     expect(child?.inheritPermission).toBe(false);
     expect(child?.apiFileParentId).toBeUndefined();
 
-    const sentinelAclCount = await MongoResourcePermission.countDocuments({
+    const sentinelAclCount = await countResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId

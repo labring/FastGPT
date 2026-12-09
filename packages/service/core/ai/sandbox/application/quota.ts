@@ -11,9 +11,13 @@
  * - Kubernetes 动态 PVC 在线扩容独立收敛在 `application/pvcResize/service.ts`。
  */
 import z from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import {
   GIB_BYTES,
+  isSandboxActiveStatus,
   MIB_BYTES,
   OPEN_SANDBOX_DEFAULT_HOME_PATH
 } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -24,12 +28,7 @@ import {
   getAgentSandboxDiskBytes,
   getAgentSandboxOpenSandboxConfig
 } from '../config';
-import {
-  countActiveSandboxInstances,
-  type SandboxResourceDoc
-} from '../infrastructure/instance/repository';
 import { isSandboxDiskFullError } from '../infrastructure/opensandbox/errors';
-import { isSandboxActiveStatus } from '../type';
 import {
   createAgentSandboxDiskQuotaExceededError,
   createAgentSandboxLimitReachedError,
@@ -71,7 +70,7 @@ export type SandboxDiskQuotaStatus = {
  */
 export async function checkSandboxQuota(identity: {
   teamId: string;
-  current: SandboxResourceDoc | null;
+  current: SandboxInstanceDTO | null;
 }): Promise<void> {
   const current = identity.current;
   // 已占用配额的实例继续使用，不因当前配额已满而中断。
@@ -79,13 +78,14 @@ export async function checkSandboxQuota(identity: {
 
   // 系统和团队共用活跃状态口径，系统上限先于团队上限检查。
   const { maxEditDebug, maxPerTeam } = getAgentSandboxCommonConfig();
-  if ((await countActiveSandboxInstances()) >= maxEditDebug) {
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  if ((await sandboxRepo.countActive()) >= maxEditDebug) {
     throw createAgentSandboxLimitReachedError();
   }
   if (
     maxPerTeam !== null &&
     maxPerTeam !== undefined &&
-    (await countActiveSandboxInstances({ teamId: identity.teamId })) >= maxPerTeam
+    (await sandboxRepo.countActive({ teamId: identity.teamId })) >= maxPerTeam
   ) {
     throw createAgentSandboxTeamLimitReachedError();
   }

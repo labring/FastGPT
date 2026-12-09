@@ -5,7 +5,7 @@ import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
@@ -14,11 +14,6 @@ type RuntimeVariableMap = Record<string, RuntimeValue>;
 type WorkflowToolInputRecord = Record<string, unknown> & {
   renderTypeList?: unknown[];
   value?: unknown;
-};
-type InteractiveWithChildrenResponse = WorkflowInteractiveResponseType & {
-  params: {
-    childrenResponse?: WorkflowInteractiveResponseType;
-  };
 };
 
 const isWorkflowToolInputRecord = (item: unknown): item is WorkflowToolInputRecord =>
@@ -31,13 +26,6 @@ const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] =>
     (file): file is ChatFileValueWithPreview => !!file && typeof file === 'object'
   );
 };
-
-const hasChildrenResponse = (
-  interactive: WorkflowInteractiveResponseType
-): interactive is InteractiveWithChildrenResponse =>
-  !!interactive.params &&
-  'childrenResponse' in interactive.params &&
-  !!interactive.params.childrenResponse;
 
 /** 刷新历史消息中的服务端文件 URL，返回新 histories，不修改传入对象。 */
 export const addPreviewUrlToChatItems = async ({
@@ -74,13 +62,16 @@ export const addPreviewUrlToChatItems = async ({
   }
 
   async function addToInteractive(
-    interactive: WorkflowInteractiveResponseType
-  ): Promise<WorkflowInteractiveResponseType> {
-    let params = interactive.params ? { ...interactive.params } : interactive.params;
+    interactive: ClientInteractiveCard
+  ): Promise<ClientInteractiveCard> {
+    if (interactive.type !== 'userInput' || !Array.isArray(interactive.params?.inputForm)) {
+      return interactive;
+    }
 
-    if (interactive.type === 'userInput' && Array.isArray(interactive.params?.inputForm)) {
-      params = {
-        ...params,
+    return {
+      ...interactive,
+      params: {
+        ...interactive.params,
         inputForm: await Promise.all(
           interactive.params.inputForm.map(async (input) => ({
             ...input,
@@ -90,17 +81,8 @@ export const addPreviewUrlToChatItems = async ({
                 : input.value
           }))
         )
-      };
-    }
-
-    if (hasChildrenResponse(interactive)) {
-      params = {
-        ...params,
-        childrenResponse: await addToInteractive(interactive.params.childrenResponse)
-      };
-    }
-
-    return { ...interactive, params } as WorkflowInteractiveResponseType;
+      }
+    };
   }
 
   async function addToChatflow(item: ChatItemMiniType): Promise<ChatItemMiniType> {

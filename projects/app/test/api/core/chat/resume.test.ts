@@ -546,12 +546,7 @@ describe('stream resume api', () => {
       field:
         'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg customFeedbacks isFeedbackRead deleteTime',
       limit: 10,
-      nodeResponseMode: 'preview',
-      nodeResponsePreviewProjection: expect.objectContaining({
-        chatItemDataId: 1,
-        'data.id': 1,
-        'data.errorText': 1
-      })
+      nodeResponseMode: 'preview'
     });
     expect(addPreviewUrlToChatItems).toHaveBeenCalled();
     expect(redis.call).not.toHaveBeenCalled();
@@ -1111,17 +1106,17 @@ describe('stream resume api', () => {
         : vi.fn();
 
       const startRound = async (responseChatItemId: string, leaseToken: string) => {
-        const release = await actualLease.tryStartChatGenerationLease({
+        const lease = await actualLease.tryStartChatGenerationLease({
           ...appSource,
           chatId,
           responseChatItemId,
           leaseToken
         });
-        expect(release).toBeDefined();
+        expect(lease).toBeDefined();
         const trackedRelease = async () => {
           if (!activeLeases.has(trackedRelease)) return;
           activeLeases.delete(trackedRelease);
-          await release!();
+          await lease!.release();
         };
         activeLeases.add(trackedRelease);
         return trackedRelease;

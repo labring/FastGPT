@@ -1,0 +1,1831 @@
+import { mongo, Mongoose, Schema, Types, type PipelineStage } from 'mongoose';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatHistoryItemResSchema,
+  type ChatHistoryItemResType
+} from '@fastgpt/global/core/chat/type';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  inspectMongoExplainResult,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import {
+  CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+  ChatItemResponseItemReadSchema,
+  ChatItemResponsePreviewItemReadSchema,
+  ChatItemResponseReadSchema,
+  CreateChatItemResponseWriteSchema
+} from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
+import {
+  ChatItemResponseCollectionName,
+  chatItemResponseMongoCollection,
+  type ChatItemResponseMongoDoc
+} from '../../../../db/repos/chatItemResponse/mongo/schema';
+
+const makeNodeResponse = (
+  overrides: Partial<ChatHistoryItemResType> & Pick<ChatHistoryItemResType, 'id'>
+): ChatHistoryItemResType => ({
+  nodeId: overrides.id,
+  moduleName: overrides.id,
+  moduleType: FlowNodeTypeEnum.chatNode,
+  ...overrides
+});
+
+const buildLegacyChatItemResponseSchema = () =>
+  new Schema({
+    teamId: { type: Schema.Types.ObjectId, ref: 'teams', required: true },
+    sourceType: {
+      type: String,
+      enum: Object.values(ChatSourceTypeEnum),
+      required: true
+    },
+    appId: { type: Schema.Types.ObjectId, required: true },
+    chatId: { type: String, require: true },
+    chatItemDataId: { type: String, require: true },
+    data: { type: Object, default: {} },
+    time: { type: Date, default: () => new Date() }
+  });
+
+describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('preserves frozen collection name, main datasource, required sourceType without default, and exact 3 legacy indexes', () => {
+    expect(ChatItemResponseCollectionName).toBe('chat_item_responses');
+    expect(chatItemResponseMongoCollection.datasource).toBe('main');
+    expect(chatItemResponseMongoCollection.schema.get('versionKey')).toBe(false);
+
+    const sourceTypePath = chatItemResponseMongoCollection.schema.path('sourceType');
+    expect(sourceTypePath?.options.required).toBe(true);
+    expect(sourceTypePath?.options.default).toBeUndefined();
+
+    expect(
+      chatItemResponseMongoCollection.indexes.map(({ key, options }) => ({
+        key,
+        name: options?.name,
+        unique: options?.unique,
+        expireAfterSeconds: options?.expireAfterSeconds
+      }))
+    ).toEqual([
+      {
+        key: { appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 },
+        name: undefined,
+        unique: undefined,
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { sourceType: 1, appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 },
+        name: undefined,
+        unique: undefined,
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { teamId: 1, time: -1 },
+        name: undefined,
+        unique: undefined,
+        expireAfterSeconds: undefined
+      }
+    ]);
+  });
+
+  it('normalizes legacy nullish sourceType/data/time and preserves preview & legacy extra data fields in ReadSchemas', () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const sourceId = createEntityId();
+    const time = new Date('2026-11-01T10:00:00.000Z');
+
+    const legacyMissingSourceRow = ChatItemResponseReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      teamId: new Types.ObjectId(teamId),
+      sourceType: null,
+      sourceId: new Types.ObjectId(sourceId),
+      chatId: 'chat-legacy',
+      chatItemDataId: 'ai-1',
+      data: {
+        id: 'node-1',
+        moduleName: 'Legacy Node',
+        moduleType: FlowNodeTypeEnum.chatNode,
+        childTotalPoints: 3.5,
+        customExtraField: 'preserved'
+      },
+      time
+    });
+    expect(legacyMissingSourceRow).toEqual({
+      _id: id,
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-legacy',
+      chatItemDataId: 'ai-1',
+      data: {
+        id: 'node-1',
+        moduleName: 'Legacy Node',
+        moduleType: FlowNodeTypeEnum.chatNode,
+        childTotalPoints: 3.5,
+        customExtraField: 'preserved'
+      },
+      time
+    });
+
+    const nullDataAndTimeRow = ChatItemResponseReadSchema.parse({
+      _id: id,
+      teamId,
+      sourceId,
+      chatId: 'chat-null',
+      chatItemDataId: 'ai-2',
+      data: null,
+      time: null
+    });
+    expect(nullDataAndTimeRow).toEqual({
+      _id: id,
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-null',
+      chatItemDataId: 'ai-2'
+    });
+    expect(nullDataAndTimeRow).not.toHaveProperty('data');
+    expect(nullDataAndTimeRow).not.toHaveProperty('time');
+
+    // 预览投影不包含 nodeId，窄读契约按预览投影收敛形状、剥离未投影大字段，并保留历史数值 score 与隔离无关脏字段。
+    const previewRow = ChatItemResponsePreviewItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-preview',
+      data: {
+        id: 'preview-1',
+        nodeId: 'unprojected-node-id',
+        moduleName: 'Dataset',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        historyPreview: [{ obj: 'Human', value: 'stripped-in-preview' }],
+        quoteList: [
+          {
+            id: 'q-legacy',
+            datasetId: 'ds-1',
+            collectionId: 'col-1',
+            sourceId: 'src-1',
+            sourceName: 'legacy.md',
+            chunkIndex: 0,
+            score: 0.9,
+            q: 'heavy-question-stripped-in-preview'
+          }
+        ],
+        errorText: 'boom'
+      },
+      time: 'corrupted-string-ignored-by-narrow-projection'
+    });
+    expect(previewRow).toEqual({
+      _id: id,
+      chatItemDataId: 'ai-preview',
+      data: {
+        id: 'preview-1',
+        moduleName: 'Dataset',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [
+          {
+            id: 'q-legacy',
+            datasetId: 'ds-1',
+            collectionId: 'col-1',
+            sourceId: 'src-1',
+            sourceName: 'legacy.md',
+            chunkIndex: 0,
+            score: 0.9
+          }
+        ],
+        errorText: 'boom'
+      }
+    });
+    expect(previewRow.data).not.toHaveProperty('nodeId');
+    expect(previewRow.data).not.toHaveProperty('historyPreview');
+    expect(previewRow.data?.quoteList?.[0]).not.toHaveProperty('q');
+
+    // 历史空对象与脏 moduleType / childrenResponses: null 读出不误伤整行，单字段降级后不留显式 undefined 自有键（防合并覆盖前序真实字段）。
+    const legacyCorruptChildRow = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-legacy-corrupt',
+      data: {
+        id: 'legacy-null-children',
+        moduleType: 'removedLegacyNodeType',
+        nodeId: null,
+        childrenResponses: null,
+        quoteList: [
+          {
+            id: 'q-legacy-full',
+            datasetId: 'ds-1',
+            collectionId: 'col-1',
+            sourceId: 'src-1',
+            sourceName: 'legacy.md',
+            chunkIndex: 0,
+            score: 0.9
+          }
+        ],
+        customExtra: 'keep'
+      }
+    });
+    expect(legacyCorruptChildRow.data?.id).toBe('legacy-null-children');
+    expect(legacyCorruptChildRow.data?.moduleType).toBeUndefined();
+    expect(legacyCorruptChildRow.data?.childrenResponses).toBeUndefined();
+    expect(Object.hasOwn(legacyCorruptChildRow.data!, 'moduleType')).toBe(false);
+    expect(Object.hasOwn(legacyCorruptChildRow.data!, 'nodeId')).toBe(false);
+    expect(Object.hasOwn(legacyCorruptChildRow.data!, 'childrenResponses')).toBe(false);
+    expect(legacyCorruptChildRow.data?.quoteList?.[0].score).toBe(0.9);
+    expect(legacyCorruptChildRow.data?.customExtra).toBe('keep');
+
+    const legacyEmptyDataRow = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-legacy-empty',
+      data: {}
+    });
+    expect(legacyEmptyDataRow.data).toEqual({});
+
+    // 读取边界校验参与合并的压缩统计、累计数值、追踪 ID 与嵌套子节点数组：合法字段保留、空缓存字段去键、局部坏值降级过滤而不拖垮整行。
+    const mergeFieldsValidRow = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-merge-valid',
+      data: {
+        id: 'node-merge-1',
+        tokens: 18,
+        inputTokens: 10,
+        outputTokens: 8,
+        llmRequestIds: ['req-1', 42, null, 'req-2'],
+        compressTextAgent: {
+          inputTokens: 4,
+          outputTokens: 2,
+          cacheReadTokens: null,
+          cacheCreationTokens: 1,
+          totalPoints: 0.15
+        },
+        childrenResponses: [
+          {
+            id: 'child-valid',
+            runningTime: 0.4,
+            compressTextAgent: {
+              inputTokens: 'bad',
+              outputTokens: 1,
+              totalPoints: 0.05
+            }
+          },
+          null,
+          'corrupted-child',
+          123
+        ]
+      }
+    });
+    expect(mergeFieldsValidRow.data).toEqual({
+      id: 'node-merge-1',
+      tokens: 18,
+      inputTokens: 10,
+      outputTokens: 8,
+      llmRequestIds: ['req-1', 'req-2'],
+      compressTextAgent: {
+        inputTokens: 4,
+        outputTokens: 2,
+        cacheCreationTokens: 1,
+        totalPoints: 0.15
+      },
+      childrenResponses: [
+        {
+          id: 'child-valid',
+          runningTime: 0.4
+        }
+      ]
+    });
+    expect(Object.hasOwn(mergeFieldsValidRow.data!.compressTextAgent!, 'cacheReadTokens')).toBe(
+      false
+    );
+    expect(
+      Object.hasOwn(mergeFieldsValidRow.data!.childrenResponses![0], 'compressTextAgent')
+    ).toBe(false);
+
+    const mergeFieldsCorruptRow = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-merge-corrupt',
+      data: {
+        id: 'node-merge-corrupt',
+        tokens: 'bad-number',
+        childTotalPoints: 'bad-points',
+        llmRequestIds: 'not-an-array',
+        compressTextAgent: {
+          inputTokens: 'bad-token',
+          outputTokens: 2,
+          totalPoints: 0.1
+        }
+      }
+    });
+    expect(mergeFieldsCorruptRow.data).toEqual({ id: 'node-merge-corrupt' });
+    expect(Object.hasOwn(mergeFieldsCorruptRow.data!, 'tokens')).toBe(false);
+    expect(Object.hasOwn(mergeFieldsCorruptRow.data!, 'childTotalPoints')).toBe(false);
+    expect(Object.hasOwn(mergeFieldsCorruptRow.data!, 'llmRequestIds')).toBe(false);
+    expect(Object.hasOwn(mergeFieldsCorruptRow.data!, 'compressTextAgent')).toBe(false);
+
+    // PersistedDateSchema 严格拒绝字符串时间；data 拒绝数组/Date/RegExp/原始值。
+    expect(() =>
+      ChatItemResponseReadSchema.parse({
+        _id: id,
+        teamId,
+        sourceId,
+        chatId: 'chat-bad-time',
+        chatItemDataId: 'ai-3',
+        time: '2026-11-01T10:00:00.000Z'
+      })
+    ).toThrow();
+    for (const invalidData of [['not-a-plain-object'], new Date(), /abc/, 'plain-string', 42]) {
+      expect(() =>
+        ChatItemResponseItemReadSchema.parse({
+          _id: id,
+          chatItemDataId: 'ai-4',
+          data: invalidData
+        })
+      ).toThrow();
+    }
+
+    // 写入契约严格校验必填节点响应字段（id 非空、nodeId、moduleType、moduleName），同时保留扩展字段。
+    const validWrite = CreateChatItemResponseWriteSchema.parse({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-write',
+      chatItemDataId: 'ai-write',
+      data: {
+        id: 'resp-write-1',
+        nodeId: 'node-write-1',
+        moduleType: FlowNodeTypeEnum.parallelRun,
+        moduleName: 'Parallel',
+        childrenResponses: undefined,
+        customExtraField: 'kept'
+      }
+    });
+    expect(validWrite.data).toMatchObject({
+      id: 'resp-write-1',
+      nodeId: 'node-write-1',
+      moduleType: FlowNodeTypeEnum.parallelRun,
+      moduleName: 'Parallel',
+      customExtraField: 'kept'
+    });
+
+    const invalidWritePayloads: unknown[] = [
+      {},
+      { nodeId: 'n1', moduleType: FlowNodeTypeEnum.chatNode, moduleName: 'Chat' },
+      { id: '', nodeId: 'n1', moduleType: FlowNodeTypeEnum.chatNode, moduleName: 'Chat' },
+      { id: 'r1', moduleType: FlowNodeTypeEnum.chatNode, moduleName: 'Chat' },
+      { id: 'r1', nodeId: 'n1', moduleType: 'invalidNodeType', moduleName: 'Chat' },
+      { id: 'r1', nodeId: 'n1', moduleType: FlowNodeTypeEnum.chatNode },
+      ['not-an-object'],
+      new Date()
+    ];
+    for (const badWriteData of invalidWritePayloads) {
+      expect(
+        CreateChatItemResponseWriteSchema.safeParse({
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-write',
+          chatItemDataId: 'ai-write',
+          data: badWriteData
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('fails closed in pure OceanBase mode across all repository methods including early-return inputs', async () => {
+    const repo = injectRepo(ChatItemResponseRepoToken);
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.createMany({ items: [] }),
+        () =>
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'invalid-id',
+            chatId: '',
+            chatItemDataIds: []
+          }),
+        () =>
+          repo.sumPointsByChatIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'invalid-id',
+            chatIds: []
+          }),
+        () =>
+          repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'invalid-id',
+            chatIds: []
+          })
+      ],
+      expectedMessagePattern: /ChatItemResponseRepository/
+    });
+  });
+
+  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
+    const teamId = createEntityId();
+    const sourceId = createEntityId();
+
+    await runPhase1AHybridVerification({
+      collections: [chatItemResponseMongoCollection],
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.createMany({
+              items: [
+                {
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId,
+                  chatId: 'hybrid-chat',
+                  chatItemDataId: 'ai-1',
+                  data: makeNodeResponse({ id: 'n1', totalPoints: 4.5 })
+                }
+              ],
+              tx
+            });
+
+            const inTxRows = await repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'hybrid-chat',
+              chatItemDataIds: ['ai-1'],
+              useReadReplica: true,
+              tx
+            });
+            expect(inTxRows).toHaveLength(1);
+            expect(inTxRows[0].data?.totalPoints).toBe(4.5);
+          },
+          { repos: [ChatItemResponseRepoToken] }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        const points = await repo.sumPointsByChatIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatIds: ['hybrid-chat']
+        });
+        expect(points.get('hybrid-chat')).toBe(4.5);
+
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.createMany({
+            items: [
+              {
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId,
+                chatId: 'hybrid-chat',
+                chatItemDataId: 'ai-2',
+                data: makeNodeResponse({ id: 'n2' })
+              }
+            ],
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'hybrid-chat',
+            chatItemDataIds: ['ai-1'],
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.sumPointsByChatIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatIds: ['hybrid-chat'],
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatIds: ['hybrid-chat'],
+            tx: obTx
+          })
+        );
+      }
+    });
+  });
+});
+
+describe('ChatItemResponseRepository legacy upgrade, physical BSON & index explain parity', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('upgrades a legacy MongoDB chat_item_responses collection in place with zero drift and verifies bidirectional BSON compatibility', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const legacyProbe = new Mongoose();
+      const legacyModel = legacyProbe.model(
+        ChatItemResponseCollectionName,
+        buildLegacyChatItemResponseSchema()
+      );
+      expect(legacyModel.collection.name).toBe(ChatItemResponseCollectionName);
+
+      const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: chatItemResponseMongoCollection,
+        legacyIndexes: [
+          { key: { appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 } },
+          { key: { sourceType: 1, appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 } },
+          { key: { teamId: 1, time: -1 } }
+        ]
+      });
+      expect(syncReport.created).toEqual([]);
+      expect(liveIndexes.map((idx) => idx.name).sort()).toEqual([
+        '_id_',
+        'appId_1_chatId_1_chatItemDataId_1__id_1',
+        'sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1',
+        'teamId_1_time_-1'
+      ]);
+
+      const fullSyncReport = await syncMongoCollectionIndexes({
+        client: harness.client,
+        collections: coreMongoCollections
+      });
+      const inspectReport = await inspectMongoIndexes({
+        client: harness.client,
+        collections: coreMongoCollections
+      });
+      expect(
+        fullSyncReport.errors.filter((entry) => entry.collection === ChatItemResponseCollectionName)
+      ).toEqual([]);
+      expect(
+        fullSyncReport.created.filter(
+          (entry) => entry.collection === ChatItemResponseCollectionName
+        )
+      ).toEqual([]);
+      expect(
+        inspectReport.missingIndexes.filter(
+          (entry) => entry.collection === ChatItemResponseCollectionName
+        )
+      ).toEqual([]);
+      expect(
+        inspectReport.optionMismatches.filter(
+          (entry) => entry.collection === ChatItemResponseCollectionName
+        )
+      ).toEqual([]);
+
+      // 旧写新读：历史文档缺少 sourceType 或显式 sourceType: null
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      await harness.insertRawRow({
+        collection: ChatItemResponseCollectionName,
+        doc: {
+          teamId: new Types.ObjectId(teamId),
+          appId: new Types.ObjectId(appId),
+          chatId: 'legacy-chat',
+          chatItemDataId: 'ai-legacy',
+          data: {
+            id: 'legacy-node-1',
+            nodeId: 'legacy-node-1',
+            moduleName: 'Legacy',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            totalPoints: 2.5
+          },
+          time: new Date()
+        }
+      });
+      await harness.insertRawRow({
+        collection: ChatItemResponseCollectionName,
+        doc: {
+          teamId: new Types.ObjectId(teamId),
+          sourceType: null,
+          appId: new Types.ObjectId(appId),
+          chatId: 'legacy-chat',
+          chatItemDataId: 'ai-legacy',
+          data: {
+            id: 'legacy-node-2',
+            nodeId: 'legacy-node-2',
+            moduleName: 'Legacy Null Source',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            totalPoints: 1.5
+          },
+          time: new Date()
+        }
+      });
+
+      const repo = injectRepo(ChatItemResponseRepoToken);
+      const readRows = await repo.listByChatItemDataIds({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'legacy-chat',
+        chatItemDataIds: ['ai-legacy']
+      });
+      expect(readRows.map((row) => row.data?.id)).toEqual(['legacy-node-1', 'legacy-node-2']);
+
+      const pointsMap = await repo.sumPointsByChatIds({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatIds: ['legacy-chat']
+      });
+      expect(pointsMap.get('legacy-chat')).toBe(4);
+
+      // 新写旧读：校验物理 BSON 字段与类型完全零漂移（无多余顶层派生列）
+      const newRowId = createEntityId();
+      const writtenTime = new Date('2026-12-01T00:00:00.000Z');
+      await repo.createMany({
+        items: [
+          {
+            _id: newRowId,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'new-chat',
+            chatItemDataId: 'ai-new',
+            data: makeNodeResponse({ id: 'new-node-1', totalPoints: 7 }),
+            time: writtenTime
+          }
+        ]
+      });
+
+      const rawDoc = await harness.client.connection
+        .db!.collection(ChatItemResponseCollectionName)
+        .findOne({ _id: new Types.ObjectId(newRowId) });
+      expect(rawDoc).not.toBeNull();
+      expect(Object.keys(rawDoc!).sort()).toEqual([
+        '_id',
+        'appId',
+        'chatId',
+        'chatItemDataId',
+        'data',
+        'sourceType',
+        'teamId',
+        'time'
+      ]);
+      expect(rawDoc!._id).toBeInstanceOf(Types.ObjectId);
+      expect(rawDoc!.teamId).toBeInstanceOf(Types.ObjectId);
+      expect(rawDoc!.appId).toBeInstanceOf(Types.ObjectId);
+      expect(rawDoc!.time).toBeInstanceOf(Date);
+      expect(rawDoc!.sourceType).toBe(ChatSourceTypeEnum.app);
+      expect(rawDoc!.data).toMatchObject({ id: 'new-node-1', totalPoints: 7 });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses frozen composite indexes with zero COLLSCAN and zero in-memory SORT across read, delete, and points aggregation plans', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [chatItemResponseMongoCollection]
+    });
+    try {
+      const repo = injectRepo(ChatItemResponseRepoToken);
+      const model = harness.getModel<ChatItemResponseMongoDoc>(chatItemResponseMongoCollection);
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const skillId = createEntityId();
+
+      await repo.createMany({
+        items: [
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c1',
+            chatItemDataId: 'd1',
+            data: makeNodeResponse({ id: 'n1', totalPoints: 3 })
+          },
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c1',
+            chatItemDataId: 'd2',
+            data: makeNodeResponse({ id: 'n2', totalPoints: 5 })
+          },
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId: skillId,
+            chatId: 's1',
+            chatItemDataId: 'sd1',
+            data: makeNodeResponse({ id: 'sn1', totalPoints: 2 })
+          }
+        ]
+      });
+
+      // 1. 单 chatItemDataId（app 来源）命中 appId_1_chatId_1_chatItemDataId_1__id_1 且无 SORT
+      const appSingleRead = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c1',
+            chatItemDataIds: ['d1']
+          })
+      });
+      expect(appSingleRead.explain.hasCollscan).toBe(false);
+      expect(appSingleRead.explain.hasSort).toBe(false);
+      expect(appSingleRead.explain.usesIndex('appId_1_chatId_1_chatItemDataId_1__id_1')).toBe(true);
+
+      // 2. 单 chatItemDataId（skillEdit 来源）命中 sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1 且无 SORT
+      const skillSingleRead = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId: skillId,
+            chatId: 's1',
+            chatItemDataIds: ['sd1']
+          })
+      });
+      expect(skillSingleRead.explain.hasCollscan).toBe(false);
+      expect(skillSingleRead.explain.hasSort).toBe(false);
+      expect(
+        skillSingleRead.explain.usesIndex('sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1')
+      ).toBe(true);
+
+      // 3. 多 chatItemDataIds 预览读取（由应用侧按 _id 稳定排序）无 COLLSCAN 且无 Mongo 内存 SORT
+      const appMultiRead = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c1',
+            chatItemDataIds: ['d1', 'd2'],
+            mode: 'preview'
+          })
+      });
+      expect(appMultiRead.explain.hasCollscan).toBe(false);
+      expect(appMultiRead.explain.hasSort).toBe(false);
+      expect(
+        appMultiRead.explain.usesIndex('appId_1_chatId_1_chatItemDataId_1__id_1') ||
+          appMultiRead.explain.usesIndex('sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1')
+      ).toBe(true);
+
+      // 4. 聚合 sumPointsByChatIds：捕获生产实际提交的 pipeline 并直接执行 explain，避免手写副本漂移
+      let capturedPipeline: PipelineStage[] | undefined;
+      const originalAggregate = model.aggregate.bind(model);
+      const aggregateSpy = vi.spyOn(model, 'aggregate').mockImplementation(((
+        pipeline?: PipelineStage[],
+        options?: unknown
+      ) => {
+        if (capturedPipeline === undefined && Array.isArray(pipeline)) {
+          capturedPipeline = pipeline;
+        }
+        return (
+          originalAggregate as (
+            p?: PipelineStage[],
+            o?: unknown
+          ) => ReturnType<typeof model.aggregate>
+        )(pipeline, options);
+      }) as typeof model.aggregate);
+      try {
+        const pointsMap = await repo.sumPointsByChatIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['c1', 'c2']
+        });
+        expect(pointsMap.get('c1')).toBe(8);
+      } finally {
+        aggregateSpy.mockRestore();
+      }
+      expect(capturedPipeline).toBeDefined();
+      const aggExplain = inspectMongoExplainResult(
+        await model.aggregate(capturedPipeline!).explain('executionStats')
+      );
+      expect(aggExplain.hasCollscan).toBe(false);
+      expect(aggExplain.usesIndex('appId_1_chatId_1_chatItemDataId_1__id_1')).toBe(true);
+
+      // 5. deleteBySource（带 chatIds）命中复合索引且无 COLLSCAN
+      const deleteExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () =>
+          repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId: skillId,
+            chatIds: ['s1']
+          })
+      });
+      expect(deleteExplain.explain.hasCollscan).toBe(false);
+      expect(
+        deleteExplain.explain.usesIndex('sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1')
+      ).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('omits undefined optional fields in BSON across normal, replay, and transactional writes', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [chatItemResponseMongoCollection]
+    });
+    try {
+      const repo = injectRepo(ChatItemResponseRepoToken);
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const normalId = createEntityId();
+      const replayId = createEntityId();
+      const txId = createEntityId();
+
+      // 1. 普通有序写（ignoreDuplicateIds: false）
+      await repo.createMany({
+        items: [
+          {
+            _id: normalId,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'undef-chat',
+            chatItemDataId: 'ai-undef',
+            data: makeNodeResponse({
+              id: 'parallel-root',
+              moduleType: FlowNodeTypeEnum.parallelRun,
+              childrenResponses: undefined,
+              customOutputs: { kept: 'ok', dropped: undefined, explicitNull: null }
+            })
+          }
+        ]
+      });
+
+      // 2. 重放无序写（ignoreDuplicateIds: true）：跳过已落库 normalId，新写 replayId
+      const replayInserted = await repo.createMany({
+        items: [
+          {
+            _id: normalId,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'undef-chat',
+            chatItemDataId: 'ai-undef',
+            data: makeNodeResponse({
+              id: 'parallel-root',
+              moduleType: FlowNodeTypeEnum.parallelRun,
+              childrenResponses: undefined
+            })
+          },
+          {
+            _id: replayId,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'undef-chat',
+            chatItemDataId: 'ai-undef',
+            data: makeNodeResponse({
+              id: 'parallel-root',
+              moduleType: FlowNodeTypeEnum.parallelRun,
+              childrenResponses: undefined
+            })
+          }
+        ],
+        ignoreDuplicateIds: true
+      });
+      expect(replayInserted).toBe(1);
+
+      // 3. 活跃事务内写入
+      await runInTransaction(
+        async (tx) => {
+          await repo.createMany({
+            items: [
+              {
+                _id: txId,
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'undef-chat',
+                chatItemDataId: 'ai-undef',
+                data: makeNodeResponse({
+                  id: 'parallel-tx',
+                  moduleType: FlowNodeTypeEnum.parallelRun,
+                  childrenResponses: undefined
+                })
+              }
+            ],
+            tx
+          });
+        },
+        { repos: [ChatItemResponseRepoToken] }
+      );
+
+      const rawCollection = harness.client.connection.db!.collection(
+        ChatItemResponseCollectionName
+      );
+      for (const rowId of [normalId, replayId, txId]) {
+        const rawDoc = await rawCollection.findOne({ _id: new Types.ObjectId(rowId) });
+        expect(rawDoc).not.toBeNull();
+        expect(rawDoc!.data).not.toHaveProperty('childrenResponses');
+      }
+      const normalRaw = await rawCollection.findOne({ _id: new Types.ObjectId(normalId) });
+      expect(normalRaw!.data.customOutputs).toEqual({ kept: 'ok', explicitNull: null });
+      expect(normalRaw!.data.customOutputs).not.toHaveProperty('dropped');
+
+      const readRows = await repo.listByChatItemDataIds({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'undef-chat',
+        chatItemDataIds: ['ai-undef'],
+        mode: 'full'
+      });
+      expect(readRows).toHaveLength(3);
+      for (const row of readRows) {
+        expect(row.data).not.toHaveProperty('childrenResponses');
+        expect(ChatHistoryItemResSchema.safeParse(row.data).success).toBe(true);
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('maps non-PK unique index conflicts to DbUniqueConflictError in both normal and replay modes while propagating mixed bulk errors', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [chatItemResponseMongoCollection]
+    });
+    try {
+      const repo = injectRepo(ChatItemResponseRepoToken);
+      const model = harness.getModel<ChatItemResponseMongoDoc>(chatItemResponseMongoCollection);
+      const db = harness.client.connection.db!;
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const firstId = createEntityId();
+
+      // 在隔离库创建非主键唯一索引，验证普通写与重放写对非 _id 唯一冲突均返回 DbUniqueConflictError。
+      await model.collection.createIndex(
+        { chatId: 1, chatItemDataId: 1, 'data.id': 1 },
+        { unique: true, name: 'test_non_pk_unique' }
+      );
+
+      await repo.createMany({
+        items: [
+          {
+            _id: firstId,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'unique-chat',
+            chatItemDataId: 'ai-1',
+            data: makeNodeResponse({ id: 'unique-node' })
+          }
+        ]
+      });
+
+      // 1. 普通写命中非主键唯一索引 -> DbUniqueConflictError
+      const normalErr = await repo
+        .createMany({
+          items: [
+            {
+              _id: createEntityId(),
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'unique-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'unique-node' })
+            }
+          ]
+        })
+        .catch((error: unknown) => error);
+      expect(normalErr).toBeInstanceOf(DbUniqueConflictError);
+      expect((normalErr as DbUniqueConflictError).table).toBe(ChatItemResponseCollectionName);
+      expect((normalErr as DbUniqueConflictError).cause).toBeDefined();
+
+      // 2. 重放模式命中纯非主键唯一索引 -> DbUniqueConflictError（保留原始 MongoBulkWriteError cause）
+      const replayNonPkErr = await repo
+        .createMany({
+          items: [
+            {
+              _id: createEntityId(),
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'unique-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'unique-node' })
+            }
+          ],
+          ignoreDuplicateIds: true
+        })
+        .catch((error: unknown) => error);
+      expect(replayNonPkErr).toBeInstanceOf(DbUniqueConflictError);
+      expect((replayNonPkErr as DbUniqueConflictError).table).toBe(ChatItemResponseCollectionName);
+      expect((replayNonPkErr as DbUniqueConflictError).cause).toBeInstanceOf(Error);
+
+      // 3. 重放模式同批混入 _id 冲突 + 非主键唯一索引冲突 -> 绝不吞错，映射为 DbUniqueConflictError
+      const replayMixedUniqueErr = await repo
+        .createMany({
+          items: [
+            {
+              _id: firstId,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'unique-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'unique-node' })
+            },
+            {
+              _id: createEntityId(),
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'unique-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'unique-node' })
+            }
+          ],
+          ignoreDuplicateIds: true
+        })
+        .catch((error: unknown) => error);
+      expect(replayMixedUniqueErr).toBeInstanceOf(DbUniqueConflictError);
+
+      // 4. 重放模式真实混合错误（同批含 _id 11000 + 集合 $jsonSchema 校验错误 121）-> 保留原始混合错误上抛
+      await db.command({
+        collMod: ChatItemResponseCollectionName,
+        validator: {
+          $jsonSchema: {
+            bsonType: 'object',
+            required: ['chatId'],
+            properties: {
+              chatId: { bsonType: 'string', maxLength: 20 }
+            }
+          }
+        },
+        validationLevel: 'strict',
+        validationAction: 'error'
+      });
+
+      const mixedBulkErr = await repo
+        .createMany({
+          items: [
+            {
+              _id: firstId,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'unique-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'unique-node' })
+            },
+            {
+              _id: createEntityId(),
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'chat-id-exceeding-twenty-characters-for-validator',
+              chatItemDataId: 'ai-2',
+              data: makeNodeResponse({ id: 'invalid-schema-node' })
+            }
+          ],
+          ignoreDuplicateIds: true
+        })
+        .catch((error: unknown) => error);
+      expect(mixedBulkErr).toBeInstanceOf(Error);
+      expect(mixedBulkErr).not.toBeInstanceOf(DbUniqueConflictError);
+      expect(
+        typeof mixedBulkErr === 'object' &&
+          mixedBulkErr !== null &&
+          'writeErrors' in mixedBulkErr &&
+          Array.isArray(mixedBulkErr.writeErrors)
+          ? mixedBulkErr.writeErrors
+              .map((entry: unknown) =>
+                typeof entry === 'object' && entry !== null && 'code' in entry ? entry.code : null
+              )
+              .sort((a, b) => Number(a) - Number(b))
+          : []
+      ).toEqual([121, 11000]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('delegates deleteBySource options cleanly (maxTimeMS outside tx, omitted inside tx, zero calls for empty chatIds)', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [chatItemResponseMongoCollection]
+    });
+    try {
+      const repo = injectRepo(ChatItemResponseRepoToken);
+      const model = harness.getModel<ChatItemResponseMongoDoc>(chatItemResponseMongoCollection);
+      const teamId = createEntityId();
+      const appId = createEntityId();
+
+      await repo.createMany({
+        items: [
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'del-c1',
+            chatItemDataId: 'ai-1',
+            data: makeNodeResponse({ id: 'd1' })
+          },
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'del-c2',
+            chatItemDataId: 'ai-2',
+            data: makeNodeResponse({ id: 'd2' })
+          },
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'del-c3',
+            chatItemDataId: 'ai-3',
+            data: makeNodeResponse({ id: 'd3' })
+          }
+        ]
+      });
+
+      const deleteManySpy = vi.spyOn(model, 'deleteMany');
+      const getDeleteCallOptions = (callIndex: number): unknown =>
+        (deleteManySpy.mock.calls[callIndex] as unknown[] | undefined)?.[1];
+      try {
+        // 1. chatIds 为空或全空串时严格 no-op，不发起底层删除
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['', ''],
+            timeoutMs: 15_000
+          })
+        ).toBe(0);
+        expect(deleteManySpy).not.toHaveBeenCalled();
+
+        // 2. 非事务指定 chatIds（单元素退化等值）透传 maxTimeMS
+        const deletedOne = await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['del-c1'],
+          timeoutMs: 15_000
+        });
+        expect(deletedOne).toBe(1);
+        expect(deleteManySpy).toHaveBeenCalledTimes(1);
+        expect(deleteManySpy.mock.calls[0][0]).toMatchObject({ chatId: 'del-c1' });
+        expect(getDeleteCallOptions(0)).toMatchObject({ maxTimeMS: 15_000 });
+
+        // 3. 活跃事务内删除透传 session 且绝不附加 maxTimeMS
+        await runInTransaction(
+          async (tx) => {
+            const deletedTx = await repo.deleteBySource({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatIds: ['del-c2'],
+              timeoutMs: 15_000,
+              tx
+            });
+            expect(deletedTx).toBe(1);
+          },
+          { repos: [ChatItemResponseRepoToken] }
+        );
+        expect(deleteManySpy).toHaveBeenCalledTimes(2);
+        expect(getDeleteCallOptions(1)).toHaveProperty('session');
+        expect(getDeleteCallOptions(1)).not.toHaveProperty('maxTimeMS');
+
+        // 4. 非事务整源删除复用 deleteManyCount 并透传 maxTimeMS
+        const deletedSource = await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          timeoutMs: 25_000
+        });
+        expect(deletedSource).toBe(1);
+        expect(deleteManySpy).toHaveBeenCalledTimes(3);
+        expect(getDeleteCallOptions(2)).toMatchObject({ maxTimeMS: 25_000 });
+      } finally {
+        deleteManySpy.mockRestore();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('ChatItemResponseRepository contract suite', () => {
+  const contractBackends = createContractBackends({
+    mongoCollections: [chatItemResponseMongoCollection]
+  });
+
+  for (const backend of contractBackends) {
+    describe(`${backend.name} backend`, () => {
+      let ctx!: ContractBackendContext;
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      afterEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('isolates sources (including legacy app missing/null sourceType), preserves _id order, and projects preview vs full cleanly', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const sharedSourceId = createEntityId();
+        const id1 = createEntityId();
+        const id2 = createEntityId();
+        const id3 = createEntityId();
+
+        await repo.createMany({
+          items: [
+            {
+              _id: id1,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({
+                id: 'resp-1',
+                moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                quoteList: [
+                  {
+                    id: 'q1',
+                    datasetId: 'ds-1',
+                    collectionId: 'col-1',
+                    sourceId: 'src-1',
+                    sourceName: 'doc.md',
+                    chunkIndex: 0,
+                    score: [],
+                    q: 'heavy question text'
+                  }
+                ],
+                historyPreview: [{ obj: 'Human' as any, value: 'heavy history preview' }],
+                error: { stack: 'heavy stack' },
+                errorText: 'short error',
+                errorCaptured: true,
+                isToolCall: false,
+                toolRes: {
+                  citeLinks: [{ name: 'Ref', url: 'https://example.com' }],
+                  result: 'heavy tool output'
+                }
+              })
+            },
+            {
+              _id: id2,
+              teamId,
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'skill-resp' })
+            },
+            {
+              _id: id3,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataId: 'ai-2',
+              data: makeNodeResponse({ id: 'resp-2' })
+            }
+          ]
+        });
+
+        // 历史缺失 sourceType 与显式 null 均归属 app，绝不串入 skillEdit / workflowBuilder / chatAgentHelper。
+        await ctx.insertRawRow({
+          table: ChatItemResponseCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            appId: new Types.ObjectId(sharedSourceId),
+            chatId: 'chat-1',
+            chatItemDataId: 'ai-1',
+            data: { id: 'legacy-missing-source', moduleName: 'Legacy', moduleType: 'chatNode' },
+            time: new Date()
+          }
+        });
+        await ctx.insertRawRow({
+          table: ChatItemResponseCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: null,
+            appId: new Types.ObjectId(sharedSourceId),
+            chatId: 'chat-1',
+            chatItemDataId: 'ai-1',
+            data: { id: 'legacy-null-source', moduleName: 'LegacyNull', moduleType: 'chatNode' },
+            time: new Date()
+          }
+        });
+
+        const fullAppRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1', 'ai-2'],
+          mode: 'full'
+        });
+        expect(fullAppRows.map((row) => row.data?.id)).toEqual([
+          'resp-1',
+          'resp-2',
+          'legacy-missing-source',
+          'legacy-null-source'
+        ]);
+        expect(fullAppRows[0].data?.historyPreview).toBeDefined();
+        expect(fullAppRows[0].data?.toolRes?.result).toBe('heavy tool output');
+
+        const previewAppRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1'],
+          mode: 'preview'
+        });
+        expect(previewAppRows.map((row) => row.data?.id)).toEqual([
+          'resp-1',
+          'legacy-missing-source',
+          'legacy-null-source'
+        ]);
+        expect(previewAppRows[0].data).not.toHaveProperty('nodeId');
+        expect(previewAppRows[0].data).not.toHaveProperty('historyPreview');
+        expect(previewAppRows[0].data).not.toHaveProperty('error');
+        expect(previewAppRows[0].data?.errorText).toBe('short error');
+        expect(previewAppRows[0].data?.errorCaptured).toBe(true);
+        expect(previewAppRows[0].data?.isToolCall).toBe(false);
+        expect(previewAppRows[0].data?.toolRes).toEqual({
+          citeLinks: [{ name: 'Ref', url: 'https://example.com' }]
+        });
+        expect(previewAppRows[0].data?.quoteList?.[0]).not.toHaveProperty('q');
+
+        const skillRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1']
+        });
+        expect(skillRows.map((row) => row.data?.id)).toEqual(['skill-resp']);
+
+        const builderRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.workflowBuilder,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1']
+        });
+        expect(builderRows).toEqual([]);
+      });
+
+      it('aggregates Signal 4 points across valid, legacy, BSON numeric, missing, null, string, NaN, and Infinity rows', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const appId = createEntityId();
+
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'chat-points',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'p1', totalPoints: 1.5 })
+            },
+            {
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'chat-points',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'p2', totalPoints: 2.25 })
+            },
+            {
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'chat-zero',
+              chatItemDataId: 'ai-2',
+              data: makeNodeResponse({ id: 'p-none' })
+            },
+            {
+              teamId,
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: appId,
+              chatId: 'chat-points',
+              chatItemDataId: 'ai-skill',
+              data: makeNodeResponse({ id: 'p-skill', totalPoints: 999 })
+            }
+          ]
+        });
+
+        // 历史缺 sourceType、BSON Decimal128/Long/Int32 及异常值（null/string/NaN/Infinity/缺 data）
+        await ctx.insertRawRow({
+          table: ChatItemResponseCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            appId: new Types.ObjectId(appId),
+            chatId: 'chat-points',
+            chatItemDataId: 'ai-legacy',
+            data: { id: 'p-decimal', totalPoints: mongo.BSON.Decimal128.fromString('0.25') },
+            time: new Date()
+          }
+        });
+        await ctx.insertRawRow({
+          table: ChatItemResponseCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: null,
+            appId: new Types.ObjectId(appId),
+            chatId: 'chat-points',
+            chatItemDataId: 'ai-legacy',
+            data: { id: 'p-long', totalPoints: mongo.BSON.Long.fromNumber(6) },
+            time: new Date()
+          }
+        });
+        for (const badData of [
+          { id: 'bad-null', totalPoints: null },
+          { id: 'bad-str', totalPoints: '100' },
+          { id: 'bad-nan', totalPoints: Number.NaN },
+          { id: 'bad-inf', totalPoints: Number.POSITIVE_INFINITY },
+          { id: 'bad-ninf', totalPoints: Number.NEGATIVE_INFINITY },
+          null
+        ]) {
+          await ctx.insertRawRow({
+            table: ChatItemResponseCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points',
+              chatItemDataId: 'ai-dirty',
+              data: badData,
+              time: new Date()
+            }
+          });
+        }
+
+        const pointsMap = await repo.sumPointsByChatIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-points', 'chat-zero', 'chat-missing', 'chat-points'],
+          useReadReplica: true
+        });
+        expect(pointsMap.get('chat-points')).toBeCloseTo(10, 6);
+        expect(pointsMap.get('chat-zero')).toBe(0);
+        expect(pointsMap.has('chat-missing')).toBe(false);
+      });
+
+      it('handles >CHUNK_SIZE (501) chunked create, read, points aggregation, and deletion plus strict empty-chatIds no-op', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const totalItems = CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE + 1;
+        const ids = Array.from({ length: totalItems }, () => createEntityId());
+        const chatIds = Array.from({ length: totalItems }, (_, i) => `chunk-chat-${i}`);
+        const dataIds = Array.from({ length: totalItems }, (_, i) => `chunk-data-${i}`);
+
+        const inserted = await repo.createMany({
+          items: ids.map((_id, index) => ({
+            _id,
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'chunk-shared-chat',
+            chatItemDataId: dataIds[index],
+            data: makeNodeResponse({ id: `node-${index}`, totalPoints: 1 })
+          }))
+        });
+        expect(inserted).toBe(totalItems);
+
+        // 跨分片读取 501 个 chatItemDataIds 并保持严格 _id 升序
+        const listed = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chunk-shared-chat',
+          chatItemDataIds: [...dataIds].reverse()
+        });
+        expect(listed).toHaveLength(totalItems);
+        expect(listed.map((row) => row._id)).toEqual(ids);
+
+        // 写入 501 个独立 chatId 测试跨分片汇总与删除
+        await repo.createMany({
+          items: chatIds.map((chatId, index) => ({
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId,
+            chatItemDataId: 'ai-1',
+            data: makeNodeResponse({ id: `c-${index}`, totalPoints: 2 })
+          }))
+        });
+
+        const chunkPoints = await repo.sumPointsByChatIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds
+        });
+        expect(chunkPoints.size).toBe(totalItems);
+        expect(chunkPoints.get(chatIds[0])).toBe(2);
+        expect(chunkPoints.get(chatIds[totalItems - 1])).toBe(2);
+
+        // chatIds: [] 必须严格 no-op，绝不退化为整源删除
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: []
+          })
+        ).toBe(0);
+
+        // 跨分片删除 501 个 chatIds（附带正整数 timeoutMs）
+        const deletedChunk = await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds,
+          timeoutMs: 60_000
+        });
+        expect(deletedChunk).toBe(totalItems);
+
+        // chunk-shared-chat 仍完好，随后整源清理（省略 chatIds）删清剩余 501 条
+        const remaining = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chunk-shared-chat',
+          chatItemDataIds: [dataIds[0]]
+        });
+        expect(remaining).toHaveLength(1);
+
+        const deletedSource = await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId
+        });
+        expect(deletedSource).toBe(totalItems);
+
+        // 非法 timeoutMs 立即拒绝
+        await expect(
+          repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            timeoutMs: 0
+          })
+        ).rejects.toThrow(RangeError);
+      });
+
+      it('maps duplicate _id to DbUniqueConflictError by default, supports idempotent ignoreDuplicateIds replay, and rejects ignoreDuplicateIds inside tx', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const id1 = createEntityId();
+        const id2 = createEntityId();
+        const id3 = createEntityId();
+
+        await repo.createMany({
+          items: [
+            {
+              _id: id1,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'dup-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n1', totalPoints: 3 })
+            }
+          ]
+        });
+
+        // 默认模式主键冲突映射到 DbUniqueConflictError
+        await expect(
+          repo.createMany({
+            items: [
+              {
+                _id: id1,
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'dup-chat',
+                chatItemDataId: 'ai-1',
+                data: makeNodeResponse({ id: 'n1', totalPoints: 3 })
+              }
+            ]
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        // ignoreDuplicateIds=true 跳过已落库 id1 并写入 id2、id3，避免重复行与积分翻倍
+        const replayInserted = await repo.createMany({
+          items: [
+            {
+              _id: id1,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'dup-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n1-slim', totalPoints: 3 })
+            },
+            {
+              _id: id2,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'dup-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n2', totalPoints: 4 })
+            },
+            {
+              _id: id3,
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'dup-chat',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n3', totalPoints: 5 })
+            }
+          ],
+          ignoreDuplicateIds: true
+        });
+        expect(replayInserted).toBe(2);
+
+        const rows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'dup-chat',
+          chatItemDataIds: ['ai-1']
+        });
+        expect(rows.map((row) => ({ _id: row._id, id: row.data?.id }))).toEqual([
+          { _id: id1, id: 'n1' },
+          { _id: id2, id: 'n2' },
+          { _id: id3, id: 'n3' }
+        ]);
+        const points = await repo.sumPointsByChatIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['dup-chat']
+        });
+        expect(points.get('dup-chat')).toBe(12);
+
+        // 事务内严禁使用 ignoreDuplicateIds
+        await expect(
+          runInTransaction(
+            (tx) =>
+              repo.createMany({
+                items: [],
+                ignoreDuplicateIds: true,
+                tx
+              }),
+            { repos: [ChatItemResponseRepoToken] }
+          )
+        ).rejects.toThrow(RangeError);
+      });
+
+      it('supports active transaction commit/rollback and ordinary non-tx ClientSession passthrough', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const appId = createEntityId();
+
+        // 1. 活跃事务回滚不落库
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              await repo.createMany({
+                items: [
+                  {
+                    teamId,
+                    sourceType: ChatSourceTypeEnum.app,
+                    sourceId: appId,
+                    chatId: 'tx-rollback',
+                    chatItemDataId: 'ai-1',
+                    data: makeNodeResponse({ id: 'rolled-back', totalPoints: 9 })
+                  }
+                ],
+                tx
+              });
+              throw new Error('force rollback');
+            },
+            { repos: [ChatItemResponseRepoToken] }
+          )
+        ).rejects.toThrow('force rollback');
+
+        expect(
+          await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'tx-rollback',
+            chatItemDataIds: ['ai-1']
+          })
+        ).toEqual([]);
+
+        // 2. 活跃事务提交与事务内删除回滚
+        await runInTransaction(
+          async (tx) => {
+            await repo.createMany({
+              items: [
+                {
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'tx-commit',
+                  chatItemDataId: 'ai-1',
+                  data: makeNodeResponse({ id: 'committed', totalPoints: 8 })
+                }
+              ],
+              tx
+            });
+          },
+          { repos: [ChatItemResponseRepoToken] }
+        );
+
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              const deleted = await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['tx-commit'],
+                tx
+              });
+              expect(deleted).toBe(1);
+              throw new Error('rollback delete');
+            },
+            { repos: [ChatItemResponseRepoToken] }
+          )
+        ).rejects.toThrow('rollback delete');
+
+        expect(
+          await repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'tx-commit',
+            chatItemDataIds: ['ai-1']
+          })
+        ).toHaveLength(1);
+
+        // 3. 普通非事务 ClientSession（inTransaction() === false）透传不误判为活跃事务
+        if (ctx.dialect === 'mongo') {
+          const boundModel = getDbRuntime('mongo').bindMongoModel<ChatItemResponseMongoDoc, any>(
+            chatItemResponseMongoCollection
+          );
+          const ordinarySession = await boundModel.db.startSession();
+          const managed = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: ordinarySession
+          });
+          try {
+            expect(ordinarySession.inTransaction()).toBe(false);
+            const ordinaryRowId = createEntityId();
+            const inserted = await repo.createMany({
+              items: [
+                {
+                  _id: ordinaryRowId,
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'ordinary-session',
+                  chatItemDataId: 'ai-1',
+                  data: makeNodeResponse({ id: 'ordinary', totalPoints: 3 })
+                }
+              ],
+              tx: managed.session
+            });
+            expect(inserted).toBe(1);
+            // 普通非事务会话允许 ignoreDuplicateIds 幂等重放，不误判为活跃事务。
+            const replayInserted = await repo.createMany({
+              items: [
+                {
+                  _id: ordinaryRowId,
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'ordinary-session',
+                  chatItemDataId: 'ai-1',
+                  data: makeNodeResponse({ id: 'ordinary', totalPoints: 3 })
+                }
+              ],
+              ignoreDuplicateIds: true,
+              tx: managed.session
+            });
+            expect(replayInserted).toBe(0);
+            const deleted = await repo.deleteBySource({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatIds: ['ordinary-session'],
+              timeoutMs: 30_000,
+              tx: managed.session
+            });
+            expect(deleted).toBe(1);
+          } finally {
+            managed.dispose('committed');
+            await ordinarySession.endSession();
+          }
+        }
+      });
+    });
+  }
+});

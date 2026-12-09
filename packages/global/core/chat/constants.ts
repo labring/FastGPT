@@ -188,14 +188,16 @@ export const CHAT_FIXED_TITLE_I18N = {
     'zh-CN': '自动执行',
     'zh-Hant': '自動執行',
     'ko-KR': '자동 실행',
-    'tr-TR': 'OTOMATİK ÇALIŞTIR'
+    'tr-TR': 'OTOMATİK ÇALIŞTIR',
+    ar: 'التشغيل التلقائي'
   },
   uploadFile: {
     en: 'File Upload',
     'zh-CN': '上传文件',
     'zh-Hant': '檔案上傳',
     'ko-KR': '파일 업로드',
-    'tr-TR': 'Dosya Yükleme'
+    'tr-TR': 'Dosya Yükleme',
+    ar: 'رفع الملف'
   }
 } satisfies Record<ChatFixedTitleKey, I18nStringType>;
 

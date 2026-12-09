@@ -1,26 +1,22 @@
-import {
-  AgentAskInteractiveSchema,
-  AgentLoopAskSchema,
-  AgentPlanReadSchema
-} from '@fastgpt/global/core/ai/agent/type';
-import {
-  extractDeepestInteractive,
-  isAgentAskInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
-import { normalizeUserInputFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoChatItemResponse } from './chatItemResponseSchema';
 import type { ClientSession } from '../../common/mongo';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../common/logger';
-import { composeChatItemResponseData } from './nodeResponseStorage';
+import {
+  composeChatItemResponseData,
+  normalizeChatItemResponsePreviewData
+} from './nodeResponseStorage';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatSourceAggregateMatch, buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
+import { normalizeChatItemsInteractive } from './interactiveCard';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 仅持久化历史允许无效交互回复降级为未识别，新请求仍使用严格的 UserChatSelectSchema。
@@ -38,27 +34,6 @@ const persistedAdminFeedbackRawSchema = z.object({
 });
 
 export type ChatItemNodeResponseMode = 'none' | 'preview' | 'full';
-type ChatItemResponsePreviewProjection = Record<string, 1>;
-
-const defaultNodeResponsePreviewProjection = {
-  chatItemDataId: 1,
-  'data.id': 1,
-  'data.parentId': 1,
-  'data.moduleType': 1,
-  'data.moduleName': 1,
-  'data.quoteList.id': 1,
-  'data.quoteList.collectionId': 1,
-  'data.quoteList.datasetId': 1,
-  'data.quoteList.sourceId': 1,
-  'data.quoteList.sourceName': 1,
-  'data.quoteList.chunkIndex': 1,
-  'data.quoteList.score': 1,
-  'data.toolId': 1,
-  'data.toolRes.citeLinks': 1,
-  'data.errorText': 1,
-  'data.errorCaptured': 1,
-  'data.isToolCall': 1
-} as const;
 
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
@@ -72,7 +47,6 @@ export async function getChatItems({
   field,
   limit,
   nodeResponseMode,
-  nodeResponsePreviewProjection,
 
   offset,
   initialId,
@@ -88,7 +62,6 @@ export async function getChatItems({
   field: string;
   limit: number;
   nodeResponseMode?: ChatItemNodeResponseMode;
-  nodeResponsePreviewProjection?: ChatItemResponsePreviewProjection;
 
   offset?: number;
   initialId?: string;
@@ -179,25 +152,6 @@ export async function getChatItems({
         }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
-        if (value.interactive) {
-          const interactive = extractDeepestInteractive(value.interactive);
-          if (
-            isAgentAskInteractive(interactive) &&
-            !AgentAskInteractiveSchema.safeParse(interactive).success
-          ) {
-            value.interactive = undefined;
-          } else if (
-            interactive?.type === 'userInput' &&
-            Array.isArray(interactive.params?.inputForm)
-          ) {
-            // 读边界补齐历史 userInput 表单项缺失或非法的 valueType 与空数值限制（含嵌套 childrenResponse），不写回数据库。
-            interactive.params.inputForm = interactive.params.inputForm.map((formItem: any) =>
-              formItem && typeof formItem === 'object'
-                ? normalizeUserInputFormItem(formItem)
-                : formItem
-            );
-          }
-        }
         if (!value.plan) return;
 
         const parsedPlan = AgentPlanReadSchema.safeParse(value.plan);
@@ -461,57 +415,68 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
+  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段）。
+  const normalizedHistories = normalizeChatItemsInteractive({
+    histories,
+    hasMoreNext
+  });
 
-  if (shouldReadNodeResponse !== 'none' && histories.length > 0) {
-    const chatItemDataIds = histories
-      .filter((item) => item.obj === ChatRoleEnum.AI)
-      .map((item) => item.dataId);
+  if (shouldReadNodeResponse !== 'none' && normalizedHistories.length > 0) {
+    const chatItemDataIds = normalizedHistories.flatMap((item) =>
+      item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
+    );
 
     if (chatItemDataIds.length > 0) {
-      const isPreview = shouldReadNodeResponse === 'preview';
-      const rows = await MongoChatItemResponse.find(
-        {
-          ...buildChatSourceQuery(chatSource),
-          chatId,
-          chatItemDataId: { $in: chatItemDataIds }
-        },
-        {
-          chatItemDataId: 1,
-          ...(isPreview
-            ? nodeResponsePreviewProjection || defaultNodeResponsePreviewProjection
-            : { data: 1 })
-        }
-      )
-        .sort({ _id: 1 })
-        .lean();
-
-      const chatItemResponsesMap = (() => {
-        const map = new Map<string, typeof rows>();
-        rows.forEach((item) => {
-          const val = map.get(item.chatItemDataId) || [];
-          val.push(item);
-          map.set(item.chatItemDataId, val);
+      const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {
+        const map = new Map<string, T[]>();
+        rows.forEach((row) => {
+          const val = map.get(row.chatItemDataId) || [];
+          val.push(row);
+          map.set(row.chatItemDataId, val);
         });
         return map;
-      })();
+      };
 
-      histories.forEach((item) => {
-        if (item.obj !== ChatRoleEnum.AI) return;
+      const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
+      if (shouldReadNodeResponse === 'preview') {
+        const rows = await chatItemResponseRepo.listByChatItemDataIds({
+          sourceType,
+          sourceId,
+          chatId,
+          chatItemDataIds,
+          mode: 'preview'
+        });
+        const previewResponsesMap = groupByChatItemDataId(rows);
 
-        if (isPreview) {
-          item.responseData = chatItemResponsesMap
+        normalizedHistories.forEach((item) => {
+          if (item.obj !== ChatRoleEnum.AI) return;
+
+          item.responseData = previewResponsesMap
             .get(String(item.dataId))
-            ?.flatMap((row) => (row.data ? [row.data] : []));
-        } else {
+            ?.flatMap((row) => (row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []));
+        });
+      } else {
+        const rows = await chatItemResponseRepo.listByChatItemDataIds({
+          sourceType,
+          sourceId,
+          chatId,
+          chatItemDataIds,
+          mode: 'full'
+        });
+        const fullResponsesMap = groupByChatItemDataId(rows);
+
+        normalizedHistories.forEach((item) => {
+          if (item.obj !== ChatRoleEnum.AI) return;
+
           item.responseData = composeChatItemResponseData({
-            rows: chatItemResponsesMap.get(String(item.dataId)) || []
+            rows: fullResponsesMap.get(String(item.dataId)) || []
           });
-        }
-      });
+        });
+      }
     }
   }
 
-  return { histories, total, hasMorePrev, hasMoreNext };
+  return { histories: normalizedHistories, total, hasMorePrev, hasMoreNext };
 }
 
 /**

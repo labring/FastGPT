@@ -9,7 +9,7 @@ import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   PerResourceTypeEnum,
@@ -37,7 +37,7 @@ describe('updateHistory api test', () => {
     });
     appId = String(app._id);
     // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -133,7 +133,7 @@ describe('updateHistory api test', () => {
     const readonlyUserChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.app,
         teamId: testUser.teamId,
         resourceId: appId,
@@ -173,7 +173,7 @@ describe('updateHistory api test', () => {
     const otherUserChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.app,
         teamId: testUser.teamId,
         resourceId: appId,
@@ -219,7 +219,7 @@ describe('updateHistory api test', () => {
     const skillChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: testUser.teamId,
         resourceId: skillId,

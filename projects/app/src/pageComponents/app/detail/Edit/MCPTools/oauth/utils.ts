@@ -349,14 +349,14 @@ export const MCP_OAUTH_STATUS_STATES: readonly McpOAuthStatus[] = [
 
 export const getMcpOAuthStateI18nKey = (state?: string | null): string => {
   const keyByState: Record<McpOAuthStatus, string> = {
-    headers: 'mcpOAuth.state.headers',
-    config_error: 'mcpOAuth.state.config_error',
-    client_missing: 'mcpOAuth.state.client_missing',
-    pending_authorization: 'mcpOAuth.state.pending_authorization',
-    authorized: 'mcpOAuth.state.authorized',
-    refresh_due: 'mcpOAuth.state.refresh_due',
-    refreshing: 'mcpOAuth.state.refreshing',
-    reauth_required: 'mcpOAuth.state.reauth_required'
+    headers: i18nT('mcpOAuth.state.headers'),
+    config_error: i18nT('mcpOAuth.state.config_error'),
+    client_missing: i18nT('mcpOAuth.state.client_missing'),
+    pending_authorization: i18nT('mcpOAuth.state.pending_authorization'),
+    authorized: i18nT('mcpOAuth.state.authorized'),
+    refresh_due: i18nT('mcpOAuth.state.refresh_due'),
+    refreshing: i18nT('mcpOAuth.state.refreshing'),
+    reauth_required: i18nT('mcpOAuth.state.reauth_required')
   };
   return keyByState[
     (state && (MCP_OAUTH_STATUS_STATES as readonly string[]).includes(state)
@@ -391,7 +391,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
   }
 > = {
   headers: {
-    hintKey: 'mcpOAuth.state_hint.headers',
+    hintKey: i18nT('mcpOAuth.state_hint.headers'),
     tone: 'neutral',
     showStart: false,
     startActionKey: 'mcpOAuth.action_connect',
@@ -401,7 +401,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: false
   },
   config_error: {
-    hintKey: 'mcpOAuth.state_hint.config_error',
+    hintKey: i18nT('mcpOAuth.state_hint.config_error'),
     tone: 'danger',
     showStart: false,
     startActionKey: 'mcpOAuth.action_connect',
@@ -411,7 +411,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: false
   },
   client_missing: {
-    hintKey: 'mcpOAuth.state_hint.client_missing',
+    hintKey: i18nT('mcpOAuth.state_hint.client_missing'),
     tone: 'warning',
     showStart: true,
     startActionKey: 'mcpOAuth.action_connect',
@@ -421,7 +421,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: false
   },
   pending_authorization: {
-    hintKey: 'mcpOAuth.state_hint.pending_authorization',
+    hintKey: i18nT('mcpOAuth.state_hint.pending_authorization'),
     tone: 'info',
     showStart: true,
     startActionKey: 'mcpOAuth.action_reauth',
@@ -431,7 +431,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: false
   },
   authorized: {
-    hintKey: 'mcpOAuth.state_hint.authorized',
+    hintKey: i18nT('mcpOAuth.state_hint.authorized'),
     tone: 'success',
     showStart: false,
     startActionKey: 'mcpOAuth.action_connect',
@@ -441,7 +441,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: true
   },
   refresh_due: {
-    hintKey: 'mcpOAuth.state_hint.refresh_due',
+    hintKey: i18nT('mcpOAuth.state_hint.refresh_due'),
     tone: 'info',
     showStart: false,
     startActionKey: 'mcpOAuth.action_connect',
@@ -451,7 +451,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: true
   },
   refreshing: {
-    hintKey: 'mcpOAuth.state_hint.refreshing',
+    hintKey: i18nT('mcpOAuth.state_hint.refreshing'),
     tone: 'info',
     showStart: false,
     startActionKey: 'mcpOAuth.action_connect',
@@ -461,7 +461,7 @@ export const MCP_OAUTH_STATE_PRESENTATION: Record<
     parseEnabled: false
   },
   reauth_required: {
-    hintKey: 'mcpOAuth.state_hint.reauth_required',
+    hintKey: i18nT('mcpOAuth.state_hint.reauth_required'),
     tone: 'danger',
     showStart: true,
     startActionKey: 'mcpOAuth.action_reauth',

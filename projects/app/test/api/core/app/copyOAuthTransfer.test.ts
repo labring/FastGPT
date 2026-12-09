@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps } from '@fastgpt/next/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { Call } from '@test/utils/request';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -126,7 +126,7 @@ describe('copy MCP OAuth transfer scope', () => {
       chatConfig: {}
     });
 
-    await copyHandler({ body: { appId: '65f000000000000000000071' } } as ApiRequestProps<any>);
+    await Call(copyHandler, { body: { appId: '65f000000000000000000071' } });
 
     const toolSet = copiedToolSet();
     expect(toolSet.oauth).toMatchObject({
@@ -170,7 +170,7 @@ describe('copy MCP OAuth transfer scope', () => {
       chatConfig: {}
     });
 
-    await copyHandler({ body: { appId: '65f000000000000000000071' } } as ApiRequestProps<any>);
+    await Call(copyHandler, { body: { appId: '65f000000000000000000071' } });
 
     const toolSet = copiedToolSet();
     expect(toolSet.authMode).toBe('oauth');
@@ -209,7 +209,7 @@ describe('copy MCP OAuth transfer scope', () => {
       chatConfig: {}
     });
 
-    await copyHandler({ body: { appId: '65f000000000000000000071' } } as ApiRequestProps<any>);
+    await Call(copyHandler, { body: { appId: '65f000000000000000000071' } });
 
     const oauth = copiedToolSet().oauth;
     expect(oauth.client).toEqual({ clientId: 'client-id', tokenEndpointAuthMethod: 'none' });

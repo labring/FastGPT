@@ -10,10 +10,12 @@ import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
+import { datasetDataTextMongoCollection } from './datasetDataText/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -21,18 +23,22 @@ import { evalItemMongoCollection } from './evalItem/mongo/schema';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
 import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFailed/mongo/schema';
 import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
+import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
+import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
+import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
@@ -40,11 +46,15 @@ import { systemModerationPluginMongoCollection } from './systemModerationPlugin/
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
+import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
+import { usageItemMongoCollection } from './usageItem/mongo/schema';
+import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
@@ -58,10 +68,12 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appTemplateTypeMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
+  chatItemResponseMongoCollection,
   chatSettingMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
+  datasetDataTextMongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,
@@ -69,18 +81,22 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   evaluationMongoCollection,
   fullTextMigrationFailedMongoCollection,
   fullTextMigrationLogMongoCollection,
+  groupMemberMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,
   mcpKeyMongoCollection,
+  memberGroupMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiMongoCollection,
   openApiTagMongoCollection,
   opsPerfBucketMongoCollection,
   opsPerfEventMongoCollection,
+  resourcePermissionMongoCollection,
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
+  sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,
   systemMigrationFailedRecordMongoCollection,
   systemMigrationStateMongoCollection,
@@ -88,11 +104,15 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   systemPluginToolMongoCollection,
   systemPluginToolTagMongoCollection,
   teamAuditMongoCollection,
+  teamDiscountCouponMongoCollection,
   teamInstalledPluginMongoCollection,
+  teamSubCouponMongoCollection,
   timerLockMongoCollection,
   tmpDataMongoCollection,
   trackMongoCollection,
-  ttsBufferMongoCollection
+  ttsBufferMongoCollection,
+  usageItemMongoCollection,
+  workflowCheckpointMongoCollection
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */

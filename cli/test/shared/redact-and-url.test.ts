@@ -5,6 +5,19 @@ import { maskSecret, redactText, redactValue } from '../../src/shared/redact';
 import { isLoopbackHost, normalizeBaseUrl, resolveServerAssetUrl } from '../../src/shared/url';
 
 describe('shared utilities', () => {
+  it('redacts raw and encoded dual-token credentials in session Cookie text', () => {
+    const token = `rt.user:device.1.2.${'a'.repeat(43)}`;
+    const encoded = encodeURIComponent(token);
+    const result = redactText(
+      `Set-Cookie: fastgpt_access_token=at.u:d.1.2.${'b'.repeat(43)}; fastgpt_refresh_token=${encoded}; HttpOnly; credential=${encoded}`
+    );
+    expect(result.includes(token)).toBe(false);
+    expect(result.includes(encoded)).toBe(false);
+    expect(result).toContain('fastgpt_access_token=[REDACTED]');
+    expect(result).toContain('fastgpt_refresh_token=[REDACTED]');
+    expect(result).toContain('credential=[REDACTED]');
+  });
+
   it('masks secrets and redacts sensitive strings/objects without mangling paths', () => {
     expect(maskSecret('')).toBe('');
     expect(maskSecret('123456')).toBe('******');
@@ -25,6 +38,7 @@ describe('shared utilities', () => {
 
     const source = {
       authorization: 'Bearer secret-xyz',
+      'x-fastgpt-refresh-token': 'rt-header-secret-1234',
       nested: { apiKey: 'fastgpt-abcdef123456', note: longKey },
       apiKey: {
         id: 'key-1',
@@ -35,6 +49,7 @@ describe('shared utilities', () => {
     };
     const safeCopy = redactValue(source);
     expect(safeCopy.authorization).toBe('******-xyz');
+    expect(safeCopy['x-fastgpt-refresh-token']).toBe('******1234');
     expect(safeCopy.nested.apiKey).toBe('fastgpt-******3456');
     expect(safeCopy.nested.note).toBe('fastgpt-******abcd');
     expect(safeCopy.apiKey).toEqual({

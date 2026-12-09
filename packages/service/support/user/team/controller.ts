@@ -17,10 +17,10 @@ import {
   TeamDefaultRoleVal,
   TeamDefaultPermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
-import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupSchema';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
-import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { getAIApi } from '../../../core/ai/config';
 import { createRootOrg } from '../../permission/org/controllers';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
@@ -63,8 +63,8 @@ async function getTeamMember(
     () =>
       getTmbPermission({
         resourceType: PerResourceTypeEnum.team,
-        teamId: tmb.teamId,
-        tmbId: tmb._id,
+        teamId: String(tmb.teamId),
+        tmbId: String(tmb._id),
         session
       }),
     () =>
@@ -286,7 +286,7 @@ export async function createDefaultTeam({
       ],
       { session }
     );
-    await createTeamDefaultGroup({ teamId: newMember.teamId, avatar, session });
+    await createTeamDefaultGroup({ teamId: String(newMember.teamId), avatar, session });
     await createRootOrg({ teamId: newMember.teamId, session });
     logger.info('Default team created', { userId, teamId: newMember.teamId, tmbId: newMember._id });
     return newMember;
@@ -376,16 +376,11 @@ export async function updateTeam({
 
     // Update member group avatar
     if (avatar) {
-      await MongoMemberGroupModel.updateOne(
-        {
-          teamId: teamId,
-          name: DefaultGroupName
-        },
-        {
-          avatar
-        },
-        { session }
-      );
+      await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
+        teamId: String(teamId),
+        avatar,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       await getS3AvatarSource().refreshAvatar(avatar, team?.avatar, session);
     }

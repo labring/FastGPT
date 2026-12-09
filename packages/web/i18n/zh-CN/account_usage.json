@@ -10,7 +10,7 @@
   "department_invalid": "所选部门已失效",
   "group_invalid": "所选群组已失效",
   "permission_changed": "权限已更新，使用记录范围已调整",
-  "no_matching_members": "未找到符合条件的成员，",
+  "no_matching_records": "未找到符合条件的使用记录，",
   "clear_filters": "清空筛选项",
   "open_department": "查看 {{name}} 的下级部门",
   "export_dashboard_confirm_tip": "确认导出当前筛选范围内的使用记录？",

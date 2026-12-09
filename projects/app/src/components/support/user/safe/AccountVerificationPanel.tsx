@@ -23,6 +23,7 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import SendCodeAuthModal, { type GetCaptchaPic } from './SendCodeAuthModal';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import {
+  isAccountVerificationAccountMismatchError,
   isAccountVerificationCodeError,
   isAccountVerificationRateLimitError,
   isRetryableAccountVerificationPollingError
@@ -117,7 +118,9 @@ export const AccountVerificationPanel = ({
         ? t('common:error.code_error')
         : isAccountVerificationRateLimitError(error)
           ? t('common:error.operation_too_frequently')
-          : fallback,
+          : isAccountVerificationAccountMismatchError(error)
+            ? t('common:error.verified_account_mismatch')
+            : fallback,
     [t]
   );
 

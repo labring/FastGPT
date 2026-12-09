@@ -373,7 +373,7 @@ export async function getClientToolPreviewNode({
           id: isTypedPrefix ? appId : `${childKind}-${String(item._id)}/${matchedName}`,
           name: matchedName,
           mcpAuthorizationRequired: mcpVersion
-            ? needsMcpAuthorization(mcpVersion)
+            ? await needsMcpAuthorization({ version: mcpVersion, appId: String(item._id) })
             : undefined,
           templateType: FlowNodeTemplateTypeEnum.tools,
           workflow: {
@@ -415,7 +415,9 @@ export async function getClientToolPreviewNode({
           teamId: String(item.teamId),
           type: item.type,
           mcpAuthorizationRequired:
-            item.type === AppTypeEnum.mcpToolSet && needsMcpAuthorization(version),
+            item.type === AppTypeEnum.mcpToolSet
+              ? await needsMcpAuthorization({ version, appId: String(item._id) })
+              : false,
           name: item.name,
           avatar: item.avatar,
           intro: item.intro,

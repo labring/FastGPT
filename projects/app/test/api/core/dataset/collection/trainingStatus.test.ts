@@ -55,7 +55,7 @@ import {
 import queueHandler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   ReadRoleVal,
@@ -179,7 +179,7 @@ describe('collection training status api', () => {
       tmbId: users.owner.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,

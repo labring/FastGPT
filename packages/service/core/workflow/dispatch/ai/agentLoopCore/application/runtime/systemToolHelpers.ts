@@ -8,6 +8,7 @@ import {
   normalizeAgentLoopUsages,
   type AgentLoopReadFileExecutor
 } from '../../../../../../ai/llm/agentLoop/interface';
+import type { LLMAttachedMediaMap } from '../../../../../../ai/llm/request/types';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 
 export type AgentLoopCoreSystemToolNodeResponseInput = Omit<
@@ -34,7 +35,12 @@ export type AgentLoopCoreReadFileItem = {
 
 export type CreateAgentLoopCoreReadFileExecutorParams = {
   enabled: boolean;
-  execute: (params: { callId: string; files: AgentLoopCoreReadFileItem[] }) => Promise<{
+  execute: (params: {
+    callId: string;
+    files: AgentLoopCoreReadFileItem[];
+    /** 本轮实际归一化并出站送达模型的媒体原始 URL -> 媒体类型映射，作为 read_files 纠偏反馈的权威信号。 */
+    attachedMediaUrls: LLMAttachedMediaMap;
+  }) => Promise<{
     response: string;
     usages?: ChatNodeUsageType[];
     nodeResponse?: AgentLoopCoreSystemToolNodeResponseInput;
@@ -89,14 +95,15 @@ export const createAgentLoopCoreReadFileExecutor = ({
 }: CreateAgentLoopCoreReadFileExecutorParams): AgentLoopReadFileExecutor | undefined => {
   if (!enabled) return undefined;
 
-  return async ({ call }) => {
+  return async ({ call, attachedMediaUrls }) => {
     const toolParams = parseAgentLoopCoreReadFileCall(call);
     if (!toolParams.success) return toolParams;
 
     const startTime = Date.now();
     const result = await execute({
       callId: call.id,
-      files: toolParams.urls.map((url) => ({ url }))
+      files: toolParams.urls.map((url) => ({ url })),
+      attachedMediaUrls: attachedMediaUrls ?? new Map()
     });
     const usages = result.usages ?? [];
 

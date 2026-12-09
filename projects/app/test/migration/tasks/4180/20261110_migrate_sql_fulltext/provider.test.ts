@@ -3,9 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { randomUUID } from 'node:crypto';
 import type { SqlFullTextProvider } from '@fastgpt/global/core/dataset/fullText/schema';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import {
   datasetSynonymService,
   invalidateDatasetSynonymMatcherCache
@@ -17,6 +16,7 @@ import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/c
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
@@ -125,12 +125,16 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '查询内容', type: 'custom' }]
       });
-      await MongoDatasetDataText.create({
-        teamId,
-        datasetId,
-        collectionId,
-        dataId: doc._id,
-        fullTextToken: '查询 内容'
+      await injectRepo(DatasetDataTextRepoToken).upsertMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            collectionId,
+            dataId: String(doc._id),
+            fullTextToken: '查询 内容'
+          }
+        ]
       });
 
       const queryProps = {
@@ -157,7 +161,9 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         scanned: 1,
         validated: 1
       });
-      expect(await MongoDatasetDataText.countDocuments()).toBe(1);
+      expect(
+        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
+      ).toBe(1);
       expect(driver.prepare).toHaveBeenCalledOnce();
       expect(driver.fill).toHaveBeenCalledWith(
         [{ vectorId: '1', teamId, datasetId, collectionId, text: '查询内容' }],
@@ -206,12 +212,16 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '待迁移', type: 'custom' }]
       });
-      await MongoDatasetDataText.create({
-        teamId,
-        datasetId,
-        collectionId,
-        dataId: doc._id,
-        fullTextToken: '待 迁移'
+      await injectRepo(DatasetDataTextRepoToken).upsertMany({
+        items: [
+          {
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            collectionId: String(collectionId),
+            dataId: String(doc._id),
+            fullTextToken: '待 迁移'
+          }
+        ]
       });
 
       const state = createContext();
@@ -230,7 +240,9 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       );
       await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
       expect(driver.fill).toHaveBeenCalledOnce();
-      expect(await MongoDatasetDataText.countDocuments()).toBe(1);
+      expect(
+        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
+      ).toBe(1);
       expect(state.checkpoint()).toMatchObject({
         lastId: String(doc._id),
         scanned: 1,
@@ -263,7 +275,9 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       // 先重试游标之前的错误，再全量验收，旧全文表保留供兼容读取。
       expect(driver.fill).toHaveBeenCalledTimes(2);
       expect(await state.context.getFailedRecords()).toEqual([]);
-      expect(await MongoDatasetDataText.countDocuments()).toBe(1);
+      expect(
+        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
+      ).toBe(1);
     });
 
     it.each(['replace', 'delete'] as const)(
@@ -475,12 +489,16 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '滚动升级期间写入', type: 'custom' }]
       });
-      await MongoDatasetDataText.create({
-        teamId,
-        datasetId,
-        collectionId,
-        dataId: doc._id,
-        fullTextToken: '滚动 升级 期间 写入'
+      await injectRepo(DatasetDataTextRepoToken).upsertMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            collectionId,
+            dataId: String(doc._id),
+            fullTextToken: '滚动 升级 期间 写入'
+          }
+        ]
       });
 
       const migrations = systemMigrations.filter(

@@ -5,6 +5,7 @@ import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/u
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { onCreateApp } from './create';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
@@ -22,6 +23,13 @@ import {
   encodeMcpToolSetNodesForStorage
 } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import {
+  McpOAuthApiError,
+  McpOAuthErrorCodeEnum,
+  getNodeMcpToolSet,
+  resolveMcpOAuthCredentialContext,
+  resolveMcpOAuthNode
+} from '@fastgpt/service/core/app/mcpOAuth/credential';
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -31,17 +39,19 @@ const isRecord = (value: unknown): value is Record<string, any> =>
  * 同团队副本只保留非密配置和源节点引用，由源节点负责凭据生命周期。
  * 跨团队 / 导出 / 公共模板同样剥离所有凭据；CIMD 可保留公开的 clientId。
  */
-const sanitizeMcpOAuthForCopy = ({
+const sanitizeMcpOAuthForCopy = async ({
   oauth,
   sourceAppId,
   sourceNodeId,
+  sourceVersion,
   keepCredentials
 }: {
   oauth: unknown;
   sourceAppId: string;
   sourceNodeId: string;
+  sourceVersion: Awaited<ReturnType<typeof getAppDraftWorkflow>>;
   keepCredentials: boolean;
-}) => {
+}): Promise<unknown> => {
   if (!isRecord(oauth)) return oauth;
 
   const {
@@ -58,13 +68,46 @@ const sanitizeMcpOAuthForCopy = ({
   } = oauth;
 
   if (keepCredentials && typeof oauth.resource === 'string') {
+    let credentialOwner = {
+      appId: sourceAppId,
+      nodeId: sourceNodeId,
+      resource: oauth.resource
+    };
+    if (oauth.credentialOwner) {
+      try {
+        const sourceNode = resolveMcpOAuthNode(sourceVersion, sourceNodeId);
+        const sourceToolSet = getNodeMcpToolSet(sourceNode);
+        if (sourceToolSet) {
+          const context = await resolveMcpOAuthCredentialContext({
+            appId: sourceAppId,
+            nodeId: sourceNodeId,
+            version: sourceVersion as AppVersionSchemaType,
+            node: sourceNode,
+            toolSet: sourceToolSet
+          });
+          credentialOwner = {
+            appId: context.appId,
+            nodeId: context.nodeId,
+            resource: oauth.resource
+          };
+        }
+      } catch (error) {
+        const oauthCode = error instanceof McpOAuthApiError ? error.oauthCode : undefined;
+        if (
+          oauthCode !== McpOAuthErrorCodeEnum.reauthRequired &&
+          oauthCode !== McpOAuthErrorCodeEnum.appMissing &&
+          oauthCode !== McpOAuthErrorCodeEnum.notToolset &&
+          oauthCode !== McpOAuthErrorCodeEnum.nodeNotFound &&
+          oauthCode !== McpOAuthErrorCodeEnum.nodeAmbiguous
+        ) {
+          throw error;
+        }
+        return rest;
+      }
+    }
     return {
       ...rest,
-      credentialOwner: {
-        appId: sourceAppId,
-        nodeId: sourceNodeId,
-        resource: oauth.resource
-      }
+      credentialOwner
     };
   }
 
@@ -87,18 +130,20 @@ const sanitizeMcpOAuthForCopy = ({
 };
 
 /** 复制前清洗每个 MCP 工具集节点；非 MCP 节点原样返回。 */
-const sanitizeMcpToolSetNodesForCopy = <T>({
+const sanitizeMcpToolSetNodesForCopy = async <T>({
   nodes,
   sourceAppId,
+  sourceVersion,
   keepCredentials
 }: {
   nodes: T;
   sourceAppId: string;
+  sourceVersion: Awaited<ReturnType<typeof getAppDraftWorkflow>>;
   keepCredentials: boolean;
-}): T => {
+}): Promise<T> => {
   if (!Array.isArray(nodes)) return nodes;
 
-  const sanitizedNodes = nodes.map((node) => {
+  const sanitizedNodes = await Promise.all(nodes.map(async (node) => {
     if (!isRecord(node) || !isRecord(node.toolConfig)) return node;
     const toolSet = node.toolConfig.mcpToolSet;
     if (!isRecord(toolSet) || !('oauth' in toolSet)) return node;
@@ -109,16 +154,17 @@ const sanitizeMcpToolSetNodesForCopy = <T>({
         ...node.toolConfig,
         mcpToolSet: {
           ...toolSet,
-          oauth: sanitizeMcpOAuthForCopy({
+          oauth: await sanitizeMcpOAuthForCopy({
             oauth: toolSet.oauth,
             sourceAppId,
             sourceNodeId: String(node.nodeId),
+            sourceVersion,
             keepCredentials
           })
         }
       }
     };
-  });
+  }));
 
   return sanitizedNodes as T;
 };
@@ -145,17 +191,19 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
 
   // nodes 与 storageNodes 使用同一份清洗结果，避免运行时视图与落库快照不一致。
   const keepOAuthCredentials = String(app.teamId) === String(operatorTeamId);
-  const copyNodes = sanitizeMcpToolSetNodesForCopy({
+  const copyNodes = await sanitizeMcpToolSetNodesForCopy({
     nodes: draftWorkflow.nodes,
     sourceAppId: String(app._id),
+    sourceVersion: draftWorkflow,
     keepCredentials: keepOAuthCredentials
   });
-  const storageNodes = (() => {
+  const storageNodes = await (async () => {
     if (app.type === AppTypeEnum.mcpToolSet) {
       // encode 前后各清洗一次：编码只改 JSON Schema 形态，清洗保持幂等。
       return sanitizeMcpToolSetNodesForCopy({
         nodes: encodeMcpToolSetNodesForStorage(copyNodes),
         sourceAppId: String(app._id),
+        sourceVersion: draftWorkflow,
         keepCredentials: keepOAuthCredentials
       });
     }

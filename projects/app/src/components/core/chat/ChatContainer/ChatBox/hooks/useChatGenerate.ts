@@ -207,9 +207,9 @@ export const useChatGenerate = ({
         status,
         name,
         tool,
+        displayOnly,
         interactive,
         plan,
-        planStatus,
         sandboxStatus,
         skill,
         workflowBuilderVersion,
@@ -344,7 +344,6 @@ export const useChatGenerate = ({
               !latestValue.skills?.length &&
               !latestValue.interactive &&
               !latestValue.plan &&
-              !latestValue.planStatus &&
               !latestValue.agentPlanUpdate &&
               !latestValue.agentAsk &&
               !latestValue.contextCheckpoint
@@ -416,7 +415,8 @@ export const useChatGenerate = ({
         if (event === SseResponseEventEnum.toolCall && tool) {
           const val: AIChatItemValueItemType = {
             id: responseValueId || tool.id,
-            tools: [tool]
+            tools: [tool],
+            ...(displayOnly ? { displayOnly: true } : {})
           };
           return {
             ...item,
@@ -450,58 +450,31 @@ export const useChatGenerate = ({
           };
         }
 
-        if (event === SseResponseEventEnum.planStatus && planStatus) {
-          const planStatusIndex = item.value.findIndex(
-            (value) => !!value.planStatus || (!!responseValueId && value.id === responseValueId)
-          );
-          const nextPlanStatusValue: AIChatItemValueItemType = {
-            id: responseValueId,
-            planStatus
-          };
-
-          if (planStatusIndex >= 0) {
-            return {
-              ...item,
-              value: [
-                ...item.value.slice(0, planStatusIndex),
-                {
-                  ...item.value[planStatusIndex],
-                  ...nextPlanStatusValue
-                },
-                ...item.value.slice(planStatusIndex + 1)
-              ]
-            };
-          }
-
-          return {
-            ...item,
-            value: [...item.value, nextPlanStatusValue]
-          };
-        }
         if (event === SseResponseEventEnum.plan && plan) {
           const planIndex = item.value.findIndex(
             (value) =>
-              (!!responseValueId && value.id === responseValueId) ||
-              !!value.planStatus ||
-              (value.plan?.planId && value.plan.planId === plan.planId)
+              !value.displayOnly &&
+              (plan.planId
+                ? value.plan?.planId === plan.planId
+                : Boolean(responseValueId) && value.id === responseValueId && !value.plan?.planId)
           );
-          const nextPlanValue = {
+          const nextPlanValue: AIChatItemValueItemType = {
             id: responseValueId || plan.planId,
-            plan,
-            planStatus: undefined
+            plan
           };
 
           if (planIndex >= 0) {
             return {
               ...item,
-              value: [
-                ...item.value.slice(0, planIndex),
-                {
-                  ...item.value[planIndex],
-                  ...nextPlanValue
-                },
-                ...item.value.slice(planIndex + 1)
-              ]
+              value: item.value.map((value, index) =>
+                index === planIndex
+                  ? {
+                      ...value,
+                      ...nextPlanValue,
+                      id: responseValueId || value.id || plan.planId
+                    }
+                  : value
+              )
             };
           }
 
@@ -688,6 +661,7 @@ export const useChatGenerate = ({
       files = [],
       history = chatRecords,
       interactive,
+      interruptId,
       select,
       autoTTSResponse = false,
       hideInUI = false,
@@ -733,7 +707,6 @@ export const useChatGenerate = ({
           const responseChatId = resolveInteractiveResponseChatItemId({
             histories: history,
             interactive,
-            interactiveVal: text,
             responseChatItemId: getNanoid(24)
           });
           const previousAiDataId = getLastAiDataId(history);
@@ -862,10 +835,12 @@ export const useChatGenerate = ({
               reserveTool: true,
               reserveSelect: true
             });
+            const requestInterruptId = interruptId ?? interactive?.interruptId;
             const { responseText } = await onStartChat({
               messages,
               responseChatItemId: responseChatId,
               interactive,
+              ...(requestInterruptId ? { interruptId: requestInterruptId } : {}),
               controller: abortSignal,
               generatingMessage: (e) => generatingMessage({ ...e, autoTTSResponse }),
               variables: requestVariables
@@ -904,7 +879,11 @@ export const useChatGenerate = ({
               });
 
               const { interactive: lastInteractive } = getInteractiveByHistories(state);
-              if (lastInteractive?.type === 'paymentPause' && !lastInteractive.params.continue) {
+              if (
+                lastInteractive?.type === 'paymentPause' &&
+                lastInteractive.status === 'pending' &&
+                !lastInteractive.params.continue
+              ) {
                 setNotSufficientModalType(TeamErrEnum.aiPointsNotEnough);
               }
 

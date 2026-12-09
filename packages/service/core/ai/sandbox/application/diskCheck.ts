@@ -1,13 +1,14 @@
 /** Agent Sandbox 统一异步磁盘检查与后台扩容编排（写操作与 keepalive 投递 10s 延迟去重 MQ；Docker 刷新 Redis 限额，K8s 执行 1Gi 阶梯在线扩容）。 */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import {
   sandboxDiskCheckMQService,
   type SandboxDiskCheckJobData
 } from '@fastgpt/dal/redis/bullmq/services/sandboxDiskCheck';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { isAgentSandboxDynamicPvcResizeEnabled } from '../config';
-import { SandboxInstanceStatusEnum } from '../constants';
-import { findSandboxInstanceBySandboxId } from '../infrastructure/instance/repository';
 import { isConfirmedSandboxUnavailableError } from '../infrastructure/opensandbox/errors';
 import {
   connectToOpenSandbox,
@@ -63,7 +64,7 @@ export async function processSandboxDiskCheckJob(data: SandboxDiskCheckJobData):
   const { sandboxId, claimName } = data;
   if (!isSandboxAsyncDiskCheckEnabled() || !sandboxId || !claimName) return;
 
-  const doc = await findSandboxInstanceBySandboxId({ sandboxId });
+  const doc = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({ sandboxId });
   if (
     doc?.status !== SandboxInstanceStatusEnum.running ||
     doc.operation ||

@@ -36,9 +36,6 @@ export {
 } from './wechatQrLogin';
 export type { WechatQrLoginCacheOptions, WechatQrLoginData } from './wechatQrLogin';
 
-export { SESSION_TTL_SECONDS, SessionCache, SessionDataSchema } from './session';
-export type { SessionCacheOptions, SessionData, SessionRecord } from './session';
-
 export {
   LeaseCache,
   isRedisLeaseError,

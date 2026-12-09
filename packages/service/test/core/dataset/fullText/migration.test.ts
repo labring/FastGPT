@@ -35,7 +35,7 @@ const mockClient = {
 } satisfies FullTextMigrationClient;
 
 const mockFind = vi.hoisted(() => vi.fn());
-const mockDataTextDeleteMany = vi.hoisted(() => vi.fn());
+const mockClearLegacyFullText = vi.hoisted(() => vi.fn());
 const mockLogFindByMigrationId = vi.hoisted(() => vi.fn());
 const mockLogFindRunningByEngine = vi.hoisted(() => vi.fn());
 const mockLogCreate = vi.hoisted(() => vi.fn());
@@ -46,9 +46,6 @@ const mockFailedDeleteByDataIds = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   MongoDatasetData: { find: mockFind }
-}));
-vi.mock('@fastgpt/service/core/dataset/data/dataTextSchema', () => ({
-  MongoDatasetDataText: { deleteMany: mockDataTextDeleteMany }
 }));
 // 覆盖 test/mocks/common/vector.ts 的全局 constants mock,用真实模块 + MILVUS_ADDRESS stub;
 // getVectorType 由 MIGRATION_VECTOR_TYPE 控制(运行时切换 milvus/pg)。
@@ -270,7 +267,7 @@ beforeEach(() => {
   });
   mockClient.getVersion.mockReset().mockResolvedValue({ version: 'v2.5.16' });
   mockFind.mockReset().mockResolvedValue([]);
-  mockDataTextDeleteMany.mockReset().mockResolvedValue({ deletedCount: 0 });
+  mockClearLegacyFullText.mockReset().mockResolvedValue(0);
   mockLogFindByMigrationId.mockReset().mockResolvedValue(null);
   mockLogFindRunningByEngine.mockReset().mockResolvedValue(null);
   mockLogCreate.mockReset().mockImplementation(async ({ data }) => ({
@@ -483,11 +480,12 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       removeOld: true,
       client: mockClient,
-      migrationService
+      migrationService,
+      clearLegacyFullText: mockClearLegacyFullText
     });
     expect(mockClient.releaseCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockClient.dropCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
-    expect(mockDataTextDeleteMany).toHaveBeenCalledWith({});
+    expect(mockClearLegacyFullText).toHaveBeenCalledOnce();
     expect(res.status).toBe('done');
   });
 
@@ -498,11 +496,12 @@ describe('runFullTextMigration', () => {
     const res = await runFullTextMigration({
       batchSize: 500,
       client: mockClient,
-      migrationService
+      migrationService,
+      clearLegacyFullText: mockClearLegacyFullText
     });
     expect(mockClient.releaseCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockClient.dropCollection).not.toHaveBeenCalled();
-    expect(mockDataTextDeleteMany).not.toHaveBeenCalled();
+    expect(mockClearLegacyFullText).not.toHaveBeenCalled();
     expect(res.status).toBe('done');
   });
 

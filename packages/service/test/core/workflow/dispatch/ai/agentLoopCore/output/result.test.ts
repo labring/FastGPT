@@ -221,38 +221,41 @@ describe('summarizeAgentLoopCoreResult', () => {
     );
   });
 
-  it('passes explicitly wrapped workflow state through without adding a wrapper', () => {
-    const childrenResponse = {
-      type: 'userSelect'
-    };
+  it('exposes opaque child pause payloads on summary.pause without coercing them into interactive', () => {
+    const childInterrupts = [
+      {
+        interruptId: 'int_1',
+        scopePath: 'root/agent/call_tool/child/select_1',
+        rootEntryNodeId: 'agent',
+        sourceNodeId: 'select_1',
+        priority: 1 as const,
+        continuationMode: 'submit' as const,
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: 'Choose', userSelectOptions: [] }
+        },
+        parentToolCallId: 'call_tool'
+      }
+    ];
 
-    expect(
-      summarizeAgentLoopCoreResult({
-        status: 'interactive',
-        requestIds: [],
-        completeMessages: [],
-        assistantMessages: [],
-        assistantResponses: [],
-        finishReason: 'stop',
-        usages: [],
-        pause: {
-          toolCallId: 'call_tool',
-          interactive: {
-            type: 'toolChildrenInteractive',
-            params: { childrenResponse, toolCallId: 'call_tool' }
-          }
-        }
-      })
-    ).toEqual(
-      expect.objectContaining({
-        interactive: {
-          type: 'toolChildrenInteractive',
-          params: {
-            childrenResponse,
-            toolCallId: 'call_tool'
-          }
-        }
-      })
-    );
+    const summary = summarizeAgentLoopCoreResult({
+      status: 'interactive',
+      requestIds: [],
+      completeMessages: [],
+      assistantMessages: [],
+      assistantResponses: [],
+      finishReason: 'stop',
+      usages: [],
+      pause: {
+        toolCallId: 'call_tool',
+        interactive: childInterrupts
+      }
+    });
+
+    expect(summary.interactive).toBeUndefined();
+    expect(summary.pause).toEqual({
+      toolCallId: 'call_tool',
+      interactive: childInterrupts
+    });
   });
 });

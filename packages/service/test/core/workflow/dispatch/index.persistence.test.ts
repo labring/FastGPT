@@ -31,7 +31,10 @@ import {
   createWorkflowNodeResponseWriter,
   getChatItemResponseData
 } from '@fastgpt/service/core/chat/nodeResponseStorage';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  findChatItemResponseDocs,
+  findOneChatItemResponseDoc
+} from '@test/utils/chatItemResponseFixture';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
@@ -742,10 +745,10 @@ describe('runWorkflow node response persistence', () => {
         nodeId: 'module-child-node'
       });
 
-      const rows = await MongoChatItemResponse.find({
+      const rows = await findChatItemResponseDocs({
         appId,
         chatId
-      }).lean();
+      });
       expect(rows).toHaveLength(0);
     } finally {
       restoreTextEditorDispatch();
@@ -958,38 +961,48 @@ describe('runWorkflow node response persistence', () => {
     expect(interactive).toEqual(
       expect.objectContaining({
         type: 'userSelect',
-        entryNodeIds: ['select_node'],
-        nodeResponseId: expect.any(String)
+        sourceNodeId: 'select_node',
+        interruptId: expect.any(String),
+        continuationMode: 'submit',
+        status: 'pending'
       })
     );
-    const rows = await MongoChatItemResponse.find({
+    expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([
+      expect.objectContaining({
+        sourceNodeId: 'select_node',
+        scopePath: 'root/select_node'
+      })
+    ]);
+    const rows = await findChatItemResponseDocs({
       appId,
       chatId,
       chatItemDataId: responseChatItemId
-    }).lean();
+    });
     expect(rows).toHaveLength(0);
   });
 
-  it('keeps nested interactive nodeResponseIds scoped to their own layer', async () => {
+  it('bubbles nested child interrupts flatly to root without wrapping', async () => {
     const originalToolCallDispatch = callbackMap[FlowNodeTypeEnum.toolCall];
-    const childNodeResponseId = 'child_select_response';
+    const childInterrupt = {
+      interruptId: 'int_child_select',
+      scopePath: 'root/tool_call_node/call_search/select_node',
+      rootEntryNodeId: 'tool_call_node',
+      sourceNodeId: 'select_node',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      parentToolCallId: 'call_search',
+      prompt: {
+        type: 'userSelect' as const,
+        params: {
+          description: 'Choose one',
+          userSelectOptions: []
+        }
+      }
+    };
     callbackMap[FlowNodeTypeEnum.toolCall] = vi.fn(async () => ({
       [DispatchNodeResponseKeyEnum.interactive]: {
-        type: 'toolChildrenInteractive',
-        params: {
-          childrenResponse: {
-            type: 'userSelect',
-            nodeResponseId: childNodeResponseId,
-            entryNodeIds: ['select_node'],
-            memoryEdges: [],
-            nodeOutputs: [],
-            params: {
-              description: 'Choose one',
-              userSelectOptions: []
-            }
-          },
-          toolCallId: 'call_search'
-        }
+        type: 'suspended' as const,
+        pendingInterrupts: [childInterrupt]
       },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         totalPoints: 0
@@ -1061,17 +1074,15 @@ describe('runWorkflow node response persistence', () => {
       const interactive = result.workflowInteractiveResponse;
       expect(interactive).toEqual(
         expect.objectContaining({
-          type: 'toolChildrenInteractive',
-          entryNodeIds: ['tool_call_node'],
-          nodeResponseId: expect.any(String),
-          params: expect.objectContaining({
-            childrenResponse: expect.objectContaining({
-              nodeResponseId: childNodeResponseId
-            })
-          })
+          type: 'userSelect',
+          interruptId: 'int_child_select',
+          sourceNodeId: 'select_node',
+          parentToolCallId: 'call_search',
+          continuationMode: 'submit',
+          status: 'pending'
         })
       );
-      expect(interactive?.nodeResponseId).not.toBe(childNodeResponseId);
+      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([childInterrupt]);
     } finally {
       callbackMap[FlowNodeTypeEnum.toolCall] = originalToolCallDispatch;
     }
@@ -1133,11 +1144,11 @@ describe('runWorkflow node response persistence', () => {
     );
     await nodeResponseSink.close();
 
-    const row = await MongoChatItemResponse.findOne({
+    const row = await findOneChatItemResponseDoc({
       appId,
       chatId,
       chatItemDataId: responseChatItemId
-    }).lean();
+    });
     expect(row?.data).toMatchObject({
       id: 'share-dataset-response',
       parentId: 'share-agent-response',
@@ -1152,8 +1163,8 @@ describe('runWorkflow node response persistence', () => {
       ],
       toolInput: { secret: true }
     });
-    expect(row?.data.quoteList?.[0]).not.toHaveProperty('q');
-    expect(row?.data.quoteList?.[0]).not.toHaveProperty('a');
+    expect(row?.data?.quoteList?.[0]).not.toHaveProperty('q');
+    expect(row?.data?.quoteList?.[0]).not.toHaveProperty('a');
     expect(responseEvents).toEqual([
       {
         id: 'share-dataset-response',
@@ -1242,16 +1253,18 @@ describe('runWorkflow node response persistence', () => {
       llmOutputTokens: expect.any(Number)
     });
 
-    const rows = await MongoChatItemResponse.find({
-      appId: runningAppInfo.id,
-      chatId,
-      chatItemDataId: responseChatItemId
-    })
-      .sort({ _id: 1 })
-      .lean();
+    const rows = await findChatItemResponseDocs(
+      {
+        appId: runningAppInfo.id,
+        chatId,
+        chatItemDataId: responseChatItemId
+      },
+      { sort: { _id: 1 } }
+    );
     expect(rows).toHaveLength(1 + loopItems.length * 4);
     const moduleTypeCounts = rows.reduce<Record<string, number>>((acc, row) => {
-      acc[row.data.moduleType] = (acc[row.data.moduleType] || 0) + 1;
+      const moduleType = row.data!.moduleType;
+      acc[moduleType] = (acc[moduleType] || 0) + 1;
       return acc;
     }, {});
     expect(moduleTypeCounts).toMatchObject({
@@ -1261,18 +1274,19 @@ describe('runWorkflow node response persistence', () => {
       [FlowNodeTypeEnum.nestedEnd]: loopItems.length
     });
 
-    const rootRow = rows.find((row) => !row.data.parentId)!;
-    expect(rootRow.data.parentId).toBeUndefined();
-    expect(rootRow.data.childrenResponses).toBeUndefined();
-    expect(rootRow.data.childResponseCount).toBe(loopItems.length * 4);
-    expect(Reflect.get(rootRow.data, 'childTotalPoints')).toBeUndefined();
+    const rootRow = rows.find((row) => !row.data?.parentId)!;
+    expect(rootRow.data!.parentId).toBeUndefined();
+    expect(rootRow.data!.childrenResponses).toBeUndefined();
+    expect(rootRow.data!.childResponseCount).toBe(loopItems.length * 4);
+    expect(Reflect.get(rootRow.data!, 'childTotalPoints')).toBeUndefined();
 
     rows
       .filter(
-        (row) => row.data.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootRow.data.id
+        (row) =>
+          row.data?.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootRow.data!.id
       )
       .forEach((row) => {
-        expect(Reflect.get(row.data, 'childTotalPoints')).toBeUndefined();
+        expect(Reflect.get(row.data!, 'childTotalPoints')).toBeUndefined();
       });
 
     const detail = await getChatItemResponseData({

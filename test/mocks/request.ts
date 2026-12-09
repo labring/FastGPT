@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import { vi } from 'vitest';
 
@@ -122,7 +123,9 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
   );
   const authGroupMemberRole = vi.fn(async ({ groupId, role, ...props }: any) => {
     const result = await parseHeaderCert(props);
-    const { teamId, tmbId, isRoot } = result;
+    const teamId = String(result.teamId);
+    const tmbId = String(result.tmbId);
+    const { isRoot } = result;
     if (isRoot) {
       return {
         ...result,
@@ -134,7 +137,7 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
       };
     }
     const [groupMember, tmb] = await Promise.all([
-      MongoGroupMemberModel.findOne({ groupId, tmbId }),
+      injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId: String(groupId), tmbId }),
       getTmbInfoByTmbId({ tmbId })
     ]);
 

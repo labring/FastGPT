@@ -6,7 +6,7 @@ import type { CreateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/h
 import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import { PerResourceTypeEnum, WriteRoleVal } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -24,7 +24,7 @@ describe('create http tools api', () => {
       modules: []
     });
     const folderId = String(folder._id);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: member.teamId,
       resourceId: folderId,

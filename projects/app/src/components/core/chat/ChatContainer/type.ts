@@ -8,10 +8,10 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import type { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { WorkflowToolDeltaType } from '@fastgpt/global/core/workflow/runtime/sse';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatAgentConfigFormDataType } from '@fastgpt/global/core/ai/auxiliaryGeneration/type';
 import type { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
-import type { AgentPlanStatusType, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
 import type { ChatAgentBuilderVersion } from '@fastgpt/global/core/ai/auxiliaryGeneration/chatAgentBuilderVersion';
 
@@ -22,7 +22,7 @@ type BaseGeneratingMessageProps = {
   reasoningText?: string;
   name?: string;
   status?: 'running' | 'finish';
-  interactive?: WorkflowInteractiveResponseType;
+  interactive?: ClientInteractiveCard;
   variables?: Record<string, any>;
   nodeResponse?: ChatHistoryItemResType;
   durationSeconds?: number;
@@ -30,7 +30,6 @@ type BaseGeneratingMessageProps = {
 
   // Agent
   plan?: AgentPlanType;
-  planStatus?: AgentPlanStatusType;
 
   // Sandbox
   sandboxStatus?: SandboxStatusItemType;
@@ -50,20 +49,24 @@ export type generatingMessageProps =
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolCall;
       tool?: ToolModuleResponseItemType;
+      displayOnly?: boolean;
     })
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolParams | SseResponseEventEnum.toolResponse;
       tool?: WorkflowToolDeltaType;
+      displayOnly?: never;
     })
   | (BaseGeneratingMessageProps & {
       event: Exclude<SseResponseEventEnum | AuxiliaryGenerationEventEnum, ToolStreamEvent>;
       tool?: never;
+      displayOnly?: never;
     });
 
 export type StartChatFnProps = {
   messages: ChatCompletionMessageParam[];
   responseChatItemId?: string;
-  interactive?: WorkflowInteractiveResponseType;
+  interactive?: ClientInteractiveCard;
+  interruptId?: string;
   controller: AbortController;
   variables: Record<string, any>;
   generatingMessage: (e: generatingMessageProps) => void;

@@ -19,7 +19,10 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
@@ -79,13 +82,13 @@ const fixture = async () => {
     permission: number,
     resourceType = PerResourceTypeEnum.collection
   ) => {
-    await MongoResourcePermission.deleteMany({
+    await deleteResourcePermissionDocs({
       teamId: actor.teamId,
       resourceType,
       resourceId,
       tmbId: actor.tmbId
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: actor.teamId,
       resourceType,
       resourceId,
@@ -294,7 +297,7 @@ describe('update collection', () => {
   it('rejects moving a root collection when the member only has read permission on it', async () => {
     const { actor, file, target, grant } = await fixture();
     await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId: actor.teamId,
       resourceId: null,

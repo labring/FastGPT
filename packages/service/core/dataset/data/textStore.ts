@@ -1,28 +1,32 @@
-import { Types, type ClientSession } from '../../../common/mongo';
-import { readFromSecondary } from '../../../common/mongo/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
+import type { DatasetDataTextRepository } from '@fastgpt/dal/db/repos/datasetDataText/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { jiebaSplit } from '../../../common/string/jieba/index';
-import { FULL_TEXT_WRITE_BATCH_SIZE } from '../../../common/vectorDB/constants';
+import { shouldWriteMongoFullText } from '../../../common/vectorDB/fullText/config';
 import type {
-  FullTextStore,
-  FullTextSearchProps,
   FullTextSearchItem,
+  FullTextSearchProps,
+  FullTextStore,
   FullTextWriteProps
 } from '../../../common/vectorDB/type';
-import { MongoDatasetDataText } from './dataTextSchema';
-import { shouldWriteMongoFullText } from '../../../common/vectorDB/fullText/config';
 
-export type {
-  FullTextStore,
-  FullTextSearchProps,
-  FullTextSearchItem
-} from '../../../common/vectorDB/type';
+export type MongoFullTextStoreDeps = {
+  repo?: DatasetDataTextRepository;
+};
 
 /**
- * 旧 Mongo 全文集合（MongoDatasetDataText）兼容存储。
+ * 旧 Mongo 全文集合（dataset_data_texts）兼容存储。
  * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
  * 原生全文检索统一走 searchVectorFullTextDocs -> recallFullTextFromVectorStore，不经过本类。
  */
 export class MongoFullTextStore implements FullTextStore {
+  private readonly repo: DatasetDataTextRepository;
+
+  constructor(deps: MongoFullTextStoreDeps = {}) {
+    this.repo = deps.repo ?? injectRepo(DatasetDataTextRepoToken);
+  }
+
   async search({
     teamId,
     datasetIds,
@@ -31,60 +35,29 @@ export class MongoFullTextStore implements FullTextStore {
     forbidCollectionIdList,
     filterCollectionIdList
   }: FullTextSearchProps): Promise<FullTextSearchItem[]> {
-    if (!query || limit === 0 || datasetIds.length === 0) return [];
+    if (!query || limit <= 0 || datasetIds.length === 0) return [];
 
-    const rows = (await MongoDatasetDataText.aggregate(
-      [
-        {
-          $match: {
-            teamId: new Types.ObjectId(teamId),
-            $text: { $search: await jiebaSplit({ text: query }) },
-            datasetId: { $in: datasetIds.map((id) => new Types.ObjectId(id)) },
-            ...(filterCollectionIdList
-              ? {
-                  collectionId: {
-                    $in: filterCollectionIdList
-                      .filter((id) => !forbidCollectionIdList.includes(id))
-                      .map((id) => new Types.ObjectId(id))
-                  }
-                }
-              : forbidCollectionIdList?.length
-                ? {
-                    collectionId: {
-                      $nin: forbidCollectionIdList.map((id) => new Types.ObjectId(id))
-                    }
-                  }
-                : {})
-          }
-        },
-        { $sort: { score: { $meta: 'textScore' } } },
-        { $limit: limit },
-        {
-          $project: {
-            _id: 1,
-            collectionId: 1,
-            dataId: 1,
-            score: { $meta: 'textScore' }
-          }
-        }
-      ],
-      { ...readFromSecondary }
-    )) as { dataId: unknown; collectionId: unknown; score: number }[];
+    const searchText = await jiebaSplit({ text: query });
+    if (!searchText.trim()) return [];
 
-    return rows.map((item) => ({
-      dataId: String(item.dataId),
-      collectionId: String(item.collectionId),
-      score: item.score || 0
-    }));
+    return this.repo.search({
+      teamId,
+      datasetIds,
+      searchText,
+      limit,
+      forbidCollectionIds: forbidCollectionIdList,
+      filterCollectionIds: filterCollectionIdList,
+      useReadReplica: true
+    });
   }
 
   /**
-   * 批量写入全文 token，按 dataId bulkWrite upsert（幂等，重复写安全）。
-   * 仅兼容模式开启时写入，支持事务内传 session 与主数据一并提交。
+   * 批量写入全文 token，按 dataId 幂等 upsert（重复写安全）。
+   * 仅兼容模式开启时写入，支持事务内传 tx 与主数据一并提交。
    */
-  async write(props: FullTextWriteProps[], session?: ClientSession): Promise<void> {
+  async write(props: FullTextWriteProps[], tx?: DbSession): Promise<void> {
     if (!shouldWriteMongoFullText()) return;
-    const tokenized = await Promise.all(
+    const items = await Promise.all(
       props.map(async (item) => ({
         teamId: item.teamId,
         datasetId: item.datasetId,
@@ -94,34 +67,20 @@ export class MongoFullTextStore implements FullTextStore {
       }))
     );
 
-    for (let i = 0; i < tokenized.length; i += FULL_TEXT_WRITE_BATCH_SIZE) {
-      const chunk = tokenized.slice(i, i + FULL_TEXT_WRITE_BATCH_SIZE);
-      await MongoDatasetDataText.bulkWrite(
-        chunk.map((item) => ({
-          updateOne: {
-            filter: { dataId: item.dataId },
-            update: { $set: item },
-            upsert: true
-          }
-        })),
-        { ordered: false, session }
-      );
-    }
+    await this.repo.upsertMany({ items, tx });
   }
 
-  async deleteByDataId(dataId: string, session?: ClientSession): Promise<void> {
+  async deleteByDataId(dataId: string, tx?: DbSession): Promise<void> {
     if (!shouldWriteMongoFullText()) return;
-    await MongoDatasetDataText.deleteMany({ dataId }, { session });
+    await this.repo.deleteByDataId({ dataId, tx });
   }
 
   async deleteByDatasetIds(
     { teamId, datasetIds }: { teamId: string; datasetIds: string[] },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<void> {
     if (!shouldWriteMongoFullText()) return;
-    for (const datasetId of datasetIds) {
-      await MongoDatasetDataText.deleteMany({ teamId, datasetId }, { session }).maxTimeMS(300000);
-    }
+    await this.repo.deleteByDatasetIds({ teamId, datasetIds, tx });
   }
 
   async deleteByCollectionIds(
@@ -130,17 +89,10 @@ export class MongoFullTextStore implements FullTextStore {
       datasetIds,
       collectionIds
     }: { teamId: string; datasetIds: string[]; collectionIds: string[] },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<void> {
     if (!shouldWriteMongoFullText()) return;
-    await MongoDatasetDataText.deleteMany(
-      {
-        teamId,
-        datasetId: { $in: datasetIds },
-        collectionId: { $in: collectionIds }
-      },
-      { session }
-    );
+    await this.repo.deleteByCollectionIds({ teamId, datasetIds, collectionIds, tx });
   }
 }
 

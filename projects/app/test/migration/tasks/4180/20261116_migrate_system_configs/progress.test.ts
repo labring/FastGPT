@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
@@ -445,9 +447,30 @@ describe('system configuration migration with the real runner', () => {
           purpose: 'login'
         })
       ).resolves.toEqual({ code: expect.any(String) });
-      const setHeader = vi.fn();
-      Reflect.apply(setCookie, undefined, [{ setHeader }, 'test-session']);
-      expect(setHeader).toHaveBeenCalledWith('Set-Cookie', expect.stringContaining('HttpOnly'));
+      const cookieRes = new ServerResponse(new IncomingMessage(new Socket()));
+      const setHeader = vi.spyOn(cookieRes, 'setHeader');
+      const now = Date.now();
+      setCookie({
+        res: cookieRes,
+        credentials: {
+          token: `at.user:test.1.1.${'a'.repeat(43)}`,
+          refreshToken: `rt.user:test.1.1.${'b'.repeat(43)}`,
+          session: {
+            sessionId: 'user:test',
+            serverTime: now,
+            createdAt: now,
+            accessExpiresAt: now + 900_000,
+            refreshExpiresAt: now + 604_800_000,
+            absoluteExpiresAt: now + 2_592_000_000,
+            generation: 1,
+            contextVersion: 1
+          }
+        }
+      });
+      expect(setHeader).toHaveBeenCalledWith(
+        'Set-Cookie',
+        expect.arrayContaining([expect.stringContaining('HttpOnly')])
+      );
 
       const view = await systemInstanceConfig.readForEdit('security', 'pro');
       const site = await systemInstanceConfig.readForEdit('site');

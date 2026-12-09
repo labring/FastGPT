@@ -17,7 +17,7 @@ import * as datasetPermissionSync from '@fastgpt/service/core/dataset/datasetPer
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -212,7 +212,7 @@ describe('sync collection audit', () => {
 
   it('does not fetch or audit when the member only has read permission', async () => {
     const context = await fixture();
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         teamId: context.owner.teamId,
         tmbId: context.member.tmbId,

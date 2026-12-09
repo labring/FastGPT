@@ -391,16 +391,6 @@ export const DatasetDataSchema = DatasetDataFieldSchema.extend({
 });
 export type DatasetDataSchemaType = z.infer<typeof DatasetDataSchema>;
 
-export const DatasetDataTextSchema = z.object({
-  _id: ObjectIdSchema.meta({ description: '数据文本 ID' }),
-  teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
-  datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
-  collectionId: ObjectIdSchema.meta({ description: '集合 ID' }),
-  dataId: ObjectIdSchema.meta({ description: '数据 ID' }),
-  fullTextToken: z.string().meta({ description: '全文 token' })
-});
-export type DatasetDataTextSchemaType = z.infer<typeof DatasetDataTextSchema>;
-
 /* ===== Training ===== */
 export type DatasetTrainingAppendResultType = { insertLen: number; dataIds: string[] };
 
@@ -665,6 +655,12 @@ export const DatasetFileSchema = z.object({
 export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
 /* ============= search =============== */
+const SearchScoreItemSchema = z.object({
+  type: z.enum(SearchScoreTypeEnum).meta({ description: '评分类型' }),
+  value: z.number().meta({ description: '评分值' }),
+  index: z.number().meta({ description: '索引' })
+});
+
 export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   teamId: true,
   indexes: true,
@@ -672,15 +668,7 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   metadata: true
 })
   .extend({
-    score: z
-      .array(
-        z.object({
-          type: z.enum(SearchScoreTypeEnum).meta({ description: '评分类型' }),
-          value: z.number().meta({ description: '评分值' }),
-          index: z.number().meta({ description: '索引' })
-        })
-      )
-      .meta({ description: '评分列表' }),
+    score: z.array(SearchScoreItemSchema).meta({ description: '评分列表' }),
     metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' }),
     // 重排前的召回序列位置（0 起步），供调用方对比召回与重排；未参与文本召回的条目不写入。
     retrievalRank: z.number().optional().meta({ description: '检索排名' }),
@@ -692,6 +680,12 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
 
+/** 引用快照评分契约：兼容现行结构化评分数组与历史标量数值评分。 */
+export const SearchDataResponseQuoteScoreSchema = z
+  .union([z.array(SearchScoreItemSchema), z.number()])
+  .meta({ description: '评分列表（兼容历史数值评分）' });
+export type SearchDataResponseQuoteScoreType = z.infer<typeof SearchDataResponseQuoteScoreSchema>;
+
 export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pick({
   id: true,
   chunkIndex: true,
@@ -699,9 +693,12 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   collectionId: true,
   sourceId: true,
   sourceName: true,
-  score: true,
   retrievalRank: true
-}).meta({ description: '搜索数据引用响应项（精简）' });
+})
+  .extend({
+    score: SearchDataResponseQuoteScoreSchema
+  })
+  .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
 
 export const SearchDataResponseQuoteListItemSchema = z.union([

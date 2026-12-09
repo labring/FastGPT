@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
@@ -117,7 +117,7 @@ describe('apiDataset syncState', () => {
     });
 
     // 授予 reader 知识库只读权限
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: reader.tmbId,
       resourceType: PerResourceTypeEnum.dataset,
@@ -136,7 +136,7 @@ describe('apiDataset syncState', () => {
       tmbId: owner.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: reader.tmbId,
       resourceType: PerResourceTypeEnum.collection,
@@ -167,7 +167,7 @@ describe('apiDataset syncState', () => {
       tmbId: owner.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: reader.tmbId,
       resourceType: PerResourceTypeEnum.collection,
@@ -254,7 +254,7 @@ describe('apiDataset syncState', () => {
       }
     });
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       resourceType: PerResourceTypeEnum.dataset,
@@ -291,7 +291,7 @@ describe('apiDataset syncState', () => {
       tmbId: datasetOwner.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       resourceType: PerResourceTypeEnum.collection,

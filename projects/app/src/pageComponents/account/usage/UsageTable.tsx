@@ -21,11 +21,13 @@ const UsageDetail = dynamic(() => import('./UsageDetail'));
 const UsageTableList = ({
   controller,
   Tabs,
-  Selectors
+  Selectors,
+  onClearFilters
 }: {
   Tabs: React.ReactNode;
   Selectors: React.ReactNode;
   controller: UsageFilterController;
+  onClearFilters?: () => void;
 }) => {
   const { t } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -132,12 +134,22 @@ const UsageTableList = ({
         {!isLoading && usages.length === 0 && (
           <EmptyTip
             text={
-              <Box color={'myGray.500'}>
-                {t('account_usage:no_matching_members')}
-                <Box as={'button'} type={'button'} color={'primary.700'} onClick={controller.clear}>
-                  {t('account_usage:clear_filters')}
+              onClearFilters ? (
+                <Box color={'myGray.500'}>
+                  {t('account_usage:no_matching_records')}
+                  <Box
+                    as={'button'}
+                    type={'button'}
+                    color={'primary.700'}
+                    cursor={'pointer'}
+                    onClick={onClearFilters}
+                  >
+                    {t('account_usage:clear_filters')}
+                  </Box>
                 </Box>
-              </Box>
+              ) : (
+                t('account_usage:no_usage_records')
+              )
             }
           />
         )}

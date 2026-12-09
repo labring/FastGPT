@@ -46,7 +46,7 @@ sources:
   - "packages/service/common/parentFolder/depth.ts"
   - "packages/service/common/parentFolder/ancestorIds.ts"
   - "packages/service/common/s3/uploadPolicy/service.ts"
-  - "packages/service/support/user/session.ts"
+  - "packages/service/support/user/session/index.ts"
   - "packages/service/support/user/account/verification/password/service.ts"
   - "packages/service/common/rateLimit/interface/accountVerification.ts"
   - "projects/app/src/service/support/user/account/password.ts"

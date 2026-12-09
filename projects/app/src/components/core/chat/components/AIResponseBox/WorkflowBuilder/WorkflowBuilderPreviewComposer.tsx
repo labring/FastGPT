@@ -1,5 +1,5 @@
 import type { AgentAskQuestion } from '@fastgpt/global/core/ai/agent/type';
-import type { WorkflowBuilderPreviewInteractive } from '@fastgpt/global/core/workflow/builder/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { parseWorkflowBuilderPreviewArguments } from '@fastgpt/global/core/workflow/builder/utils';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'next-i18next';
@@ -13,7 +13,7 @@ import { useChatInstanceActions } from '../../../ChatContainer/context/chatInsta
 export const WorkflowBuilderPreviewComposer = React.memo(function WorkflowBuilderPreviewComposer({
   interactive
 }: {
-  interactive: WorkflowBuilderPreviewInteractive;
+  interactive: Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }>;
 }) {
   const { continueInteractive } = useChatInstanceActions();
   const { t } = useTranslation();
@@ -46,19 +46,20 @@ export const WorkflowBuilderPreviewComposer = React.memo(function WorkflowBuilde
 
       setSubmittedValue(result.action);
       continueInteractive({
-        select: result
+        select: result,
+        interruptId: interactive.interruptId
       });
     },
-    [continueInteractive]
+    [continueInteractive, interactive.interruptId]
   );
 
-  if (isSubmitted || !payload) {
+  if (isSubmitted || interactive.status !== 'pending' || !payload) {
     return null;
   }
 
   return (
     <AgentAskComposer
-      key={interactive.params.toolCallId}
+      key={interactive.interruptId}
       questions={[question]}
       customOptionLabel={reviseLabel}
       customOptionPlaceholder={t('workflow:workflow_builder_preview_revise_placeholder')}

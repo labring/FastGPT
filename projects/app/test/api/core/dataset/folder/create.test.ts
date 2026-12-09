@@ -10,7 +10,10 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -37,7 +40,7 @@ describe('create dataset folder inheritPermission', () => {
       teamId,
       tmbId: owner.tmbId
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId,
       resourceId: parent._id,
@@ -55,10 +58,11 @@ describe('create dataset folder inheritPermission', () => {
     teamId: string;
     datasetId: string;
   }) => {
-    const rows = await MongoResourcePermission.find(
-      { resourceType: PerResourceTypeEnum.dataset, teamId, resourceId: datasetId },
-      'tmbId permission'
-    ).lean();
+    const rows = await findResourcePermissionDocs({
+      resourceType: PerResourceTypeEnum.dataset,
+      teamId,
+      resourceId: datasetId
+    });
     return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
   };
 

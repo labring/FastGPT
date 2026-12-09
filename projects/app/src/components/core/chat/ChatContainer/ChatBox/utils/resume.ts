@@ -11,12 +11,11 @@ import {
 } from '@fastgpt/global/core/chat/utils/mergeNode';
 import {
   isAgentAskInteractive,
-  isAskInteractive,
-  isValidInteractive,
-  extractDeepestInteractive
+  isAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatSiteItemType } from '../type';
+import { parseClientInteractiveCard } from './interactiveCard';
 
 /** 获取当前记录中最后一条 AI 消息的 dataId。 */
 export const getLastAiDataId = (records: ChatSiteItemType[]) =>
@@ -153,7 +152,6 @@ export const shouldCreateResumeAiPlaceholder = (event: string) => {
     SseResponseEventEnum.toolResponse,
     SseResponseEventEnum.interactive,
     SseResponseEventEnum.plan,
-    SseResponseEventEnum.planStatus,
     SseResponseEventEnum.workflowBuilderVersion,
     SseResponseEventEnum.workflowDuration
   ]).has(event);
@@ -308,58 +306,49 @@ export const shouldAppendResumeInteractive = ({
   incomingInteractive
 }: {
   existingValues: AIChatItemValueItemType[];
-  incomingInteractive: WorkflowInteractiveResponseType;
+  incomingInteractive: ClientInteractiveCard;
 }) => {
-  const incomingFinalInteractive = extractDeepestInteractive(incomingInteractive);
-  if (!isValidInteractive(incomingFinalInteractive)) return false;
-  const lastExistingInteractive = existingValues[existingValues.length - 1]?.interactive;
+  const incomingCard = parseClientInteractiveCard(incomingInteractive);
+  if (!incomingCard) return false;
 
-  if (!lastExistingInteractive) return true;
+  const matchedExistingCard = existingValues
+    .map((value) => parseClientInteractiveCard(value.interactive))
+    .findLast((card): card is ClientInteractiveCard =>
+      Boolean(card && areSameInteractive(card, incomingCard))
+    );
 
-  const existingFinalInteractive = extractDeepestInteractive(lastExistingInteractive);
-  const isSameInteractive = areSameInteractive(existingFinalInteractive, incomingFinalInteractive);
+  if (!matchedExistingCard) return true;
 
-  if (!isSameInteractive) return true;
-
-  if (isAskInteractive(existingFinalInteractive)) return false;
-  return !isSubmittedFormInteractive(existingFinalInteractive);
+  if (isAskInteractive(matchedExistingCard)) return false;
+  return !isSubmittedFormInteractive(matchedExistingCard);
 };
 
-/** 判断两个交互是否为同一轮工作流交互（比较最内层 interactive，而非 child 包装层）。 */
-const areSameInteractive = (
-  a: WorkflowInteractiveResponseType,
-  b: WorkflowInteractiveResponseType
-) => {
-  const finalA = extractDeepestInteractive(a);
-  const finalB = extractDeepestInteractive(b);
+/** 判断两个扁平交互卡片是否属于同一交互中断（优先比较 interruptId，直调 Ask/Preview 补充比较 toolCallId）。 */
+const areSameInteractive = (a: ClientInteractiveCard, b: ClientInteractiveCard) => {
+  if (a.type !== b.type) return false;
+  if (a.interruptId === b.interruptId) return true;
 
-  if (!isValidInteractive(finalA) || !isValidInteractive(finalB)) return false;
-  if (finalA.type !== finalB.type) return false;
-
-  // 同一工作流节点可连续提问，必须按本次 Ask/Preview 的 ID 区分，不能复用上一轮答案。
-  if (isAgentAskInteractive(finalA) && isAgentAskInteractive(finalB)) {
-    return !!finalA.params?.toolCallId && finalA.params.toolCallId === finalB.params?.toolCallId;
-  }
-  if (finalA.type === 'workflowBuilderPreview' && finalB.type === 'workflowBuilderPreview') {
-    return finalA.params.toolCallId === finalB.params.toolCallId;
+  // 直调 Ask / Preview 在本地与服务端对账前可按同一 toolCallId 去重。
+  if (!a.parentToolCallId && !b.parentToolCallId) {
+    if (isAgentAskInteractive(a) && isAgentAskInteractive(b)) {
+      return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
+    }
+    if (a.type === 'workflowBuilderPreview' && b.type === 'workflowBuilderPreview') {
+      return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
+    }
   }
 
-  // 新数据使用每次暂停生成的 interactiveId 区分同一节点的不同触发轮次。
-  if (finalA.interactiveId || finalB.interactiveId) {
-    return !!finalA.interactiveId && finalA.interactiveId === finalB.interactiveId;
-  }
-
-  return (
-    // 兼容旧数据：没有 interactiveId 时，仍按历史规则识别同一轮交互。
-    finalA.usageId === finalB.usageId || isSameArray(finalA.entryNodeIds, finalB.entryNodeIds)
-  );
+  return false;
 };
 
 /** 已提交交互不能被恢复流重放的未提交快照覆盖。 */
-const isSubmittedFormInteractive = (interactive: WorkflowInteractiveResponseType) =>
-  isValidInteractive(interactive) &&
+const isSubmittedFormInteractive = (
+  interactive: ClientInteractiveCard
+): interactive is Extract<ClientInteractiveCard, { type: 'userInput' }> =>
   interactive.type === 'userInput' &&
-  !!interactive.params.submitted;
+  interactive.status !== 'expired' &&
+  interactive.status !== 'cancelled' &&
+  (interactive.status === 'submitted' || Boolean(interactive.params.submitted));
 
 /**
  * 将 current 侧已提交的表单交互写回 completed 侧同身份交互节点。
@@ -374,27 +363,22 @@ const mergeSubmittedFormValues = ({
   currentValues: AIChatItemValueItemType[];
 }) => {
   const currentSubmittedInteractives = currentValues
-    .map((value) => value.interactive)
-    .filter((interactive): interactive is WorkflowInteractiveResponseType => {
-      if (!interactive) return false;
-
-      const finalInteractive = extractDeepestInteractive(interactive);
-      return isSubmittedFormInteractive(finalInteractive);
-    });
+    .map((value) => parseClientInteractiveCard(value.interactive))
+    .filter((card): card is Extract<ClientInteractiveCard, { type: 'userInput' }> =>
+      Boolean(card && isSubmittedFormInteractive(card))
+    );
 
   if (!currentSubmittedInteractives.length) return completedValues;
 
   let hasUpdated = false;
   const nextValues = completedValues.map((value) => {
-    if (!value.interactive) return value;
-
-    const finalInteractive = extractDeepestInteractive(value.interactive);
-    if (!isValidInteractive(finalInteractive) || finalInteractive.type !== 'userInput') {
+    const completedCard = parseClientInteractiveCard(value.interactive);
+    if (!completedCard || completedCard.type !== 'userInput') {
       return value;
     }
 
     const currentInteractive = currentSubmittedInteractives.find((interactive) =>
-      areSameInteractive(interactive, value.interactive!)
+      areSameInteractive(interactive, completedCard)
     );
     if (!currentInteractive) return value;
 
@@ -406,9 +390,4 @@ const mergeSubmittedFormValues = ({
   });
 
   return hasUpdated ? nextValues : completedValues;
-};
-
-const isSameArray = (a?: string[], b?: string[]) => {
-  if (!a?.length || !b?.length || a.length !== b.length) return false;
-  return a.every((item, index) => item === b[index]);
 };

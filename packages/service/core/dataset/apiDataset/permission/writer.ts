@@ -5,8 +5,11 @@ import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset
 import type { DatasetCollectionTreeNodeDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
-import { syncResourceTreePermissions } from '../../../../support/permission/resourcePermissionService';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import {
+  resourcePermissionService,
+  type ResourceTreePermissionAdapter
+} from '../../../../support/permission/resourcePermissionService';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -68,7 +71,7 @@ export type ApplyCollectionPermissionStatesDeps = {
       resourceId: string;
       collaborators: CollaboratorItemType[];
     }>;
-    tx?: DbSession;
+    tx: DbSession;
   }) => Promise<void>;
   markCollectionsIndependent?: (params: {
     teamId: string;
@@ -97,21 +100,11 @@ export type ApplyCollectionPermissionStatesDeps = {
       inheritPermission?: boolean;
     };
     resourceType: PerResourceTypeEnum;
-    findCollectionDatasetId?: (params: {
-      teamId: string;
-      collectionId: string;
-      tx?: DbSession;
-    }) => Promise<string | undefined>;
-    findDirectChildren?: (params: {
-      teamId: string;
-      datasetId?: string;
-      parentIds: string[];
-      tx?: DbSession;
-    }) => Promise<DatasetCollectionTreeNodeDTO[]>;
+    resourceTreeAdapter: ResourceTreePermissionAdapter;
     oldParentCollaborators: CollaboratorItemType[];
     newParentCollaborators: CollaboratorItemType[];
     stopResourceIds?: ReadonlySet<string>;
-    tx?: DbSession;
+    tx: DbSession;
   }) => Promise<void>;
 };
 
@@ -145,14 +138,22 @@ export const applyCollectionPermissionStates = async ({
   const bumpCollectionPermissionVersion =
     deps?.bumpCollectionPermissionVersion ??
     ((params) => datasetRepo.bumpCollectionPermissionVersion(params));
-  const replaceResources = deps?.replaceResources ?? resourcePermissionRepo.replaceResources;
+  const replaceResources =
+    deps?.replaceResources ??
+    ((params) => injectRepo(ResourcePermissionRepoToken).replaceResources(params));
   const markCollectionsIndependent =
     deps?.markCollectionsIndependent ?? ((params) => datasetCollectionRepo.markIndependent(params));
   const findCollectionDatasetId =
     deps?.findCollectionDatasetId ?? ((params) => datasetCollectionRepo.findDatasetIdById(params));
   const findDirectChildren =
     deps?.findDirectChildren ?? ((params) => datasetCollectionRepo.findDirectChildren(params));
-  const syncTreePermissions = deps?.syncTreePermissions ?? syncResourceTreePermissions;
+  const resourceTreeAdapter: ResourceTreePermissionAdapter = {
+    findCollectionDatasetId,
+    findDirectChildren
+  };
+  const syncTreePermissions =
+    deps?.syncTreePermissions ??
+    ((params) => resourcePermissionService.syncResourceTreePermissions(params));
 
   const changedStates = states.filter((state) => state.changed);
   if (changedStates.length === 0) return { updated: 0 };
@@ -220,8 +221,7 @@ export const applyCollectionPermissionStates = async ({
           inheritPermission: true
         },
         resourceType: PerResourceTypeEnum.collection,
-        findCollectionDatasetId,
-        findDirectChildren,
+        resourceTreeAdapter,
         oldParentCollaborators: state.currentCollaborators,
         newParentCollaborators: state.collaborators,
         stopResourceIds,

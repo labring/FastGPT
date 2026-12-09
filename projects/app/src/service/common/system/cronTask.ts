@@ -66,9 +66,9 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
 
           await Promise.all([
             getFullTextStore().deleteByCollectionIds({
-              teamId: item.teamId,
-              datasetIds: [item.datasetId],
-              collectionIds: [item.collectionId]
+              teamId: String(item.teamId),
+              datasetIds: [String(item.datasetId)],
+              collectionIds: [String(item.collectionId)]
             }),
             deleteDatasetDataVector({
               teamId: item.teamId,

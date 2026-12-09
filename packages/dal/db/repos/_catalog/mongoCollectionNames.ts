@@ -9,5 +9,7 @@ export const DAL_MONGO_COLLECTION_NAMES = {
   datasetDatas: 'dataset_datas',
   datasetQaTrainings: 'dataset_qa_trainings',
   evals: 'evals',
-  evalItems: 'eval_items'
+  evalItems: 'eval_items',
+  groupMembers: 'team_group_members',
+  memberGroups: 'team_member_groups'
 } as const;

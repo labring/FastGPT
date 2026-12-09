@@ -11,12 +11,14 @@
 
 ## 发布内容与提交
 
-正文以 `# AI Review：{PR Title}` 开头，严格按主 skill 固定二级标题与顺序输出（`## 审查结论` → `## PR 总结` → `## 必须修复` → `## 讨论项` → `## 非阻塞建议` → `## 评论与复审核对` → `## 验证与摘要`）：除 `rejected` 外，**`## 审查结论`、`## PR 总结`、`## 验证与摘要` 及各自的固定加粗子项在首审与复审中均不得省略、合并或改名**，`base / head / merge-base / pro / worktree`（含 `pro` 两端 SHA 及变化情况）固定写在 `## 审查结论` 第二行，仅无内容的条件章节整节省略；末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_changes`、`blocked` 或 `rejected`）：
+正文以 `# AI Review：{PR Title}` 开头，严格按主 skill 固定二级标题与顺序输出（`## 审查结论` → `## PR 总结` → `## 必须修复` → `## 讨论项` → `## 非阻塞建议` → `## 评论与复审核对` → `## 验证与摘要`）：除 `rejected` 外，**`## 审查结论`、`## PR 总结`、`## 验证与摘要` 及各自的固定加粗子项在首审与复审中均不得省略、合并或改名**，`base / head / merge-base / pro / worktree`（含 `pro` 两端 SHA 及变化情况）固定写在 `## 审查结论` 第二行，仅无内容的条件章节整节省略；末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_human`、`needs_changes`、`blocked` 或 `rejected`）：
 
 ```text
 <!-- fastgpt-codex-review:v2:{owner}/{repo}:{number}:{headRefOid}:{baseRefName}:{merge_base_commit.sha} -->
 <!-- fastgpt-codex-verdict:pass -->
 ```
+
+- 结论标记与宿主标签映射：宿主流水线维护五个互斥 GitHub 标签（`review: queued`、`review: running`、`review: need-fix`、`review: needs-human`、`review: pass`），审查进程只负责输出精确的 `fastgpt-codex-verdict` 标记，不直接修改标签或发送飞书消息。其中 `pass` 映射 `review: pass`、`needs_human`（需求不确定、方案不确定或存在待确认疑问）映射 `review: needs-human`（二者均会触发飞书 Webhook 通知），`needs_changes` / `blocked` / `rejected` 映射 `review: need-fix`。
 
 - 行级评论仅添加到 GitHub diff 可定位行（新版本行号 + `side: RIGHT`），优先仅针对 `必须修复` 与需就地定位的 `讨论项`，避免刷屏。`pro` 内部问题写入总报告并注明固定 `pro` SHA、文件与行号，不伪造主仓定位、不跨仓评论 `pro` PR。
 - payload 写入本任务独立临时目录（避免并行共用 `/tmp/review-data.json`）：

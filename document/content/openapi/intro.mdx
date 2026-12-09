@@ -21,7 +21,7 @@ description: 配置服务地址、成员密钥和应用 ID，调用已发布应�
 
 ## 前置准备
 
-当前接口契约及在线文档入口见 [API 文档地址](/zh-CN/openapi/api-reference)。
+当前接口契约及在线文档入口见 [API 文档地址](/openapi/api-reference)。
 
 准备一个已调试并发布的应用及可用模型额度，并在以下位置创建或管理 API 密钥：
 
@@ -35,7 +35,7 @@ description: 配置服务地址、成员密钥和应用 ID，调用已发布应�
 | 应用 Key | 绑定单个应用的对话与对话管理接口（含对话日志、对话文件与沙盒文件接口） | 应用管理员可查看、创建和管理同一应用下的全部应用 Key |
 | 个人密钥 | 以成员身份访问当前团队中有权限且开放 API Key 鉴权的资源                | 创建成员管理本人的密钥                               |
 
-应用 Key 的调用授权来自 Key 本身：只要 Key、归属成员、团队和绑定应用有效，归属成员权限变更后仍可继续调用。个人密钥支持由团队所有者开启 `authProxy` 代理团队成员身份（FastGPT >= v4.15.0，见[身份代理](/zh-CN/openapi/identity-proxy)）；应用 Key 通过 `customUid` 标记外部使用者。当团队开通套餐用量计划后，可在创建或编辑密钥时设置**积分上限**与**过期时间**。请将密钥保存在可信服务端或密钥管理系统。
+应用 Key 的调用授权来自 Key 本身：只要 Key、归属成员、团队和绑定应用有效，归属成员权限变更后仍可继续调用。个人密钥支持由团队所有者开启 `authProxy` 代理团队成员身份（FastGPT >= v4.15.0，见[身份代理](/openapi/identity-proxy)）；应用 Key 通过 `customUid` 标记外部使用者。当团队开通套餐用量计划后，可在创建或编辑密钥时设置**积分上限**与**过期时间**。请将密钥保存在可信服务端或密钥管理系统。
 
 ## 首次请求
 
@@ -144,6 +144,6 @@ EOF
 
 ## 下一步
 
-[业务系统集成应用](/zh-CN/openapi/best-practices/app-integration)：通过应用 Key 和 OpenAI SDK 接入自己的系统，对接 `customUid` 并管理聊天记录。
+[业务系统集成应用](/openapi/best-practices/app-integration)：通过应用 Key 和 OpenAI SDK 接入自己的系统，对接 `customUid` 并管理聊天记录。
 
-[知识库集成](/zh-CN/openapi/dataset)、[身份代理](/zh-CN/openapi/identity-proxy)。历史手写参数保存在[归档](/zh-CN/openapi/legacy)。
+[知识库集成](/openapi/dataset)、[身份代理](/openapi/identity-proxy)。历史手写参数保存在[归档](/openapi/legacy)。
