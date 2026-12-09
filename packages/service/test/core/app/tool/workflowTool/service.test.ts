@@ -120,6 +120,14 @@ describe('workflow tool internal inputs', () => {
             label: 'Legacy JSON',
             valueType: WorkflowIOValueTypeEnum.any,
             renderTypeList: [FlowNodeInputTypeEnum.JSONEditor]
+          },
+          {
+            key: 'legacyNull',
+            label: 'Legacy null',
+            valueType: WorkflowIOValueTypeEnum.any,
+            renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+            value: null,
+            defaultValue: 'configured default'
           }
         ],
         outputs: []
@@ -128,7 +136,12 @@ describe('workflow tool internal inputs', () => {
 
     const runtimeNodes = updateWorkflowToolInputByVariables({
       nodes,
-      variables: { internal: 'external value', query: 'new query', legacyJson: 'false' },
+      variables: {
+        internal: 'external value',
+        query: 'new query',
+        legacyJson: 'false',
+        legacyNull: 'null'
+      },
       inputFormat: 'legacyForm'
     });
     const runtimeInput = runtimeNodes[0].inputs;
@@ -136,7 +149,8 @@ describe('workflow tool internal inputs', () => {
     expect(runtimeInput).toEqual([
       expect.objectContaining({ key: 'internal', value: 'internal default' }),
       expect.objectContaining({ key: 'query', value: 'new query' }),
-      expect.objectContaining({ key: 'legacyJson', value: false })
+      expect.objectContaining({ key: 'legacyJson', value: false }),
+      expect.objectContaining({ key: 'legacyNull', value: 'configured default' })
     ]);
 
     const query = serverGetWorkflowToolRunUserQuery({

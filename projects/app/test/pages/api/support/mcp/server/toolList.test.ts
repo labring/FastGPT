@@ -10,7 +10,10 @@ import {
   nodeInputs2McpInputSchema,
   workflow2InputSchema
 } from '@/service/support/mcp/utils';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -292,7 +295,14 @@ describe('callMcpServerTool', () => {
           nodeId: 'plugin-input-node',
           name: 'Plugin Input',
           flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [],
+          inputs: [
+            {
+              key: 'payload',
+              label: 'Payload',
+              renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+              valueType: WorkflowIOValueTypeEnum.any
+            }
+          ],
           outputs: []
         }
       ],
@@ -498,7 +508,7 @@ describe('callMcpServerTool', () => {
       callMcpServerTool({
         key: 'mcp-key',
         toolName: 'plugin_tool',
-        inputs: {}
+        inputs: { payload: 'false' }
       })
     ).resolves.toBe(JSON.stringify({ result: 'plugin output value' }));
 
@@ -520,7 +530,12 @@ describe('callMcpServerTool', () => {
       expect.objectContaining({
         chatId: 'prepared-mcp-chat-id',
         responseChatItemId: 'prepared-mcp-response-id',
-        uid: 'publisher-tmb-id'
+        uid: 'publisher-tmb-id',
+        runtimeNodes: [
+          expect.objectContaining({
+            inputs: [expect.objectContaining({ key: 'payload', value: 'false' })]
+          })
+        ]
       })
     );
     expect(finalizeChatRound).toHaveBeenCalledWith(

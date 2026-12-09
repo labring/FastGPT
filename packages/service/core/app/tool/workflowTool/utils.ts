@@ -26,10 +26,11 @@ export const updateWorkflowToolInputByVariables = ({
       ? {
           ...node,
           inputs: node.inputs.map((input) => {
+            const configuredValue = input.value ?? input.defaultValue;
             if (input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden)) {
               return {
                 ...input,
-                value: input.value ?? input.defaultValue
+                value: configuredValue
               };
             }
 
@@ -39,7 +40,7 @@ export const updateWorkflowToolInputByVariables = ({
             if (inputFormat === 'json') {
               return {
                 ...input,
-                value: inputValue === undefined ? input.value : inputValue
+                value: inputValue === undefined ? configuredValue : inputValue
               };
             }
 
@@ -64,7 +65,7 @@ export const updateWorkflowToolInputByVariables = ({
 
             return {
               ...input,
-              value: parseValue ?? input.value
+              value: parseValue ?? configuredValue
             };
           })
         }
