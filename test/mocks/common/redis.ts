@@ -248,6 +248,14 @@ const createRedisStorage = () => {
         return zset?.delete(String(expectedValue)) ? 1 : 0;
       }
 
+      if (_script.includes('redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL")')) {
+        if (isExpired(key) || storage.get(key) !== expectedValue) {
+          return 0;
+        }
+        storage.set(key, argv[1]);
+        return 1;
+      }
+
       if (_script.includes('redis.call("SET", KEYS[1]')) {
         if (!isExpired(key) && storage.has(key)) return [0, storage.get(key)];
         storage.set(key, expectedValue);

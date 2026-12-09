@@ -146,7 +146,8 @@ export const getScheduleTriggerApp = async () => {
         tmbId: String(app.tmbId),
         source: ChatSourceEnum.cronJob,
         userContent,
-        responseChatItemId
+        responseChatItemId,
+        resolveInteractiveCheckpoint: false
       });
 
       const saveChatRound = async ({

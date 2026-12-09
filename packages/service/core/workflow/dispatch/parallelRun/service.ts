@@ -4,6 +4,7 @@ import { ParallelRunStatusEnum } from '@fastgpt/global/core/workflow/constants';
 import { collectResponseFeedbacks, injectNestedStartInputs } from '../utils';
 import { getWorkflowRuntimeSummary } from '../utils/summary';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
@@ -137,12 +138,19 @@ export const parseTaskResponse = (params: {
 }): ParallelTaskResult => {
   const { index, response } = params;
 
-  // Interactive node: not supported inside parallel runs — mark as failed with a clear reason
-  if (response.workflowInteractiveResponse) {
+  // 区分欠费暂停（明确报积分不足）与业务交互节点（并行任务不支持交互）。
+  if (response.workflowSuspendResult || response.workflowInteractiveResponse) {
+    const isPaymentPause =
+      response.workflowInteractiveResponse?.type === 'paymentPause' ||
+      response.workflowSuspendResult?.pendingInterrupts.some(
+        (entry) => entry.prompt.type === 'paymentPause'
+      );
     return {
       success: false,
       index,
-      error: i18nT('workflow:parallel_task_interactive_not_supported'),
+      error: isPaymentPause
+        ? TeamErrEnum.aiPointsNotEnough
+        : i18nT('workflow:parallel_task_interactive_not_supported'),
       response,
       totalPoints: 0
     };

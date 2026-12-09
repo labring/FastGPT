@@ -54,6 +54,7 @@ import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
+import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
@@ -110,7 +111,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   tmpDataMongoCollection,
   trackMongoCollection,
   ttsBufferMongoCollection,
-  usageItemMongoCollection
+  usageItemMongoCollection,
+  workflowCheckpointMongoCollection
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */

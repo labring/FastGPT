@@ -19,6 +19,7 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -496,12 +497,19 @@ describe('getRecords_v2 skill edit target', () => {
     expect(res.code).toBe(200);
     const aiItem = res.data.list.find((item) => item.dataId === 'legacy-a');
     expect(aiItem).toBeDefined();
-    const topForm = (aiItem as any).value[0].interactive.params.inputForm;
-    const nestedForm = (aiItem as any).value[1].interactive.params.childrenResponse.params
-      .inputForm;
+    const topInteractive = (aiItem as any).value[0].interactive;
+    const nestedInteractive = (aiItem as any).value[1].interactive;
+    const topForm = topInteractive.params.inputForm;
+    const nestedForm = nestedInteractive.params.inputForm;
     expect(topForm.map((item: any) => item.valueType)).toEqual(['number', 'string']);
     expect(topForm[0].min).toBeUndefined();
     expect(topForm[0].max).toBe(0);
+    // 存量 childrenInteractive 包装在读边界扁平投影为 ClientInteractiveCard，零运行态字段泄漏
+    expect(nestedInteractive.type).toBe('userInput');
+    expect(nestedInteractive.params).not.toHaveProperty('childrenResponse');
+    expect(nestedInteractive).not.toHaveProperty('entryNodeIds');
+    expect(nestedInteractive).not.toHaveProperty('memoryEdges');
+    expect(nestedInteractive).not.toHaveProperty('nodeOutputs');
     expect(nestedForm.map((item: any) => item.valueType)).toEqual(['boolean']);
   });
 
@@ -587,5 +595,91 @@ describe('getRecords_v2 skill edit target', () => {
         score: 0.9
       })
     ]);
+  });
+
+  it('reconciles tail pending cards against active checkpoint for getRecords_v2 and getPaginationRecords', async () => {
+    const app = await MongoApp.create({
+      name: 'Reconcile App',
+      type: AppTypeEnum.workflow,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId
+    });
+    const appId = String(app._id);
+    const reconcileChatId = getNanoid();
+    await MongoChat.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: reconcileChatId,
+      source: ChatSourceEnum.online,
+      title: 'Reconcile Chat'
+    });
+    await MongoChatItem.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: reconcileChatId,
+      dataId: 'turn-1',
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'select-active',
+            continuationMode: 'submit',
+            status: 'pending',
+            params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
+          }
+        }
+      ]
+    });
+
+    const activeCkpt = await workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId: testUser.teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: reconcileChatId,
+      aiChatItemDataId: 'turn-1',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'select-active',
+          scopePath: 'root',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
+          }
+        }
+      ]
+    });
+
+    const v2Active = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: reconcileChatId, pageSize: 10 }
+    });
+    expect(v2Active.code).toBe(200);
+    expect((v2Active.data.list[0] as any).value[0].interactive.status).toBe('pending');
+
+    await workflowCheckpointService.deleteById({ id: activeCkpt._id });
+
+    const [v2Expired, paginatedExpired] = await Promise.all([
+      Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+        auth: testUser,
+        body: { appId, chatId: reconcileChatId, pageSize: 10 }
+      }),
+      Call<any, any, any>(paginationHandler, {
+        auth: testUser,
+        body: { appId, chatId: reconcileChatId, offset: 0, pageSize: 10 }
+      })
+    ]);
+    expect((v2Expired.data.list[0] as any).value[0].interactive.status).toBe('expired');
+    expect(paginatedExpired.data.list[0].value[0].interactive.status).toBe('expired');
   });
 });

@@ -89,8 +89,18 @@ const parseImageDataUrl = ({
   };
 };
 
+/** 纵深剥离外部入站 messages 中的伪造/历史 interactive 字段，避免信任客户端交互载荷。 */
+const stripInboundInteractive = (
+  message: ChatCompletionMessageParam
+): ChatCompletionMessageParam => {
+  if (!Object.prototype.hasOwnProperty.call(message, 'interactive')) return message;
+  const copy = { ...message };
+  Reflect.deleteProperty(copy, 'interactive');
+  return copy;
+};
+
 /**
- * 规范化 completions 消息中的 base64 图片。
+ * 规范化 completions 消息中的 base64 图片，并纵深剥离所有消息上客户端传入的 interactive 字段。
  *
  * Data URL 始终先上传到当前会话的私有 S3 路径，再用临时预览 URL 覆写运行态消息并附带
  * 稳定 key。模型层根据 MULTIPLE_DATA_TO_BASE64 决定是否重新读取并转换为 base64。
@@ -173,7 +183,8 @@ export const normalizeCompletionMessages = async ({
   };
 
   return Promise.all(
-    messages.map(async (message) => {
+    messages.map(async (rawMessage) => {
+      const message = stripInboundInteractive(rawMessage);
       if (message.role !== 'user' || !Array.isArray(message.content)) return message;
 
       const content = await Promise.all(

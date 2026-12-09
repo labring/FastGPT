@@ -1,8 +1,5 @@
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
-import {
-  isAskInteractive,
-  extractDeepestInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
+import { isAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
 import {
   groupAIChatResponseValues,
   hasAiAnswerContent,
@@ -27,12 +24,8 @@ export const getAIChatDisplayGroups = ({
   isChatting: boolean;
 }): AIChatDisplayGroup[] => {
   /** 只隐藏问答交互本身，混合 value 的正文、思考和工具输出仍按原样展示。 */
-  const isReplyInteractive = (value: AIChatItemValueItemType) => {
-    if (!value.interactive) return false;
-
-    const interactive = extractDeepestInteractive(value.interactive);
-    return isAskInteractive(interactive);
-  };
+  const isReplyInteractive = (value: AIChatItemValueItemType) =>
+    Boolean(value.interactive && isAskInteractive(value.interactive));
 
   const groups: AIChatDisplayGroup[] = [];
   let segment: AIChatItemValueItemType[] = [];
@@ -53,8 +46,7 @@ export const getAIChatDisplayGroups = ({
               value.workflowBuilderVersion ||
               value.chatAgentBuilderVersion)) ||
           (value.interactive &&
-            (!isReplyInteractive(value) ||
-              extractDeepestInteractive(value.interactive)?.type === 'workflowBuilderPreview'))
+            (!isReplyInteractive(value) || value.interactive.type === 'workflowBuilderPreview'))
       );
       if (
         !hasVisibleContent &&

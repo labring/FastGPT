@@ -82,16 +82,17 @@ const formatFileSelectRuntimeValue = async ({
  */
 export const dispatchFormInput = async (props: Props): Promise<FormInputResponse> => {
   const {
-    histories,
     node,
     params: { description, userInputForms },
-    query,
-    lastInteractive
+    query
   } = props;
-  const { isEntry } = node;
 
-  // Interactive node is not the entry node, return interactive result
-  if (!isEntry || lastInteractive?.type !== 'userInput') {
+  // 严格一次性消费当前作用域的表单输入中断；首次进入、循环回连或后续迭代均返回 undefined 并正常暂停。
+  const consumedInterrupt = getWorkflowContext().checkpointContext?.consumeLeafInterrupt(
+    'userInput',
+    node.nodeId
+  );
+  if (!consumedInterrupt) {
     const resolveOptions = createDynamicOptionResolver(props);
 
     const resolvedInputForms: UserInputFormItemType[] = [];
@@ -201,8 +202,6 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
     };
   }
 
-  node.isEntry = false;
-
   const { text } = chatValue2RuntimePrompt(query);
   const rawUserInputVal: FormInputValueMap = (() => {
     try {
@@ -247,7 +246,6 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       ...userInputVal,
       [NodeOutputKeyEnum.formInputResult]: userInputVal
     },
-    [DispatchNodeResponseKeyEnum.rewriteHistories]: histories.slice(0, -2), // Removes the current session record as the history of subsequent nodes
     [DispatchNodeResponseKeyEnum.toolResponse]: userInputVal,
     [DispatchNodeResponseKeyEnum.nodeResponse]: {
       formInputResult: userInputVal

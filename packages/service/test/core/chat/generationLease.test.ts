@@ -26,9 +26,9 @@ const releases: (() => Promise<void>)[] = [];
 
 /** 测例拥有取得的租约，统一收尾，避免续租定时器跨用例运行。 */
 const startLease = async (input: Parameters<typeof tryStartChatGenerationLease>[0] = params) => {
-  const release = await tryStartChatGenerationLease(input);
-  if (release) releases.push(release);
-  return release;
+  const lease = await tryStartChatGenerationLease(input);
+  if (lease) releases.push(lease.release);
+  return lease;
 };
 
 describe('chat generation lease', () => {
@@ -61,14 +61,14 @@ describe('chat generation lease', () => {
   it('rejects the same chat while allowing a different source', async () => {
     await startLease();
     expect(await startLease()).toBeUndefined();
-    expect(await startLease({ ...params, sourceId: 'app-2' })).toBeTypeOf('function');
-    expect(await startLease({ ...params, sourceType: ChatSourceTypeEnum.skillEdit })).toBeTypeOf(
-      'function'
-    );
+    expect((await startLease({ ...params, sourceId: 'app-2' }))?.release).toBeTypeOf('function');
+    expect(
+      (await startLease({ ...params, sourceType: ChatSourceTypeEnum.skillEdit }))?.release
+    ).toBeTypeOf('function');
   });
 
   it('returns the actual occupied AI message ID, including interactive reuse with a different owner token', async () => {
-    const release = await startLease({ ...params, responseChatItemId: 'active-A' });
+    const lease = await startLease({ ...params, responseChatItemId: 'active-A' });
     const redis = getRedisRuntime().getCommandConnection() as any;
     const firstToken = await redis.get(key);
     await expect(startLease({ ...params, responseChatItemId: 'rejected-B' })).rejects.toMatchObject(
@@ -77,15 +77,52 @@ describe('chat generation lease', () => {
         data: { responseChatItemId: 'active-A' }
       }
     );
-    await release?.();
+    await lease?.release();
     await startLease({ ...params, responseChatItemId: 'active-A' });
     const nextToken = await redis.get(key);
     expect(nextToken).not.toBe(firstToken);
-    await release?.();
+    await lease?.release();
     expect(await redis.get(key)).toBe(nextToken);
     await expect(startLease({ ...params, responseChatItemId: 'active-A' })).rejects.toBeInstanceOf(
       ChatGeneratingConflictError
     );
+  });
+
+  it('atomically updates recovery to reusePreviousAi, keeps renew/release synced, and refuses when replaced', async () => {
+    const lease = await startLease({
+      ...params,
+      responseChatItemId: 'initial-id',
+      leaseToken: 'token-cas-1'
+    });
+    expect(lease).toBeDefined();
+    const redis = getRedisRuntime().getCommandConnection() as any;
+
+    expect(await lease!.updateRecovery({ reusePreviousAi: true })).toBe(true);
+    const updatedValue = await redis.get(key);
+    expect(JSON.parse(updatedValue)).toEqual({
+      token: 'token-cas-1',
+      recovery: { reusePreviousAi: true }
+    });
+
+    // 并发冲突返回更新后的 reusePreviousAi；心跳续租使用新 currentToken
+    await expect(startLease({ ...params, responseChatItemId: 'other-id' })).rejects.toMatchObject({
+      message: 'chatIsGenerating',
+      data: { reusePreviousAi: true }
+    });
+    await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(await redis.get(key)).toBe(updatedValue);
+    expect(await redis.ttl(key)).toBe(60);
+
+    // 释放使用新 currentToken，干净删除 Redis key
+    await lease!.release();
+    expect(await redis.get(key)).toBeNull();
+
+    // 租约被其他持有者覆盖后 updateRecovery 与 release 均拒绝覆盖
+    const secondLease = await startLease({ ...params, responseChatItemId: 'second-id' });
+    await redis.set(key, 'replacement-owner', 'PX', CHAT_GENERATION_LEASE_TTL_MS);
+    expect(await secondLease!.updateRecovery({ reusePreviousAi: true })).toBe(false);
+    await secondLease!.release();
+    expect(await redis.get(key)).toBe('replacement-owner');
   });
 
   it('resets an old stop only when acquiring a new lease, preserving the active run stop on contention', async () => {
@@ -99,26 +136,26 @@ describe('chat generation lease', () => {
   });
 
   it('releases idempotently and stops renewal when the request ends', async () => {
-    const release = await startLease();
+    const lease = await startLease();
     const renew = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
-    await release?.();
-    await release?.();
+    await lease?.release();
+    await lease?.release();
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_TTL_MS * 2);
     expect(renew).not.toHaveBeenCalled();
     expect(await (getRedisRuntime().getCommandConnection() as any).get(key)).toBeNull();
-    expect(await startLease()).toBeTypeOf('function');
+    expect((await startLease())?.release).toBeTypeOf('function');
   });
 
   it('does not release a replacement lease after the original expires', async () => {
-    const release = await startLease();
+    const lease = await startLease();
     const redis = getRedisRuntime().getCommandConnection() as any;
     await redis.set(key, 'replacement', 'PX', CHAT_GENERATION_LEASE_TTL_MS);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
-    await release?.();
+    await lease?.release();
     expect(await redis.get(key)).toBe('replacement');
     expect(await startLease()).toBeUndefined();
     await redis.del(key);
-    expect(await startLease()).toBeTypeOf('function');
+    expect((await startLease())?.release).toBeTypeOf('function');
   });
 
   it('retries a transient renewal failure on the next heartbeat', async () => {
@@ -131,11 +168,11 @@ describe('chat generation lease', () => {
   });
 
   it('does not override a completed request when release fails', async () => {
-    const release = await startLease();
+    const lease = await startLease();
     vi.spyOn(ChatGenerationLeaseCache.prototype, 'release').mockRejectedValueOnce(
       new Error('redis down')
     );
-    await expect(release?.()).resolves.toBeUndefined();
+    await expect(lease?.release()).resolves.toBeUndefined();
   });
 
   it('allows generation without renewal or release when acquiring the lease fails', async () => {
@@ -144,11 +181,12 @@ describe('chat generation lease', () => {
     );
     const renew = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
     const releaseLease = vi.spyOn(ChatGenerationLeaseCache.prototype, 'release');
-    const release = await startLease();
-    expect(release).toBeTypeOf('function');
+    const lease = await startLease();
+    expect(lease?.release).toBeTypeOf('function');
+    expect(await lease?.updateRecovery({ reusePreviousAi: true })).toBe(false);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_TTL_MS * 2);
-    await expect(release?.()).resolves.toBeUndefined();
-    await expect(release?.()).resolves.toBeUndefined();
+    await expect(lease?.release()).resolves.toBeUndefined();
+    await expect(lease?.release()).resolves.toBeUndefined();
     expect(renew).not.toHaveBeenCalled();
     expect(releaseLease).not.toHaveBeenCalled();
   });
@@ -162,21 +200,21 @@ describe('chat generation lease', () => {
       const renew = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
       const releaseLease = vi.spyOn(ChatGenerationLeaseCache.prototype, 'release');
       let settled = false;
-      const generation = startLease().then((release) => {
+      const generation = startLease().then((lease) => {
         settled = true;
-        return release;
+        return lease;
       });
 
       await vi.advanceTimersByTimeAsync(2999);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(settled).toBe(true);
-      const release = await generation;
-      expect(release).toBeTypeOf('function');
+      const lease = await generation;
+      expect(lease?.release).toBeTypeOf('function');
 
       pending.resolve([lateResponse, null]);
       await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS * 2);
-      await expect(release?.()).resolves.toBeUndefined();
+      await expect(lease?.release()).resolves.toBeUndefined();
       expect(evalScript).toHaveBeenCalledOnce();
       expect(renew).not.toHaveBeenCalled();
       expect(releaseLease).not.toHaveBeenCalled();
@@ -220,8 +258,8 @@ describe('chat generation lease', () => {
       });
     const generation = startLease();
     await vi.advanceTimersByTimeAsync(3000);
-    const release = await generation;
-    expect(release).toBeTypeOf('function');
+    const lease = await generation;
+    expect(lease?.release).toBeTypeOf('function');
 
     await setAgentRuntimeStop(params);
     // 实际执行迟到脚本的 Redis 副作用，而非仅返回一个成功响应。
@@ -255,17 +293,17 @@ describe('chat generation lease', () => {
     await vi.advanceTimersByTimeAsync(0);
     await setAgentRuntimeStop(params);
     await vi.advanceTimersByTimeAsync(3000);
-    const release = await generation;
-    expect(release).toBeTypeOf('function');
+    const lease = await generation;
+    expect(lease?.release).toBeTypeOf('function');
 
     pending.resolve(await execute(...queued));
     await pending.promise;
     expect(await shouldWorkflowStop(params)).toBe(true);
-    await release?.();
+    await lease?.release();
   });
 
   it('batch reads deduplicated chat IDs and isolates different resources', async () => {
-    const release = await startLease();
+    const lease = await startLease();
     const redis = getRedisRuntime().getCommandConnection() as any;
     redis.mget.mockClear();
     const statuses = await getChatGenerationStatuses({
@@ -282,7 +320,7 @@ describe('chat generation lease', () => {
         'chat-1'
       )
     ).toBe(ChatGenerateStatusEnum.done);
-    await release?.();
+    await lease?.release();
     expect(
       (await getChatGenerationStatuses({ ...params, chatIds: ['chat-1'] })).get('chat-1')
     ).toBe(ChatGenerateStatusEnum.done);
@@ -372,7 +410,7 @@ describe('chat generation lease', () => {
   });
 
   it('binds explicit leaseToken and exposes it via getChatGenerationLeaseState', async () => {
-    const release = await startLease({
+    const lease = await startLease({
       ...params,
       responseChatItemId: 'resp-round-1',
       leaseToken: 'round-token-1'
@@ -382,7 +420,7 @@ describe('chat generation lease', () => {
       token: 'round-token-1'
     });
 
-    await release();
+    await lease?.release();
     expect(await getChatGenerationLeaseState(params)).toEqual({
       status: ChatGenerateStatusEnum.done,
       token: undefined

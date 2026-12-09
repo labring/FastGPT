@@ -63,6 +63,7 @@ import { getWorkflowMaxRunTimes } from '@fastgpt/service/core/workflow/constants
 import { getUser } from '@test/datas/users';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { initWorkflowSseResponse } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 
 const runWorkflow = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
 
@@ -199,13 +200,14 @@ describe('dispatchWorkFlow SSE initialization guard', () => {
 describe('runWorkflow single-step debug', () => {
   type StepProps = Parameters<typeof runWorkflow>[0];
   type DebugResponse = Awaited<ReturnType<typeof runWorkflow>>['debugResponse'];
-  type InteractiveInput = Pick<StepProps, 'lastInteractive' | 'query'>;
+  type InteractiveInput = Pick<StepProps, 'checkpointContext' | 'debugResumeNodeIds' | 'query'>;
   const actor = { teamId: '507f1f77bcf86cd799439013', tmbId: '507f1f77bcf86cd799439014' };
   const runStep = ({
     runtimeNodes,
     runtimeEdges = [],
     defaultSkipNodeQueue,
-    lastInteractive,
+    checkpointContext,
+    debugResumeNodeIds,
     query = [],
     mode = 'debug',
     apiVersion
@@ -235,7 +237,8 @@ describe('runWorkflow single-step debug', () => {
       runtimeNodes,
       runtimeEdges,
       defaultSkipNodeQueue,
-      lastInteractive
+      checkpointContext,
+      debugResumeNodeIds
     });
   const nextStep = (response: DebugResponse, input?: InteractiveInput) =>
     runStep({
@@ -379,13 +382,22 @@ describe('runWorkflow single-step debug', () => {
 
     const paused = await nextStep(result.debugResponse);
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
-    expect(paused.workflowInteractiveResponse).toMatchObject({ type: 'userSelect' });
+    expect(paused.workflowInteractiveResponse).toMatchObject({
+      type: 'userSelect',
+      sourceNodeId: 'select',
+      status: 'pending'
+    });
     expect(paused.debugResponse.memoryEdges).toEqual(result.debugResponse.memoryEdges);
-    expect(paused.workflowInteractiveResponse?.memoryEdges).toEqual(
-      result.debugResponse.memoryEdges
-    );
+    const suspendResult = paused.workflowSuspendResult!;
     const resumed = await nextStep(paused.debugResponse, {
-      lastInteractive: paused.workflowInteractiveResponse,
+      checkpointContext: createWorkflowCheckpointContext({
+        checkpoint: {
+          scopes: suspendResult.scopes,
+          pendingInterrupts: suspendResult.pendingInterrupts
+        },
+        answeringInterrupt: suspendResult.pendingInterrupts[0]
+      }),
+      debugResumeNodeIds: ['select'],
       query: [{ text: { content: 'Choice' } }]
     });
     expect(resumed.debugResponse.nodeResponses.select.response).toMatchObject({
@@ -426,15 +438,27 @@ describe('runWorkflow single-step debug', () => {
         createEdge({ source: 'start', target: 'form' })
       ]
     });
-    const paused = (await nextStep(start.debugResponse)).debugResponse;
+    const pausedStep = await nextStep(start.debugResponse);
+    const paused = pausedStep.debugResponse;
     expect(paused.entryNodeIds.toSorted()).toEqual(['choice', 'form']);
     expect(paused.memoryEdges.map(({ status }) => status)).toEqual(['active', 'active']);
     expect(paused.nodeResponses.form.interactiveResponse?.type).toBe('userInput');
     const answer = paused.nodeResponses.choice.interactiveResponse;
     expect(answer?.type).toBe('userSelect');
+    const suspendResult = pausedStep.workflowSuspendResult!;
+    const choiceInterrupt = suspendResult.pendingInterrupts.find(
+      (entry) => entry.interruptId === answer?.interruptId
+    )!;
     const afterChoice = (
       await nextStep(paused, {
-        lastInteractive: { ...answer!, entryNodeIds: ['choice'], memoryEdges: [], nodeOutputs: [] },
+        checkpointContext: createWorkflowCheckpointContext({
+          checkpoint: {
+            scopes: suspendResult.scopes,
+            pendingInterrupts: suspendResult.pendingInterrupts
+          },
+          answeringInterrupt: choiceInterrupt
+        }),
+        debugResumeNodeIds: ['choice'],
         query: [{ text: { content: 'Choice' } }]
       })
     ).debugResponse;
@@ -539,18 +563,23 @@ describe('runWorkflow single-step debug', () => {
     const initialBranch = await nextStep(start.debugResponse);
     expect(initialBranch.debugResponse.entryNodeIds.toSorted()).toEqual(['loop', 'select']);
     const paused = await nextStep(initialBranch.debugResponse);
-    expect(paused.workflowInteractiveResponse?.entryNodeIds).toEqual(['select']);
+    expect(paused.workflowInteractiveResponse?.sourceNodeId).toBe('select');
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
     expect(paused.debugResponse.memoryEdges.find(({ target }) => target === 'select')?.status).toBe(
       'skipped'
     );
 
+    const suspendResult = paused.workflowSuspendResult!;
     const resumed = await nextStep(paused.debugResponse, {
-      // 兼容旧请求携带额外历史 ID，只有实际排入本步的节点可以续跑。
-      lastInteractive: {
-        ...paused.workflowInteractiveResponse!,
-        entryNodeIds: ['select', 'marker']
-      },
+      // 兼容请求携带额外历史节点 ID，只有实际排入本步的节点可以续跑。
+      checkpointContext: createWorkflowCheckpointContext({
+        checkpoint: {
+          scopes: suspendResult.scopes,
+          pendingInterrupts: suspendResult.pendingInterrupts
+        },
+        answeringInterrupt: suspendResult.pendingInterrupts[0]
+      }),
+      debugResumeNodeIds: ['select', 'marker'],
       query: [{ text: { content: 'Choice' } }]
     });
     expect(resumed.debugResponse.nodeResponses.select).toMatchObject({
@@ -877,7 +906,6 @@ describe('dispatchWorkFlow entry context isolation', () => {
           'histories',
           'query',
           'chatConfig',
-          'lastInteractive',
           'stream',
           'retainDatasetCite',
           'nodeResponseParentId',

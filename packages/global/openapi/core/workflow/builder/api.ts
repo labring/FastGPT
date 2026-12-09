@@ -9,6 +9,7 @@ import {
   WorkflowChecksumSchema
 } from '../../../../core/workflow/builder/type';
 import { OpenAPIStoreNodeItemTypeSchema } from '../node';
+import { InteractiveActionSchema } from '../../../../core/workflow/template/system/interactive/type';
 
 /* ============================================================================
  * API: Workflow Builder 辅助生成对话
@@ -48,7 +49,13 @@ export const WorkflowBuilderChatBodySchema = z.object({
       checksum: WorkflowChecksumSchema
     })
     .strict()
-    .meta({ description: '当前画布事实和对应 checksum' })
+    .meta({ description: '当前画布事实和对应 checksum' }),
+  interruptId: z.string().min(1).optional().meta({
+    description: '交互断点续跑时传入的服务端中断 ID'
+  }),
+  interruptAction: InteractiveActionSchema.optional().meta({
+    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点）'
+  })
 });
 
 export type WorkflowBuilderChatBody = z.infer<typeof WorkflowBuilderChatBodySchema>;

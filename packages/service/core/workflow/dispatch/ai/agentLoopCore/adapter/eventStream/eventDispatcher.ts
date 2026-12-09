@@ -102,8 +102,6 @@ export const createAgentLoopCoreEventDispatcher = ({
       case 'llm_request_end':
       case 'after_message_compress':
       case 'tool_interactive':
-      case 'ask':
-      case 'ask_resume':
         return;
     }
   };

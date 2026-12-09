@@ -44,9 +44,11 @@ const DescriptionBox = React.memo(function DescriptionBox({
 
 export const SelectOptionsComponent = React.memo(function SelectOptionsComponent({
   interactiveParams,
+  isDisabled = false,
   onSelect
 }: {
   interactiveParams: UserSelectInteractive['params'];
+  isDisabled?: boolean;
   onSelect: (value: string) => void;
 }) {
   const { description, userSelectOptions, userSelectedVal } = interactiveParams;
@@ -71,7 +73,7 @@ export const SelectOptionsComponent = React.memo(function SelectOptionsComponent
           defaultBg={'white'}
           activeBg={'white'}
           onChange={(val) => onSelect(val)}
-          isDisabled={!!userSelectedVal}
+          isDisabled={isDisabled || !!userSelectedVal}
         />
       </Box>
     </Box>

@@ -1,6 +1,5 @@
 import type { AIChatItemValueItemType, UserChatItemType } from '../../chat/type';
 import { getUserChatSelect } from '../../chat/input/utils';
-import { extractDeepestInteractive } from '../runtime/utils';
 import {
   WorkflowBuilderPreviewInteractiveSchema,
   WorkflowBuilderPreviewArgumentsSchema,
@@ -61,15 +60,13 @@ export const getWorkflowBuilderVersionDisplayState = ({
   return version.appliedAt ? 'available' : 'ready';
 };
 
-/** 读取 AI 消息末次交互中的预览展示值，兼容工具子交互包装，不修改聊天记录。 */
+/** 读取 AI 消息末次交互中的预览展示值（直接读取扁平 ClientInteractiveCard），不修改聊天记录。 */
 export const getWorkflowBuilderPreview = (values: readonly AIChatItemValueItemType[]) => {
   const interactive = values.findLast(
     (value) => !value.displayOnly && value.interactive
   )?.interactive;
-  if (!interactive) return;
-  const preview = extractDeepestInteractive(interactive);
-  if (preview?.type !== 'workflowBuilderPreview') return;
-  const result = WorkflowBuilderPreviewInteractiveSchema.safeParse(preview);
+  if (!interactive || interactive.type !== 'workflowBuilderPreview') return;
+  const result = WorkflowBuilderPreviewInteractiveSchema.safeParse(interactive);
   return result.success ? result.data : undefined;
 };
 

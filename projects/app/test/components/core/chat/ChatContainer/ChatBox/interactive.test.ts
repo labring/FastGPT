@@ -2,27 +2,23 @@ import { describe, expect, it } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  InteractiveCardStatus
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import {
+  findInteractiveByInterruptId,
   getInteractiveByHistories,
   refreshSubmittedFormInteractiveValues,
   isPendingAgentAsk,
   isPendingWorkflowBuilderPreview,
-  isUserInputInteractiveSubmitted,
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 
-const baseInteractive = {
-  entryNodeIds: ['node-1'],
-  memoryEdges: [],
-  nodeOutputs: [],
-  usageId: 'usage-1'
-};
-
 const createAiRecord = (
-  interactive?: WorkflowInteractiveResponseType,
+  interactive?: ClientInteractiveCard,
   override: Partial<ChatSiteItemType> = {}
 ): ChatSiteItemType =>
   ({
@@ -75,82 +71,153 @@ const createAiPlaceholder = (id = 'ai-placeholder'): ChatSiteItemType =>
     ]
   });
 
-const createUserSelectInteractive = (userSelectedVal?: string): WorkflowInteractiveResponseType =>
-  ({
-    ...baseInteractive,
-    type: 'userSelect',
-    params: {
-      description: 'choose one',
-      userSelectOptions: [
-        {
-          key: 'A',
-          value: 'A'
-        },
-        {
-          key: 'B',
-          value: 'B'
-        }
-      ],
-      userSelectedVal
-    }
-  }) as WorkflowInteractiveResponseType;
+const createUserSelectInteractive = ({
+  userSelectedVal,
+  status = userSelectedVal ? 'submitted' : 'pending',
+  interruptId = 'int-select-1',
+  sourceNodeId = 'node-1'
+}: {
+  userSelectedVal?: string;
+  status?: InteractiveCardStatus;
+  interruptId?: string;
+  sourceNodeId?: string;
+} = {}): Extract<ClientInteractiveCard, { type: 'userSelect' }> => ({
+  type: 'userSelect',
+  interruptId,
+  continuationMode: 'submit',
+  status,
+  sourceNodeId,
+  params: {
+    description: 'choose one',
+    userSelectOptions: [
+      {
+        key: 'A',
+        value: 'A'
+      },
+      {
+        key: 'B',
+        value: 'B'
+      }
+    ],
+    ...(userSelectedVal ? { userSelectedVal } : {})
+  }
+});
 
 const createUserInputInteractive = ({
-  submitted = false
-}: { submitted?: boolean } = {}): WorkflowInteractiveResponseType =>
-  ({
-    ...baseInteractive,
-    type: 'userInput',
-    params: {
-      description: 'fill form',
-      submitted,
-      inputForm: [
+  submitted = false,
+  status = submitted ? 'submitted' : 'pending',
+  interruptId = 'int-form-1',
+  sourceNodeId = 'node-1'
+}: {
+  submitted?: boolean;
+  status?: InteractiveCardStatus;
+  interruptId?: string;
+  sourceNodeId?: string;
+} = {}): Extract<ClientInteractiveCard, { type: 'userInput' }> => ({
+  type: 'userInput',
+  interruptId,
+  continuationMode: 'submit',
+  status,
+  sourceNodeId,
+  params: {
+    description: 'fill form',
+    submitted,
+    inputForm: [
+      {
+        type: FlowNodeInputTypeEnum.input,
+        key: 'name',
+        label: 'Name',
+        value: '',
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: false
+      }
+    ]
+  }
+});
+
+const createPaymentPauseInteractive = ({
+  continued = false,
+  status = continued ? 'submitted' : 'pending',
+  interruptId = 'int-pay-1'
+}: {
+  continued?: boolean;
+  status?: InteractiveCardStatus;
+  interruptId?: string;
+} = {}): Extract<ClientInteractiveCard, { type: 'paymentPause' }> => ({
+  type: 'paymentPause',
+  interruptId,
+  continuationMode: 'submit',
+  status,
+  sourceNodeId: 'node-1',
+  params: {
+    description: 'insufficient points',
+    ...(continued ? { continue: true } : {})
+  }
+});
+
+const createAgentAskInteractive = ({
+  status = 'pending',
+  interruptId = 'int-ask-1',
+  parentToolCallId
+}: {
+  status?: InteractiveCardStatus;
+  interruptId?: string;
+  parentToolCallId?: string;
+} = {}): Extract<ClientInteractiveCard, { type: 'agentAsk' }> => ({
+  type: 'agentAsk',
+  interruptId,
+  continuationMode: 'query',
+  status,
+  sourceNodeId: 'agent-1',
+  ...(parentToolCallId ? { parentToolCallId } : {}),
+  params: {
+    toolCallId: 'ask-1',
+    arguments: JSON.stringify({
+      reason: '',
+      blockerType: 'user_choice',
+      questions: [
         {
-          type: FlowNodeInputTypeEnum.input,
-          key: 'name',
-          label: 'Name',
-          value: '',
-          valueType: WorkflowIOValueTypeEnum.string,
-          required: false
+          question: 'Choose?',
+          options: [
+            { summary: 'A', value: 'A' },
+            { summary: 'B', value: 'B' }
+          ]
         }
       ]
-    }
-  }) as WorkflowInteractiveResponseType;
+    })
+  }
+});
+
+const createPreviewInteractive = ({
+  status = 'pending',
+  interruptId = 'int-preview-1'
+}: {
+  status?: InteractiveCardStatus;
+  interruptId?: string;
+} = {}): Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> => ({
+  type: 'workflowBuilderPreview',
+  interruptId,
+  continuationMode: 'query',
+  status,
+  params: {
+    toolCallId: 'preview-1',
+    arguments: JSON.stringify({
+      title: 'Confirm workflow',
+      mermaid: 'flowchart LR\n  A --> B',
+      sections: [{ title: 'Goal', content: 'Build the workflow' }]
+    })
+  }
+});
 
 describe('getInteractiveByHistories', () => {
   it.each([false, true])(
     'derives pending Ask from the adjacent user (answered: %s)',
     (answered) => {
-      const interactive: WorkflowInteractiveResponseType = {
-        ...baseInteractive,
-        type: 'agentAsk',
-
-        params: {
-          toolCallId: 'ask-1',
-          arguments: JSON.stringify({
-            reason: '',
-            blockerType: 'user_choice',
-            questions: [
-              {
-                question: 'Choose?',
-                options: [
-                  { summary: 'A', value: 'A' },
-                  { summary: 'B', value: 'B' }
-                ]
-              }
-            ]
-          })
-        }
-      };
-      for (const source of [
-        interactive,
-        {
-          ...baseInteractive,
-          type: 'childrenInteractive' as const,
-          params: { childrenResponse: interactive }
-        }
+      for (const interactive of [
+        createAgentAskInteractive(),
+        createAgentAskInteractive({ parentToolCallId: 'parent-tool-1' })
       ]) {
-        const records = [createAiRecord(source), ...(answered ? [createHumanRecord()] : [])];
+        const records = [createAiRecord(interactive), ...(answered ? [createHumanRecord()] : [])];
         expect(getInteractiveByHistories(records)).toEqual({
           interactive: answered ? undefined : interactive,
           canSendQuery: true
@@ -159,12 +226,31 @@ describe('getInteractiveByHistories', () => {
     }
   );
 
+  it('unlocks normal input for expired and cancelled interactive cards across all types', () => {
+    for (const status of ['expired', 'cancelled'] as const) {
+      for (const card of [
+        createUserSelectInteractive({ status }),
+        createUserInputInteractive({ status }),
+        createPaymentPauseInteractive({ status }),
+        createAgentAskInteractive({ status }),
+        createPreviewInteractive({ status })
+      ]) {
+        expect(getInteractiveByHistories([createAiRecord(card)])).toEqual({
+          interactive: undefined,
+          canSendQuery: true
+        });
+      }
+    }
+  });
+
   it.each(['userSelect', 'userInput', 'paymentPause', 'agentAsk', 'workflowBuilderPreview'])(
     'allows ordinary input for invalid historical %s interactions',
     (type) => {
       for (const params of [undefined, null, 'legacy']) {
         const interactive = {
-          ...baseInteractive,
+          interruptId: 'int-invalid',
+          continuationMode: 'submit',
+          status: 'pending',
           type,
           params
         };
@@ -188,7 +274,10 @@ describe('getInteractiveByHistories', () => {
 
   it('ignores submitted historical forms without a field array during hydration', () => {
     const interactive = {
-      ...baseInteractive,
+      interruptId: 'int-broken-form',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'node-1',
       type: 'userInput',
       params: { submitted: true }
     };
@@ -211,36 +300,31 @@ describe('getInteractiveByHistories', () => {
     });
   });
 
-  it('blocks normal query for unselected userSelect interactive', () => {
+  it('blocks normal query for unselected userSelect interactive even with trailing displayOnly item', () => {
     const interactive = createUserSelectInteractive();
+    const record = createAiRecord(undefined, {
+      value: [{ interactive }, { displayOnly: true, text: { content: 'sub-tool log' } }]
+    });
 
-    expect(getInteractiveByHistories([createAiRecord(interactive)])).toEqual({
+    expect(getInteractiveByHistories([record])).toEqual({
       interactive,
       canSendQuery: false
     });
   });
 
   it('allows normal query after userSelect has been answered', () => {
-    expect(getInteractiveByHistories([createAiRecord(createUserSelectInteractive('A'))])).toEqual({
+    expect(
+      getInteractiveByHistories([
+        createAiRecord(createUserSelectInteractive({ userSelectedVal: 'A' }))
+      ])
+    ).toEqual({
       interactive: undefined,
       canSendQuery: true
     });
   });
 
   it('blocks the normal input while a workflow builder preview awaits confirmation', () => {
-    const interactive = {
-      ...baseInteractive,
-      type: 'workflowBuilderPreview',
-
-      params: {
-        toolCallId: 'preview-1',
-        arguments: JSON.stringify({
-          title: 'Confirm workflow',
-          mermaid: 'flowchart LR\n  A --> B',
-          sections: [{ title: 'Goal', content: 'Build the workflow' }]
-        })
-      }
-    } satisfies WorkflowInteractiveResponseType;
+    const interactive = createPreviewInteractive();
 
     const pending = getInteractiveByHistories([createAiRecord(interactive)]);
     expect(pending).toEqual({ interactive, canSendQuery: false });
@@ -255,63 +339,60 @@ describe('getInteractiveByHistories', () => {
 
 describe('isPendingAgentAsk', () => {
   it('matches only pending agentAsk records', () => {
-    expect(
-      isPendingAgentAsk({
-        ...baseInteractive,
-        type: 'agentAsk',
-
-        params: {
-          toolCallId: 'ask-1',
-          arguments: JSON.stringify({
-            reason: 'Need input',
-            blockerType: 'user_choice',
-            questions: [
-              {
-                question: 'Need input?',
-                options: [
-                  { summary: 'A', value: 'A' },
-                  { summary: 'B', value: 'B' }
-                ]
-              }
-            ]
-          })
-        }
-      } as WorkflowInteractiveResponseType)
-    ).toBe(true);
+    expect(isPendingAgentAsk(createAgentAskInteractive())).toBe(true);
+    expect(isPendingAgentAsk(createAgentAskInteractive({ status: 'expired' }))).toBe(false);
+    expect(isPendingAgentAsk(createAgentAskInteractive({ status: 'cancelled' }))).toBe(false);
     expect(isPendingAgentAsk(createUserInputInteractive())).toBe(false);
     expect(isPendingAgentAsk()).toBe(false);
   });
 });
 
-describe('isUserInputInteractiveSubmitted', () => {
-  it('treats persisted formInputResult as a submitted historical form', () => {
-    const interactive = createUserInputInteractive() as Extract<
-      WorkflowInteractiveResponseType,
-      { type: 'userInput' }
-    >;
-
-    expect(
-      isUserInputInteractiveSubmitted({
-        interactive,
-        isLastChild: true,
-        responseData: [{ formInputResult: { name: 'FastGPT' } } as any]
+describe('findInteractiveByInterruptId', () => {
+  it('locates a card by interruptId regardless of its position in AI values', () => {
+    const first = createUserSelectInteractive({
+      interruptId: 'int-1',
+      userSelectedVal: 'A'
+    });
+    const second = createUserInputInteractive({ interruptId: 'int-2' });
+    const records = [
+      createAiRecord(undefined, {
+        value: [{ interactive: first }, { interactive: second }, { text: { content: 'trailing' } }]
       })
-    ).toBe(true);
+    ];
+
+    expect(findInteractiveByInterruptId(records, 'int-2')).toEqual(second);
+    expect(findInteractiveByInterruptId(records, 'int-1')).toEqual(first);
+    expect(findInteractiveByInterruptId(records, 'missing')).toBeUndefined();
   });
 });
 
 describe('rewriteHistoriesByInteractiveResponse', () => {
-  it('writes userSelect answer into the previous interactive and removes temporary round records', () => {
-    const interactive = createUserSelectInteractive();
+  it('writes userSelect answer by interruptId even when not at the end of value array', () => {
+    const earlier = createUserSelectInteractive({
+      interruptId: 'int-earlier',
+      userSelectedVal: 'A'
+    });
+    const target = createUserSelectInteractive({ interruptId: 'int-target' });
+    const aiRecord = createAiRecord(undefined, {
+      value: [
+        { interactive: earlier },
+        { interactive: target },
+        { displayOnly: true, text: { content: 'presentation' } }
+      ]
+    });
+
     const result = rewriteHistoriesByInteractiveResponse({
-      histories: [createAiRecord(interactive), createHumanRecord(), createAiPlaceholder()],
-      interactive,
+      histories: [aiRecord, createHumanRecord(), createAiPlaceholder()],
+      interactive: target,
       interactiveVal: 'B'
     });
 
     expect(result).toHaveLength(1);
     expect(result[0].status).toBe(ChatStatusEnum.loading);
-    expect((result[0].value[0] as any).interactive.params.userSelectedVal).toBe('B');
+    expect((result[0].value[0] as any).interactive.params.userSelectedVal).toBe('A');
+    expect((result[0].value[1] as any).interactive.status).toBe('submitted');
+    expect((result[0].value[1] as any).interactive.params.userSelectedVal).toBe('B');
+    expect(result[0].value[2]).toEqual({ displayOnly: true, text: { content: 'presentation' } });
   });
 
   it('writes parsed userInput values into the submitted form', () => {
@@ -325,18 +406,13 @@ describe('rewriteHistoriesByInteractiveResponse', () => {
     });
 
     expect(result).toHaveLength(1);
+    expect((result[0].value[0] as any).interactive.status).toBe('submitted');
     expect((result[0].value[0] as any).interactive.params.submitted).toBe(true);
     expect((result[0].value[0] as any).interactive.params.inputForm[0].value).toBe('FastGPT');
   });
 
   it('marks paymentPause as continued and removes temporary round records', () => {
-    const interactive = {
-      ...baseInteractive,
-      type: 'paymentPause',
-      params: {
-        description: 'insufficient points'
-      }
-    } as WorkflowInteractiveResponseType;
+    const interactive = createPaymentPauseInteractive();
 
     const result = rewriteHistoriesByInteractiveResponse({
       histories: [createAiRecord(interactive), createHumanRecord(), createAiPlaceholder()],
@@ -345,6 +421,7 @@ describe('rewriteHistoriesByInteractiveResponse', () => {
     });
 
     expect(result).toHaveLength(1);
+    expect((result[0].value[0] as any).interactive.status).toBe('submitted');
     expect((result[0].value[0] as any).interactive.params.continue).toBe(true);
   });
 });
@@ -361,40 +438,18 @@ describe('resolveInteractiveResponseChatItemId', () => {
           createAiRecord(interactive, { dataId: 'old-ai-2' })
         ],
         interactive,
-        interactiveVal: 'A',
         responseChatItemId: 'new-response-id'
       })
     ).toBe('old-ai-2');
   });
 
   it('keeps the new responseChatItemId for agentAsk', () => {
-    const interactive = {
-      ...baseInteractive,
-      type: 'agentAsk',
-
-      params: {
-        toolCallId: 'ask-1',
-        arguments: JSON.stringify({
-          reason: 'Need input',
-          blockerType: 'user_choice',
-          questions: [
-            {
-              question: 'Need input?',
-              options: [
-                { summary: 'A', value: 'A' },
-                { summary: 'B', value: 'B' }
-              ]
-            }
-          ]
-        })
-      }
-    } as WorkflowInteractiveResponseType;
+    const interactive = createAgentAskInteractive();
 
     expect(
       resolveInteractiveResponseChatItemId({
         histories: [createAiRecord(interactive, { dataId: 'old-ai-1' })],
         interactive,
-        interactiveVal: JSON.stringify({ answers: ['A'] }),
         responseChatItemId: 'new-response-id'
       })
     ).toBe('new-response-id');
@@ -407,7 +462,6 @@ describe('resolveInteractiveResponseChatItemId', () => {
       resolveInteractiveResponseChatItemId({
         histories: [createHumanRecord('human-1')],
         interactive,
-        interactiveVal: JSON.stringify({ name: 'FastGPT' }),
         responseChatItemId: 'new-response-id'
       })
     ).toBe('new-response-id');
@@ -418,34 +472,8 @@ describe('Ask and Preview immutable questions', () => {
   it.each(['agentAsk', 'workflowBuilderPreview'] as const)(
     'keeps the original %s and the new structured user round unchanged',
     (type) => {
-      const interactive = {
-        ...baseInteractive,
-        type,
-        params: {
-          toolCallId: 'interactive-call',
-          arguments: JSON.stringify(
-            type === 'agentAsk'
-              ? {
-                  reason: '',
-                  blockerType: 'user_choice',
-                  questions: [
-                    {
-                      question: 'Choose?',
-                      options: [
-                        { summary: 'A', value: 'A' },
-                        { summary: 'B', value: 'B' }
-                      ]
-                    }
-                  ]
-                }
-              : {
-                  title: 'Confirm?',
-                  mermaid: 'flowchart LR; A --> B',
-                  sections: [{ title: 'Goal', content: 'Build' }]
-                }
-          )
-        }
-      };
+      const interactive =
+        type === 'agentAsk' ? createAgentAskInteractive() : createPreviewInteractive();
       const human: ChatSiteItemType = {
         ...createHumanRecord(),
         obj: ChatRoleEnum.Human,

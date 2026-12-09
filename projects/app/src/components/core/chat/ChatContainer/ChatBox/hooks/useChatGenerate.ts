@@ -661,6 +661,7 @@ export const useChatGenerate = ({
       files = [],
       history = chatRecords,
       interactive,
+      interruptId,
       select,
       autoTTSResponse = false,
       hideInUI = false,
@@ -706,7 +707,6 @@ export const useChatGenerate = ({
           const responseChatId = resolveInteractiveResponseChatItemId({
             histories: history,
             interactive,
-            interactiveVal: text,
             responseChatItemId: getNanoid(24)
           });
           const previousAiDataId = getLastAiDataId(history);
@@ -835,10 +835,12 @@ export const useChatGenerate = ({
               reserveTool: true,
               reserveSelect: true
             });
+            const requestInterruptId = interruptId ?? interactive?.interruptId;
             const { responseText } = await onStartChat({
               messages,
               responseChatItemId: responseChatId,
               interactive,
+              ...(requestInterruptId ? { interruptId: requestInterruptId } : {}),
               controller: abortSignal,
               generatingMessage: (e) => generatingMessage({ ...e, autoTTSResponse }),
               variables: requestVariables
@@ -877,7 +879,11 @@ export const useChatGenerate = ({
               });
 
               const { interactive: lastInteractive } = getInteractiveByHistories(state);
-              if (lastInteractive?.type === 'paymentPause' && !lastInteractive.params.continue) {
+              if (
+                lastInteractive?.type === 'paymentPause' &&
+                lastInteractive.status === 'pending' &&
+                !lastInteractive.params.continue
+              ) {
                 setNotSufficientModalType(TeamErrEnum.aiPointsNotEnough);
               }
 

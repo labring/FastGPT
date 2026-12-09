@@ -135,32 +135,38 @@ const preview: WorkflowBuilderPreviewInteractive = {
 };
 
 describe('getWorkflowBuilderPreview', () => {
-  it('accepts only valid preview display values from the latest interactive', () => {
+  const previewCard = {
+    ...preview,
+    interruptId: 'int-preview-1',
+    continuationMode: 'query' as const,
+    status: 'pending' as const
+  };
+
+  it('accepts only valid preview display values from the latest flat interactive card', () => {
     expect(getWorkflowBuilderPreview([])).toBeUndefined();
     expect(
       getWorkflowBuilderPreview([
-        { interactive: { ...preview, params: { ...preview.params, toolCallId: '' } } }
+        { interactive: { ...previewCard, params: { ...preview.params, toolCallId: '' } } }
       ])
     ).toBeUndefined();
     expect(
       getWorkflowBuilderPreview([
-        { interactive: preview },
+        { interactive: previewCard },
         {
           interactive: {
             type: 'agentAsk',
-
+            interruptId: 'int-ask-1',
+            continuationMode: 'query',
+            status: 'pending',
             params: {
               toolCallId: 'ask',
               arguments: JSON.stringify({ reason: '', blockerType: 'user_choice', questions: [] })
-            },
-            entryNodeIds: [],
-            memoryEdges: [],
-            nodeOutputs: []
+            }
           }
         }
       ])
     ).toBeUndefined();
-    expect(getWorkflowBuilderPreview([{ interactive: preview }])).toEqual(preview);
+    expect(getWorkflowBuilderPreview([{ interactive: previewCard }])).toEqual(preview);
   });
 });
 

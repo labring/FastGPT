@@ -1,4 +1,4 @@
-import type { AgentLoopPause } from '../../../domain/result';
+import type { AgentLoopPause, AgentLoopPausedTool } from '../../../domain/result';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
   ChatCompletionMessageParam,
@@ -74,7 +74,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   userKey?: CreateLLMResponseProps['userKey'];
   teamId: string;
 
-  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams<TChildrenResponse>;
+  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams;
   /** 每轮压缩时读取最新 plan，避免传入 loop 启动时的过期快照。 */
   getActivePlan?: () => AgentPlanType | undefined;
   // LLM 压缩后回调
@@ -86,7 +86,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   }) => void;
   // 处理交互工具
   onRunInteractiveTool: (
-    e: AgentLoopInteractiveToolExecuteParams<TChildrenResponse>
+    e: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
   // 处理工具响应
   onRunTool: (e: {
@@ -516,11 +516,17 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       if (interactive && !isStopping()) {
         pause = {
           interactive,
-          toolCallId: childrenInteractiveParams.toolCallId
+          toolCallId: childrenInteractiveParams.toolCallId,
+          pausedTools: [
+            {
+              toolCallId: childrenInteractiveParams.toolCallId,
+              interactive
+            }
+          ]
         };
       }
 
-      if (pause || stop || isStopping()) {
+      if (pause || stop || isStopping() || childrenInteractiveParams.hasRemainingPausedTools) {
         return {
           requestIds: [],
           model: modelData.model,
@@ -894,7 +900,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           };
         };
 
-        // 按 toolCalls 原始顺序写回工具结果，保证后续 LLM 上下文稳定。
+        // 按 toolCalls 原始顺序写回工具结果，并收集同批次内全部暂停的工具，避免多工具并发暂停相互覆盖。
+        const batchPausedTools: AgentLoopPausedTool<TChildrenResponse>[] = [];
         const appendToolRunResults = async (toolRunResults: ToolRunResult[]) => {
           for (const {
             tool,
@@ -905,9 +912,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             continuationMessage
           } of toolRunResults) {
             if (interactive && !isStopping()) {
+              batchPausedTools.push({
+                toolCallId: tool.id,
+                interactive
+              });
               pause = {
-                interactive,
-                toolCallId: tool.id
+                toolCallId: batchPausedTools[0].toolCallId,
+                interactive: batchPausedTools[0].interactive,
+                ...(batchPausedTools.length > 1 ? { pausedTools: [...batchPausedTools] } : {})
               };
             }
             if (stopLoop) {

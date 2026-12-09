@@ -164,7 +164,9 @@
     "./db/repos/usageItem/repo": "./db/repos/usageItem/repo.ts",
     "./db/repos/usageItem/repo.type": "./db/repos/usageItem/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
-    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts"
+    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts",
+    "./db/repos/workflowCheckpoint/repo": "./db/repos/workflowCheckpoint/repo.ts",
+    "./db/repos/workflowCheckpoint/repo.type": "./db/repos/workflowCheckpoint/repo.type.ts"
   },
   "scripts": {
     "test": "vitest run -c vitest.config.ts",

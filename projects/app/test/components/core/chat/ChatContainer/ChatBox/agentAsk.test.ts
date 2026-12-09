@@ -17,7 +17,12 @@ const ask: AgentAskInteractive = {
   }
 };
 const askValue = {
-  interactive: { ...ask, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] }
+  interactive: {
+    ...ask,
+    interruptId: 'int-ask-1',
+    continuationMode: 'query',
+    status: 'pending'
+  }
 } satisfies AIChatItemValueItemType;
 const before: AIChatItemValueItemType = { text: { content: 'Before ask' } };
 const after: AIChatItemValueItemType = { text: { content: 'After ask' } };
@@ -34,7 +39,12 @@ const preview: WorkflowBuilderPreviewInteractive = {
   }
 };
 const previewValue = {
-  interactive: { ...preview, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] }
+  interactive: {
+    ...preview,
+    interruptId: 'int-preview-1',
+    continuationMode: 'query',
+    status: 'pending'
+  }
 } satisfies AIChatItemValueItemType;
 
 describe('getAIChatDisplayGroups', () => {
@@ -59,7 +69,6 @@ describe('getAIChatDisplayGroups', () => {
     ]);
   });
 
-  const runtime = { entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
   const getGroups = (
     chatValue: AIChatItemValueItemType[],
     overrides: Partial<Parameters<typeof getAIChatDisplayGroups>[0]> = {}
@@ -74,7 +83,9 @@ describe('getAIChatDisplayGroups', () => {
     const select: AIChatItemValueItemType = {
       interactive: {
         type: 'userSelect',
-        ...runtime,
+        interruptId: 'int-select-1',
+        continuationMode: 'submit',
+        status: 'pending',
         params: { description: '', userSelectOptions: [] }
       }
     };
@@ -148,21 +159,20 @@ describe('getAIChatDisplayGroups', () => {
   });
 
   it.each([askValue, previewValue])(
-    'preserves nested $interactive.type plan bodies while hiding Ask interactions',
+    'preserves sub-tool $interactive.type plan bodies while hiding Ask interactions',
     (value) => {
-      const nested: AIChatItemValueItemType = {
+      const subToolValue: AIChatItemValueItemType = {
         interactive: {
-          type: 'childrenInteractive',
-          ...runtime,
-          params: { childrenResponse: value.interactive }
+          ...value.interactive,
+          parentToolCallId: 'parent-call-1'
         }
       };
       const previewGroups =
         value.interactive.type === 'workflowBuilderPreview'
-          ? [{ type: 'ai', values: [nested] }]
+          ? [{ type: 'ai', values: [subToolValue] }]
           : [];
-      expect(getGroups([nested])).toEqual(previewGroups);
-      expect(getGroups([before, nested, after])).toEqual([
+      expect(getGroups([subToolValue])).toEqual(previewGroups);
+      expect(getGroups([before, subToolValue, after])).toEqual([
         { type: 'ai', values: [before] },
         ...previewGroups,
         { type: 'ai', values: [after] }

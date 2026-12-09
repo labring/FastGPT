@@ -1,16 +1,12 @@
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
 import { describe, expect, it } from 'vitest';
-import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '@fastgpt/global/core/workflow/builder/constants';
 import { compactAssistantPlanSnapshots, chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
   AIChatItemValueSchema,
   type AIChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
-import {
-  appendWorkflowInteractiveValue,
-  getLastInteractiveValue
-} from '@fastgpt/global/core/workflow/runtime/utils';
+import { attachClientInteractiveCard } from '@fastgpt/global/core/workflow/runtime/utils';
 import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
 
 const call = (id: string, name = 'search', args = '{}') => ({
@@ -295,13 +291,17 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
         call: call(askId, 'ask_user', askArgs),
         interactive: ask
       });
-      appendWorkflowInteractiveValue({
-        values: collector.assistantResponses,
-        interactive: { ...ask, entryNodeIds: ['agent'], memoryEdges: [], nodeOutputs: [] }
+      attachClientInteractiveCard(collector.assistantResponses, {
+        ...ask,
+        interruptId: askId,
+        continuationMode: 'query',
+        status: 'pending'
       });
       const compacted = compactAssistantPlanSnapshots(collector.assistantResponses);
-      expect(getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: compacted }])).toMatchObject({
+      expect(compacted.at(-1)?.interactive).toMatchObject({
         type: 'agentAsk',
+        interruptId: askId,
+        status: 'pending',
         params: { toolCallId: askId }
       });
       return compacted;
@@ -417,50 +417,47 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
     ]);
   });
 
-  it.each([false, true])(
-    'stores raw Ask arguments once, with explicit event params: %s',
-    (explicitParams) => {
-      const collector = createAgentLoopCoreAssistantEventCollector();
-      const ask = {
-        reason: 'Need input',
-        blockerType: 'ambiguous_goal',
-        questions: [
-          {
-            question: 'Which?',
-            options: [
-              { summary: 'A', value: 'A' },
-              { summary: 'B', value: 'B' }
-            ]
-          }
-        ]
-      } as const;
-      const argumentsText = JSON.stringify(ask, null, 2);
-      const originalCall = call('ask', 'ask_user');
-      originalCall.function.arguments = argumentsText;
-      collector.emitEvent(end('ask-response', [originalCall]));
-      collector.emitEvent({
-        type: 'tool_interactive',
-        call: {
-          id: 'ask',
-          type: 'function',
-          function: { name: 'ask_user', arguments: argumentsText }
-        },
-        interactive: { type: 'agentAsk', params: { toolCallId: 'ask', arguments: argumentsText } }
-      });
-      collector.emitEvent({
-        type: 'tool_run_end',
-        call: call('ask', 'ask_user'),
-        response: 'Waiting',
-        seconds: 0
-      });
-      expect(collector.assistantResponses).toHaveLength(1);
-      expect(collector.assistantResponses[0]).toMatchObject({
-        interactive: { type: 'agentAsk', params: { toolCallId: 'ask', arguments: argumentsText } }
-      });
-      expect(collector.assistantResponses[0]).not.toHaveProperty('tools');
-      expect(collector.assistantResponses[0]).not.toHaveProperty('agentAsk');
-    }
-  );
+  it('stores raw Ask arguments once on tool_interactive', () => {
+    const collector = createAgentLoopCoreAssistantEventCollector();
+    const ask = {
+      reason: 'Need input',
+      blockerType: 'ambiguous_goal',
+      questions: [
+        {
+          question: 'Which?',
+          options: [
+            { summary: 'A', value: 'A' },
+            { summary: 'B', value: 'B' }
+          ]
+        }
+      ]
+    } as const;
+    const argumentsText = JSON.stringify(ask, null, 2);
+    const originalCall = call('ask', 'ask_user');
+    originalCall.function.arguments = argumentsText;
+    collector.emitEvent(end('ask-response', [originalCall]));
+    collector.emitEvent({
+      type: 'tool_interactive',
+      call: {
+        id: 'ask',
+        type: 'function',
+        function: { name: 'ask_user', arguments: argumentsText }
+      },
+      interactive: { type: 'agentAsk', params: { toolCallId: 'ask', arguments: argumentsText } }
+    });
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: call('ask', 'ask_user'),
+      response: 'Waiting',
+      seconds: 0
+    });
+    expect(collector.assistantResponses).toHaveLength(1);
+    expect(collector.assistantResponses[0]).toMatchObject({
+      interactive: { type: 'agentAsk', params: { toolCallId: 'ask', arguments: argumentsText } }
+    });
+    expect(collector.assistantResponses[0]).not.toHaveProperty('tools');
+    expect(collector.assistantResponses[0]).not.toHaveProperty('agentAsk');
+  });
 
   it('deduplicates checkpoints and separates the next response from compressed history', () => {
     const collector = createAgentLoopCoreAssistantEventCollector();

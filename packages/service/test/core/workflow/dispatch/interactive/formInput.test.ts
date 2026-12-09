@@ -15,6 +15,31 @@ import {
   UserInputInteractiveSchema,
   type UserInputFormItemType
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+
+const createFormInputResumeContext = (
+  nodeId: string,
+  params: { description: string; inputForm: UserInputFormItemType[] } = {
+    description: '',
+    inputForm: []
+  }
+) => {
+  const interrupt = {
+    interruptId: `int_${nodeId}`,
+    scopePath: 'root',
+    sourceNodeId: nodeId,
+    priority: 1 as const,
+    continuationMode: 'submit' as const,
+    prompt: {
+      type: 'userInput' as const,
+      params
+    }
+  };
+  return createWorkflowCheckpointContext({
+    checkpoint: { scopes: {}, pendingInterrupts: [interrupt] },
+    answeringInterrupt: interrupt
+  });
+};
 
 const { mockCreateGetChatFileURL } = vi.hoisted(() => ({
   mockCreateGetChatFileURL: vi.fn()
@@ -65,7 +90,7 @@ describe('dispatchFormInput', () => {
     const props = {
       histories: [],
       runtimeNodesMap: new Map(),
-      node: { isEntry: false },
+      node: { nodeId: 'form', isEntry: false },
       params,
       query: []
     };
@@ -78,8 +103,8 @@ describe('dispatchFormInput', () => {
 
     const resumed = await dispatchFormInput({
       ...props,
-      node: { isEntry: true },
-      lastInteractive: interactive,
+      node: { nodeId: 'form', isEntry: true },
+      checkpointContext: createFormInputResumeContext('form', interactive.params),
       query: [{ text: { content: JSON.stringify({ name: 'Bob' }) } }]
     } as any);
     expect(resumed.data).toEqual({
@@ -219,7 +244,7 @@ describe('dispatchFormInput', () => {
       () =>
         dispatchFormInput({
           histories: [{ obj: 'Human', value: [] }],
-          node: { isEntry: true },
+          node: { nodeId: 'form', isEntry: true },
           params: {
             [NodeInputKeyEnum.description]: 'upload',
             [NodeInputKeyEnum.userInputForms]: [
@@ -246,7 +271,7 @@ describe('dispatchFormInput', () => {
               }
             }
           ],
-          lastInteractive: { type: 'userInput' }
+          checkpointContext: createFormInputResumeContext('form')
         } as any)
     );
 
@@ -296,7 +321,7 @@ describe('dispatchFormInput', () => {
       () =>
         dispatchFormInput({
           histories: [{ obj: 'Human', value: [] }],
-          node: { isEntry: true },
+          node: { nodeId: 'form', isEntry: true },
           params: {
             [NodeInputKeyEnum.description]: 'upload',
             [NodeInputKeyEnum.userInputForms]: [
@@ -322,7 +347,7 @@ describe('dispatchFormInput', () => {
               }
             }
           ],
-          lastInteractive: { type: 'userInput' }
+          checkpointContext: createFormInputResumeContext('form')
         } as any)
     );
 
@@ -364,7 +389,7 @@ describe('dispatchFormInput', () => {
       () =>
         dispatchFormInput({
           histories: [{ obj: 'Human', value: [] }],
-          node: { isEntry: true },
+          node: { nodeId: 'form', isEntry: true },
           params: {
             [NodeInputKeyEnum.description]: 'upload',
             [NodeInputKeyEnum.userInputForms]: [
@@ -392,7 +417,7 @@ describe('dispatchFormInput', () => {
               }
             }
           ],
-          lastInteractive: { type: 'userInput' }
+          checkpointContext: createFormInputResumeContext('form')
         } as any)
     );
 
@@ -420,7 +445,7 @@ describe('dispatchFormInput', () => {
       () =>
         dispatchFormInput({
           histories: [{ obj: 'Human', value: [] }],
-          node: { isEntry: true },
+          node: { nodeId: 'form', isEntry: true },
           params: {
             [NodeInputKeyEnum.description]: 'upload',
             [NodeInputKeyEnum.userInputForms]: [
@@ -447,7 +472,7 @@ describe('dispatchFormInput', () => {
               }
             }
           ],
-          lastInteractive: { type: 'userInput' }
+          checkpointContext: createFormInputResumeContext('form')
         } as any)
     );
 
