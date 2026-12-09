@@ -212,7 +212,7 @@ export const updateModelChannelBindings = async ({
     provider?: string;
   };
   onSettled?: (result: ModelChannelBindingResult) => void;
-}): Promise<ModelChannelBindingResult> => {
+}): Promise<void> => {
   const trimmedModel = model.trim();
   if (!trimmedModel) return Promise.reject(ModelErrEnum.invalidModelConfig);
 
@@ -220,15 +220,14 @@ export const updateModelChannelBindings = async ({
   const addIdSet = new Set(uniqueAddIds);
   const uniqueRemoveIds = Array.from(new Set(removeChannelIds)).filter((id) => !addIdSet.has(id));
   const targetChannelIds = [...uniqueAddIds, ...uniqueRemoveIds];
-  const emptyResult: ModelChannelBindingResult = {
-    addedChannelIds: [],
-    removedChannelIds: [],
-    addedChannels: [],
-    removedChannels: []
-  };
   if (targetChannelIds.length === 0) {
-    onSettled?.(emptyResult);
-    return emptyResult;
+    onSettled?.({
+      addedChannelIds: [],
+      removedChannelIds: [],
+      addedChannels: [],
+      removedChannels: []
+    });
+    return;
   }
 
   // 1. 先校验全部目标渠道在当前作用域存在，避免部分写入后才因无效 ID 失败。
@@ -305,8 +304,6 @@ export const updateModelChannelBindings = async ({
   if (firstFailure) {
     throw firstFailure.reason;
   }
-
-  return result;
 };
 
 /**

@@ -30,6 +30,7 @@ import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelSta
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import {
   AdminAuditEventEnum,
+  AuditEventEnum,
   SYSTEM_ADMIN_AUDIT_TEAM_ID
 } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -744,17 +745,63 @@ describe('team model writes', () => {
       ).rejects.toThrow('Model type cannot be changed');
       expect(await readModelCatalogRevision(context)).toBe(2);
     });
-    it('does not let rename compensation overwrite a subsequent rename', async () => {
+    it('does not let rename compensation overwrite a subsequent rename and preserves audit when rollback matches zero rows', async () => {
       const a = await createModel({ ...owner, modelData: draft });
-      await updateModel({ ...owner, modelId: a.modelId, modelData: { ...draft, model: 'second' } });
-      await updateModel({ ...owner, modelId: a.modelId, modelData: { ...draft, model: 'third' } });
-      await restoreModelName({
-        ...owner,
-        modelId: a.modelId,
-        oldModel: 'custom',
-        newModel: 'second'
-      });
-      expect((await MongoAIModel.findById(a.modelId).lean())?.model).toBe('third');
+      const audit = {
+        userId: new Types.ObjectId().toString(),
+        teamId,
+        tmbId
+      };
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      try {
+        // 第一次改名 custom -> second 已落库，在渠道同步失败前并发第二轮改名 second -> third 已提交
+        proxy.rename.mockImplementationOnce(async () => {
+          await updateModel({
+            ...owner,
+            modelId: a.modelId,
+            modelData: { ...draft, model: 'third' },
+            audit
+          });
+          throw new Error('stale rename sync failed');
+        });
+
+        await expect(
+          updateModel({
+            ...owner,
+            modelId: a.modelId,
+            modelData: { ...draft, model: 'second' },
+            audit
+          })
+        ).rejects.toThrow('stale rename sync failed');
+
+        expect((await MongoAIModel.findById(a.modelId).lean())?.model).toBe('third');
+        await expect(
+          restoreModelName({
+            ...owner,
+            modelId: a.modelId,
+            oldModel: 'custom',
+            newModel: 'second'
+          })
+        ).resolves.toBe(false);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId,
+            tmbId,
+            event: AuditEventEnum.UPDATE_MODEL,
+            params: { oldModel: 'second', newModel: 'third' }
+          })
+        );
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId,
+            tmbId,
+            event: AuditEventEnum.UPDATE_MODEL,
+            params: { oldModel: 'custom', newModel: 'second' }
+          })
+        );
+      } finally {
+        addAuditSpy.mockRestore();
+      }
     });
     it('rejects cross-team deletion even for a matching member ID', async () => {
       const a = await createModel({ ...owner, modelData: draft });

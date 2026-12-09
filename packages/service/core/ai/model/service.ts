@@ -26,8 +26,7 @@ import { runModelTransaction } from './catalog/transaction';
 import {
   removeModelsFromChannels,
   syncModelNameInChannels,
-  updateModelChannelBindings,
-  type ModelChannelBindingResult
+  updateModelChannelBindings
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
 import { importSystemModels as importSystemModelRecords } from './import';
@@ -159,22 +158,30 @@ export const updateModel = async ({
   return change;
 };
 
-/** 渠道改名失败时只补偿该次名称变化；条件更新避免覆盖之后已经成功提交的另一轮改名。 */
+/** 渠道改名失败时只补偿该次名称变化；条件更新避免覆盖之后已经成功提交的另一轮改名，返回是否实际回滚。 */
 export const restoreModelName = async ({
   modelId,
   oldModel,
   newModel,
   ...owner
-}: { modelId: string; oldModel: string; newModel: string } & ModelMutationOwner) => {
+}: {
+  modelId: string;
+  oldModel: string;
+  newModel: string;
+} & ModelMutationOwner): Promise<boolean> => {
   const { context, filter } = getMutationScope(owner);
-  await runModelTransaction(context, (session) =>
+  const result = await runModelTransaction(context, (session) =>
     MongoAIModel.updateOne(
       { _id: modelId, model: newModel, ...filter },
       { $set: { model: oldModel } },
       { session }
     )
   );
-  await refreshMutationCatalog(context);
+  if (result.modifiedCount > 0) {
+    await refreshMutationCatalog(context);
+    return true;
+  }
+  return false;
 };
 
 /** 批量启停必须完整命中所属桶，否则整个事务回滚，不产生部分生效或错误修订号。 */
@@ -544,8 +551,7 @@ const bindCreatedModelsToChannels = async ({
     if (seenModels.has(entry.model)) continue;
     seenModels.add(entry.model);
 
-    let settledResult: ModelChannelBindingResult | undefined;
-    const returned = await updateModelChannelBindings({
+    await updateModelChannelBindings({
       model: entry.model,
       addChannelIds: channelIds,
       ...channelScope,
@@ -553,7 +559,9 @@ const bindCreatedModelsToChannels = async ({
       ...(audit && !entry.auditModel
         ? {
             onSettled: (result) => {
-              settledResult = result;
+              for (const channelId of result.addedChannelIds) {
+                boundChannelIds.add(channelId);
+              }
             }
           }
         : {})
@@ -564,15 +572,7 @@ const bindCreatedModelsToChannels = async ({
         ...channelScope,
         error
       });
-      return undefined;
     });
-
-    if (!entry.auditModel) {
-      const effectiveResult = settledResult ?? returned;
-      for (const channelId of effectiveResult?.addedChannelIds ?? []) {
-        boundChannelIds.add(channelId);
-      }
-    }
   }
 
   return { boundChannelCount: boundChannelIds.size };
@@ -600,13 +600,12 @@ const synchronizeModelRenames = async ({
     try {
       await syncModelNameInChannels({ ...change, ...getChannelScope(owner) });
     } catch (error) {
-      let restored = true;
-      await restoreModelName({ ...change, ...owner }).catch((rollbackError) => {
-        restored = false;
+      const restored = await restoreModelName({ ...change, ...owner }).catch((rollbackError) => {
         logger.error('Rollback model name after channel failure failed', {
           ...change,
           rollbackError
         });
+        return false;
       });
       if (restored) {
         revertedModelIds.add(change.modelId);
