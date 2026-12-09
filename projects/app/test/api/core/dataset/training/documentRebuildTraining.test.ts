@@ -30,10 +30,10 @@ import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constant
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -96,7 +96,7 @@ it('switches the model and reports rebuild work without writing a legacy rebuild
       slowestTrainingStatus: CollectionTrainingStatusEnum.running
     }
   });
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 it('keeps one bill with complete usage items when QA is appended during a rebuild', async () => {
@@ -422,9 +422,7 @@ it.skipIf(!redisUrl)(
           .filter(({ data }) => data.collectionId === scope.collectionId)
           .map(({ data }) => data)
       ).toEqual([{ collectionId: scope.collectionId }]);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(
-        0
-      );
+      expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 
       await initDatasetTrainingWorker();
       await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(2), { timeout: 5000 });

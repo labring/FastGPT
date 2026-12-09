@@ -21,9 +21,9 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -145,7 +145,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
         .filter(({ data }) => data.collectionId === scope.collectionId)
         .map(({ data }) => data)
     ).toEqual([{ collectionId: scope.collectionId }]);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 
     await initDatasetTrainingWorker();
     await vi.waitFor(

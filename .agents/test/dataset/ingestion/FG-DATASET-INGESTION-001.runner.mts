@@ -17,11 +17,34 @@ type CapturedLog = {
   level: string;
   properties: Record<string, unknown>;
 };
-type Collection = { _id: string; rawLink: string; hashRawText: string; name: string };
+type CollectionTraining = {
+  status: string;
+  usageId: string;
+  revision: number;
+  parse?: { status: string; errorMsg?: string };
+};
+type Collection = {
+  _id: string;
+  rawLink: string;
+  hashRawText: string;
+  name: string;
+  training?: CollectionTraining;
+};
+type DataItem = {
+  _id: string;
+  collectionId: string;
+  indexStatus?: string;
+  indexError?: boolean;
+};
+type TrainingSnapshot = {
+  collections: { _id: string; training: CollectionTraining }[];
+  data: DataItem[];
+  qa: { _id: string; collectionId: string; status: string }[];
+};
 type DataSnapshot = {
   collections: Collection[];
-  data: { _id: string; collectionId: string }[];
-  training: { _id: string; collectionId: string }[];
+  data: DataItem[];
+  training: TrainingSnapshot;
 };
 type Observation = DataSnapshot & {
   jobId?: string;
@@ -72,8 +95,10 @@ const { MongoDataset } = await import('../../../../packages/service/core/dataset
 const { MongoDatasetCollection } =
   await import('../../../../packages/service/core/dataset/collection/schema');
 const { MongoDatasetData } = await import('../../../../packages/service/core/dataset/data/schema');
-const { MongoDatasetTraining } =
-  await import('../../../../packages/service/core/dataset/training/schema');
+const { datasetDataTrainingStatusMatch } =
+  await import('../../../../packages/service/core/dataset/data/query');
+const { datasetQaTrainingService } =
+  await import('../../../../packages/service/core/dataset/training/qaService');
 const { cheerioToHtml } = await import('../../../../packages/service/common/string/cheerio');
 const { htmlToMarkdown } = await import('../../../../packages/service/common/string/utils');
 const { load } = proRequire('cheerio');
@@ -124,21 +149,36 @@ const routeSet = (urls = ['/', '/a', '/b']) => {
       )
     });
 };
-/** 所有业务数据查询仅覆盖本例 datasetId。 */
-const snapshot = async (id: string) => ({
-  collections: await MongoDatasetCollection.find({ datasetId: id })
-    .select('_id rawLink hashRawText name')
-    .sort({ rawLink: 1 })
-    .lean(),
-  data: await MongoDatasetData.find({ datasetId: id })
-    .select('_id collectionId')
-    .sort({ _id: 1 })
-    .lean(),
-  training: await MongoDatasetTraining.find({ datasetId: id })
-    .select('_id collectionId')
-    .sort({ _id: 1 })
-    .lean()
-});
+/** 所有业务数据查询仅覆盖本例 teamId 与 datasetId。 */
+const snapshot = async (id: string) => {
+  const scope = { teamId: fixture.teamId, datasetId: id };
+  const [collections, data, trainingData, qa] = await Promise.all([
+    MongoDatasetCollection.find(scope)
+      .select('_id rawLink hashRawText name training')
+      .sort({ rawLink: 1 })
+      .lean(),
+    MongoDatasetData.find(scope)
+      .select('_id collectionId indexStatus indexError')
+      .sort({ _id: 1 })
+      .lean(),
+    MongoDatasetData.find({ ...scope, ...datasetDataTrainingStatusMatch })
+      .select('_id collectionId indexStatus indexError')
+      .sort({ _id: 1 })
+      .lean(),
+    datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' })
+  ]);
+  return {
+    collections,
+    data,
+    training: {
+      collections: collections
+        .flatMap((item) => (item.training ? [{ _id: item._id, training: item.training }] : []))
+        .sort((a, b) => String(a._id).localeCompare(String(b._id))),
+      data: trainingData,
+      qa: qa.map(({ _id, collectionId, status }) => ({ _id, collectionId, status }))
+    }
+  };
+};
 const serialize = (value: unknown) => JSON.parse(JSON.stringify(value));
 const records: ScenarioResult[] = [];
 /** 输出调度器协议，场景状态由 test:cases 统一维护；临时材料始终在本轮目录内。 */
@@ -242,17 +282,36 @@ const handlers: Record<string, () => Promise<unknown>> = {
       assert.equal(r.visits.filter((x: string) => x === u).length, 1);
     assert.ok(r.collections.every((x) => x.hashRawText));
     assert.ok(r.data.length >= 3);
-    assert.ok(r.training.length >= 3);
+    assert.equal(r.training.collections.length, 3);
+    assert.ok(
+      r.training.collections.every(
+        (item) =>
+          item.training.status === 'active' &&
+          Boolean(item.training.usageId) &&
+          item.training.revision >= 1
+      )
+    );
+    assert.ok(r.training.data.length >= 3);
+    assert.ok(
+      r.collections.every((collection) =>
+        r.training.data.some(
+          (item) =>
+            String(item.collectionId) === String(collection._id) && item.indexError !== true
+        )
+      )
+    );
     return r;
   },
   C2: async () => {
     const { id, r: before } = await baseline();
     const repeat = await sync(id);
     assert.deepEqual(signature(repeat.collections), signature(before.collections));
+    assert.deepEqual(repeat.data, before.data);
     assert.deepEqual(repeat.training, before.training);
     pages.set('/a', { body: content('A renamed', ['/', '/a', '/b']) });
     const renamed = await sync(id);
     assert.deepEqual(signature(renamed.collections), signature(before.collections));
+    assert.deepEqual(renamed.training, before.training);
     assert.equal(collectionAt(renamed, '/a').name, 'A renamed');
     assert.equal(endLog(renamed)?.crawlCompleted, true);
     return { before, repeat, renamed };
@@ -260,12 +319,16 @@ const handlers: Record<string, () => Promise<unknown>> = {
   C3: async () => {
     const { id, r: before } = await baseline();
     const old = collectionAt(before, '/b');
+    assert.ok(before.training.collections.some((x) => String(x._id) === String(old._id)));
+    assert.ok(before.training.data.some((x) => String(x.collectionId) === String(old._id)));
     routeSet(['/', '/a']);
     const after = await sync(id);
     assert.equal(after.collections.length, 2);
     assert.ok(!after.collections.some((x) => String(x._id) === String(old._id)));
     assert.ok(!after.data.some((x) => String(x.collectionId) === String(old._id)));
-    assert.ok(!after.training.some((x) => String(x.collectionId) === String(old._id)));
+    assert.ok(!after.training.collections.some((x) => String(x._id) === String(old._id)));
+    assert.ok(!after.training.data.some((x) => String(x.collectionId) === String(old._id)));
+    assert.ok(!after.training.qa.some((x) => String(x.collectionId) === String(old._id)));
     assert.equal(endLog(after)?.crawlCompleted, true);
     return { before, after };
   },
