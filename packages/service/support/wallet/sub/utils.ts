@@ -1,6 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
-import type { TeamSubscriptionDTO } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+import type {
+  TeamSubscriptionDTO,
+  TeamSubscriptionReadPreference
+} from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import {
   StandardSubLevelEnum,
   SubModeEnum,
@@ -234,12 +237,7 @@ export const initTeamFreePlan = async ({
   return [created];
 };
 
-type TeamStandPlanReadPreference =
-  | 'primary'
-  | 'primaryPreferred'
-  | 'secondary'
-  | 'secondaryPreferred'
-  | 'nearest';
+type TeamStandPlanReadPreference = TeamSubscriptionReadPreference;
 
 /**
  * 统一解析团队标准套餐记录与生效配置（供 getTeamStandPlan / getTeamPlanStatus / getTeamFileUploadLimits 共用）。
@@ -303,19 +301,10 @@ export const getTeamStandPlan = async ({
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
 }) => {
-  const useReadReplica =
-    readPreference === 'primary'
-      ? false
-      : readPreference === 'secondaryPreferred' ||
-          readPreference === 'secondary' ||
-          readPreference === 'nearest'
-        ? true
-        : undefined;
-
   const plans = await getTeamSubscriptionRepo().listByTeam({
     teamId: String(teamId),
     type: SubTypeEnum.standard,
-    ...(useReadReplica !== undefined ? { useReadReplica } : {})
+    readPreference
   });
   const { resolvedStandard } = resolveTeamStandardPlan({ plans });
 

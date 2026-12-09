@@ -8,7 +8,7 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
-import { PersistedDateSchema } from '../../parse';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 管理端套餐分页列表默认每页条数。 */
@@ -62,6 +62,14 @@ export const TeamSubscriptionSortDirectionSchema = strictEnum(['asc', 'desc'] as
 });
 export type TeamSubscriptionSortDirection = z.infer<typeof TeamSubscriptionSortDirectionSchema>;
 
+export const TeamSubscriptionReadPreferenceSchema = strictEnum(
+  ['primary', 'primaryPreferred', 'secondary', 'secondaryPreferred', 'nearest'] as const,
+  {
+    reason: '团队订阅读节点偏好入参强校验，1:1 保留既有标准套餐查询选项'
+  }
+);
+export type TeamSubscriptionReadPreference = z.infer<typeof TeamSubscriptionReadPreferenceSchema>;
+
 /**
  * 持久化订阅数值读契约：
  * - 允许历史无限值（`Infinity` / `-Infinity`，由业务层 `normalizeUnlimitedValue` 归约为 `null`）；
@@ -77,20 +85,6 @@ const PersistedSubscriptionNumberSchema = z
 /** 写路径数值契约：拒绝 `NaN` 与非有限数值（`Infinity`），允许小数（兼容历史积分余额与管理后台输入）。 */
 const FiniteWriteNumberSchema = z.number().finite();
 
-type DefinedFields<T extends Record<string, unknown>> = {
-  [K in keyof T]?: Exclude<T[K], undefined>;
-};
-
-const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): DefinedFields<T> => {
-  const result: DefinedFields<T> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      Reflect.set(result, key, value);
-    }
-  }
-  return result;
-};
-
 const TeamSubscriptionBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
@@ -103,21 +97,23 @@ const TeamSubscriptionBaseReadSchema = z.object({
   currentSubLevel: optionalNullToUndefined(TeamSubscriptionStandardLevelSchema),
   nextSubLevel: optionalFallbackEnum(StandardSubLevelEnum),
 
-  maxTeamMember: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  maxApp: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  maxDataset: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
+  // 13 个数值配额覆盖字段需保留显式清空（BSON null）与原本缺失（undefined）的区分，
+  // 保证管理端直查/聚合与团队套餐列表序列化结果 1:1 一致。
+  maxTeamMember: PersistedSubscriptionNumberSchema.nullish(),
+  maxApp: PersistedSubscriptionNumberSchema.nullish(),
+  maxDataset: PersistedSubscriptionNumberSchema.nullish(),
 
-  requestsPerMinute: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  chatHistoryStoreDuration: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  maxDatasetSize: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  websiteSyncPerDataset: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  appRegistrationCount: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  auditLogStoreDuration: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  ticketResponseTime: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  customDomain: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
+  requestsPerMinute: PersistedSubscriptionNumberSchema.nullish(),
+  chatHistoryStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
+  maxDatasetSize: PersistedSubscriptionNumberSchema.nullish(),
+  websiteSyncPerDataset: PersistedSubscriptionNumberSchema.nullish(),
+  appRegistrationCount: PersistedSubscriptionNumberSchema.nullish(),
+  auditLogStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
+  ticketResponseTime: PersistedSubscriptionNumberSchema.nullish(),
+  customDomain: PersistedSubscriptionNumberSchema.nullish(),
 
-  maxUploadFileSize: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
-  maxUploadFileCount: optionalNullToUndefined(PersistedSubscriptionNumberSchema),
+  maxUploadFileSize: PersistedSubscriptionNumberSchema.nullish(),
+  maxUploadFileCount: PersistedSubscriptionNumberSchema.nullish(),
 
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
@@ -128,38 +124,17 @@ const TeamSubscriptionBaseReadSchema = z.object({
   currentExtraDatasetSize: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
 });
 
-/** 团队订阅完整领域读模型契约（剔除 `undefined` 可选属性以与 `.lean()` 形态 1:1 对齐）。 */
-export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transform((doc) => ({
-  _id: doc._id,
-  teamId: doc.teamId,
-  type: doc.type,
-  startTime: doc.startTime,
-  expiredTime: doc.expiredTime,
-  ...omitUndefinedFields({
-    currentMode: doc.currentMode,
-    nextMode: doc.nextMode,
-    currentSubLevel: doc.currentSubLevel,
-    nextSubLevel: doc.nextSubLevel,
-    maxTeamMember: doc.maxTeamMember,
-    maxApp: doc.maxApp,
-    maxDataset: doc.maxDataset,
-    requestsPerMinute: doc.requestsPerMinute,
-    chatHistoryStoreDuration: doc.chatHistoryStoreDuration,
-    maxDatasetSize: doc.maxDatasetSize,
-    websiteSyncPerDataset: doc.websiteSyncPerDataset,
-    appRegistrationCount: doc.appRegistrationCount,
-    auditLogStoreDuration: doc.auditLogStoreDuration,
-    ticketResponseTime: doc.ticketResponseTime,
-    customDomain: doc.customDomain,
-    maxUploadFileSize: doc.maxUploadFileSize,
-    maxUploadFileCount: doc.maxUploadFileCount,
-    canHideShareBrandOverride: doc.canHideShareBrandOverride,
-    enableSandbox: doc.enableSandbox,
-    totalPoints: doc.totalPoints,
-    surplusPoints: doc.surplusPoints,
-    currentExtraDatasetSize: doc.currentExtraDatasetSize
+/** 团队订阅完整领域读模型契约（剔除 `undefined` 可选属性、保留显式 `null` 以与 `.lean()` 形态 1:1 对齐）。 */
+export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transform(
+  ({ _id, teamId, type, startTime, expiredTime, ...optionalFields }) => ({
+    _id,
+    teamId,
+    type,
+    startTime,
+    expiredTime,
+    ...omitUndefinedFields(optionalFields)
   })
-}));
+);
 export type TeamSubscriptionDTO = z.infer<typeof TeamSubscriptionReadSchema>;
 
 /** 过期套餐清理埋点窄投影读契约（仅包含埋点消费的 7 个基础字段）。 */
@@ -171,16 +146,13 @@ export const TeamSubscriptionExpiredTrackReadSchema = TeamSubscriptionBaseReadSc
   expiredTime: true,
   totalPoints: true,
   surplusPoints: true
-}).transform((doc) => ({
-  _id: doc._id,
-  teamId: doc.teamId,
-  type: doc.type,
-  startTime: doc.startTime,
-  expiredTime: doc.expiredTime,
-  ...omitUndefinedFields({
-    totalPoints: doc.totalPoints,
-    surplusPoints: doc.surplusPoints
-  })
+}).transform(({ _id, teamId, type, startTime, expiredTime, ...optionalFields }) => ({
+  _id,
+  teamId,
+  type,
+  startTime,
+  expiredTime,
+  ...omitUndefinedFields(optionalFields)
 }));
 export type TeamSubscriptionExpiredTrackDTO = z.infer<
   typeof TeamSubscriptionExpiredTrackReadSchema
@@ -196,17 +168,12 @@ export const TeamSubscriptionExpireSoonReadSchema = TeamSubscriptionBaseReadSche
   totalPoints: true,
   surplusPoints: true,
   expiredTime: true
-}).transform((doc) => ({
-  _id: doc._id,
-  teamId: doc.teamId,
-  type: doc.type,
-  expiredTime: doc.expiredTime,
-  ...omitUndefinedFields({
-    currentSubLevel: doc.currentSubLevel,
-    currentExtraDatasetSize: doc.currentExtraDatasetSize,
-    totalPoints: doc.totalPoints,
-    surplusPoints: doc.surplusPoints
-  })
+}).transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
+  _id,
+  teamId,
+  type,
+  expiredTime,
+  ...omitUndefinedFields(optionalFields)
 }));
 export type TeamSubscriptionExpireSoonDTO = z.infer<typeof TeamSubscriptionExpireSoonReadSchema>;
 
@@ -218,70 +185,28 @@ export const TeamSubscriptionFreeExpireReadSchema = TeamSubscriptionBaseReadSche
 });
 export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeExpireReadSchema>;
 
-/** 审计日志/对话历史保留期清理窄投影读契约（仅拉取团队 ID、当前等级与目标保留天数）。 */
-export const TeamSubscriptionRetentionReadSchema = z
-  .object({
-    _id: EntityIdSchema,
-    teamId: EntityIdSchema,
-    currentSubLevel: TeamSubscriptionStandardLevelSchema,
+/** 审计日志/对话历史保留期清理窄投影读契约（接纳缺省 `currentSubLevel`，保留记录级自定义天数）。 */
+export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  currentSubLevel: true
+})
+  .extend({
     duration: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
   })
-  .transform((doc) => ({
-    _id: doc._id,
-    teamId: doc.teamId,
-    currentSubLevel: doc.currentSubLevel,
-    ...omitUndefinedFields({
-      duration: doc.duration
-    })
+  .transform(({ _id, teamId, ...optionalFields }) => ({
+    _id,
+    teamId,
+    ...omitUndefinedFields(optionalFields)
   }));
 export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetentionReadSchema>;
 
-/** 新建团队订阅写契约（字段集合 1:1 对齐 `team_subscriptions` 物理结构）。 */
-export const CreateTeamSubscriptionWriteSchema = z.object({
-  _id: EntityIdStringSchema.optional(),
-  teamId: EntityIdStringSchema,
-  type: TeamSubscriptionTypeWriteSchema,
-  startTime: PersistedDateSchema.optional(),
-  expiredTime: PersistedDateSchema,
-
-  currentMode: TeamSubscriptionModeSchema.optional(),
-  nextMode: TeamSubscriptionModeSchema.optional(),
-  currentSubLevel: TeamSubscriptionStandardLevelWriteSchema.optional(),
-  nextSubLevel: TeamSubscriptionStandardLevelWriteSchema.optional(),
-
-  maxTeamMember: FiniteWriteNumberSchema.nullable().optional(),
-  maxApp: FiniteWriteNumberSchema.nullable().optional(),
-  maxDataset: FiniteWriteNumberSchema.nullable().optional(),
-
-  requestsPerMinute: FiniteWriteNumberSchema.nullable().optional(),
-  chatHistoryStoreDuration: FiniteWriteNumberSchema.nullable().optional(),
-  maxDatasetSize: FiniteWriteNumberSchema.nullable().optional(),
-  websiteSyncPerDataset: FiniteWriteNumberSchema.nullable().optional(),
-  appRegistrationCount: FiniteWriteNumberSchema.nullable().optional(),
-  auditLogStoreDuration: FiniteWriteNumberSchema.nullable().optional(),
-  ticketResponseTime: FiniteWriteNumberSchema.nullable().optional(),
-  customDomain: FiniteWriteNumberSchema.nullable().optional(),
-
-  maxUploadFileSize: FiniteWriteNumberSchema.nullable().optional(),
-  maxUploadFileCount: FiniteWriteNumberSchema.nullable().optional(),
-
-  canHideShareBrandOverride: z.boolean().optional(),
-  enableSandbox: z.boolean().optional(),
-
-  totalPoints: FiniteWriteNumberSchema.optional(),
-  surplusPoints: FiniteWriteNumberSchema.optional(),
-
-  currentExtraDatasetSize: FiniteWriteNumberSchema.optional()
-});
-export type CreateTeamSubscriptionWriteInput = z.input<typeof CreateTeamSubscriptionWriteSchema>;
-
 /**
- * 局部更新团队订阅写契约：
- * - `undefined` 表示不修改对应字段；
- * - 13 个数值配额覆盖字段传入 `null` 显式写回 `null`（与既有管理后台清空覆盖行为 1:1 一致）；
- * - `canHideShareBrandOverride` / `enableSandbox` 传入 `null` 显式移除该字段（MongoDB `$unset`）。
+ * 团队订阅可写共享字段单一事实源（创建与局部更新共用）：
+ * - 13 个数值配额覆盖字段支持 `null` 显式清空与 `undefined` 跳过；
+ * - 后续调整配额覆盖字段仅需在此处（及读模型）同步，避免创建与更新契约漂移。
  */
-export const UpdateTeamSubscriptionWriteSchema = z.object({
+const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   startTime: PersistedDateSchema.optional(),
   expiredTime: PersistedDateSchema.optional(),
 
@@ -306,13 +231,32 @@ export const UpdateTeamSubscriptionWriteSchema = z.object({
   maxUploadFileSize: FiniteWriteNumberSchema.nullable().optional(),
   maxUploadFileCount: FiniteWriteNumberSchema.nullable().optional(),
 
-  canHideShareBrandOverride: z.boolean().nullable().optional(),
-  enableSandbox: z.boolean().nullable().optional(),
-
   totalPoints: FiniteWriteNumberSchema.optional(),
   surplusPoints: FiniteWriteNumberSchema.optional(),
 
   currentExtraDatasetSize: FiniteWriteNumberSchema.optional()
+});
+
+/** 新建团队订阅写契约（从共享可写字段派生，补齐不可变标识字段、必填 `expiredTime` 与非空布尔覆盖）。 */
+export const CreateTeamSubscriptionWriteSchema = TeamSubscriptionMutableFieldsWriteSchema.extend({
+  _id: EntityIdStringSchema.optional(),
+  teamId: EntityIdStringSchema,
+  type: TeamSubscriptionTypeWriteSchema,
+  expiredTime: PersistedDateSchema,
+  canHideShareBrandOverride: z.boolean().optional(),
+  enableSandbox: z.boolean().optional()
+});
+export type CreateTeamSubscriptionWriteInput = z.input<typeof CreateTeamSubscriptionWriteSchema>;
+
+/**
+ * 局部更新团队订阅写契约（从共享可写字段派生）：
+ * - `undefined` 表示不修改对应字段；
+ * - 13 个数值配额覆盖字段传入 `null` 显式写回 `null`（与既有管理后台清空覆盖行为 1:1 一致）；
+ * - `canHideShareBrandOverride` / `enableSandbox` 传入 `null` 显式移除该字段（MongoDB `$unset`）。
+ */
+export const UpdateTeamSubscriptionWriteSchema = TeamSubscriptionMutableFieldsWriteSchema.extend({
+  canHideShareBrandOverride: z.boolean().nullable().optional(),
+  enableSandbox: z.boolean().nullable().optional()
 });
 export type UpdateTeamSubscriptionWriteInput = z.input<typeof UpdateTeamSubscriptionWriteSchema>;
 
@@ -333,6 +277,8 @@ export type TeamSubscriptionRepository = {
       type?: TeamSubscriptionType;
       activeAfter?: Date;
       sortByExpiredTime?: TeamSubscriptionSortDirection;
+      /** 兼容既有 `getTeamStandPlan` 的显式读节点偏好；未传时遵循 `DbReadOptions`，携带 `tx` 时忽略。 */
+      readPreference?: TeamSubscriptionReadPreference;
     } & DbReadOptions
   ) => Promise<TeamSubscriptionDTO[]>;
 

@@ -9,7 +9,13 @@ import {
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
   normalizeMongoNumericFields
 } from '../../../mongo/query';
-import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  omitUndefinedFields,
+  PersistedDateSchema
+} from '../../../parse';
+import type { MongoReadOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -19,6 +25,7 @@ import {
   TeamSubscriptionExpiredTrackReadSchema,
   TeamSubscriptionExpireSoonReadSchema,
   TeamSubscriptionFreeExpireReadSchema,
+  TeamSubscriptionReadPreferenceSchema,
   TeamSubscriptionReadSchema,
   TeamSubscriptionRetentionFieldSchema,
   TeamSubscriptionRetentionReadSchema,
@@ -31,6 +38,7 @@ import {
   type TeamSubscriptionExpiredTrackDTO,
   type TeamSubscriptionExpireSoonDTO,
   type TeamSubscriptionFreeExpireDTO,
+  type TeamSubscriptionReadPreference,
   type TeamSubscriptionRepository,
   type TeamSubscriptionRetentionDTO,
   type TeamSubscriptionRetentionField,
@@ -120,70 +128,32 @@ const TEAM_SUBSCRIPTION_FREE_EXPIRE_PROJECTION: ProjectionType<TeamSubscriptionM
 const TeamIdAggregateRowSchema = z.object({ _id: EntityIdSchema });
 const FiniteDeltaSchema = z.number().finite();
 
+type MongoLocalReadOpts = MongoReadOpts & {
+  readConcern?: { level: 'local' };
+};
+
 const normalizeRawSubscriptionDoc = (raw: unknown): unknown =>
   normalizeMongoNumericFields(raw, TEAM_SUBSCRIPTION_NUMERIC_FIELDS);
 
 const buildMongoUpdatePayload = (
   parsed: z.output<typeof UpdateTeamSubscriptionWriteSchema>
 ): UpdateQuery<TeamSubscriptionMongoDoc> | null => {
-  const setFields: Record<string, unknown> = {};
+  const { canHideShareBrandOverride, enableSandbox, ...directFields } = parsed;
+  // 13 个数值配额覆盖字段保留显式 null（清空覆盖），其余未传字段（undefined）由 omitUndefinedFields 过滤。
+  const setFields: Record<string, unknown> = omitUndefinedFields(directFields);
   const unsetFields: Record<string, 1> = {};
 
-  if (parsed.startTime !== undefined) setFields.startTime = parsed.startTime;
-  if (parsed.expiredTime !== undefined) setFields.expiredTime = parsed.expiredTime;
-  if (parsed.currentMode !== undefined) setFields.currentMode = parsed.currentMode;
-  if (parsed.nextMode !== undefined) setFields.nextMode = parsed.nextMode;
-  if (parsed.currentSubLevel !== undefined) setFields.currentSubLevel = parsed.currentSubLevel;
-  if (parsed.nextSubLevel !== undefined) setFields.nextSubLevel = parsed.nextSubLevel;
-
-  // 13 个数值配额覆盖字段允许显式写入 null（保留管理后台清空覆盖的 BSON null 语义）。
-  if (parsed.maxTeamMember !== undefined) setFields.maxTeamMember = parsed.maxTeamMember;
-  if (parsed.maxApp !== undefined) setFields.maxApp = parsed.maxApp;
-  if (parsed.maxDataset !== undefined) setFields.maxDataset = parsed.maxDataset;
-  if (parsed.requestsPerMinute !== undefined) {
-    setFields.requestsPerMinute = parsed.requestsPerMinute;
-  }
-  if (parsed.chatHistoryStoreDuration !== undefined) {
-    setFields.chatHistoryStoreDuration = parsed.chatHistoryStoreDuration;
-  }
-  if (parsed.maxDatasetSize !== undefined) setFields.maxDatasetSize = parsed.maxDatasetSize;
-  if (parsed.websiteSyncPerDataset !== undefined) {
-    setFields.websiteSyncPerDataset = parsed.websiteSyncPerDataset;
-  }
-  if (parsed.appRegistrationCount !== undefined) {
-    setFields.appRegistrationCount = parsed.appRegistrationCount;
-  }
-  if (parsed.auditLogStoreDuration !== undefined) {
-    setFields.auditLogStoreDuration = parsed.auditLogStoreDuration;
-  }
-  if (parsed.ticketResponseTime !== undefined) {
-    setFields.ticketResponseTime = parsed.ticketResponseTime;
-  }
-  if (parsed.customDomain !== undefined) setFields.customDomain = parsed.customDomain;
-  if (parsed.maxUploadFileSize !== undefined) {
-    setFields.maxUploadFileSize = parsed.maxUploadFileSize;
-  }
-  if (parsed.maxUploadFileCount !== undefined) {
-    setFields.maxUploadFileCount = parsed.maxUploadFileCount;
-  }
-
   // 布尔覆盖字段传入 null 时执行 $unset 移除键，未传（undefined）保持原值。
-  if (parsed.canHideShareBrandOverride === null) {
+  if (canHideShareBrandOverride === null) {
     unsetFields.canHideShareBrandOverride = 1;
-  } else if (parsed.canHideShareBrandOverride !== undefined) {
-    setFields.canHideShareBrandOverride = parsed.canHideShareBrandOverride;
+  } else if (canHideShareBrandOverride !== undefined) {
+    setFields.canHideShareBrandOverride = canHideShareBrandOverride;
   }
 
-  if (parsed.enableSandbox === null) {
+  if (enableSandbox === null) {
     unsetFields.enableSandbox = 1;
-  } else if (parsed.enableSandbox !== undefined) {
-    setFields.enableSandbox = parsed.enableSandbox;
-  }
-
-  if (parsed.totalPoints !== undefined) setFields.totalPoints = parsed.totalPoints;
-  if (parsed.surplusPoints !== undefined) setFields.surplusPoints = parsed.surplusPoints;
-  if (parsed.currentExtraDatasetSize !== undefined) {
-    setFields.currentExtraDatasetSize = parsed.currentExtraDatasetSize;
+  } else if (enableSandbox !== undefined) {
+    setFields.enableSandbox = enableSandbox;
   }
 
   const hasSet = Object.keys(setFields).length > 0;
@@ -265,6 +235,7 @@ export class MongoTeamSubscriptionRepository
     type,
     activeAfter,
     sortByExpiredTime,
+    readPreference,
     tx,
     useReadReplica
   }: {
@@ -272,8 +243,13 @@ export class MongoTeamSubscriptionRepository
     type?: TeamSubscriptionType;
     activeAfter?: Date;
     sortByExpiredTime?: TeamSubscriptionSortDirection;
+    readPreference?: TeamSubscriptionReadPreference;
   } & DbReadOptions): Promise<TeamSubscriptionDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
+    const baseReadOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
     const validType = type !== undefined ? TeamSubscriptionTypeSchema.parse(type) : undefined;
     const validActiveAfter =
       activeAfter !== undefined ? PersistedDateSchema.parse(activeAfter) : undefined;
@@ -281,6 +257,16 @@ export class MongoTeamSubscriptionRepository
       sortByExpiredTime !== undefined
         ? TeamSubscriptionSortDirectionSchema.parse(sortByExpiredTime)
         : undefined;
+    const validReadPreference =
+      readPreference !== undefined
+        ? TeamSubscriptionReadPreferenceSchema.parse(readPreference)
+        : undefined;
+    const effectiveReadOpts =
+      baseReadOpts.session !== undefined
+        ? baseReadOpts
+        : validReadPreference !== undefined
+          ? { readPreference: validReadPreference }
+          : baseReadOpts;
 
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {
@@ -295,7 +281,7 @@ export class MongoTeamSubscriptionRepository
 
     const docs = await this.model
       .find(filter, TEAM_SUBSCRIPTION_FULL_PROJECTION, {
-        ...readOpts,
+        ...effectiveReadOpts,
         ...(validSort !== undefined ? { sort: { expiredTime: validSort === 'asc' ? 1 : -1 } } : {})
       })
       .lean();
@@ -336,6 +322,10 @@ export class MongoTeamSubscriptionRepository
     useReadReplica
   }: { teamId: string } & DbReadOptions): Promise<boolean> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
+    const queryOpts: MongoLocalReadOpts =
+      useReadReplica === true && readOpts.session === undefined
+        ? { ...readOpts, readConcern: { level: 'local' } }
+        : readOpts;
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {
       return false;
@@ -348,7 +338,7 @@ export class MongoTeamSubscriptionRepository
           type: { $ne: SubTypeEnum.standard }
         },
         { _id: 1 },
-        readOpts
+        queryOpts
       )
       .lean();
     return doc !== null;
@@ -540,6 +530,10 @@ export class MongoTeamSubscriptionRepository
     endTime: Date;
   } & DbReadOptions): Promise<TeamSubscriptionExpireSoonDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
+    const queryOpts: MongoLocalReadOpts =
+      useReadReplica === true && readOpts.session === undefined
+        ? { ...readOpts, readConcern: { level: 'local' } }
+        : readOpts;
     const validStart = PersistedDateSchema.parse(startTime);
     const validEnd = PersistedDateSchema.parse(endTime);
 
@@ -561,7 +555,7 @@ export class MongoTeamSubscriptionRepository
           }
         },
         TEAM_SUBSCRIPTION_EXPIRE_SOON_PROJECTION,
-        readOpts
+        queryOpts
       )
       .lean();
 
@@ -587,6 +581,10 @@ export class MongoTeamSubscriptionRepository
     maxExpiredTime: Date;
   } & DbReadOptions): Promise<TeamSubscriptionFreeExpireDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
+    const queryOpts: MongoLocalReadOpts =
+      useReadReplica === true && readOpts.session === undefined
+        ? { ...readOpts, readConcern: { level: 'local' } }
+        : readOpts;
     const validMin = PersistedDateSchema.parse(minExpiredTime);
     const validMax = PersistedDateSchema.parse(maxExpiredTime);
 
@@ -598,7 +596,7 @@ export class MongoTeamSubscriptionRepository
           currentSubLevel: StandardSubLevelEnum.free
         },
         TEAM_SUBSCRIPTION_FREE_EXPIRE_PROJECTION,
-        readOpts
+        queryOpts
       )
       .lean();
 
@@ -646,56 +644,12 @@ export class MongoTeamSubscriptionRepository
     tx
   }: { data: CreateTeamSubscriptionWriteInput } & DbWriteOptions): Promise<TeamSubscriptionDTO> {
     const txOpts = this.txOpts(tx);
-    const parsed = CreateTeamSubscriptionWriteSchema.parse(data);
+    const { _id, teamId, ...rest } = CreateTeamSubscriptionWriteSchema.parse(data);
 
     const doc: Record<string, unknown> = {
-      ...(parsed._id !== undefined ? { _id: this.oid(parsed._id) } : {}),
-      teamId: this.oid(parsed.teamId),
-      type: parsed.type,
-      ...(parsed.startTime !== undefined ? { startTime: parsed.startTime } : {}),
-      expiredTime: parsed.expiredTime,
-      ...(parsed.currentMode !== undefined ? { currentMode: parsed.currentMode } : {}),
-      ...(parsed.nextMode !== undefined ? { nextMode: parsed.nextMode } : {}),
-      ...(parsed.currentSubLevel !== undefined ? { currentSubLevel: parsed.currentSubLevel } : {}),
-      ...(parsed.nextSubLevel !== undefined ? { nextSubLevel: parsed.nextSubLevel } : {}),
-      ...(parsed.maxTeamMember !== undefined ? { maxTeamMember: parsed.maxTeamMember } : {}),
-      ...(parsed.maxApp !== undefined ? { maxApp: parsed.maxApp } : {}),
-      ...(parsed.maxDataset !== undefined ? { maxDataset: parsed.maxDataset } : {}),
-      ...(parsed.requestsPerMinute !== undefined
-        ? { requestsPerMinute: parsed.requestsPerMinute }
-        : {}),
-      ...(parsed.chatHistoryStoreDuration !== undefined
-        ? { chatHistoryStoreDuration: parsed.chatHistoryStoreDuration }
-        : {}),
-      ...(parsed.maxDatasetSize !== undefined ? { maxDatasetSize: parsed.maxDatasetSize } : {}),
-      ...(parsed.websiteSyncPerDataset !== undefined
-        ? { websiteSyncPerDataset: parsed.websiteSyncPerDataset }
-        : {}),
-      ...(parsed.appRegistrationCount !== undefined
-        ? { appRegistrationCount: parsed.appRegistrationCount }
-        : {}),
-      ...(parsed.auditLogStoreDuration !== undefined
-        ? { auditLogStoreDuration: parsed.auditLogStoreDuration }
-        : {}),
-      ...(parsed.ticketResponseTime !== undefined
-        ? { ticketResponseTime: parsed.ticketResponseTime }
-        : {}),
-      ...(parsed.customDomain !== undefined ? { customDomain: parsed.customDomain } : {}),
-      ...(parsed.maxUploadFileSize !== undefined
-        ? { maxUploadFileSize: parsed.maxUploadFileSize }
-        : {}),
-      ...(parsed.maxUploadFileCount !== undefined
-        ? { maxUploadFileCount: parsed.maxUploadFileCount }
-        : {}),
-      ...(parsed.canHideShareBrandOverride !== undefined
-        ? { canHideShareBrandOverride: parsed.canHideShareBrandOverride }
-        : {}),
-      ...(parsed.enableSandbox !== undefined ? { enableSandbox: parsed.enableSandbox } : {}),
-      ...(parsed.totalPoints !== undefined ? { totalPoints: parsed.totalPoints } : {}),
-      ...(parsed.surplusPoints !== undefined ? { surplusPoints: parsed.surplusPoints } : {}),
-      ...(parsed.currentExtraDatasetSize !== undefined
-        ? { currentExtraDatasetSize: parsed.currentExtraDatasetSize }
-        : {})
+      ...(_id !== undefined ? { _id: this.oid(_id) } : {}),
+      teamId: this.oid(teamId),
+      ...omitUndefinedFields(rest)
     };
 
     return this.createOne({

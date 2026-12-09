@@ -1013,6 +1013,32 @@ describe('getTeamStandPlan', () => {
     expect(result[SubTypeEnum.standard]?.name).toBe('Basic Plan');
   });
 
+  it.each([
+    [undefined, 'secondaryPreferred'],
+    ['primary', 'primary'],
+    ['primaryPreferred', 'primaryPreferred'],
+    ['secondary', 'secondary'],
+    ['secondaryPreferred', 'secondaryPreferred'],
+    ['nearest', 'nearest']
+  ] as const)(
+    '原样透传 getTeamStandPlan 的 readPreference=%s 到仓储（期望 %s）',
+    async (inputReadPreference, expectedReadPreference) => {
+      const listMock = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
+      teamSubRepoOverrides.listByTeam = listMock;
+
+      await getTeamStandPlan({
+        teamId: mockTeamId,
+        ...(inputReadPreference !== undefined ? { readPreference: inputReadPreference } : {})
+      });
+
+      expect(listMock).toHaveBeenCalledWith({
+        teamId: mockTeamId,
+        type: SubTypeEnum.standard,
+        readPreference: expectedReadPreference
+      });
+    }
+  );
+
   it('开启标准套餐配置但没有套餐记录时返回 undefined', async () => {
     teamSubRepoOverrides.listByTeam = vi
       .fn<TeamSubscriptionRepository['listByTeam']>()

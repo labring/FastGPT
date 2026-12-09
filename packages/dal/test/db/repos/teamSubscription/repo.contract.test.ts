@@ -217,7 +217,10 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(updated).toBe(true);
 
       const afterUpdate = await repo.findById({ id: basicPlan._id });
-      expect(afterUpdate?.maxTeamMember).toBeUndefined();
+      // 13 个数值配额覆盖字段保留显式 null 与原本缺失的区分
+      expect(afterUpdate?.maxTeamMember).toBeNull();
+      expect(Object.hasOwn(afterUpdate!, 'maxTeamMember')).toBe(true);
+      expect(Object.hasOwn(afterUpdate!, 'maxApp')).toBe(false);
       expect(afterUpdate).not.toHaveProperty('canHideShareBrandOverride');
       expect(afterUpdate?.enableSandbox).toBe(false);
       expect(afterUpdate?.surplusPoints).toBe(1400.5);
@@ -638,12 +641,14 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
         surplusPoints: Infinity,
         maxDatasetSize: Infinity,
         maxUploadFileSize: 1.5,
-        maxUploadFileCount: 2.5
+        maxUploadFileCount: 2.5,
+        maxTeamMember: null
       });
       expect(infinityDoc).not.toHaveProperty('currentMode');
       expect(infinityDoc).not.toHaveProperty('nextMode');
       expect(infinityDoc).not.toHaveProperty('nextSubLevel');
-      expect(infinityDoc).not.toHaveProperty('maxTeamMember');
+      expect(Object.hasOwn(infinityDoc!, 'maxTeamMember')).toBe(true);
+      expect(Object.hasOwn(infinityDoc!, 'maxApp')).toBe(false);
       expect(infinityDoc).not.toHaveProperty('canHideShareBrandOverride');
 
       const decimalDoc = await repo.findById({ id: legacyDecimalId.toHexString() });
@@ -660,6 +665,49 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(healthyList.map((r) => r._id).sort()).toEqual(
         [legacyInfinityId.toHexString(), legacyDecimalId.toHexString()].sort()
       );
+
+      // 5. 存量缺省 currentSubLevel 但携带自定义保留天数的标准订阅，保留期窄投影不得丢行
+      const missingLevelTeamId = createEntityId();
+      const missingLevelSubId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingLevelSubId,
+          teamId: new Types.ObjectId(missingLevelTeamId),
+          type: SubTypeEnum.standard,
+          startTime,
+          expiredTime: future,
+          chatHistoryStoreDuration: 365,
+          auditLogStoreDuration: 180
+        }
+      });
+
+      const missingLevelChatRows = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [missingLevelTeamId],
+        startedAtOrBefore: new Date(now),
+        durationField: 'chatHistoryStoreDuration'
+      });
+      expect(missingLevelChatRows).toEqual([
+        {
+          _id: missingLevelSubId.toHexString(),
+          teamId: missingLevelTeamId,
+          duration: 365
+        }
+      ]);
+      expect(Object.hasOwn(missingLevelChatRows[0]!, 'currentSubLevel')).toBe(false);
+
+      const missingLevelAuditRows = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [missingLevelTeamId],
+        startedAtOrBefore: new Date(now),
+        durationField: 'auditLogStoreDuration'
+      });
+      expect(missingLevelAuditRows).toEqual([
+        {
+          _id: missingLevelSubId.toHexString(),
+          teamId: missingLevelTeamId,
+          duration: 180
+        }
+      ]);
 
       // 窄投影查询与写后窄视图扣费不受无关损坏字段 chatHistoryStoreDuration 影响
       const auditRows = await repo.listStartedStandardRetentionByTeams({
@@ -966,6 +1014,142 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       const aggregateExplain = inspectMongoExplainResult(rawAggregateExplain);
       expect(aggregateExplain.usesIndex('expiredTime_-1_currentSubLevel_1')).toBe(true);
       expect(aggregateExplain.hasCollscan).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves all 5 readPreference modes on listByTeam and local readConcern on replica timer queries', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        TeamSubscriptionMongoDoc,
+        Model<TeamSubscriptionMongoDoc>
+      >(teamSubscriptionMongoCollection);
+      const teamId = createEntityId();
+      const now = new Date();
+      const future = new Date(now.getTime() + 3 * 24 * 3600 * 1000);
+
+      await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now.getTime() - 3600 * 1000),
+          expiredTime: future,
+          totalPoints: 1000,
+          surplusPoints: 500
+        }
+      });
+
+      const getReadPrefMode = (rp: unknown): unknown =>
+        typeof rp === 'object' && rp !== null && 'mode' in rp ? rp.mode : rp;
+
+      const originalCollectionFind = model.collection.find.bind(model.collection);
+      const findSpy = vi.spyOn(model.collection, 'find');
+      const findOneSpy = vi.spyOn(model.collection, 'findOne');
+      try {
+        // 1. listByTeam：保留五种显式 readPreference（单节点测试副本集下 secondary 仅拦截游标读取以验证驱动入参）
+        for (const mode of [
+          'primary',
+          'primaryPreferred',
+          'secondaryPreferred',
+          'nearest'
+        ] as const) {
+          const rows = await repo.listByTeam({
+            teamId,
+            type: SubTypeEnum.standard,
+            readPreference: mode
+          });
+          expect(rows).toHaveLength(1);
+          const driverOpts = findSpy.mock.lastCall?.[1];
+          expect(getReadPrefMode(driverOpts?.readPreference)).toBe(mode);
+          expect(driverOpts?.readConcern).toBeUndefined();
+        }
+
+        findSpy.mockImplementationOnce((...args: Parameters<typeof model.collection.find>) => {
+          const cursor = originalCollectionFind(...args);
+          cursor.toArray = async () => [];
+          return cursor;
+        });
+        await repo.listByTeam({
+          teamId,
+          type: SubTypeEnum.standard,
+          readPreference: 'secondary'
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe('secondary');
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+
+        // 事务内强制透传 session 并忽略 readPreference
+        await runInTransaction(
+          async (tx) => {
+            await repo.listByTeam({
+              teamId,
+              type: SubTypeEnum.standard,
+              readPreference: 'secondary',
+              tx
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        );
+        expect(findSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findSpy.mock.lastCall?.[1]?.readPreference).toBeUndefined();
+
+        // 2. 定时任务副本查询：显式下发 readPreference=secondaryPreferred 与 readConcern={ level: 'local' }
+        await repo.listExpiringSoon({
+          startTime: now,
+          endTime: new Date(now.getTime() + 8 * 24 * 3600 * 1000),
+          useReadReplica: true
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        await repo.listFreePlansExpiringBetween({
+          minExpiredTime: new Date(now.getTime() - 24 * 3600 * 1000),
+          maxExpiredTime: future,
+          useReadReplica: true
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        await repo.hasExtraPlan({ teamId, useReadReplica: true });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        // 非副本与活跃事务路径不注入 local readConcern
+        await repo.hasExtraPlan({ teamId, useReadReplica: false });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe('primary');
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.hasExtraPlan({ teamId, useReadReplica: true, tx });
+            await repo.listExpiringSoon({
+              startTime: now,
+              endTime: new Date(now.getTime() + 8 * 24 * 3600 * 1000),
+              useReadReplica: true,
+              tx
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        );
+        expect(findOneSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+        expect(findSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+      } finally {
+        findSpy.mockRestore();
+        findOneSpy.mockRestore();
+      }
     } finally {
       await harness.close();
     }
