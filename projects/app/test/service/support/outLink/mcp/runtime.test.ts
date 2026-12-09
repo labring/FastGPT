@@ -1,7 +1,7 @@
 import { createServer, type Server as HttpServer, type RequestListener } from 'node:http';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NextApiRequest, NextApiResponse } from '@fastgpt/next/type';
+import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -21,6 +21,7 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
+import { OutLinkMcpStreamableErrorSchema } from '@fastgpt/global/openapi/support/outLink/api';
 
 // SDK 协议测试使用真实的 NextAPI 包装器和 HTTP 响应出口。
 vi.unmock('@fastgpt/service/common/http/entry');
@@ -458,7 +459,7 @@ describe('OutLink single-app MCP runtime', () => {
     let sseOrigin: string;
 
     beforeAll(async () => {
-      // 将实际 API handler 装到本地 HTTP 测试服务器，保留 SDK 读取和写入的 Node 流。
+      // 使用 Next 的实际请求解析器和响应出口，保留 SDK 读取和写入的 Node 流。
       appServer = createServer(async (req, res) => {
         const url = new URL(req.url ?? '/', 'http://localhost');
         const handlers = new Map([
@@ -472,36 +473,23 @@ describe('OutLink single-app MCP runtime', () => {
           return;
         }
 
-        const chunks = req.method === 'POST' ? await req.setEncoding('utf8').toArray() : [];
-        const body: unknown = chunks.length ? JSON.parse(chunks.join('')) : undefined;
-        const request: NextApiRequest = Object.assign(req, {
-          body,
-          cookies: {},
-          env: {},
-          query:
-            handler === streamableMcp
-              ? { shareId: mockOutLink.shareId }
-              : Object.fromEntries(url.searchParams)
-        });
-        const response: NextApiResponse = Object.assign(res, {
-          json(data: unknown) {
-            res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify(data));
+        const query =
+          handler === streamableMcp
+            ? { shareId: mockOutLink.shareId }
+            : Object.fromEntries(url.searchParams);
+        await apiResolver(
+          req,
+          res,
+          query,
+          { default: handler },
+          {
+            dev: false,
+            previewModeId: '',
+            previewModeEncryptionKey: '',
+            previewModeSigningKey: ''
           },
-          status(code: number) {
-            res.statusCode = code;
-            return response;
-          },
-          send: (data: string) => {
-            res.end(data);
-          },
-          redirect: () => response,
-          setDraftMode: () => response,
-          setPreviewData: () => response,
-          clearPreviewData: () => response,
-          revalidate: async () => undefined
-        });
-        await handler(request, response);
+          false
+        );
       });
       mocks.backend.origin = await listen(appServer);
 
@@ -534,7 +522,7 @@ describe('OutLink single-app MCP runtime', () => {
         status: 400,
         accept: 'application/json, text/event-stream',
         contentType: 'application/json',
-        body: {}
+        body: null
       },
       {
         status: 406,
@@ -560,12 +548,32 @@ describe('OutLink single-app MCP runtime', () => {
           }
         );
         expect(response.status).toBe(status);
-        expect(await response.json()).toMatchObject({
-          jsonrpc: '2.0',
-          error: { code: expect.any(Number) }
-        });
         const documentedResponses = OutLinkPath['/mcp/outLink/{shareId}/mcp'].post?.responses;
-        expect(documentedResponses).toHaveProperty(String(status));
+        expect(documentedResponses).toHaveProperty(
+          [String(status), 'content', 'application/json', 'schema'],
+          OutLinkMcpStreamableErrorSchema
+        );
+        expect(OutLinkMcpStreamableErrorSchema.parse(await response.json()).id).toBeNull();
+        expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      { status: 400, body: '{', message: 'Invalid JSON' },
+      { status: 413, body: ' '.repeat(1024 * 1024 + 1), message: 'Body exceeded 1mb limit' }
+    ])(
+      'documents the Next.js request parser $status response',
+      async ({ status, body, message }) => {
+        const response = await fetch(
+          new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin),
+          { method: 'POST', headers: { 'content-type': 'application/json' }, body }
+        );
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(message);
+        expect(OutLinkPath['/mcp/outLink/{shareId}/mcp'].post?.responses).toHaveProperty(
+          String(status)
+        );
+        expect(mocks.loadOutlinkProviderConfig).not.toHaveBeenCalled();
       }
     );
 

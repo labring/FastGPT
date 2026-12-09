@@ -203,13 +203,14 @@ export const OutLinkPath: OpenAPIPath = {
         },
         202: { description: '已接收无需返回结果的 MCP 消息' },
         400: {
-          description: 'JSON-RPC 消息无效',
+          description: 'JSON-RPC 消息无效。JSON 语法错误由 Next.js 返回纯文本。',
           content: mcpJsonRpcErrorContent
         },
         406: {
           description: 'Accept 缺少 MCP 所需的响应类型',
           content: mcpJsonRpcErrorContent
         },
+        413: { description: '请求体超过 Next.js 的 1 MB 限制，响应为纯文本。' },
         415: {
           description: '请求 Content-Type 必须为 application/json',
           content: mcpJsonRpcErrorContent

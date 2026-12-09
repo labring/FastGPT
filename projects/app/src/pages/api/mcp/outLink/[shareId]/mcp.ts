@@ -1,7 +1,6 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { withApiI18n } from '@/service/middleware/i18n';
 import {
-  OutLinkMcpStreamableBodySchema,
   OutLinkMcpStreamableErrorSchema,
   OutLinkMcpToolCallBodySchema,
   OutLinkMcpToolListQuerySchema,
@@ -61,14 +60,12 @@ async function handleMcpRequest(
   }
 
   try {
-    // Next Pages Router 将动态路径参数放在 query 中。协议消息由 SDK 继续校验。
+    // Next 将动态路径参数放在 query 中。协议消息和媒体类型统一由 SDK 校验。
     const {
-      params: { shareId },
-      body
+      params: { shareId }
     } = parseApiInput({
-      req: { params: req.query, body: req.body },
-      paramsSchema: OutLinkMcpToolListQuerySchema,
-      bodySchema: OutLinkMcpStreamableBodySchema
+      req: { params: req.query },
+      paramsSchema: OutLinkMcpToolListQuerySchema
     });
     const tools = McpServerToolListResponseSchema.parse(await getOutLinkMcpTools(shareId));
     if (res.destroyed) return;
@@ -110,7 +107,7 @@ async function handleMcpRequest(
     });
 
     await server.connect(transport);
-    await transport.handleRequest(req, res, body);
+    await transport.handleRequest(req, res, req.body);
     if (res.statusCode >= 400) markProfileError(`MCP responded ${res.statusCode}`);
   } catch (error) {
     const publicError = getMcpOutLinkPublicError(error);
