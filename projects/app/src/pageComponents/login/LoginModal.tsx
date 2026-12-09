@@ -15,7 +15,6 @@ const LoginModal = ({ onSuccess }: LoginModalProps) => {
       cardProps={{
         w: ['100%', '560px'],
         h: ['100%', 'auto'],
-        minH: ['100%', '520px'],
         px: ['8', '90px'],
         py: ['38px', '90px']
       }}

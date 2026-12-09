@@ -6,6 +6,7 @@ import {
   GetOAuthAuthorizeQuerySchema,
   type GetOAuthAuthorizeResponse
 } from '@fastgpt/global/openapi/support/user/account/oauth/api';
+import { OAUTH_CLI_CLIENT_ID } from '@fastgpt/global/support/user/oauth/constants';
 import { approveOAuthAuthorize, getOAuthAuthorizeContext } from '@/web/support/user/oauth/api';
 import OAuthAccountRow from './OAuthAccountRow';
 import {
@@ -34,13 +35,37 @@ const isSafeOAuthCallbackRedirect = (redirectTo: string, expectedRedirectUri: st
   }
 };
 
+const withCliCallbackLocaleHash = ({
+  redirectTo,
+  clientId,
+  locale
+}: {
+  redirectTo: string;
+  clientId: string;
+  locale?: string;
+}): string => {
+  if (clientId !== OAUTH_CLI_CLIENT_ID || !locale) return redirectTo;
+  const lower = locale.trim().toLowerCase();
+  const mappedLang = lower.startsWith('zh') ? 'zh-CN' : lower.startsWith('en') ? 'en' : '';
+  if (!mappedLang) return redirectTo;
+  try {
+    const target = new URL(redirectTo);
+    if (!target.hash) {
+      target.hash = `lang=${mappedLang}`;
+    }
+    return target.toString();
+  } catch {
+    return redirectTo;
+  }
+};
+
 /**
  * OAuth Loopback + PKCE 浏览器授权页（/oauth/authorize）。
  * 覆盖：授权确认 / 正在授权 / 授权成功 / 授权失败四态，不提供拒绝按钮。
  */
 const OAuthAuthorizePage = () => {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { switchingAccount, handleSwitchAccount, isAuthRedirecting } =
     useOAuthConsentLifecycle('/oauth/authorize');
 
@@ -120,13 +145,19 @@ const OAuthAuthorizePage = () => {
         return;
       }
       setAsyncState({ queryKey, stage: 'success', context });
-      window.location.replace(redirectTo);
+      window.location.replace(
+        withCliCallbackLocaleHash({
+          redirectTo,
+          clientId: parsedQuery.client_id,
+          locale: i18n.language || router.locale
+        })
+      );
     } catch {
       if (isAuthRedirecting()) return;
       committedQueryKeyRef.current = null;
       setAsyncState({ queryKey, stage: 'error', context: null });
     }
-  }, [context, isAuthRedirecting, parsedQuery, queryKey, stage]);
+  }, [context, i18n.language, isAuthRedirecting, parsedQuery, queryKey, router.locale, stage]);
 
   if (stage === 'loading') {
     return <OAuthLoadingCard />;

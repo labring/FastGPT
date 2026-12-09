@@ -14,6 +14,7 @@ export type OAuthLoopbackServerPort = {
 export type StartOAuthLoopbackServerFn = (params: {
   expectedState: string;
   timeoutMs?: number;
+  locale?: string;
 }) => Promise<OAuthLoopbackServerPort>;
 
 export type OpenExternalUrlFn = (
@@ -32,6 +33,7 @@ export type LoginInputOptions = {
   username?: string;
   passwordStdin?: boolean;
   language: 'zh-CN' | 'en' | 'zh-Hant';
+  explicitLanguage?: 'zh-CN' | 'en' | 'zh-Hant';
 };
 
 export type LoginStrategyContext = {

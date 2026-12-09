@@ -79,7 +79,7 @@ const makeStrategy = (openExternalUrl = vi.fn(async () => false)) =>
   });
 
 describe('OAuth loopback server', () => {
-  it('accepts valid callback with matching state and rejects mismatched state (Login CSRF)', async () => {
+  it('accepts valid callback, localizes by explicit locale or Accept-Language, and renders Figma UI on errors', async () => {
     const server1 = await startOAuthLoopbackServer({
       expectedState: 'valid-state-1234',
       timeoutMs: 5_000
@@ -87,16 +87,55 @@ describe('OAuth loopback server', () => {
     const wait1 = server1.waitForCallback();
     const res1 = await fetch(`${server1.redirectUri}?code=fgac_test123&state=valid-state-1234`);
     expect(res1.status).toBe(200);
-    expect(await res1.text()).toContain('Authorization Received');
+    const html1 = await res1.text();
+    expect(html1).toContain('Authorization Successful');
+    expect(html1).toContain('FastGPT CLI is now authorized');
+    expect(html1).not.toContain('$ fastgpt login');
     await expect(wait1).resolves.toEqual({ code: 'fgac_test123' });
+
+    const serverZh = await startOAuthLoopbackServer({
+      expectedState: 'valid-state-zh',
+      timeoutMs: 5_000
+    });
+    const waitZh = serverZh.waitForCallback();
+    const resZh = await fetch(`${serverZh.redirectUri}?code=fgac_zh123&state=valid-state-zh`, {
+      headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' }
+    });
+    expect(resZh.status).toBe(200);
+    const htmlZh = await resZh.text();
+    expect(htmlZh).toContain('授权成功');
+    expect(htmlZh).toContain('已允许 FastGPT CLI 使用您的 FastGPT 账号登录');
+    expect(htmlZh).toContain('您可以关闭此页面并返回终端');
+    await expect(waitZh).resolves.toEqual({ code: 'fgac_zh123' });
+
+    const serverExplicitZh = await startOAuthLoopbackServer({
+      expectedState: 'valid-state-explicit-zh',
+      timeoutMs: 5_000,
+      locale: 'zh-Hant'
+    });
+    const waitExplicitZh = serverExplicitZh.waitForCallback();
+    const resExplicitZh = await fetch(
+      `${serverExplicitZh.redirectUri}?code=fgac_exp_zh&state=valid-state-explicit-zh`,
+      {
+        headers: { 'Accept-Language': 'en-US,en;q=0.9' }
+      }
+    );
+    expect(resExplicitZh.status).toBe(200);
+    expect(await resExplicitZh.text()).toContain('授权成功');
+    await expect(waitExplicitZh).resolves.toEqual({ code: 'fgac_exp_zh' });
 
     const server2 = await startOAuthLoopbackServer({
       expectedState: 'expected-state-9999',
       timeoutMs: 5_000
     });
     const wait2 = expect(server2.waitForCallback()).rejects.toThrow(/state mismatch/i);
-    const res2 = await fetch(`${server2.redirectUri}?code=fgac_evil&state=wrong-state`);
+    const res2 = await fetch(`${server2.redirectUri}?code=fgac_evil&state=wrong-state`, {
+      headers: { 'Accept-Language': 'zh-CN' }
+    });
     expect(res2.status).toBe(400);
+    const errHtml = await res2.text();
+    expect(errHtml).toContain('授权失败');
+    expect(errHtml).toContain('$ fastgpt login');
     await wait2;
   });
 });
@@ -134,7 +173,7 @@ describe('OAuth login strategy', () => {
       prompter: makeMockPrompter(true),
       readStdin: vi.fn(),
       allowInsecureHttp: true,
-      env: {},
+      env: { DISPLAY: ':0' },
       openExternalUrl: async (url, options) => {
         capturedAllowInsecureHttp = options?.allowInsecureHttp;
         const parsed = new URL(url);
@@ -172,7 +211,7 @@ describe('OAuth login strategy', () => {
         client,
         prompter: makeMockPrompter(true),
         readStdin: vi.fn(),
-        env: {},
+        env: { DISPLAY: ':0' },
         openExternalUrl
       })
     ).rejects.toMatchObject({ code: 'TLS_OR_URL_INVALID' });

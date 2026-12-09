@@ -160,7 +160,10 @@ const authenticateViaLoopbackPkce = async (
 
   const startLoopback = ctx.startLoopbackServer ?? deps.startLoopbackServer;
   const openBrowser = ctx.openExternalUrl ?? deps.openExternalUrl;
-  const loopback = await startLoopback({ expectedState: state });
+  const loopback = await startLoopback({
+    expectedState: state,
+    locale: ctx.input.explicitLanguage
+  });
 
   try {
     authorizeUrl.searchParams.set('client_id', OAUTH_CLI_CLIENT_ID);

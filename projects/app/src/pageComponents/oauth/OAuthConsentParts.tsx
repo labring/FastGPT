@@ -12,6 +12,7 @@ import { AUTH_ERROR_EVENT_NAME } from '@/web/common/api/request';
 import { clearToken } from '@/web/support/user/auth';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { safeEncodeURIComponent } from '@/web/common/utils/uri';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 
 export const readSingleQueryParam = (value: string | string[] | undefined): string | undefined =>
   Array.isArray(value) ? value[0] : value;
@@ -24,6 +25,8 @@ export const readSingleQueryParam = (value: string | string[] | undefined): stri
  */
 export const useOAuthConsentLifecycle = (fallbackPath: string) => {
   const router = useRouter();
+  const { t } = useTranslation();
+  const { toast } = useToast();
   const { setUserInfo } = useUserStore();
   const [switchingAccount, setSwitchingAccount] = useState(false);
 
@@ -48,6 +51,10 @@ export const useOAuthConsentLifecycle = (fallbackPath: string) => {
       authRedirectingRef.current = true;
       clearToken();
       setUserInfo(null);
+      toast({
+        status: 'warning',
+        title: t('common:support.user.Need to login')
+      });
       redirectToLogin();
     };
 
@@ -55,7 +62,7 @@ export const useOAuthConsentLifecycle = (fallbackPath: string) => {
     return () => {
       window.removeEventListener(AUTH_ERROR_EVENT_NAME, handleAuthError);
     };
-  }, [redirectToLogin, setUserInfo]);
+  }, [redirectToLogin, setUserInfo, t, toast]);
 
   const handleSwitchAccount = useCallback(
     async ({ blocked }: { blocked: boolean }) => {

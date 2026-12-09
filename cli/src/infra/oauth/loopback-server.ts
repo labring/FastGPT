@@ -1,50 +1,17 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { OAuthLoopbackServerPort } from '../../domain/auth/strategies/login-strategy';
 import { CliArgumentError, CliAuthError } from '../../shared/errors';
+import {
+  renderOAuthCallbackHtml,
+  resolveOAuthCallbackLocale,
+  type OAuthCallbackReason
+} from './loopback-html';
 
 const DEFAULT_LOOPBACK_TIMEOUT_MS = 5 * 60_000;
 const FORCE_CLOSE_GRACE_MS = 100;
 
-const escapeHtml = (input: string): string =>
-  input
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
-const renderCallbackHtml = ({
-  title,
-  description,
-  isError
-}: {
-  title: string;
-  description: string;
-  isError?: boolean;
-}) => `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
-    .card { max-width: 460px; width: 90%; background: #fff; border-radius: 16px; padding: 40px 36px; box-shadow: 0 16px 40px rgba(30,64,175,0.10), 0 1px 3px rgba(15,23,42,0.06); }
-    h1 { margin: 0 0 12px; font-size: 22px; color: ${isError ? '#dc2626' : '#0f172a'}; }
-    p { margin: 0; font-size: 14px; line-height: 1.6; color: #475569; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>${escapeHtml(title)}</h1>
-    <p>${escapeHtml(description)}</p>
-  </div>
-</body>
-</html>`;
-
-const safeEquals = (left: string, right: string): boolean => {
+const safeTimingEquals = (left: string, right: string): boolean => {
   const a = Buffer.from(left, 'utf8');
   const b = Buffer.from(right, 'utf8');
   if (a.length !== b.length) return false;
@@ -57,12 +24,22 @@ const safeEquals = (left: string, right: string): boolean => {
  */
 export async function startOAuthLoopbackServer({
   expectedState,
-  timeoutMs = DEFAULT_LOOPBACK_TIMEOUT_MS
+  timeoutMs = DEFAULT_LOOPBACK_TIMEOUT_MS,
+  locale
 }: {
   expectedState: string;
   timeoutMs?: number;
-}): Promise<OAuthLoopbackServerPort> {
+  locale?: string;
+}): Promise<{
+  readonly redirectUri: string;
+  waitForCallback: () => Promise<{ code: string }>;
+  close: () => Promise<void>;
+}> {
   let settled = false;
+  let lastFailedReason: Extract<
+    OAuthCallbackReason,
+    'oauthError' | 'stateMismatch' | 'missingCode'
+  > | null = null;
   let resolveCallback!: (value: { code: string }) => void;
   let rejectCallback!: (error: unknown) => void;
 
@@ -74,26 +51,30 @@ export async function startOAuthLoopbackServer({
   callbackPromise.catch(() => {});
 
   const writeHtml = ({
+    req,
     res,
     status,
-    title,
-    description,
-    isError,
+    reason,
+    errorCode,
     onFlushed
   }: {
+    req: IncomingMessage;
     res: ServerResponse;
     status: number;
-    title: string;
-    description: string;
-    isError?: boolean;
+    reason: OAuthCallbackReason;
+    errorCode?: string;
     onFlushed?: () => void;
   }) => {
+    const resolvedLocale = resolveOAuthCallbackLocale({
+      explicitLocale: locale,
+      acceptLanguage: req.headers['accept-language']
+    });
     res.writeHead(status, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       Connection: 'close'
     });
-    const html = renderCallbackHtml({ title, description, isError });
+    const html = renderOAuthCallbackHtml({ locale: resolvedLocale, reason, errorCode });
     if (onFlushed) {
       res.end(html, onFlushed);
     } else {
@@ -102,21 +83,26 @@ export async function startOAuthLoopbackServer({
   };
 
   const failCallback = ({
+    req,
     res,
-    description,
+    reason,
+    errorCode,
     errorMessage
   }: {
+    req: IncomingMessage;
     res: ServerResponse;
-    description: string;
+    reason: Extract<OAuthCallbackReason, 'oauthError' | 'stateMismatch' | 'missingCode'>;
+    errorCode?: string;
     errorMessage: string;
   }) => {
     settled = true;
+    lastFailedReason = reason;
     writeHtml({
+      req,
       res,
       status: 400,
-      title: 'Authorization Failed',
-      description,
-      isError: true,
+      reason,
+      errorCode,
       onFlushed: () => {
         void close().finally(() => {
           rejectCallback(
@@ -148,10 +134,10 @@ export async function startOAuthLoopbackServer({
 
     if (settled) {
       writeHtml({
+        req,
         res,
-        status: 200,
-        title: 'Authorization Completed',
-        description: 'You may close this tab and return to your terminal.'
+        status: lastFailedReason ? 400 : 200,
+        reason: lastFailedReason ?? 'completed'
       });
       return;
     }
@@ -162,17 +148,20 @@ export async function startOAuthLoopbackServer({
 
     if (errorParam) {
       failCallback({
+        req,
         res,
-        description: `OAuth authorization was not completed (${errorParam}). Return to your terminal to try again.`,
+        reason: 'oauthError',
+        errorCode: errorParam,
         errorMessage: `OAuth authorization failed: ${errorParam}`
       });
       return;
     }
 
-    if (!state || !safeEquals(state, expectedState)) {
+    if (!state || !safeTimingEquals(state, expectedState)) {
       failCallback({
+        req,
         res,
-        description: 'State mismatch detected. Please return to your terminal and try again.',
+        reason: 'stateMismatch',
         errorMessage: 'OAuth callback state mismatch (possible Login CSRF).'
       });
       return;
@@ -180,8 +169,9 @@ export async function startOAuthLoopbackServer({
 
     if (!code) {
       failCallback({
+        req,
         res,
-        description: 'Missing authorization code. Please return to your terminal and try again.',
+        reason: 'missingCode',
         errorMessage: 'OAuth callback did not include an authorization code.'
       });
       return;
@@ -189,10 +179,10 @@ export async function startOAuthLoopbackServer({
 
     settled = true;
     writeHtml({
+      req,
       res,
       status: 200,
-      title: 'Authorization Received',
-      description: 'You may close this page and return to your terminal to complete sign-in.',
+      reason: 'success',
       onFlushed: () => {
         void close().finally(() => {
           resolveCallback({ code });

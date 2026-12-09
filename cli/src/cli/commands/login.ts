@@ -116,7 +116,8 @@ export function createLoginCommandSpec(): CliCommandSpec {
         input: {
           apiKeyFlag: global.apiKey,
           tokenFlag: global.token,
-          ...parsed
+          ...parsed,
+          ...(typeof options.language === 'string' ? { explicitLanguage: parsed.language } : {})
         }
       });
     }

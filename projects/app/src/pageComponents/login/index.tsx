@@ -144,7 +144,7 @@ export const LoginContainer = ({
         my={['', pageType === LoginPageTypeEnum.wechat ? '-15px' : '']}
         position="relative"
         w="full"
-        flex="1 0 0"
+        flex={['1 0 0', '0 0 auto']}
         flexDirection="column"
         justifyContent={['center', 'flex-start']}
       >
