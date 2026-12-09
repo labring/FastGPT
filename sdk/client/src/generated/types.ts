@@ -4375,17 +4375,19 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 评分列表 */
-        score: Array<{
-          /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-          /** 评分值 */
-          value: number;
-          /** 索引 */
-          index: number;
-        }>;
         /** 检索排名 */
         retrievalRank?: number;
+        /** 评分列表（兼容历史数值评分） */
+        score:
+          | Array<{
+              /** 评分类型 */
+              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+              /** 评分值 */
+              value: number;
+              /** 索引 */
+              index: number;
+            }>
+          | number;
       }
   >;
   /** 思考文本 */
@@ -4497,17 +4499,19 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 评分列表 */
-        score: Array<{
-          /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-          /** 评分值 */
-          value: number;
-          /** 索引 */
-          index: number;
-        }>;
         /** 检索排名 */
         retrievalRank?: number;
+        /** 评分列表（兼容历史数值评分） */
+        score:
+          | Array<{
+              /** 评分类型 */
+              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+              /** 评分值 */
+              value: number;
+              /** 索引 */
+              index: number;
+            }>
+          | number;
       }
   >;
   concatLength?: number;
@@ -4876,17 +4880,19 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -4989,17 +4995,19 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -5941,6 +5949,10 @@ export type ChatRecordsListByAnchorRes = {
               note?: string | null;
             }>;
           } | null;
+          /**
+           * 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+           * @deprecated
+           */
           planStatus?: {
             /** 计划状态：generating 生成计划中，updating 更新计划中 */
             status: 'generating' | 'updating';
@@ -6201,17 +6213,19 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 评分列表 */
-                score: Array<{
-                  /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                  /** 评分值 */
-                  value: number;
-                  /** 索引 */
-                  index: number;
-                }>;
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 评分列表（兼容历史数值评分） */
+                score:
+                  | Array<{
+                      /** 评分类型 */
+                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                      /** 评分值 */
+                      value: number;
+                      /** 索引 */
+                      index: number;
+                    }>
+                  | number;
               }
           >;
           /** 思考文本 */
@@ -6323,17 +6337,19 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 评分列表 */
-                score: Array<{
-                  /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                  /** 评分值 */
-                  value: number;
-                  /** 索引 */
-                  index: number;
-                }>;
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 评分列表（兼容历史数值评分） */
+                score:
+                  | Array<{
+                      /** 评分类型 */
+                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                      /** 评分值 */
+                      value: number;
+                      /** 索引 */
+                      index: number;
+                    }>
+                  | number;
               }
           >;
           concatLength?: number;
@@ -6571,17 +6587,19 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
               /** 检索排名 */
               retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
             }
         >;
         toolCiteLinks?: Array<{

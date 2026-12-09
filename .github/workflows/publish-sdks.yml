@@ -284,6 +284,9 @@ jobs:
             fi
             REQUESTED="$(echo "$INPUT_TAG" | xargs)"
             REQUESTED="${REQUESTED#v}"
+            REQUESTED="${REQUESTED/-alpha./a}"
+            REQUESTED="${REQUESTED/-beta./b}"
+            REQUESTED="${REQUESTED/-rc./rc}"
             if [[ -n "$REQUESTED" && "$REQUESTED" != "$PYPROJECT_VERSION" ]]; then
               echo "::error::Input version (${REQUESTED}) does not match sdk/python version (${PYPROJECT_VERSION})."
               exit 1

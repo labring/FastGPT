@@ -1025,8 +1025,8 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant2(FastGPTResponseMode
     collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
-    score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] = Field(description="评分列表")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
+    score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
 
 
 ChatRecordsGetResponseDataResItemQuoteListItem: TypeAlias = ChatRecordsGetResponseDataResItemQuoteListItemVariant1 | ChatRecordsGetResponseDataResItemQuoteListItemVariant2
@@ -1628,6 +1628,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1(FastGPTRes
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanStatusVariant1(FastGPTResponseModel):
+    """已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划"""
     status: Literal["generating", "updating"] = Field(description="计划状态：generating 生成计划中，updating 更新计划中")
 
 
@@ -1678,7 +1679,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItem(FastGPTResponseModel):
     skills: list[ChatRecordsListByAnchorResListItemVariant3ValueItemSkillsVariant1Item] | None = None
     interactive: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant6 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant7 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant8 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant9 | None = None
     plan: ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1 | None = None
-    plan_status: ChatRecordsListByAnchorResListItemVariant3ValueItemPlanStatusVariant1 | None = Field(default=None, validation_alias=AliasChoices("plan_status", "planStatus"), serialization_alias="planStatus")
+    plan_status: ChatRecordsListByAnchorResListItemVariant3ValueItemPlanStatusVariant1 | None = Field(default=None, validation_alias=AliasChoices("plan_status", "planStatus"), serialization_alias="planStatus", description="已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划", deprecated=True)
     agent_plan_update: ChatRecordsListByAnchorResListItemVariant3ValueItemAgentPlanUpdateVariant1 | None = Field(default=None, validation_alias=AliasChoices("agent_plan_update", "agentPlanUpdate"), serialization_alias="agentPlanUpdate")
     agent_ask: ChatRecordsListByAnchorResListItemVariant3ValueItemAgentAskVariant1 | None = Field(default=None, validation_alias=AliasChoices("agent_ask", "agentAsk"), serialization_alias="agentAsk", description="旧版 Ask 副本，新消息仅保存 interactive", deprecated=True)
     context_checkpoint: str | None = Field(default=None, validation_alias=AliasChoices("context_checkpoint", "contextCheckpoint"), serialization_alias="contextCheckpoint")

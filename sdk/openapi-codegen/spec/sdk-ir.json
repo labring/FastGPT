@@ -16362,51 +16362,6 @@
                                   "description": "来源名称"
                                 },
                                 {
-                                  "name": "score",
-                                  "schema": {
-                                    "kind": "array",
-                                    "items": {
-                                      "kind": "object",
-                                      "properties": [
-                                        {
-                                          "name": "type",
-                                          "schema": {
-                                            "kind": "enum",
-                                            "values": ["embedding", "fullText", "reRank", "rrf"],
-                                            "description": "评分类型"
-                                          },
-                                          "required": true,
-                                          "description": "评分类型"
-                                        },
-                                        {
-                                          "name": "value",
-                                          "schema": {
-                                            "kind": "primitive",
-                                            "type": "number",
-                                            "description": "评分值"
-                                          },
-                                          "required": true,
-                                          "description": "评分值"
-                                        },
-                                        {
-                                          "name": "index",
-                                          "schema": {
-                                            "kind": "primitive",
-                                            "type": "number",
-                                            "description": "索引"
-                                          },
-                                          "required": true,
-                                          "description": "索引"
-                                        }
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    "description": "评分列表"
-                                  },
-                                  "required": true,
-                                  "description": "评分列表"
-                                },
-                                {
                                   "name": "retrievalRank",
                                   "schema": {
                                     "kind": "primitive",
@@ -16415,6 +16370,65 @@
                                   },
                                   "required": false,
                                   "description": "检索排名"
+                                },
+                                {
+                                  "name": "score",
+                                  "schema": {
+                                    "kind": "union",
+                                    "variants": [
+                                      {
+                                        "kind": "array",
+                                        "items": {
+                                          "kind": "object",
+                                          "properties": [
+                                            {
+                                              "name": "type",
+                                              "schema": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "embedding",
+                                                  "fullText",
+                                                  "reRank",
+                                                  "rrf"
+                                                ],
+                                                "description": "评分类型"
+                                              },
+                                              "required": true,
+                                              "description": "评分类型"
+                                            },
+                                            {
+                                              "name": "value",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "number",
+                                                "description": "评分值"
+                                              },
+                                              "required": true,
+                                              "description": "评分值"
+                                            },
+                                            {
+                                              "name": "index",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "number",
+                                                "description": "索引"
+                                              },
+                                              "required": true,
+                                              "description": "索引"
+                                            }
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      {
+                                        "kind": "primitive",
+                                        "type": "number"
+                                      }
+                                    ],
+                                    "description": "评分列表（兼容历史数值评分）"
+                                  },
+                                  "required": true,
+                                  "description": "评分列表（兼容历史数值评分）"
                                 }
                               ],
                               "additionalProperties": false,
@@ -16920,51 +16934,6 @@
                                   "description": "来源名称"
                                 },
                                 {
-                                  "name": "score",
-                                  "schema": {
-                                    "kind": "array",
-                                    "items": {
-                                      "kind": "object",
-                                      "properties": [
-                                        {
-                                          "name": "type",
-                                          "schema": {
-                                            "kind": "enum",
-                                            "values": ["embedding", "fullText", "reRank", "rrf"],
-                                            "description": "评分类型"
-                                          },
-                                          "required": true,
-                                          "description": "评分类型"
-                                        },
-                                        {
-                                          "name": "value",
-                                          "schema": {
-                                            "kind": "primitive",
-                                            "type": "number",
-                                            "description": "评分值"
-                                          },
-                                          "required": true,
-                                          "description": "评分值"
-                                        },
-                                        {
-                                          "name": "index",
-                                          "schema": {
-                                            "kind": "primitive",
-                                            "type": "number",
-                                            "description": "索引"
-                                          },
-                                          "required": true,
-                                          "description": "索引"
-                                        }
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    "description": "评分列表"
-                                  },
-                                  "required": true,
-                                  "description": "评分列表"
-                                },
-                                {
                                   "name": "retrievalRank",
                                   "schema": {
                                     "kind": "primitive",
@@ -16973,6 +16942,65 @@
                                   },
                                   "required": false,
                                   "description": "检索排名"
+                                },
+                                {
+                                  "name": "score",
+                                  "schema": {
+                                    "kind": "union",
+                                    "variants": [
+                                      {
+                                        "kind": "array",
+                                        "items": {
+                                          "kind": "object",
+                                          "properties": [
+                                            {
+                                              "name": "type",
+                                              "schema": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "embedding",
+                                                  "fullText",
+                                                  "reRank",
+                                                  "rrf"
+                                                ],
+                                                "description": "评分类型"
+                                              },
+                                              "required": true,
+                                              "description": "评分类型"
+                                            },
+                                            {
+                                              "name": "value",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "number",
+                                                "description": "评分值"
+                                              },
+                                              "required": true,
+                                              "description": "评分值"
+                                            },
+                                            {
+                                              "name": "index",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "number",
+                                                "description": "索引"
+                                              },
+                                              "required": true,
+                                              "description": "索引"
+                                            }
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      {
+                                        "kind": "primitive",
+                                        "type": "number"
+                                      }
+                                    ],
+                                    "description": "评分列表（兼容历史数值评分）"
+                                  },
+                                  "required": true,
+                                  "description": "评分列表（兼容历史数值评分）"
                                 }
                               ],
                               "additionalProperties": false,
@@ -18693,56 +18721,6 @@
                                             "description": "来源名称"
                                           },
                                           {
-                                            "name": "score",
-                                            "schema": {
-                                              "kind": "array",
-                                              "items": {
-                                                "kind": "object",
-                                                "properties": [
-                                                  {
-                                                    "name": "type",
-                                                    "schema": {
-                                                      "kind": "enum",
-                                                      "values": [
-                                                        "embedding",
-                                                        "fullText",
-                                                        "reRank",
-                                                        "rrf"
-                                                      ],
-                                                      "description": "评分类型"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分类型"
-                                                  },
-                                                  {
-                                                    "name": "value",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "评分值"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分值"
-                                                  },
-                                                  {
-                                                    "name": "index",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "索引"
-                                                    },
-                                                    "required": true,
-                                                    "description": "索引"
-                                                  }
-                                                ],
-                                                "additionalProperties": false
-                                              },
-                                              "description": "评分列表"
-                                            },
-                                            "required": true,
-                                            "description": "评分列表"
-                                          },
-                                          {
                                             "name": "retrievalRank",
                                             "schema": {
                                               "kind": "primitive",
@@ -18751,6 +18729,65 @@
                                             },
                                             "required": false,
                                             "description": "检索排名"
+                                          },
+                                          {
+                                            "name": "score",
+                                            "schema": {
+                                              "kind": "union",
+                                              "variants": [
+                                                {
+                                                  "kind": "array",
+                                                  "items": {
+                                                    "kind": "object",
+                                                    "properties": [
+                                                      {
+                                                        "name": "type",
+                                                        "schema": {
+                                                          "kind": "enum",
+                                                          "values": [
+                                                            "embedding",
+                                                            "fullText",
+                                                            "reRank",
+                                                            "rrf"
+                                                          ],
+                                                          "description": "评分类型"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分类型"
+                                                      },
+                                                      {
+                                                        "name": "value",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "评分值"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分值"
+                                                      },
+                                                      {
+                                                        "name": "index",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "索引"
+                                                        },
+                                                        "required": true,
+                                                        "description": "索引"
+                                                      }
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "primitive",
+                                                  "type": "number"
+                                                }
+                                              ],
+                                              "description": "评分列表（兼容历史数值评分）"
+                                            },
+                                            "required": true,
+                                            "description": "评分列表（兼容历史数值评分）"
                                           }
                                         ],
                                         "additionalProperties": false,
@@ -19256,56 +19293,6 @@
                                             "description": "来源名称"
                                           },
                                           {
-                                            "name": "score",
-                                            "schema": {
-                                              "kind": "array",
-                                              "items": {
-                                                "kind": "object",
-                                                "properties": [
-                                                  {
-                                                    "name": "type",
-                                                    "schema": {
-                                                      "kind": "enum",
-                                                      "values": [
-                                                        "embedding",
-                                                        "fullText",
-                                                        "reRank",
-                                                        "rrf"
-                                                      ],
-                                                      "description": "评分类型"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分类型"
-                                                  },
-                                                  {
-                                                    "name": "value",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "评分值"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分值"
-                                                  },
-                                                  {
-                                                    "name": "index",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "索引"
-                                                    },
-                                                    "required": true,
-                                                    "description": "索引"
-                                                  }
-                                                ],
-                                                "additionalProperties": false
-                                              },
-                                              "description": "评分列表"
-                                            },
-                                            "required": true,
-                                            "description": "评分列表"
-                                          },
-                                          {
                                             "name": "retrievalRank",
                                             "schema": {
                                               "kind": "primitive",
@@ -19314,6 +19301,65 @@
                                             },
                                             "required": false,
                                             "description": "检索排名"
+                                          },
+                                          {
+                                            "name": "score",
+                                            "schema": {
+                                              "kind": "union",
+                                              "variants": [
+                                                {
+                                                  "kind": "array",
+                                                  "items": {
+                                                    "kind": "object",
+                                                    "properties": [
+                                                      {
+                                                        "name": "type",
+                                                        "schema": {
+                                                          "kind": "enum",
+                                                          "values": [
+                                                            "embedding",
+                                                            "fullText",
+                                                            "reRank",
+                                                            "rrf"
+                                                          ],
+                                                          "description": "评分类型"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分类型"
+                                                      },
+                                                      {
+                                                        "name": "value",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "评分值"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分值"
+                                                      },
+                                                      {
+                                                        "name": "index",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "索引"
+                                                        },
+                                                        "required": true,
+                                                        "description": "索引"
+                                                      }
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "primitive",
+                                                  "type": "number"
+                                                }
+                                              ],
+                                              "description": "评分列表（兼容历史数值评分）"
+                                            },
+                                            "required": true,
+                                            "description": "评分列表（兼容历史数值评分）"
                                           }
                                         ],
                                         "additionalProperties": false,
@@ -23403,15 +23449,20 @@
                                                   "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                                 }
                                               ],
-                                              "additionalProperties": false
+                                              "additionalProperties": false,
+                                              "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划",
+                                              "deprecated": true
                                             },
                                             {
                                               "kind": "primitive",
                                               "type": "null"
                                             }
-                                          ]
+                                          ],
+                                          "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划"
                                         },
-                                        "required": false
+                                        "required": false,
+                                        "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划",
+                                        "deprecated": true
                                       },
                                       {
                                         "name": "agentPlanUpdate",
@@ -24813,56 +24864,6 @@
                                                     "description": "来源名称"
                                                   },
                                                   {
-                                                    "name": "score",
-                                                    "schema": {
-                                                      "kind": "array",
-                                                      "items": {
-                                                        "kind": "object",
-                                                        "properties": [
-                                                          {
-                                                            "name": "type",
-                                                            "schema": {
-                                                              "kind": "enum",
-                                                              "values": [
-                                                                "embedding",
-                                                                "fullText",
-                                                                "reRank",
-                                                                "rrf"
-                                                              ],
-                                                              "description": "评分类型"
-                                                            },
-                                                            "required": true,
-                                                            "description": "评分类型"
-                                                          },
-                                                          {
-                                                            "name": "value",
-                                                            "schema": {
-                                                              "kind": "primitive",
-                                                              "type": "number",
-                                                              "description": "评分值"
-                                                            },
-                                                            "required": true,
-                                                            "description": "评分值"
-                                                          },
-                                                          {
-                                                            "name": "index",
-                                                            "schema": {
-                                                              "kind": "primitive",
-                                                              "type": "number",
-                                                              "description": "索引"
-                                                            },
-                                                            "required": true,
-                                                            "description": "索引"
-                                                          }
-                                                        ],
-                                                        "additionalProperties": false
-                                                      },
-                                                      "description": "评分列表"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分列表"
-                                                  },
-                                                  {
                                                     "name": "retrievalRank",
                                                     "schema": {
                                                       "kind": "primitive",
@@ -24871,6 +24872,65 @@
                                                     },
                                                     "required": false,
                                                     "description": "检索排名"
+                                                  },
+                                                  {
+                                                    "name": "score",
+                                                    "schema": {
+                                                      "kind": "union",
+                                                      "variants": [
+                                                        {
+                                                          "kind": "array",
+                                                          "items": {
+                                                            "kind": "object",
+                                                            "properties": [
+                                                              {
+                                                                "name": "type",
+                                                                "schema": {
+                                                                  "kind": "enum",
+                                                                  "values": [
+                                                                    "embedding",
+                                                                    "fullText",
+                                                                    "reRank",
+                                                                    "rrf"
+                                                                  ],
+                                                                  "description": "评分类型"
+                                                                },
+                                                                "required": true,
+                                                                "description": "评分类型"
+                                                              },
+                                                              {
+                                                                "name": "value",
+                                                                "schema": {
+                                                                  "kind": "primitive",
+                                                                  "type": "number",
+                                                                  "description": "评分值"
+                                                                },
+                                                                "required": true,
+                                                                "description": "评分值"
+                                                              },
+                                                              {
+                                                                "name": "index",
+                                                                "schema": {
+                                                                  "kind": "primitive",
+                                                                  "type": "number",
+                                                                  "description": "索引"
+                                                                },
+                                                                "required": true,
+                                                                "description": "索引"
+                                                              }
+                                                            ],
+                                                            "additionalProperties": false
+                                                          }
+                                                        },
+                                                        {
+                                                          "kind": "primitive",
+                                                          "type": "number"
+                                                        }
+                                                      ],
+                                                      "description": "评分列表（兼容历史数值评分）"
+                                                    },
+                                                    "required": true,
+                                                    "description": "评分列表（兼容历史数值评分）"
                                                   }
                                                 ],
                                                 "additionalProperties": false,
@@ -25381,56 +25441,6 @@
                                                     "description": "来源名称"
                                                   },
                                                   {
-                                                    "name": "score",
-                                                    "schema": {
-                                                      "kind": "array",
-                                                      "items": {
-                                                        "kind": "object",
-                                                        "properties": [
-                                                          {
-                                                            "name": "type",
-                                                            "schema": {
-                                                              "kind": "enum",
-                                                              "values": [
-                                                                "embedding",
-                                                                "fullText",
-                                                                "reRank",
-                                                                "rrf"
-                                                              ],
-                                                              "description": "评分类型"
-                                                            },
-                                                            "required": true,
-                                                            "description": "评分类型"
-                                                          },
-                                                          {
-                                                            "name": "value",
-                                                            "schema": {
-                                                              "kind": "primitive",
-                                                              "type": "number",
-                                                              "description": "评分值"
-                                                            },
-                                                            "required": true,
-                                                            "description": "评分值"
-                                                          },
-                                                          {
-                                                            "name": "index",
-                                                            "schema": {
-                                                              "kind": "primitive",
-                                                              "type": "number",
-                                                              "description": "索引"
-                                                            },
-                                                            "required": true,
-                                                            "description": "索引"
-                                                          }
-                                                        ],
-                                                        "additionalProperties": false
-                                                      },
-                                                      "description": "评分列表"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分列表"
-                                                  },
-                                                  {
                                                     "name": "retrievalRank",
                                                     "schema": {
                                                       "kind": "primitive",
@@ -25439,6 +25449,65 @@
                                                     },
                                                     "required": false,
                                                     "description": "检索排名"
+                                                  },
+                                                  {
+                                                    "name": "score",
+                                                    "schema": {
+                                                      "kind": "union",
+                                                      "variants": [
+                                                        {
+                                                          "kind": "array",
+                                                          "items": {
+                                                            "kind": "object",
+                                                            "properties": [
+                                                              {
+                                                                "name": "type",
+                                                                "schema": {
+                                                                  "kind": "enum",
+                                                                  "values": [
+                                                                    "embedding",
+                                                                    "fullText",
+                                                                    "reRank",
+                                                                    "rrf"
+                                                                  ],
+                                                                  "description": "评分类型"
+                                                                },
+                                                                "required": true,
+                                                                "description": "评分类型"
+                                                              },
+                                                              {
+                                                                "name": "value",
+                                                                "schema": {
+                                                                  "kind": "primitive",
+                                                                  "type": "number",
+                                                                  "description": "评分值"
+                                                                },
+                                                                "required": true,
+                                                                "description": "评分值"
+                                                              },
+                                                              {
+                                                                "name": "index",
+                                                                "schema": {
+                                                                  "kind": "primitive",
+                                                                  "type": "number",
+                                                                  "description": "索引"
+                                                                },
+                                                                "required": true,
+                                                                "description": "索引"
+                                                              }
+                                                            ],
+                                                            "additionalProperties": false
+                                                          }
+                                                        },
+                                                        {
+                                                          "kind": "primitive",
+                                                          "type": "number"
+                                                        }
+                                                      ],
+                                                      "description": "评分列表（兼容历史数值评分）"
+                                                    },
+                                                    "required": true,
+                                                    "description": "评分列表（兼容历史数值评分）"
                                                   }
                                                 ],
                                                 "additionalProperties": false,
@@ -26492,56 +26561,6 @@
                                             "description": "来源名称"
                                           },
                                           {
-                                            "name": "score",
-                                            "schema": {
-                                              "kind": "array",
-                                              "items": {
-                                                "kind": "object",
-                                                "properties": [
-                                                  {
-                                                    "name": "type",
-                                                    "schema": {
-                                                      "kind": "enum",
-                                                      "values": [
-                                                        "embedding",
-                                                        "fullText",
-                                                        "reRank",
-                                                        "rrf"
-                                                      ],
-                                                      "description": "评分类型"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分类型"
-                                                  },
-                                                  {
-                                                    "name": "value",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "评分值"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分值"
-                                                  },
-                                                  {
-                                                    "name": "index",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "索引"
-                                                    },
-                                                    "required": true,
-                                                    "description": "索引"
-                                                  }
-                                                ],
-                                                "additionalProperties": false
-                                              },
-                                              "description": "评分列表"
-                                            },
-                                            "required": true,
-                                            "description": "评分列表"
-                                          },
-                                          {
                                             "name": "retrievalRank",
                                             "schema": {
                                               "kind": "primitive",
@@ -26550,6 +26569,65 @@
                                             },
                                             "required": false,
                                             "description": "检索排名"
+                                          },
+                                          {
+                                            "name": "score",
+                                            "schema": {
+                                              "kind": "union",
+                                              "variants": [
+                                                {
+                                                  "kind": "array",
+                                                  "items": {
+                                                    "kind": "object",
+                                                    "properties": [
+                                                      {
+                                                        "name": "type",
+                                                        "schema": {
+                                                          "kind": "enum",
+                                                          "values": [
+                                                            "embedding",
+                                                            "fullText",
+                                                            "reRank",
+                                                            "rrf"
+                                                          ],
+                                                          "description": "评分类型"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分类型"
+                                                      },
+                                                      {
+                                                        "name": "value",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "评分值"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分值"
+                                                      },
+                                                      {
+                                                        "name": "index",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "索引"
+                                                        },
+                                                        "required": true,
+                                                        "description": "索引"
+                                                      }
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "primitive",
+                                                  "type": "number"
+                                                }
+                                              ],
+                                              "description": "评分列表（兼容历史数值评分）"
+                                            },
+                                            "required": true,
+                                            "description": "评分列表（兼容历史数值评分）"
                                           }
                                         ],
                                         "additionalProperties": false,
@@ -56012,51 +56090,6 @@
                           "description": "来源名称"
                         },
                         {
-                          "name": "score",
-                          "schema": {
-                            "kind": "array",
-                            "items": {
-                              "kind": "object",
-                              "properties": [
-                                {
-                                  "name": "type",
-                                  "schema": {
-                                    "kind": "enum",
-                                    "values": ["embedding", "fullText", "reRank", "rrf"],
-                                    "description": "评分类型"
-                                  },
-                                  "required": true,
-                                  "description": "评分类型"
-                                },
-                                {
-                                  "name": "value",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "评分值"
-                                  },
-                                  "required": true,
-                                  "description": "评分值"
-                                },
-                                {
-                                  "name": "index",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "索引"
-                                  },
-                                  "required": true,
-                                  "description": "索引"
-                                }
-                              ],
-                              "additionalProperties": false
-                            },
-                            "description": "评分列表"
-                          },
-                          "required": true,
-                          "description": "评分列表"
-                        },
-                        {
                           "name": "retrievalRank",
                           "schema": {
                             "kind": "primitive",
@@ -56065,6 +56098,60 @@
                           },
                           "required": false,
                           "description": "检索排名"
+                        },
+                        {
+                          "name": "score",
+                          "schema": {
+                            "kind": "union",
+                            "variants": [
+                              {
+                                "kind": "array",
+                                "items": {
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "enum",
+                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "description": "评分类型"
+                                      },
+                                      "required": true,
+                                      "description": "评分类型"
+                                    },
+                                    {
+                                      "name": "value",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "评分值"
+                                      },
+                                      "required": true,
+                                      "description": "评分值"
+                                    },
+                                    {
+                                      "name": "index",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "索引"
+                                      },
+                                      "required": true,
+                                      "description": "索引"
+                                    }
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "kind": "primitive",
+                                "type": "number"
+                              }
+                            ],
+                            "description": "评分列表（兼容历史数值评分）"
+                          },
+                          "required": true,
+                          "description": "评分列表（兼容历史数值评分）"
                         }
                       ],
                       "additionalProperties": false,
@@ -56570,51 +56657,6 @@
                           "description": "来源名称"
                         },
                         {
-                          "name": "score",
-                          "schema": {
-                            "kind": "array",
-                            "items": {
-                              "kind": "object",
-                              "properties": [
-                                {
-                                  "name": "type",
-                                  "schema": {
-                                    "kind": "enum",
-                                    "values": ["embedding", "fullText", "reRank", "rrf"],
-                                    "description": "评分类型"
-                                  },
-                                  "required": true,
-                                  "description": "评分类型"
-                                },
-                                {
-                                  "name": "value",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "评分值"
-                                  },
-                                  "required": true,
-                                  "description": "评分值"
-                                },
-                                {
-                                  "name": "index",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "索引"
-                                  },
-                                  "required": true,
-                                  "description": "索引"
-                                }
-                              ],
-                              "additionalProperties": false
-                            },
-                            "description": "评分列表"
-                          },
-                          "required": true,
-                          "description": "评分列表"
-                        },
-                        {
                           "name": "retrievalRank",
                           "schema": {
                             "kind": "primitive",
@@ -56623,6 +56665,60 @@
                           },
                           "required": false,
                           "description": "检索排名"
+                        },
+                        {
+                          "name": "score",
+                          "schema": {
+                            "kind": "union",
+                            "variants": [
+                              {
+                                "kind": "array",
+                                "items": {
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "enum",
+                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "description": "评分类型"
+                                      },
+                                      "required": true,
+                                      "description": "评分类型"
+                                    },
+                                    {
+                                      "name": "value",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "评分值"
+                                      },
+                                      "required": true,
+                                      "description": "评分值"
+                                    },
+                                    {
+                                      "name": "index",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "索引"
+                                      },
+                                      "required": true,
+                                      "description": "索引"
+                                    }
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              {
+                                "kind": "primitive",
+                                "type": "number"
+                              }
+                            ],
+                            "description": "评分列表（兼容历史数值评分）"
+                          },
+                          "required": true,
+                          "description": "评分列表（兼容历史数值评分）"
                         }
                       ],
                       "additionalProperties": false,
@@ -58338,51 +58434,6 @@
                                     "description": "来源名称"
                                   },
                                   {
-                                    "name": "score",
-                                    "schema": {
-                                      "kind": "array",
-                                      "items": {
-                                        "kind": "object",
-                                        "properties": [
-                                          {
-                                            "name": "type",
-                                            "schema": {
-                                              "kind": "enum",
-                                              "values": ["embedding", "fullText", "reRank", "rrf"],
-                                              "description": "评分类型"
-                                            },
-                                            "required": true,
-                                            "description": "评分类型"
-                                          },
-                                          {
-                                            "name": "value",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "评分值"
-                                            },
-                                            "required": true,
-                                            "description": "评分值"
-                                          },
-                                          {
-                                            "name": "index",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "索引"
-                                            },
-                                            "required": true,
-                                            "description": "索引"
-                                          }
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      "description": "评分列表"
-                                    },
-                                    "required": true,
-                                    "description": "评分列表"
-                                  },
-                                  {
                                     "name": "retrievalRank",
                                     "schema": {
                                       "kind": "primitive",
@@ -58391,6 +58442,65 @@
                                     },
                                     "required": false,
                                     "description": "检索排名"
+                                  },
+                                  {
+                                    "name": "score",
+                                    "schema": {
+                                      "kind": "union",
+                                      "variants": [
+                                        {
+                                          "kind": "array",
+                                          "items": {
+                                            "kind": "object",
+                                            "properties": [
+                                              {
+                                                "name": "type",
+                                                "schema": {
+                                                  "kind": "enum",
+                                                  "values": [
+                                                    "embedding",
+                                                    "fullText",
+                                                    "reRank",
+                                                    "rrf"
+                                                  ],
+                                                  "description": "评分类型"
+                                                },
+                                                "required": true,
+                                                "description": "评分类型"
+                                              },
+                                              {
+                                                "name": "value",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "评分值"
+                                                },
+                                                "required": true,
+                                                "description": "评分值"
+                                              },
+                                              {
+                                                "name": "index",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "索引"
+                                                },
+                                                "required": true,
+                                                "description": "索引"
+                                              }
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        {
+                                          "kind": "primitive",
+                                          "type": "number"
+                                        }
+                                      ],
+                                      "description": "评分列表（兼容历史数值评分）"
+                                    },
+                                    "required": true,
+                                    "description": "评分列表（兼容历史数值评分）"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -58891,51 +59001,6 @@
                                     "description": "来源名称"
                                   },
                                   {
-                                    "name": "score",
-                                    "schema": {
-                                      "kind": "array",
-                                      "items": {
-                                        "kind": "object",
-                                        "properties": [
-                                          {
-                                            "name": "type",
-                                            "schema": {
-                                              "kind": "enum",
-                                              "values": ["embedding", "fullText", "reRank", "rrf"],
-                                              "description": "评分类型"
-                                            },
-                                            "required": true,
-                                            "description": "评分类型"
-                                          },
-                                          {
-                                            "name": "value",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "评分值"
-                                            },
-                                            "required": true,
-                                            "description": "评分值"
-                                          },
-                                          {
-                                            "name": "index",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "索引"
-                                            },
-                                            "required": true,
-                                            "description": "索引"
-                                          }
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      "description": "评分列表"
-                                    },
-                                    "required": true,
-                                    "description": "评分列表"
-                                  },
-                                  {
                                     "name": "retrievalRank",
                                     "schema": {
                                       "kind": "primitive",
@@ -58944,6 +59009,65 @@
                                     },
                                     "required": false,
                                     "description": "检索排名"
+                                  },
+                                  {
+                                    "name": "score",
+                                    "schema": {
+                                      "kind": "union",
+                                      "variants": [
+                                        {
+                                          "kind": "array",
+                                          "items": {
+                                            "kind": "object",
+                                            "properties": [
+                                              {
+                                                "name": "type",
+                                                "schema": {
+                                                  "kind": "enum",
+                                                  "values": [
+                                                    "embedding",
+                                                    "fullText",
+                                                    "reRank",
+                                                    "rrf"
+                                                  ],
+                                                  "description": "评分类型"
+                                                },
+                                                "required": true,
+                                                "description": "评分类型"
+                                              },
+                                              {
+                                                "name": "value",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "评分值"
+                                                },
+                                                "required": true,
+                                                "description": "评分值"
+                                              },
+                                              {
+                                                "name": "index",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "索引"
+                                                },
+                                                "required": true,
+                                                "description": "索引"
+                                              }
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        {
+                                          "kind": "primitive",
+                                          "type": "number"
+                                        }
+                                      ],
+                                      "description": "评分列表（兼容历史数值评分）"
+                                    },
+                                    "required": true,
+                                    "description": "评分列表（兼容历史数值评分）"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -62985,15 +63109,20 @@
                                           "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                         }
                                       ],
-                                      "additionalProperties": false
+                                      "additionalProperties": false,
+                                      "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划",
+                                      "deprecated": true
                                     },
                                     {
                                       "kind": "primitive",
                                       "type": "null"
                                     }
-                                  ]
+                                  ],
+                                  "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划"
                                 },
-                                "required": false
+                                "required": false,
+                                "description": "已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划",
+                                "deprecated": true
                               },
                               {
                                 "name": "agentPlanUpdate",
@@ -64391,56 +64520,6 @@
                                             "description": "来源名称"
                                           },
                                           {
-                                            "name": "score",
-                                            "schema": {
-                                              "kind": "array",
-                                              "items": {
-                                                "kind": "object",
-                                                "properties": [
-                                                  {
-                                                    "name": "type",
-                                                    "schema": {
-                                                      "kind": "enum",
-                                                      "values": [
-                                                        "embedding",
-                                                        "fullText",
-                                                        "reRank",
-                                                        "rrf"
-                                                      ],
-                                                      "description": "评分类型"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分类型"
-                                                  },
-                                                  {
-                                                    "name": "value",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "评分值"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分值"
-                                                  },
-                                                  {
-                                                    "name": "index",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "索引"
-                                                    },
-                                                    "required": true,
-                                                    "description": "索引"
-                                                  }
-                                                ],
-                                                "additionalProperties": false
-                                              },
-                                              "description": "评分列表"
-                                            },
-                                            "required": true,
-                                            "description": "评分列表"
-                                          },
-                                          {
                                             "name": "retrievalRank",
                                             "schema": {
                                               "kind": "primitive",
@@ -64449,6 +64528,65 @@
                                             },
                                             "required": false,
                                             "description": "检索排名"
+                                          },
+                                          {
+                                            "name": "score",
+                                            "schema": {
+                                              "kind": "union",
+                                              "variants": [
+                                                {
+                                                  "kind": "array",
+                                                  "items": {
+                                                    "kind": "object",
+                                                    "properties": [
+                                                      {
+                                                        "name": "type",
+                                                        "schema": {
+                                                          "kind": "enum",
+                                                          "values": [
+                                                            "embedding",
+                                                            "fullText",
+                                                            "reRank",
+                                                            "rrf"
+                                                          ],
+                                                          "description": "评分类型"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分类型"
+                                                      },
+                                                      {
+                                                        "name": "value",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "评分值"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分值"
+                                                      },
+                                                      {
+                                                        "name": "index",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "索引"
+                                                        },
+                                                        "required": true,
+                                                        "description": "索引"
+                                                      }
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "primitive",
+                                                  "type": "number"
+                                                }
+                                              ],
+                                              "description": "评分列表（兼容历史数值评分）"
+                                            },
+                                            "required": true,
+                                            "description": "评分列表（兼容历史数值评分）"
                                           }
                                         ],
                                         "additionalProperties": false,
@@ -64959,56 +65097,6 @@
                                             "description": "来源名称"
                                           },
                                           {
-                                            "name": "score",
-                                            "schema": {
-                                              "kind": "array",
-                                              "items": {
-                                                "kind": "object",
-                                                "properties": [
-                                                  {
-                                                    "name": "type",
-                                                    "schema": {
-                                                      "kind": "enum",
-                                                      "values": [
-                                                        "embedding",
-                                                        "fullText",
-                                                        "reRank",
-                                                        "rrf"
-                                                      ],
-                                                      "description": "评分类型"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分类型"
-                                                  },
-                                                  {
-                                                    "name": "value",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "评分值"
-                                                    },
-                                                    "required": true,
-                                                    "description": "评分值"
-                                                  },
-                                                  {
-                                                    "name": "index",
-                                                    "schema": {
-                                                      "kind": "primitive",
-                                                      "type": "number",
-                                                      "description": "索引"
-                                                    },
-                                                    "required": true,
-                                                    "description": "索引"
-                                                  }
-                                                ],
-                                                "additionalProperties": false
-                                              },
-                                              "description": "评分列表"
-                                            },
-                                            "required": true,
-                                            "description": "评分列表"
-                                          },
-                                          {
                                             "name": "retrievalRank",
                                             "schema": {
                                               "kind": "primitive",
@@ -65017,6 +65105,65 @@
                                             },
                                             "required": false,
                                             "description": "检索排名"
+                                          },
+                                          {
+                                            "name": "score",
+                                            "schema": {
+                                              "kind": "union",
+                                              "variants": [
+                                                {
+                                                  "kind": "array",
+                                                  "items": {
+                                                    "kind": "object",
+                                                    "properties": [
+                                                      {
+                                                        "name": "type",
+                                                        "schema": {
+                                                          "kind": "enum",
+                                                          "values": [
+                                                            "embedding",
+                                                            "fullText",
+                                                            "reRank",
+                                                            "rrf"
+                                                          ],
+                                                          "description": "评分类型"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分类型"
+                                                      },
+                                                      {
+                                                        "name": "value",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "评分值"
+                                                        },
+                                                        "required": true,
+                                                        "description": "评分值"
+                                                      },
+                                                      {
+                                                        "name": "index",
+                                                        "schema": {
+                                                          "kind": "primitive",
+                                                          "type": "number",
+                                                          "description": "索引"
+                                                        },
+                                                        "required": true,
+                                                        "description": "索引"
+                                                      }
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                },
+                                                {
+                                                  "kind": "primitive",
+                                                  "type": "number"
+                                                }
+                                              ],
+                                              "description": "评分列表（兼容历史数值评分）"
+                                            },
+                                            "required": true,
+                                            "description": "评分列表（兼容历史数值评分）"
                                           }
                                         ],
                                         "additionalProperties": false,
@@ -66065,51 +66212,6 @@
                                     "description": "来源名称"
                                   },
                                   {
-                                    "name": "score",
-                                    "schema": {
-                                      "kind": "array",
-                                      "items": {
-                                        "kind": "object",
-                                        "properties": [
-                                          {
-                                            "name": "type",
-                                            "schema": {
-                                              "kind": "enum",
-                                              "values": ["embedding", "fullText", "reRank", "rrf"],
-                                              "description": "评分类型"
-                                            },
-                                            "required": true,
-                                            "description": "评分类型"
-                                          },
-                                          {
-                                            "name": "value",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "评分值"
-                                            },
-                                            "required": true,
-                                            "description": "评分值"
-                                          },
-                                          {
-                                            "name": "index",
-                                            "schema": {
-                                              "kind": "primitive",
-                                              "type": "number",
-                                              "description": "索引"
-                                            },
-                                            "required": true,
-                                            "description": "索引"
-                                          }
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      "description": "评分列表"
-                                    },
-                                    "required": true,
-                                    "description": "评分列表"
-                                  },
-                                  {
                                     "name": "retrievalRank",
                                     "schema": {
                                       "kind": "primitive",
@@ -66118,6 +66220,65 @@
                                     },
                                     "required": false,
                                     "description": "检索排名"
+                                  },
+                                  {
+                                    "name": "score",
+                                    "schema": {
+                                      "kind": "union",
+                                      "variants": [
+                                        {
+                                          "kind": "array",
+                                          "items": {
+                                            "kind": "object",
+                                            "properties": [
+                                              {
+                                                "name": "type",
+                                                "schema": {
+                                                  "kind": "enum",
+                                                  "values": [
+                                                    "embedding",
+                                                    "fullText",
+                                                    "reRank",
+                                                    "rrf"
+                                                  ],
+                                                  "description": "评分类型"
+                                                },
+                                                "required": true,
+                                                "description": "评分类型"
+                                              },
+                                              {
+                                                "name": "value",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "评分值"
+                                                },
+                                                "required": true,
+                                                "description": "评分值"
+                                              },
+                                              {
+                                                "name": "index",
+                                                "schema": {
+                                                  "kind": "primitive",
+                                                  "type": "number",
+                                                  "description": "索引"
+                                                },
+                                                "required": true,
+                                                "description": "索引"
+                                              }
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        {
+                                          "kind": "primitive",
+                                          "type": "number"
+                                        }
+                                      ],
+                                      "description": "评分列表（兼容历史数值评分）"
+                                    },
+                                    "required": true,
+                                    "description": "评分列表（兼容历史数值评分）"
                                   }
                                 ],
                                 "additionalProperties": false,

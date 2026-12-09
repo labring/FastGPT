@@ -2565,16 +2565,6 @@ type ChatRecordsGetResponseDataResItemModerationRecordsItem struct {
 	ErrorMessage *string `json:"errorMessage,omitempty"`
 }
 
-type ChatQuoteItemScoreItem struct {
-	// 评分类型
-	// Allowed values: "embedding", "fullText", "reRank", "rrf".
-	Type string `json:"type"`
-	// 评分值
-	Value float64 `json:"value"`
-	// 索引
-	Index float64 `json:"index"`
-}
-
 type ChatQuoteItem struct {
 	// 数据 ID
 	ID string `json:"id"`
@@ -2588,8 +2578,6 @@ type ChatQuoteItem struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
-	// 评分列表
-	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
@@ -2625,6 +2613,16 @@ func (u ChatQuoteItem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(rawChatQuoteItem(u))
 }
 
+type ChatQuoteItemFullScoreItem struct {
+	// 评分类型
+	// Allowed values: "embedding", "fullText", "reRank", "rrf".
+	Type string `json:"type"`
+	// 评分值
+	Value float64 `json:"value"`
+	// 索引
+	Index float64 `json:"index"`
+}
+
 // 搜索数据响应项
 type ChatQuoteItemFull struct {
 	// 问题/主文本
@@ -2657,7 +2655,7 @@ type ChatQuoteItemFull struct {
 	// 图片描述映射
 	ImageDescMap map[string]string `json:"imageDescMap,omitempty"`
 	// 评分列表
-	Score []ChatQuoteItemScoreItem `json:"score"`
+	Score []ChatQuoteItemFullScoreItem `json:"score"`
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 检索排名
@@ -2691,6 +2689,82 @@ func (u ChatQuoteItem) AsFull() (*ChatQuoteItemFull, bool) {
 	return &out, true
 }
 
+type ChatQuoteItemBriefScoreKVItem struct {
+	// 评分类型
+	// Allowed values: "embedding", "fullText", "reRank", "rrf".
+	Type string `json:"type"`
+	// 评分值
+	Value float64 `json:"value"`
+	// 索引
+	Index float64 `json:"index"`
+}
+
+// 评分列表（兼容历史数值评分）
+type ChatQuoteItemBriefScore struct {
+	stringsVal []ChatQuoteItemBriefScoreKVItem
+	hasStrings bool
+	numberVal  float64
+	hasNumber  bool
+	RawJSON    json.RawMessage `json:"-"`
+}
+
+// Strings returns the decoded []ChatQuoteItemBriefScoreKVItem variant when present.
+func (u ChatQuoteItemBriefScore) Strings() ([]ChatQuoteItemBriefScoreKVItem, bool) {
+	if !u.hasStrings {
+		return nil, false
+	}
+	return u.stringsVal, true
+}
+
+// Number returns the decoded float64 variant when present.
+func (u ChatQuoteItemBriefScore) Number() (float64, bool) {
+	if !u.hasNumber {
+		return 0, false
+	}
+	return u.numberVal, true
+}
+
+func (u *ChatQuoteItemBriefScore) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatQuoteItemBriefScore: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	u.hasStrings = false
+	u.hasNumber = false
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var decStrings []ChatQuoteItemBriefScoreKVItem
+	if err := json.Unmarshal(data, &decStrings); err == nil {
+		u.stringsVal = decStrings
+		u.hasStrings = true
+		return nil
+	}
+	var decNumber float64
+	if err := json.Unmarshal(data, &decNumber); err == nil {
+		u.numberVal = decNumber
+		u.hasNumber = true
+		return nil
+	}
+	if json.Valid(data) {
+		return nil
+	}
+	return errors.New("fastgpt.ChatQuoteItemBriefScore: invalid JSON")
+}
+
+func (u ChatQuoteItemBriefScore) MarshalJSON() ([]byte, error) {
+	if u.hasStrings {
+		return json.Marshal(u.stringsVal)
+	}
+	if u.hasNumber {
+		return json.Marshal(u.numberVal)
+	}
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	return []byte("null"), nil
+}
+
 // 搜索数据引用响应项（精简）
 type ChatQuoteItemBrief struct {
 	// 数据 ID
@@ -2705,10 +2779,10 @@ type ChatQuoteItemBrief struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
-	// 评分列表
-	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	// 评分列表（兼容历史数值评分）
+	Score ChatQuoteItemBriefScore `json:"score"`
 }
 
 // AsBrief decodes the payload as ChatQuoteItemBrief when it matches that variant.
@@ -4515,6 +4589,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlan struct {
 	Steps []ChatRecordsListByAnchorResListItemAIValueItemPlanStepsItem `json:"steps"`
 }
 
+// 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+//
+// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 type ChatRecordsListByAnchorResListItemAIValueItemPlanStatus struct {
 	// 计划状态：generating 生成计划中，updating 更新计划中
 	// Allowed values: "generating", "updating".
@@ -4605,13 +4682,16 @@ type ChatRecordsListByAnchorResListItemAIValueItem struct {
 	// 旧版 Ask 关联字段，新消息停止写入
 	//
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
-	AskID           *string                                                       `json:"askId,omitempty"`
-	Text            *ChatRecordsListByAnchorResListItemHumanValueItemText         `json:"text,omitempty"`
-	Reasoning       *ChatRecordsListByAnchorResListItemAIValueItemReasoning       `json:"reasoning,omitempty"`
-	Tools           []ChatRecordsListByAnchorResListItemAIValueItemToolsItem      `json:"tools,omitempty"`
-	Skills          []ChatRecordsListByAnchorResListItemAIValueItemSkillsItem     `json:"skills,omitempty"`
-	Interactive     *ChatRecordsListByAnchorResListItemAIValueItemInteractive     `json:"interactive,omitempty"`
-	Plan            *ChatRecordsListByAnchorResListItemAIValueItemPlan            `json:"plan,omitempty"`
+	AskID       *string                                                   `json:"askId,omitempty"`
+	Text        *ChatRecordsListByAnchorResListItemHumanValueItemText     `json:"text,omitempty"`
+	Reasoning   *ChatRecordsListByAnchorResListItemAIValueItemReasoning   `json:"reasoning,omitempty"`
+	Tools       []ChatRecordsListByAnchorResListItemAIValueItemToolsItem  `json:"tools,omitempty"`
+	Skills      []ChatRecordsListByAnchorResListItemAIValueItemSkillsItem `json:"skills,omitempty"`
+	Interactive *ChatRecordsListByAnchorResListItemAIValueItemInteractive `json:"interactive,omitempty"`
+	Plan        *ChatRecordsListByAnchorResListItemAIValueItemPlan        `json:"plan,omitempty"`
+	// 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	PlanStatus      *ChatRecordsListByAnchorResListItemAIValueItemPlanStatus      `json:"planStatus,omitempty"`
 	AgentPlanUpdate *ChatRecordsListByAnchorResListItemAIValueItemAgentPlanUpdate `json:"agentPlanUpdate,omitempty"`
 	// 旧版 Ask 副本，新消息仅保存 interactive
@@ -7130,7 +7210,7 @@ type DatasetsSearchResListItem struct {
 	// 图片描述映射
 	ImageDescMap map[string]string `json:"imageDescMap,omitempty"`
 	// 评分列表
-	Score []ChatQuoteItemScoreItem `json:"score"`
+	Score []ChatQuoteItemFullScoreItem `json:"score"`
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 检索排名

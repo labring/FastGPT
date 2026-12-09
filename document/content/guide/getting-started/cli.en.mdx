@@ -38,6 +38,9 @@ With Node.js `>= 20.12.0` installed, run:
 npm install -g @fastgpt/cli
 # Or use pnpm: pnpm add -g @fastgpt/cli
 
+# For servers using dual-token rotating sessions (v4.19.0+ / preview), install the beta tag:
+# npm install -g @fastgpt/cli@beta
+
 # Verify installation
 fastgpt --version
 ```
@@ -65,7 +68,7 @@ fastgpt whoami
 ```
 
 > **Credential storage and session expiration**:
-> Credentials are stored in your system keychain (macOS Keychain / Linux Secret Service) when available. Sessions expire 7 days after creation. Run `fastgpt login` to sign in again after expiration.
+> Credentials are stored in your system keychain (macOS Keychain / Linux Secret Service) when available. With dual-token rotating sessions (`@fastgpt/cli@beta` / FastGPT `v4.19.0+`), short-lived Access Tokens (15 minutes) automatically renew via rotating Refresh Tokens (7-day idle expiration, 30-day maximum lifetime); legacy single-token sessions expire 7 days after creation. Run `fastgpt login` to sign in again after expiration.
 
 ### 3. Run diagnostics (Doctor)
 

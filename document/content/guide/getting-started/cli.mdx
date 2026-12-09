@@ -38,6 +38,9 @@ FastGPT CLI（`fastgpt`）是 FastGPT 官方推出的终端命令行工具，旨
 npm install -g @fastgpt/cli
 # 或使用 pnpm: pnpm add -g @fastgpt/cli
 
+# 若连接包含双 Token 会话认证的测试版 / v4.19.0+ 实例，请安装 beta 渠道：
+# npm install -g @fastgpt/cli@beta
+
 # 确认安装就绪
 fastgpt --version
 ```
@@ -64,7 +67,7 @@ echo "<PASSWORD>" | fastgpt login --username <USERNAME> --password-stdin
 fastgpt whoami
 ```
 
-> **凭据存储与会话有效期**：凭据优先存储在系统安全密钥环（macOS Keychain / Linux Secret Service）中。Session 自创建起 7 天后到期，到期后请执行 `fastgpt login` 重新登录。
+> **凭据存储与会话有效期**：凭据优先存储在系统安全密钥环（macOS Keychain / Linux Secret Service）中。在双 Token 会话模式下（`@fastgpt/cli@beta` / FastGPT `v4.19.0+`），短期 Access Token（15 分钟）会通过轮换 Refresh Token 自动续期（7 天无操作过期，最长 30 天）；旧单 Token 会话在创建 7 天后到期。到期后请执行 `fastgpt login` 重新登录。
 
 ### 3. 环境体检（Doctor）
 
