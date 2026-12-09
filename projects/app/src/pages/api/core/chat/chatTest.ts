@@ -97,7 +97,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
-    const [resources, draftWorkflow] = await Promise.all([
+    const [resources] = await Promise.all([
       prepareAppWorkflowResources({
         appId,
         nodes,
@@ -106,14 +106,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         tmbId,
         isRoot
       }),
-      getAppDraftWorkflow(app._id, app)
+      assertNodesTeamSecretAccess({
+        nodes,
+        loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+        teamId: String(app.teamId),
+        tmbId
+      })
     ]);
-    await assertNodesTeamSecretAccess({
-      nodes,
-      previousNodes: draftWorkflow.nodes,
-      teamId: String(app.teamId),
-      tmbId
-    });
     const resourceContext = createWorkflowResourceContext({ resources, teamId, isRoot });
 
     // 类型获取

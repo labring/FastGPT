@@ -322,12 +322,14 @@ export const hasTeamSecretBindingInNodes = (params: {
 export const assertNodesTeamSecretAccess = async ({
   nodes,
   previousNodes,
+  loadPreviousNodes,
   teamId,
   tmbId,
   secretRepo
 }: {
   nodes: TeamSecretInspectableNode[];
   previousNodes?: TeamSecretInspectableNode[];
+  loadPreviousNodes?: () => Promise<TeamSecretInspectableNode[] | undefined>;
   teamId: string;
   tmbId: string;
   secretRepo?: PluginToolSecretRepository;
@@ -337,8 +339,13 @@ export const assertNodesTeamSecretAccess = async ({
   const nextBindings = extractNodeTeamSecretBindings(nodes);
   if (nextBindings.length === 0) return;
 
+  const resolvedPreviousNodes =
+    previousNodes !== undefined ? previousNodes : await loadPreviousNodes?.();
   const previousMap = new Map(
-    extractNodeTeamSecretBindings(previousNodes).map((binding) => [binding.slotKey, binding])
+    extractNodeTeamSecretBindings(resolvedPreviousNodes).map((binding) => [
+      binding.slotKey,
+      binding
+    ])
   );
 
   const changedBindings: TeamSecretBinding[] = [];

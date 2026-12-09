@@ -778,4 +778,59 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       boundByTmbId: memberB
     });
   });
+
+  it('skips loadPreviousNodes when nodes contain no team secret bindings and invokes it lazily when needed', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const loadPreviousNodes = vi.fn().mockResolvedValue([]);
+
+    await assertNodesTeamSecretAccess({
+      nodes: [],
+      loadPreviousNodes,
+      teamId,
+      tmbId: memberB
+    });
+    expect(loadPreviousNodes).not.toHaveBeenCalled();
+
+    const sharedSecret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3'
+    });
+    const prevNode: TeamSecretInspectableNode = {
+      ...makeToolNode({ secretId: sharedSecret._id }),
+      inputs: [
+        {
+          key: NodeInputKeyEnum.systemInputConfig,
+          value: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: sharedSecret._id,
+            boundByTmbId: ownerA
+          }
+        }
+      ]
+    };
+    loadPreviousNodes.mockResolvedValueOnce([prevNode]);
+
+    const nextNode = makeToolNode({ secretId: sharedSecret._id });
+    const repo = createMockPluginToolSecretRepo();
+
+    await assertNodesTeamSecretAccess({
+      nodes: [nextNode],
+      loadPreviousNodes,
+      teamId,
+      tmbId: memberB,
+      secretRepo: repo
+    });
+
+    expect(loadPreviousNodes).toHaveBeenCalledTimes(1);
+    expect(repo.findByIds).not.toHaveBeenCalled();
+    expect(nextNode.inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: sharedSecret._id,
+      boundByTmbId: ownerA
+    });
+  });
 });

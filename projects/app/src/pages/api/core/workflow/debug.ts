@@ -50,12 +50,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     // 工作流调试会执行用户传入的节点定义（包括代码节点），需要写入权限
     authApp({ req, authToken: true, appId, per: WritePermissionVal })
   ]);
-  // 兼容未传 chatConfig 的旧客户端；同时读取草稿节点以校验测试调试中变更的托管密钥权限。
-  const draftWorkflow = await getAppDraftWorkflow(appId, app);
-  const workflowChatConfig = chatConfig ?? draftWorkflow.chatConfig;
+  // 兼容未传 chatConfig 的旧客户端；仅在缺省 chatConfig 或节点含团队托管密钥时按需加载一次草稿。
+  let draftWorkflowPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
+  const loadDraftWorkflow = () => {
+    if (!draftWorkflowPromise) {
+      draftWorkflowPromise = getAppDraftWorkflow(appId, app);
+    }
+    return draftWorkflowPromise;
+  };
+  const workflowChatConfig = chatConfig ?? (await loadDraftWorkflow()).chatConfig;
   await assertNodesTeamSecretAccess({
     nodes,
-    previousNodes: draftWorkflow.nodes,
+    loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
     teamId: String(app.teamId),
     tmbId
   });
