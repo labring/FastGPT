@@ -84,10 +84,7 @@ export function createProfileService({
           }
 
           assertValid();
-          await configRepo.write({
-            ...config,
-            currentProfile: profileName
-          });
+          await configRepo.setCurrentProfile(profileName);
 
           return {
             changed: true,
@@ -144,7 +141,7 @@ export function createProfileService({
         fn: async (assertValid) => {
           const { config, warnings } = await configRepo.read();
           const profileName = resolveProfileName(config.currentProfile, global.profile);
-          const { nextConfig, value } = descriptor.write({
+          const mutation = descriptor.write({
             config,
             profileName,
             rawValue,
@@ -152,15 +149,23 @@ export function createProfileService({
           });
 
           assertValid();
-          await configRepo.write(nextConfig);
+          if (mutation.kind === 'setCurrentProfile') {
+            await configRepo.setCurrentProfile(mutation.profileName);
+          } else {
+            await configRepo.patchProfile({
+              profileName: mutation.profileName,
+              patch: mutation.patch,
+              createDefaults: mutation.createDefaults
+            });
+          }
 
           return {
             changed: true,
-            message: `Updated ${key} to ${String(value)}.`,
+            message: `Updated ${key} to ${String(mutation.value)}.`,
             data: {
               profile: profileName,
               key: descriptor.key,
-              value
+              value: mutation.value
             },
             warnings
           };

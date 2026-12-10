@@ -1,6 +1,5 @@
 import {
   CliProfileConfigSchema,
-  type CliConfigFile,
   type CliProfileConfig
 } from '../../infra/config/config-repository';
 import { maskSecret } from '../../shared/redact';
@@ -104,25 +103,4 @@ export function buildProfileFromProbe({
         ? { team: existing.team }
         : {})
   });
-}
-
-export function upsertProfileInConfig({
-  config,
-  profileName,
-  profile,
-  setAsCurrent
-}: {
-  config: CliConfigFile;
-  profileName: string;
-  profile: CliProfileConfig;
-  setAsCurrent: boolean;
-}): CliConfigFile {
-  return {
-    ...config,
-    currentProfile: setAsCurrent ? profileName : config.currentProfile,
-    profiles: {
-      ...config.profiles,
-      [profileName]: profile
-    }
-  };
 }

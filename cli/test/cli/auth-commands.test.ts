@@ -903,46 +903,75 @@ describe('CLI auth command integration', () => {
     expect(res.stderr).not.toContain(rawSecret);
   });
 
-  it('preserves future profile unknown auth fields on disk during auth switch and config set while rejecting unknown auth on use', async () => {
+  it('preserves full untouched future profile JSON (including nested user.locale/team.region and unknown enums) across auth switch, config set, login, and logout', async () => {
     const configDir = await makeConfigDir();
     const configPath = join(configDir, 'config.json');
+    const futureProfile = {
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'future@fastgpt.in',
+        locale: 'zh-CN'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Future Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'cn'
+      },
+      futureProfileMeta: { tier: 'enterprise' },
+      updatedAt: 2000
+    };
+    const localProfile = {
+      baseUrl: 'http://localhost:3000/api',
+      authType: 'token',
+      storageMode: 'file',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'local@fastgpt.in',
+        locale: 'en-US'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Local Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'us'
+      },
+      updatedAt: 1000
+    };
     await writeFile(
       configPath,
       JSON.stringify({
         schemaVersion: 1,
+        futureTopFlag: 'keep',
         currentProfile: 'future',
         profiles: {
-          future: {
-            baseUrl: 'https://cloud.fastgpt.in/api',
-            authType: 'oauth2',
-            apiKeyType: 'team',
-            storageMode: 'vault',
-            updatedAt: 2000
-          },
-          local: {
-            baseUrl: 'http://localhost:3000/api',
-            authType: 'token',
-            storageMode: 'file',
-            updatedAt: 1000
-          }
+          future: futureProfile,
+          local: localProfile
         }
       }),
       'utf8'
     );
 
+    // 1. auth switch local must not drop user.locale, team.region, unknown enums, or extra fields on future.
     const switchRes = await execCli({ argv: ['auth', 'switch', 'local'], configDir });
     expect(switchRes.exitCode).toBe(0);
 
     const rawAfterSwitch = JSON.parse(await readFile(configPath, 'utf8'));
-    expect(rawAfterSwitch.currentProfile).toBe('local');
-    expect(rawAfterSwitch.profiles.future).toMatchObject({
-      baseUrl: 'https://cloud.fastgpt.in/api',
-      authType: 'oauth2',
-      apiKeyType: 'team',
-      storageMode: 'vault',
-      updatedAt: 2000
+    expect(rawAfterSwitch).toEqual({
+      schemaVersion: 1,
+      futureTopFlag: 'keep',
+      currentProfile: 'local',
+      profiles: {
+        future: futureProfile,
+        local: localProfile
+      }
     });
 
+    // 2. Using a profile whose authType degraded to undefined still fails closed.
     const whoamiFuture = await execCli({
       argv: ['whoami', '--profile', 'future', '--format', 'json'],
       configDir
@@ -950,6 +979,7 @@ describe('CLI auth command integration', () => {
     expect(whoamiFuture.exitCode).toBe(3);
     expect(JSON.parse(whoamiFuture.stderr).error.code).toBe('AUTH_REQUIRED');
 
+    // 3. config set on future updates only baseUrl + updatedAt, keeping user.locale, team.region, unknown enums, and local intact.
     const updateUrlRes = await execCli({
       argv: ['config', 'set', 'baseUrl', 'https://updated.fastgpt.in/api', '--profile', 'future'],
       configDir
@@ -957,13 +987,59 @@ describe('CLI auth command integration', () => {
     expect(updateUrlRes.exitCode).toBe(0);
 
     const rawAfterConfigSet = JSON.parse(await readFile(configPath, 'utf8'));
-    expect(rawAfterConfigSet.profiles.future).toMatchObject({
+    const updatedFutureProfile = rawAfterConfigSet.profiles.future;
+    expect(updatedFutureProfile).toEqual({
+      ...futureProfile,
       baseUrl: 'https://updated.fastgpt.in/api',
-      authType: 'oauth2',
-      apiKeyType: 'team',
-      storageMode: 'vault'
+      updatedAt: expect.any(Number)
+    });
+    expect(rawAfterConfigSet.profiles.local).toEqual(localProfile);
+
+    // 4. login on local replaces local while preserving the entire untouched future profile JSON.
+    const loginLocalRes = await execCli({
+      argv: [
+        'login',
+        '--base-url',
+        'http://localhost:3000',
+        '--api-key',
+        'fastgpt-local-key-1234567890abcdef1234',
+        '--profile',
+        'local'
+      ],
+      configDir,
+      fetchFn: async () =>
+        jsonResp({
+          authType: 'apikey',
+          apiKeyType: 'personal',
+          user: { userId: OBJECT_ID_USER, username: 'alice@fastgpt.in' },
+          team: {
+            teamId: OBJECT_ID_TEAM,
+            teamName: 'Core Team',
+            tmbId: OBJECT_ID_TMB,
+            role: 'owner',
+            permission: fullPermission
+          },
+          apiKey: {
+            id: OBJECT_ID_KEY,
+            name: 'Local Key',
+            maskedKey: '******1234',
+            authProxy: false,
+            limit: { expiredTime: null, maxUsagePoints: -1, usagePoints: 0, remainingPoints: null }
+          }
+        })
+    });
+    expect(loginLocalRes.exitCode).toBe(0);
+
+    const rawAfterLoginLocal = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterLoginLocal.futureTopFlag).toBe('keep');
+    expect(rawAfterLoginLocal.profiles.future).toEqual(updatedFutureProfile);
+    expect(rawAfterLoginLocal.profiles.local).toMatchObject({
+      baseUrl: 'http://localhost:3000/api',
+      authType: 'apikey',
+      apiKeyType: 'personal'
     });
 
+    // 5. logout on future explicitly clears future's auth fields while leaving local untouched.
     const logoutFutureRes = await execCli({
       argv: ['logout', '--profile', 'future'],
       configDir
@@ -971,8 +1047,10 @@ describe('CLI auth command integration', () => {
     expect(logoutFutureRes.exitCode).toBe(0);
 
     const rawAfterLogout = JSON.parse(await readFile(configPath, 'utf8'));
-    expect(rawAfterLogout.profiles.future.authType).toBeUndefined();
-    expect(rawAfterLogout.profiles.future.apiKeyType).toBeUndefined();
-    expect(rawAfterLogout.profiles.future.storageMode).toBeUndefined();
+    expect(rawAfterLogout.profiles.future).toEqual({
+      baseUrl: 'https://updated.fastgpt.in/api',
+      updatedAt: expect.any(Number)
+    });
+    expect(rawAfterLogout.profiles.local).toEqual(rawAfterLoginLocal.profiles.local);
   });
 });

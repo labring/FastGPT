@@ -59,7 +59,8 @@ export const MarketplaceToolDetailChildSchema = MarketplaceToolChildSchema.exten
 export type MarketplaceToolDetailChildType = z.infer<typeof MarketplaceToolDetailChildSchema>;
 
 export const MarketplaceToolBaseSchema = z.object({
-  type: MarketplacePluginTypeReadSchema.meta({
+  // 旧版市场响应可能省略 type（默认按 'tool' 兼容）；显式返回未知类型（如 'future'）时经共享读 Schema 降级为 'unknown'。
+  type: MarketplacePluginTypeReadSchema.default('tool').meta({
     example: 'tool',
     description: '插件类型'
   }),

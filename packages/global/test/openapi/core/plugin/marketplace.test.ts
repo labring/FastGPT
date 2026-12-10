@@ -95,6 +95,7 @@ describe('marketplace OpenAPI contracts', () => {
     expect(MarketplacePluginTypeReadSchema.parse('future')).toBe(UNKNOWN_ENUM_VALUE);
     expect(MarketplacePluginTypeStrictSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
 
+    expect(MarketplaceToolBaseSchema.parse({ ...baseRecord }).type).toBe('tool');
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'tool' }).type).toBe('tool');
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'moderation' }).type).toBe(
       'moderation'

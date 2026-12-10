@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { CliArgumentError } from '../../shared/errors';
 
@@ -50,25 +51,29 @@ export type ConfigLoadResult = {
   warnings: string[];
 };
 
-export type ConfigWriteOptions = {
-  /** 显式整体替换的 Profile 名称列表（如 login 重认证或 logout 清理凭据），不再回填磁盘上的未知降级字段。 */
-  replaceProfiles?: readonly string[];
-};
-
 export type ConfigRepository = {
   getConfigDir: () => string;
   getConfigPath: () => string;
   read: () => Promise<ConfigLoadResult>;
-  write: (config: CliConfigFile, options?: ConfigWriteOptions) => Promise<string>;
+  write: (config: CliConfigFile) => Promise<string>;
+  /** 仅更新顶层 `currentProfile`，完整保留磁盘上所有 Profile 及其未知/嵌套扩展字段。 */
+  setCurrentProfile: (profileName: string) => Promise<string>;
+  /** 仅按字段增量更新目标 Profile（显式 `undefined` 表示删除该键），不改写其余字段或其他 Profile。 */
+  patchProfile: (params: {
+    profileName: string;
+    patch: Partial<CliProfileConfig>;
+    createDefaults?: CliProfileConfig;
+    setAsCurrent?: boolean;
+  }) => Promise<string>;
+  /** 显式整体替换单个 Profile（如 login/logout/whoami 缓存更新），其余 Profile 原样保留。 */
+  replaceProfile: (params: {
+    profileName: string;
+    profile: CliProfileConfig;
+    setAsCurrent?: boolean;
+  }) => Promise<string>;
+  /** 显式删除单个 Profile（如 logout --purge），其余 Profile 原样保留。 */
+  deleteProfile: (params: { profileName: string; nextCurrentProfile?: string }) => Promise<string>;
 };
-
-const PROFILE_SCHEMA_KEYS = Object.keys(CliProfileConfigSchema.shape) as Array<
-  keyof CliProfileConfig
->;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function getErrnoCode(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -77,102 +82,33 @@ function getErrnoCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function createInvalidConfigError(configPath: string, detail: string) {
+  return new CliArgumentError(
+    `Invalid CLI config file at ${configPath}: ${detail}`,
+    undefined,
+    'Fix or remove the corrupted config.json file and run fastgpt login.'
+  );
+}
+
 async function readRawConfigObject(
   configPath: string
 ): Promise<Record<string, unknown> | undefined> {
   try {
     const raw = await readFile(configPath, 'utf8');
     const parsed: unknown = JSON.parse(raw);
-    return isPlainRecord(parsed) ? parsed : undefined;
+    if (!isPlainRecord(parsed)) {
+      throw createInvalidConfigError(configPath, 'Expected a JSON object.');
+    }
+    return parsed;
   } catch (error) {
-    if (getErrnoCode(error) === 'ENOENT' || error instanceof SyntaxError) {
+    if (getErrnoCode(error) === 'ENOENT') {
       return undefined;
+    }
+    if (error instanceof SyntaxError) {
+      throw createInvalidConfigError(configPath, error.message);
     }
     throw error;
   }
-}
-
-/**
- * 局部写回单个 Profile 时与磁盘原始 JSON 合并：
- * - 保留当前版本不认识的扩展字段；
- * - 对读取阶段被 `optionalFallbackEnum` 降级为 `undefined` 的字段（如未来 CLI 的 authType/apiKeyType/storageMode），
- *   只要本次写入未提供新值，就原样保留磁盘原值，避免切 Profile 或改其他字段时静默擦除。
- */
-function mergeProfileWithDiskRaw({
-  rawProfile,
-  nextProfile
-}: {
-  rawProfile: Record<string, unknown>;
-  nextProfile: CliProfileConfig;
-}): Record<string, unknown> {
-  const diskParsed = CliProfileConfigSchema.safeParse(rawProfile);
-  if (!diskParsed.success) {
-    return nextProfile;
-  }
-
-  const merged: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(rawProfile)) {
-    if (!(key in CliProfileConfigSchema.shape)) {
-      merged[key] = value;
-    }
-  }
-
-  for (const key of PROFILE_SCHEMA_KEYS) {
-    const nextValue = nextProfile[key];
-    if (nextValue !== undefined) {
-      merged[key] = nextValue;
-      continue;
-    }
-
-    if (
-      diskParsed.data[key] === undefined &&
-      Object.hasOwn(rawProfile, key) &&
-      rawProfile[key] !== undefined
-    ) {
-      merged[key] = rawProfile[key];
-    }
-  }
-
-  return merged;
-}
-
-function mergeConfigWithDiskRaw({
-  rawDisk,
-  nextConfig,
-  replaceProfiles
-}: {
-  rawDisk: Record<string, unknown> | undefined;
-  nextConfig: CliConfigFile;
-  replaceProfiles?: readonly string[];
-}): Record<string, unknown> {
-  const preservedTopLevel: Record<string, unknown> = {};
-  if (rawDisk) {
-    for (const [key, value] of Object.entries(rawDisk)) {
-      if (!(key in CliConfigFileSchema.shape)) {
-        preservedTopLevel[key] = value;
-      }
-    }
-  }
-
-  const replaceSet = new Set(replaceProfiles ?? []);
-  const rawProfiles = rawDisk && isPlainRecord(rawDisk.profiles) ? rawDisk.profiles : {};
-  const mergedProfiles: Record<string, unknown> = {};
-
-  for (const [profileName, nextProfile] of Object.entries(nextConfig.profiles)) {
-    const rawProfile = rawProfiles[profileName];
-    mergedProfiles[profileName] =
-      !replaceSet.has(profileName) && isPlainRecord(rawProfile)
-        ? mergeProfileWithDiskRaw({ rawProfile, nextProfile })
-        : nextProfile;
-  }
-
-  return {
-    ...preservedTopLevel,
-    schemaVersion: nextConfig.schemaVersion,
-    currentProfile: nextConfig.currentProfile,
-    profiles: mergedProfiles
-  };
 }
 
 /**
@@ -242,6 +178,18 @@ export function createEmptyConfig(): CliConfigFile {
 export function createFileConfigRepository({ configDir }: { configDir: string }): ConfigRepository {
   const configPath = join(configDir, 'config.json');
 
+  const mutateRawConfig = async (
+    updater: (raw: Record<string, unknown>) => Record<string, unknown>
+  ): Promise<string> => {
+    await ensureSecureDir(configDir);
+    const rawDisk = (await readRawConfigObject(configPath)) ?? createEmptyConfig();
+    const nextRaw = updater(rawDisk);
+    // 校验更新后的配置满足契约，但写回保留原始 JSON 对象，避免 Zod 裁剪未改动 Profile 与嵌套扩展字段。
+    CliConfigFileSchema.parse(nextRaw);
+    await writeSecureJsonFile(configPath, nextRaw);
+    return configPath;
+  };
+
   return {
     getConfigDir: () => configDir,
     getConfigPath: () => configPath,
@@ -256,30 +204,98 @@ export function createFileConfigRepository({ configDir }: { configDir: string })
         const parsed = CliConfigFileSchema.parse(JSON.parse(raw));
         return { config: parsed, configPath, warnings };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (getErrnoCode(error) === 'ENOENT') {
           return { config: createEmptyConfig(), configPath, warnings };
         }
         if (error instanceof SyntaxError || error instanceof z.ZodError) {
-          throw new CliArgumentError(
-            `Invalid CLI config file at ${configPath}: ${error.message}`,
-            undefined,
-            'Fix or remove the corrupted config.json file and run fastgpt login.'
-          );
+          throw createInvalidConfigError(configPath, error.message);
         }
         throw error;
       }
     },
-    write: async (config, options) => {
+    write: async (config) => {
       await ensureSecureDir(configDir);
       const validated = CliConfigFileSchema.parse(config);
-      const rawDisk = await readRawConfigObject(configPath);
-      const serialized = mergeConfigWithDiskRaw({
-        rawDisk,
-        nextConfig: validated,
-        replaceProfiles: options?.replaceProfiles
-      });
-      await writeSecureJsonFile(configPath, serialized);
+      await writeSecureJsonFile(configPath, validated);
       return configPath;
-    }
+    },
+    setCurrentProfile: (profileName) =>
+      mutateRawConfig((raw) => ({
+        ...raw,
+        schemaVersion: raw.schemaVersion ?? 1,
+        currentProfile: profileName,
+        profiles: isPlainRecord(raw.profiles) ? raw.profiles : {}
+      })),
+    patchProfile: ({ profileName, patch, createDefaults, setAsCurrent }) =>
+      mutateRawConfig((raw) => {
+        const rawProfiles = isPlainRecord(raw.profiles) ? raw.profiles : {};
+        const existingRaw = isPlainRecord(rawProfiles[profileName])
+          ? rawProfiles[profileName]
+          : undefined;
+        if (!existingRaw && !createDefaults) {
+          throw new CliArgumentError(`Profile "${profileName}" does not exist.`);
+        }
+
+        const nextProfile: Record<string, unknown> = existingRaw
+          ? { ...existingRaw }
+          : { ...CliProfileConfigSchema.parse(createDefaults) };
+
+        for (const [key, value] of Object.entries(patch)) {
+          if (value === undefined) {
+            delete nextProfile[key];
+          } else {
+            nextProfile[key] = value;
+          }
+        }
+        CliProfileConfigSchema.parse(nextProfile);
+
+        return {
+          ...raw,
+          schemaVersion: raw.schemaVersion ?? 1,
+          currentProfile: setAsCurrent
+            ? profileName
+            : typeof raw.currentProfile === 'string'
+              ? raw.currentProfile
+              : DEFAULT_PROFILE_NAME,
+          profiles: {
+            ...rawProfiles,
+            [profileName]: nextProfile
+          }
+        };
+      }),
+    replaceProfile: ({ profileName, profile, setAsCurrent }) =>
+      mutateRawConfig((raw) => {
+        const rawProfiles = isPlainRecord(raw.profiles) ? raw.profiles : {};
+        const validatedProfile = CliProfileConfigSchema.parse(profile);
+        return {
+          ...raw,
+          schemaVersion: raw.schemaVersion ?? 1,
+          currentProfile: setAsCurrent
+            ? profileName
+            : typeof raw.currentProfile === 'string'
+              ? raw.currentProfile
+              : DEFAULT_PROFILE_NAME,
+          profiles: {
+            ...rawProfiles,
+            [profileName]: validatedProfile
+          }
+        };
+      }),
+    deleteProfile: ({ profileName, nextCurrentProfile }) =>
+      mutateRawConfig((raw) => {
+        const rawProfiles = isPlainRecord(raw.profiles) ? { ...raw.profiles } : {};
+        delete rawProfiles[profileName];
+        const currentProfile =
+          nextCurrentProfile ??
+          (typeof raw.currentProfile === 'string' && raw.currentProfile !== profileName
+            ? raw.currentProfile
+            : (Object.keys(rawProfiles)[0] ?? DEFAULT_PROFILE_NAME));
+        return {
+          ...raw,
+          schemaVersion: raw.schemaVersion ?? 1,
+          currentProfile,
+          profiles: rawProfiles
+        };
+      })
   };
 }
