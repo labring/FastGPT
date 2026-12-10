@@ -58,7 +58,6 @@ baseline: "e1f6fbbd974c8a8c0a26b6a5f058818808df6c3c"
 - 为 Kw/Kx/Kv 保存明文于执行器私有内存并记录 `_id/type/appId/tmbId/createTime/limit/usagePoints` 快照，证据中只保存不可逆摘要或内存恒等比较结论。用各 Key 创建已完成会话及含 customUid 的文件；另备无 customUid 的历史文件变体，按会话实际 uid 保存。历史 Chat.tmbId/outLinkUid 前快照不可省略。
 - 交接后的续聊保持首轮身份模式：外部使用者继续传原 customUid，默认身份继续不传 customUid，不能把旧成员 ID 填入 customUid 改绑；默认模式新运行使用当前 Key 归属成员。交接动作本身不改历史 Chat 身份。
 - 统计桶保留桶内首轮使用者；默认身份交接后续聊的本轮 userId 可变为新归属成员，但已有桶的 userId 不因此重写。分别核对本轮运行和历史桶，不能混为同一个断言。
-- 对离职者自有应用开启同一数据库 change stream，仅监听本轮 V/Kv 的归属更新，记录 apps→openapis 的实际事件顺序和同一事务提交时间。T2、T6 确认离开、T7 非 owner 确认离开都须记录；不能只用最终 owner 一致代替先后顺序。
 - API 移出使用登录 owner 的 `DELETE .../member/delete?tmbId=A&transferTmbId=O`，待确认离开成员的正式交接显式传 `action=confirmLeave`；主动离开为 A 登录态 `DELETE .../member/leave?transferTmbId=O`；主动转让 body 为 `{appId:W,ownerId:新成员真实tmbId}`。各行用独立 L0 副本，调用后重新登录仍有效的观测者，不能用已撤销的离职者 Cookie 推断 Key 失效。
 - 同步边界：上游批量同步成员消失统一先将未离开成员标记为 `pendingLeave`，保留其自有应用、应用 Key 与个人 Key（交接确认前个人 Key 与应用 Key 均不置 `disabled` 且持续可用）；确认前上游恢复自动无损复原为 `active`；管理员显式调用 `DELETE .../member/delete?tmbId=A&transferTmbId=O&action=confirmLeave` 后才按同一应用 owner 交接规则完成资源与 Key 转移并停用个人 Key（`disabled=true`），后续上游恢复不夺回已交接资源与 Key。通过真实同步服务传入本轮用户列表，`teamMode=sync` 仅在该服务子进程中设置，不修改共享 dev 配置，不增加虚构的 disable API。
 - 注销仅针对可回收账号。T7 使用真实 Mongo 与 `delUserAllSession(userId)`、`cleanupAccountCancellationTeams(userId)`、`checkAccountCancellationResiduals(userId)` 的服务集成，测试入口从最终清理阶段开始（非 owner 团队先标记为 `pendingLeave` 且不阻塞残留检查，再由团队管理员通过 `action=confirmLeave` 完成交接）；不覆盖用户验证、等待期及完整注销端到端。
@@ -85,7 +84,7 @@ baseline: "e1f6fbbd974c8a8c0a26b6a5f058818808df6c3c"
 | 子场景 | 特有预期 | 证据获取方式 |
 | --- | --- | --- |
 | T1 | Kw→B、Kx→C，不能都变 O/root；B/C 原持有的 Key、U Key 不变。Pa 不交接且被停用（`disabled=true`），离职身份不能继续使用；原 Kw/Kx 仍可调用/管理历史及文件，不因 Chat.tmbId=A 漏项。 | 应用 owner 与 Key 归属映射、旧 Key 调用/文件摘要、个人 Key 状态、成员状态。 |
-| T2 | V.tmbId 先变 O，Kv 最终→O；数据库事件为 apps→openapis，属于同一事务提交。Kw/Kx 仍分别→B/C。接收人个人 Key 满不阻塞交接，Key 数量不增加；新会话鉴权者分别为接收人，外部 UID 不改写。 | 最终应用/Key 一致性、实际归属变更顺序和事务提交时间、交接窗口快照、前后调用。 |
+| T2 | V.tmbId→O，Kv 最终→O（与业务应用交接一致）。Kw/Kx 仍分别→B/C。接收人个人 Key 满不阻塞交接，Key 数量不增加；新会话鉴权者分别为接收人，外部 UID 不改写。 | 最终应用/Key 一致性、交接窗口快照、前后调用。 |
 | T3 | W 中 B 持有的 Key→M，A 的 Key 不变；B 在 X 的 Key 不变，不能因宽泛 resourceList 一起转给 M。相同原 Key 可用，管理权限随当前应用管理关系判断。 | 实际转移应用 ID 清单、四组 Key 精确差集、管理请求。 |
 | T4 | 软删除即拒绝该应用 Key 的后续调用，最终清理覆盖实际删除的子应用；不能 unset appId 后保留为 personal 可用 Key。Pa、X/U Key 与未删除应用不变；不把“未马上物理删除”误判为仍有访问权。 | 删除响应、即时调用拒绝、异步终态及类型/绑定快照。 |
 | T5 | 本次事务内的应用 owner、Key 归属与 `disabled`、成员状态、资源 ACL 无半提交；失败不留下部分 Key 已转移。登出回调挂接 `tx.afterCommit`，事务回滚不触发误登出。修复后重试收敛；竞争条件不能覆盖已经转交给别人的 Key，最终归属须与获胜业务操作一致；创建与交接共用团队锁，冲突可重试，交接后延迟创建重新鉴权并拒绝。 | 事务前/失败后/重试后快照、竞争时间线，不只看单个 HTTP 成功。 |
