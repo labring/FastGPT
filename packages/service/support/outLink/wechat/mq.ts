@@ -86,15 +86,6 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     ...(app.loginTime !== undefined ? { loginTime: app.loginTime } : {})
   };
 
-  const clearFailureCacheSafely = async () => {
-    await wechatPollingFailureCache.clear(shareId, bindingKey).catch((clearError) => {
-      logger.warn('Failed to clear Wechat polling failure cache', {
-        shareId,
-        error: String(clearError)
-      });
-    });
-  };
-
   const stopPollingWithError = async (lastError: WechatConnectionErrorType) => {
     signal.throwIfAborted();
     const updated = await outLinkRepo.markWechatPollingError({
@@ -102,8 +93,13 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
       binding,
       lastError
     });
-    // 以已提交的 Mongo CAS 结果为准，清理失败仅记录 warn 并依赖 300 秒 TTL 兜底，不覆盖停用告警或状态。
-    await clearFailureCacheSafely();
+    // 渠道已通过 CAS 停用进入终态，清理失败仅记录 warn 并依赖 300 秒 TTL 兜底，不覆盖停用告警或状态。
+    await wechatPollingFailureCache.clear(shareId, bindingKey).catch((clearError) => {
+      logger.warn('Failed to clear Wechat polling failure cache', {
+        shareId,
+        error: String(clearError)
+      });
+    });
     return updated;
   };
 
@@ -181,7 +177,8 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     throw new Error(`getUpdates API error: ret=${resp.ret} errcode=${resp.errcode}`);
   }
 
-  await clearFailureCacheSafely();
+  // 成功轮询必须先确认失败计数清零再入队或推进游标，避免旧计数残留导致后续单次抖动误停渠道。
+  await wechatPollingFailureCache.clear(shareId, bindingKey);
   signal.throwIfAborted();
 
   const messages = resp.msgs ?? [];

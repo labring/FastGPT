@@ -416,6 +416,29 @@ describe('Wechat polling worker and reconcile cron', () => {
     });
   });
 
+  it('aborts enqueue and cursor advancement when clearing failure cache fails on a healthy poll', async () => {
+    const clearError = new Error('redis unavailable');
+    mocks.clear.mockRejectedValueOnce(clearError);
+    mocks.getUpdates.mockResolvedValue({
+      ret: 0,
+      get_updates_buf: 'next-cursor',
+      msgs: [
+        {
+          message_type: 1,
+          message_id: 'message-1',
+          from_user_id: 'user-1',
+          item_list: [{ type: 1, text_item: { text: 'hello' } }]
+        }
+      ]
+    });
+    const processor = await getPollProcessor();
+
+    await expect(processor?.(job)).rejects.toBe(clearError);
+    expect(mocks.increment).not.toHaveBeenCalled();
+    expect(mocks.queueAdd).not.toHaveBeenCalled();
+    expect(mocks.advanceWechatSyncBuf).not.toHaveBeenCalled();
+  });
+
   it('continues after a local long-poll timeout without changing the failure count', async () => {
     mocks.getUpdates.mockResolvedValue(undefined);
     const processor = await getPollProcessor();
