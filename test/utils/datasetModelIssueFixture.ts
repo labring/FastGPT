@@ -11,7 +11,7 @@ export const findDatasetRawDoc = async (id: string | Types.ObjectId) => {
     value instanceof Types.ObjectId ? value.toHexString() : value;
   return {
     ...fields,
-    modelIssues,
+    ...(Object.hasOwn(row, 'modelIssues') && { modelIssues }),
     _id: _id.toHexString(),
     agentModelId: normalizeSlot(agentModelId),
     vlmModelId: normalizeSlot(vlmModelId),

@@ -8,6 +8,7 @@ import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/mode
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -476,6 +477,42 @@ describe('model issue scan with MongoDB', () => {
         { modelId: embedding, status: 'invalid', slot: 'embedding' }
       ])
     );
+  });
+
+  it('scans past a full page containing a dataset without teamId', async () => {
+    const modelId = await createModel({ isActive: false });
+    const teamId = new Types.ObjectId();
+    const tmbId = new Types.ObjectId();
+    const datasetFields = {
+      name: 'Dataset',
+      tmbId,
+      type: DatasetTypeEnum.dataset,
+      agentModelId: modelId
+    };
+    const unownedId = new Types.ObjectId();
+    const datasetIds = Array.from({ length: 500 }, () => new Types.ObjectId());
+    const datasets = getDatasetRawCollection();
+    await datasets.insertMany([
+      { ...datasetFields, _id: unownedId },
+      ...datasetIds.map((_id) => ({ ...datasetFields, _id, teamId }))
+    ]);
+
+    await scanModelIssues(
+      {
+        scope: 'system',
+        changes: { [modelId]: { initialStatus: 'active', modelScope: 'system' } }
+      },
+      assertActive
+    );
+
+    const issue = { modelId, status: 'disabled', slot: 'agent' };
+    expect(
+      await datasets.countDocuments({
+        _id: { $in: datasetIds },
+        modelIssues: { $elemMatch: issue }
+      })
+    ).toBe(datasetIds.length);
+    expect(await findDatasetRawDoc(unownedId)).not.toHaveProperty('modelIssues');
   });
 
   it('uses publication and three-slot CAS, and rechecks a same-pointer App update', async () => {

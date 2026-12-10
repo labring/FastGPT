@@ -2386,10 +2386,15 @@ export class MongoDatasetRepository
     const rows = await this.model.collection
       .find<Record<string, unknown>>(
         {
-          ...(teamId !== undefined ? { teamId: this.oid(teamId) } : {}),
+          // 在分页前排除无法按原始 BSON 归属写回的记录，避免解析后页长缩短导致漏扫。
+          _id: { $type: 'objectId', ...(afterDatasetId ? { $gt: this.oid(afterDatasetId) } : {}) },
+          teamId: {
+            $type: 'objectId',
+            $not: { $type: 'array' },
+            ...(teamId !== undefined ? { $eq: this.oid(teamId) } : {})
+          },
           deleteTime: null,
           type: { $ne: DatasetTypeEnum.folder },
-          ...(afterDatasetId ? { _id: { $gt: this.oid(afterDatasetId) } } : {}),
           ...(existingOnly
             ? { 'modelIssues.0': { $exists: true }, 'modelIssues.modelId': { $in: modelIds } }
             : buildDatasetModelReferenceFilter(modelIds))
