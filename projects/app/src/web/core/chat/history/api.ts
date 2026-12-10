@@ -1,8 +1,10 @@
 import { CHAT_GENERATION_STATUS_BATCH_SIZE } from '@fastgpt/global/core/chat/constants';
-import { ChatGenerateStatusReadSchema } from '@fastgpt/global/core/chat/schema';
 import { POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
-import { toChatAuthQueryInput } from '@/web/core/chat/utils';
+import {
+  normalizeOptionalChatGenerateStatusField,
+  toChatAuthQueryInput
+} from '@/web/core/chat/utils';
 import type {
   ChatBatchDeleteBodyType,
   DelChatHistoryType,
@@ -15,8 +17,6 @@ import type {
   UpdateHistoryBodyType
 } from '@fastgpt/global/openapi/core/chat/history/api';
 
-const OptionalChatGenerateStatusReadSchema = ChatGenerateStatusReadSchema.optional();
-
 /** 获取会话历史分页，并在读边界归一化跨版本数字生成态（未知数值降级为 done 避免轮询死锁）。 */
 export const getChatHistories = async (
   data: GetHistoriesBodyType
@@ -25,12 +25,7 @@ export const getChatHistories = async (
     url: '/core/chat/history/getHistories',
     data
   });
-  return normalizeListResponse(response, (item) => ({
-    ...item,
-    ...(item.chatGenerateStatus !== undefined
-      ? { chatGenerateStatus: OptionalChatGenerateStatusReadSchema.parse(item.chatGenerateStatus) }
-      : {})
-  }));
+  return normalizeListResponse(response, normalizeOptionalChatGenerateStatusField);
 };
 
 /**
@@ -50,18 +45,7 @@ export const getChatHistoryStatus = async (
         chatIds: chatIds.slice(offset, offset + CHAT_GENERATION_STATUS_BATCH_SIZE)
       }
     });
-    list.push(
-      ...normalizeListResponse(result, (item) => ({
-        ...item,
-        ...(item.chatGenerateStatus !== undefined
-          ? {
-              chatGenerateStatus: OptionalChatGenerateStatusReadSchema.parse(
-                item.chatGenerateStatus
-              )
-            }
-          : {})
-      })).list
-    );
+    list.push(...normalizeListResponse(result, normalizeOptionalChatGenerateStatusField).list);
   }
   return { list };
 };

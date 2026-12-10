@@ -1,5 +1,6 @@
 import type { ChatTargetInputType } from '@fastgpt/global/openapi/core/chat/api';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatGenerateStatusReadSchema } from '@fastgpt/global/core/chat/schema';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
 import { useMemo } from 'react';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
@@ -265,3 +266,21 @@ export const hasChatAuthTargetInput = (
 
 export const getAppIdFromChatTarget = (target: ChatTargetInputType) =>
   'appId' in target ? target.appId : undefined;
+
+/**
+ * 归一化聊天 HTTP 读响应中可选的跨版本数字生成态字段。
+ * 仅在字段显式存在时执行读回退（未知数值回退 `done` 防轮询死锁），避免调用方重复判空或二次包装 `.optional()`。
+ */
+export const normalizeOptionalChatGenerateStatusField = <
+  T extends { chatGenerateStatus?: unknown }
+>(
+  item: T
+): T => {
+  if (item.chatGenerateStatus === undefined) {
+    return item;
+  }
+  return {
+    ...item,
+    chatGenerateStatus: ChatGenerateStatusReadSchema.parse(item.chatGenerateStatus)
+  };
+};

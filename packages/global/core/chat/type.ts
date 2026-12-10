@@ -1,5 +1,6 @@
 import {
   ChatFileTypeReadSchema,
+  ChatFileTypeWriteSchema,
   ChatGenerateStatusReadSchema,
   ChatIdSchema,
   ChatSourceSchema
@@ -177,13 +178,17 @@ export type ChatWithAppSchema = z.infer<typeof ChatWithAppSchema>;
 /* --------- chat item ---------- */
 // User
 export const UserChatItemFileItemSchema = z.object({
-  type: ChatFileTypeReadSchema,
+  type: ChatFileTypeWriteSchema,
   name: z.string().optional(),
   // 外链附件的 null key 按缺省处理，解析后仍保持 string | undefined。
   key: optionalNullToUndefined(z.string()),
   url: z.string()
 });
 export type UserChatItemFileItemType = z.infer<typeof UserChatItemFileItemSchema>;
+
+const UserChatItemFileItemReadSchema = UserChatItemFileItemSchema.extend({
+  type: ChatFileTypeReadSchema
+});
 
 export type ChatFileStoreValue =
   | {
@@ -218,6 +223,15 @@ export const UserChatItemSchema = z.object({
   hideInUI: z.boolean().optional()
 });
 export type UserChatItemType = z.infer<typeof UserChatItemSchema>;
+
+/** 聊天记录读边界专用用户消息契约：仅在历史/记录读取侧将未知附件类型回退为 `unknown`，保持工作流调试与 CLI 入参严格。 */
+export const UserChatItemReadSchema = UserChatItemSchema.extend({
+  value: z.array(
+    UserChatItemValueItemSchema.extend({
+      file: UserChatItemFileItemReadSchema.optional()
+    })
+  )
+});
 
 // System
 export const SystemChatItemValueItemSchema = z.object({

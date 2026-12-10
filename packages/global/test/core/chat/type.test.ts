@@ -6,6 +6,7 @@ import {
   ChatSchema,
   ToolModuleResponseItemSchema,
   UserChatItemFileItemSchema,
+  UserChatItemReadSchema,
   UserChatItemValueItemSchema,
   UserChatItemSchema,
   SystemChatItemValueItemSchema,
@@ -16,6 +17,8 @@ import {
   ToolCiteLinksSchema,
   RuntimeUserPromptSchema
 } from '@fastgpt/global/core/chat/type';
+import { GetRecordsV2ResponseSchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { WorkflowDebugBodySchema } from '@fastgpt/global/openapi/core/workflow/api';
 import {
   ChatRoleEnum,
   ChatFileTypeEnum,
@@ -193,16 +196,62 @@ describe('UserChatItemFileItemSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('falls back invalid file type to unknown on read while rejecting invalid type on write', () => {
-    const result = UserChatItemFileItemSchema.safeParse({
-      type: 'future_attachment',
-      url: 'http://example.com/test.png'
+  it('keeps write/debug file types strict while falling back unknown file types on chat record read', () => {
+    // 写路径与工作流调试入参必须拒绝缺失或未知附件类型
+    expect(
+      UserChatItemFileItemSchema.safeParse({
+        type: 'future_attachment',
+        url: 'http://example.com/test.png'
+      }).success
+    ).toBe(false);
+    expect(
+      UserChatItemFileItemSchema.safeParse({
+        url: 'http://example.com/test.png'
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowDebugBodySchema.safeParse({
+        appId: '68ad85a7463006c963799a05',
+        query: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowDebugBodySchema.safeParse({
+        appId: '68ad85a7463006c963799a05',
+        history: [
+          {
+            obj: ChatRoleEnum.Human,
+            value: [{ file: { url: 'http://example.com/test.png' } }]
+          }
+        ]
+      }).success
+    ).toBe(false);
+
+    // 聊天记录读边界允许未知附件类型回退为 unknown
+    const readItem = UserChatItemReadSchema.parse({
+      obj: ChatRoleEnum.Human,
+      value: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
     });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.type).toBe(ChatFileTypeEnum.unknown);
-      expect(result.data.url).toBe('http://example.com/test.png');
-    }
+    expect(readItem.value[0]?.file?.type).toBe(ChatFileTypeEnum.unknown);
+
+    const recordsRes = GetRecordsV2ResponseSchema.parse({
+      list: [
+        {
+          dataId: 'd1',
+          obj: ChatRoleEnum.Human,
+          value: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
+        }
+      ],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null
+    });
+    const first = recordsRes.list[0];
+    expect(first?.obj === ChatRoleEnum.Human ? first.value[0]?.file?.type : undefined).toBe(
+      ChatFileTypeEnum.unknown
+    );
     expect(ChatFileTypeWriteSchema.safeParse('future_attachment').success).toBe(false);
     expect(ChatFileTypeWriteSchema.parse(ChatFileTypeEnum.image)).toBe(ChatFileTypeEnum.image);
   });

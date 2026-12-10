@@ -12,7 +12,7 @@ import {
 import {
   ChatHistoryItemResSchema,
   ChatItemMiniSchema,
-  UserChatItemSchema,
+  UserChatItemReadSchema,
   SystemChatItemSchema,
   AIChatItemSchema,
   ResponseTagItemSchema
@@ -240,7 +240,7 @@ const ChatRecordListItemShape = {
 };
 // 各角色直接扩展展示字段并保留额外元数据，让附件转换只执行一次，避免 intersection 合并原值时冲突。
 const ChatRecordListItemSchema = z.union([
-  UserChatItemSchema.extend(ChatRecordListItemShape).loose(),
+  UserChatItemReadSchema.extend(ChatRecordListItemShape).loose(),
   SystemChatItemSchema.extend(ChatRecordListItemShape).loose(),
   AIChatItemSchema.extend(ChatRecordListItemShape).loose()
 ]);
