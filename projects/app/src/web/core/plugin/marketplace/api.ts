@@ -1,5 +1,9 @@
 import { GET, POST } from '@/web/common/api/request';
-import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
 import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import {
   MarketplaceToolBaseSchema,
@@ -36,14 +40,17 @@ export const getMarketplaceTools = async (
 export const getMarketplaceToolDetail = async (
   data: GetMarketplaceToolDetailQueryType
 ): Promise<GetMarketplaceToolDetailResponseType> => {
-  const response = await GET<GetMarketplaceToolDetailResponseType>({
-    url: '/marketplace/api/tool/detail',
-    params: data
-  });
+  const response = assertResponseObject(
+    await GET<GetMarketplaceToolDetailResponseType>({
+      url: '/marketplace/api/tool/detail',
+      params: data
+    }),
+    'marketplace tool detail'
+  );
 
   return {
     ...response,
-    tools: normalizeArrayResponse(response?.tools, (item) => ({
+    tools: normalizeArrayResponse(response.tools, (item) => ({
       ...item,
       type: normalizeMarketplacePluginType(item.type)
     }))

@@ -7,24 +7,33 @@ import {
   type SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
-import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
 
 const systemMigrationPath = '/admin/migrations';
 
-/** 获取用于轮询的轻量任务列表，不包含 failedRecords 正文，并在读边界归一化跨版本状态。 */
+/** 获取用于轮询的轻量任务列表，不包含 failedRecords 正文，并在读边界校验响应结构与归一化跨版本状态。 */
 export const getSystemMigrationList = async (): Promise<SystemMigrationListResponse> => {
-  const response = await GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` });
+  const response = assertResponseObject(
+    await GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` }),
+    'system migration list'
+  );
   // 保留 JSON 时间字段原样，仅在读边界把任务与阶段跨版本状态归一化为合法枚举或 unknown。
   return {
     ...response,
-    migrations: normalizeArrayResponse(response?.migrations, (migration) => ({
-      ...migration,
-      status: SystemMigrationStatusSchema.parse(migration.status),
-      progress: normalizeArrayResponse(migration.progress, (progress) => ({
-        ...progress,
-        status: SystemMigrationStatusSchema.parse(progress.status)
-      }))
-    }))
+    migrations: normalizeArrayResponse(response.migrations, (rawMigration) => {
+      const migration = assertResponseObject(rawMigration, 'system migration item');
+      return {
+        ...migration,
+        status: SystemMigrationStatusSchema.parse(migration.status),
+        progress: normalizeArrayResponse(migration.progress, (rawProgress) => {
+          const progress = assertResponseObject(rawProgress, 'system migration progress');
+          return {
+            ...progress,
+            status: SystemMigrationStatusSchema.parse(progress.status)
+          };
+        })
+      };
+    })
   };
 };
 

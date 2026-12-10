@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
   Box,
   Button,
@@ -125,7 +125,7 @@ const getTrimmedString = (value: unknown): string | undefined => {
 };
 
 const SafeExternalLink = ({ url, label }: { url?: string; label?: string }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const trimmedUrl = getTrimmedString(url);
   if (!trimmedUrl) {
     return <Text color={'myGray.400'}>-</Text>;
@@ -173,7 +173,7 @@ const VersionsTable = ({
   onRequestDeleteVersion: (target: DeleteVersionTarget) => void;
   onCopy: (text: string, label: string) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <Box border={'1px solid'} borderColor={'myGray.200'} borderRadius={'md'} overflow={'hidden'}>
@@ -307,7 +307,7 @@ const ManifestUnavailableCard = ({
   errorMessage?: string;
   versionMeta?: AdminPluginVersionSummary;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <Box
@@ -352,7 +352,7 @@ const PluginDetailDrawer = ({
   onRequestDeleteVersion,
   onCopy
 }: PluginDetailDrawerProps) => {
-  const { t, i18n } = useTranslation();
+  const { t, i18n } = useSafeTranslation();
   const [expandedChildState, setExpandedChildState] = useState<{
     contextKey: string;
     childId: string;

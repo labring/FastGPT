@@ -25,7 +25,10 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
+import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
+import { getSystemMigrationList } from '@/web/common/system/migrations/api';
+import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
 
@@ -141,5 +144,58 @@ describe('frontend HTTP read boundary enum normalization', () => {
     ]);
     const bills = await getInvoiceBillsList();
     expect(bills.map((bill) => bill.type)).toEqual([BillTypeEnum.extraPoints, UNKNOWN_ENUM_VALUE]);
+  });
+
+  it('rejects null or malformed required outer payloads while preserving valid empty lists', async () => {
+    // 模型状态缺失外层对象、config 或 models 非数组时必须抛错，避免页面读取 data.config.enabled 崩溃
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getModelStatus()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({ models: [] });
+    await expect(getModelStatus()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({
+      config: { enabled: true, intervalMinutes: 5, webhookTokenConfigured: false },
+      summary: { enabledModels: 0, green: 0, yellow: 0, red: 0, unknown: 0 },
+      lastProbeTime: null,
+      models: []
+    });
+    await expect(getModelStatus()).resolves.toMatchObject({ models: [], summary: { unknown: 0 } });
+
+    // 手动探测返回 null 或缺少 records 数组时必须抛错，避免弹出伪成功提示
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(postModelStatusProbe()).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({
+      skipped: true,
+      startedAt: '2026-01-01T00:00:00Z',
+      records: []
+    });
+    await expect(postModelStatusProbe()).resolves.toMatchObject({ records: [] });
+
+    // 系统升级列表返回 null 或缺失 migrations/progress 数组时必须抛错，避免空数组 every() 误停轮询
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getSystemMigrationList()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({
+      migrations: [{ id: 'm1', status: 'running', progress: null }]
+    });
+    await expect(getSystemMigrationList()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({ migrations: [] });
+    await expect(getSystemMigrationList()).resolves.toEqual({ migrations: [] });
+
+    // 分页与详情接口对损坏外层结构保留失败语义，交给 usePagination / useRequest 错误处理
+    mocks.get.mockResolvedValueOnce({ total: 5, list: null });
+    await expect(
+      getChannelPageList({ pageNum: 1, pageSize: 20, channelType: 'system' })
+    ).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(getEvalItemsList({ evalId: 'e1', pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+    mocks.post.mockResolvedValueOnce({ total: 1, list: 'invalid' });
+    await expect(getInvoiceRecords({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(getInvoiceList({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({ total: 0, list: 'bad' });
+    await expect(getMarketplaceTools({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getMarketplaceToolDetail({ toolId: 't1' })).rejects.toThrow(TypeError);
   });
 });

@@ -25,7 +25,11 @@ vi.mock('@/web/common/api/request', () => ({
   DELETE: mocks.DELETE
 }));
 
-import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
 import {
   getAdminModerationPolicy,
   postAdminCheckModeration,
@@ -43,19 +47,32 @@ describe('frontend HTTP read boundary helpers', () => {
     mocks.DELETE.mockReset();
   });
 
-  it('normalizes list and array responses and degrades non-array payloads to empty arrays', () => {
+  it('normalizes valid list/array responses including empty arrays and rejects corrupted envelopes', () => {
     expect(
       normalizeListResponse({ total: 2, list: [{ v: 1 }, { v: 2 }] }, (item) => ({ v: item.v * 2 }))
     ).toEqual({
       total: 2,
       list: [{ v: 2 }, { v: 4 }]
     });
-    const malformed: { total: number; list?: { v: number }[] } = JSON.parse(
+    expect(normalizeListResponse({ total: 0, list: [] }, (item) => item)).toEqual({
+      total: 0,
+      list: []
+    });
+    expect(normalizeArrayResponse([1, 2], (v) => v + 1)).toEqual([2, 3]);
+    expect(normalizeArrayResponse([], (v) => v)).toEqual([]);
+
+    const malformedList: { total: number; list: { v: number }[] } = JSON.parse(
       '{"total":0,"list":"invalid"}'
     );
-    expect(normalizeListResponse(malformed, (item) => item)).toEqual({ total: 0, list: [] });
-    expect(normalizeArrayResponse([1, 2], (v) => v + 1)).toEqual([2, 3]);
-    expect(normalizeArrayResponse(null, (v) => v)).toEqual([]);
+    const nullList: { total: number; list: { v: number }[] } = JSON.parse('null');
+    const nullArray: number[] = JSON.parse('null');
+    const objectArray: number[] = JSON.parse('{}');
+    expect(() => normalizeListResponse(malformedList, (item) => item)).toThrow(TypeError);
+    expect(() => normalizeListResponse(nullList, (item) => item)).toThrow(TypeError);
+    expect(() => normalizeArrayResponse(nullArray, (v) => v)).toThrow(TypeError);
+    expect(() => normalizeArrayResponse(objectArray, (v) => v)).toThrow(TypeError);
+    expect(() => assertResponseObject(JSON.parse('null'), 'status')).toThrow(TypeError);
+    expect(() => assertResponseObject(JSON.parse('[]'), 'status')).toThrow(TypeError);
   });
 
   it('normalizes unknown moderation policy actions, records, and check verdicts on client reads', async () => {
