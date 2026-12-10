@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../zod/enum';
 import { AuthConfigSchema } from './schemas/auth';
 import { CommercialConfigSchema } from './schemas/commercial';
 import { FeatureConfigSchema } from './schemas/feature';
@@ -34,7 +35,9 @@ export const SYSTEM_INSTANCE_CONFIG_DOMAINS = [
 
 export type SystemInstanceConfigDomainKey = (typeof SYSTEM_INSTANCE_CONFIG_DOMAINS)[number];
 
-export const SystemInstanceConfigDomainKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_DOMAINS);
+export const SystemInstanceConfigDomainKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_DOMAINS, {
+  reason: '实例配置业务域标识，供管理端读写 API 参数与配置域白名单强校验'
+});
 
 /** 持久化 scope 包含 11 个业务域及 6 个辅助系统配置；辅助 scope 不参与表单和业务域初始化。 */
 export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
@@ -46,7 +49,9 @@ export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
   'moderationPolicy',
   'operations'
 ] as const;
-export const SystemInstanceConfigScopeKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_SCOPES);
+export const SystemInstanceConfigScopeKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_SCOPES, {
+  reason: '实例配置持久化 scope 主键枚举，供 DAL 读写契约与域寻址白名单强校验'
+});
 export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigScopeKeySchema>;
 
 /**
@@ -485,7 +490,9 @@ export const resolveSystemInstanceConfig = (
 
 export const SystemInstanceConfigUpdatedBySchema = z.strictObject({
   userId: z.string().min(1).max(128).optional(),
-  actor: z.enum(['admin', 'migration', 'system']),
+  actor: strictEnum(['admin', 'migration', 'system'], {
+    reason: '实例配置修改来源枚举，供写契约与 Mongo 集合枚举单一事实源强校验'
+  }),
   username: z.string().min(1).max(128).optional()
 });
 

@@ -2,6 +2,7 @@ import { createEnv } from '@t3-oss/env-core';
 import z from 'zod';
 import { isPhaseProductionBuild } from '@fastgpt/global/common/system/constants';
 import { BoolSchema, IntSchema, NumSchema, UrlSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { StorageVendorSchema } from '@fastgpt/global/common/system/config/schemas/storage';
 import { getRuntimeEnv, validateS3Env, validateAgentUsersEnv, validateDbEnv } from './env.util';
 import { LogLevelSchema, StorageCosProtocolSchema } from './env.const';
@@ -116,9 +117,13 @@ export const serviceEnv = createEnv({
     REDIS_URL: z.string().default('redis://default:mypassword@localhost:6379'),
 
     // 主业务数据库方言及连接配置（与下方 VectorDB 严格物理隔离）
-    DB_DIALECT: z.enum(['mongo', 'oceanbase']).default('mongo').meta({
-      description: '主业务数据库方言：mongo（默认）或 oceanbase'
-    }),
+    DB_DIALECT: strictEnum(['mongo', 'oceanbase'], {
+      reason: '启动期主业务数据库方言环境变量强校验，严禁静默降级错误方言'
+    })
+      .default('mongo')
+      .meta({
+        description: '主业务数据库方言：mongo（默认）或 oceanbase'
+      }),
 
     // Mongo
     MONGODB_URI: z
@@ -161,9 +166,13 @@ export const serviceEnv = createEnv({
       description:
         '原生全文迁移临时兼容开关。升级前开启以读取业务 Mongo 的旧全文并双写。迁移成功后移除并重启，使用当前向量库的原生全文'
     }),
-    MILVUS_LANGUAGE_IDENTIFIER: z.enum(['lingua', 'whatlang']).default('lingua').meta({
-      description: 'Milvus 语言识别引擎(BM25 analyzer): lingua(默认) | whatlang'
-    }),
+    MILVUS_LANGUAGE_IDENTIFIER: strictEnum(['lingua', 'whatlang'], {
+      reason: '启动期 Milvus 语言识别引擎环境变量强校验，非法配置必须快速失败'
+    })
+      .default('lingua')
+      .meta({
+        description: 'Milvus 语言识别引擎(BM25 analyzer): lingua(默认) | whatlang'
+      }),
     OPENGAUSS_URL: z.string().optional().meta({ description: 'openGauss 向量库连接参数' }),
 
     // 对象存储

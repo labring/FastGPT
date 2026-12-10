@@ -164,6 +164,22 @@ describe('Instance config OpenAPI schemas', () => {
     });
     expect(validRes.connected).toBe(true);
     expect(validRes.responseTimeMs).toBe(35);
+    expect(validRes.errorCode).toBeUndefined();
+
+    // 请求服务类型强校验拒绝未知值；响应错误码允许未知新旧值降级为 unknown 而不虚构缺省错误码。
+    expect(
+      ProbeConnectionBodySchema.safeParse({
+        service: 'unknown-service',
+        url: 'https://example.com'
+      }).success
+    ).toBe(false);
+    expect(
+      ProbeConnectionResponseSchema.parse({
+        connected: false,
+        responseTimeMs: 12,
+        errorCode: 'legacy_probe_error'
+      }).errorCode
+    ).toBe('unknown');
   });
 
   it('registers bodyless testSandboxPvcResize path and validates its simplified response schema', () => {

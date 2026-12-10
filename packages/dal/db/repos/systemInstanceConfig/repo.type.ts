@@ -8,6 +8,7 @@ import {
   type SystemInstanceConfigScopeKey
 } from '@fastgpt/global/common/system/config/schema';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbSession } from '../../types';
 
@@ -153,7 +154,9 @@ export type UpdateDomainByRevisionCasWriteInput = z.input<
 export const UpsertDomainOverridesWriteSchema = z.object({
   fixedId: SystemInstanceConfigWriteIdSchema.optional(),
   domain: SystemInstanceConfigScopeKeySchema,
-  mode: z.enum(['replace', 'patch']).default('replace'),
+  mode: strictEnum(['replace', 'patch'], {
+    reason: 'DAL 写路径更新模式，replace 与 patch 语义互斥，严禁静默降级'
+  }).default('replace'),
   overrides: OverridesRecordSchema.optional(),
   patchEntries: PatchOverridesRecordSchema.optional(),
   unsetOverrideKeys: z.array(OverrideDotPathKeySchema).optional(),
