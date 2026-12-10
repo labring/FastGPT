@@ -1,8 +1,11 @@
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { inputTypeValueTypeMap } from '@fastgpt/global/common/workflow/input';
-import { parseToolsetToolId } from '@fastgpt/global/core/app/tool/utils';
 import type { PluginToolSecretCollaboratorTargetType } from '@fastgpt/global/core/plugin/secret/type';
-import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
+import {
+  hasCombineToolPrefix,
+  normalizeToolSecretPluginId,
+  parseCollaboratorTarget
+} from '@fastgpt/global/core/plugin/secret/utils';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -12,9 +15,7 @@ import type {
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 
-/** 归一化工具 ID 到父级 pluginId（ToolSet 子工具共享父级密钥）。 */
-export const normalizeToolSecretPluginId = (toolId: string): string =>
-  parseToolsetToolId(toolId.trim()).parentId;
+export { hasCombineToolPrefix, normalizeToolSecretPluginId };
 
 /** 归一化工具来源，默认 system。 */
 export const normalizeToolSecretSource = (source?: string): string => {

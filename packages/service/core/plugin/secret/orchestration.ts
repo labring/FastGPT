@@ -8,6 +8,8 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
+import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { SystemToolCodec } from '@fastgpt/global/core/app/tool/systemTool/codec';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
   isDebugToolSource,
@@ -47,6 +49,7 @@ import { PluginToolSecretService } from './service';
 import {
   dedupeCollaboratorTargets,
   evaluateToolSecretValues,
+  hasCombineToolPrefix,
   normalizeToolSecretPluginId,
   normalizeToolSecretSource,
   resolveOwnerInfo,
@@ -107,9 +110,17 @@ const loadToolSecretInputList = async ({
   ignoreError?: boolean;
 }): Promise<InputConfigType[] | undefined> => {
   try {
+    const trimmedToolId = toolId.trim();
+    const normalizedSource = normalizeToolSecretSource(source);
+    // 补全未带前缀的数据库 pluginId（如 detail/update 传入的 secret.pluginId），避免 parseSystemToolId 将含连字符 ID 误判报错。
+    const lookupPluginId = hasCombineToolPrefix(trimmedToolId)
+      ? trimmedToolId
+      : normalizedSource === AppToolSourceEnum.commercial
+        ? `${AppToolSourceEnum.commercial}-${trimmedToolId}`
+        : SystemToolCodec.getDBPluginId(trimmedToolId);
     const toolDetail = await SystemToolRepo.getInstance().getSystemToolDetail({
-      pluginId: toolId,
-      source: normalizeToolSecretSource(source),
+      pluginId: lookupPluginId,
+      source: normalizedSource,
       version,
       fallbackLatestVersion: true
     });

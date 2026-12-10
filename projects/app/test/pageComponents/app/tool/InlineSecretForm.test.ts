@@ -11,12 +11,14 @@ const {
   createPluginToolSecretMock,
   updatePluginToolSecretMock,
   getPluginToolSecretDetailMock,
+  getPluginToolSecretListMock,
   toastMock,
   userStoreState
 } = vi.hoisted(() => ({
   createPluginToolSecretMock: vi.fn(),
   updatePluginToolSecretMock: vi.fn(),
   getPluginToolSecretDetailMock: vi.fn(),
+  getPluginToolSecretListMock: vi.fn(),
   toastMock: vi.fn(),
   userStoreState: {
     tmbId: 'tmb-0'
@@ -26,7 +28,8 @@ const {
 vi.mock('@/web/core/plugin/team/api', () => ({
   createPluginToolSecret: createPluginToolSecretMock,
   updatePluginToolSecret: updatePluginToolSecretMock,
-  getPluginToolSecretDetail: getPluginToolSecretDetailMock
+  getPluginToolSecretDetail: getPluginToolSecretDetailMock,
+  getPluginToolSecretList: getPluginToolSecretListMock
 }));
 
 vi.mock('@/web/common/system/useSystemStore', () => ({
@@ -450,5 +453,127 @@ describe('InlineSecretForm', () => {
       id: secretId,
       version: '1.0.0'
     });
+  });
+
+  it('supports unprefixed hyphenated toolId in draft key and notifies invalidation listeners on edit save', async () => {
+    const secretId = createEntityId();
+    const onSaved = vi.fn();
+    getPluginToolSecretDetailMock.mockResolvedValue({
+      id: secretId,
+      pluginId: 'qa-pr8787-hyph-sec',
+      source: 'system',
+      name: 'Hyphen Key',
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue
+      },
+      collaborators: [],
+      createTime: new Date().toISOString(),
+      updateTime: new Date().toISOString()
+    });
+    updatePluginToolSecretMock.mockResolvedValue({
+      id: secretId,
+      name: 'Hyphen Key'
+    });
+
+    const { useInvalidTeamSecretsMap } =
+      await import('@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap');
+    getPluginToolSecretListMock
+      .mockResolvedValueOnce({
+        mySecrets: [],
+        teamSecrets: [],
+        selectedSecretStatus: {
+          id: secretId,
+          exists: true,
+          available: false,
+          missingRequiredKeys: ['apiKey']
+        }
+      })
+      .mockResolvedValueOnce({
+        mySecrets: [],
+        teamSecrets: [],
+        selectedSecretStatus: {
+          id: secretId,
+          exists: true,
+          available: true,
+          missingRequiredKeys: []
+        }
+      });
+
+    const targets = [
+      {
+        key: 'node-1',
+        toolId: 'qa-pr8787-hyph-sec',
+        source: 'system',
+        version: '0.2.0',
+        secretId
+      }
+    ];
+    let latestInvalidMap: Record<string, boolean> = {};
+    const Observer = () => {
+      latestInvalidMap = useInvalidTeamSecretsMap({ targets, appId: 'app-1' });
+      return null;
+    };
+
+    const { dom, container } = setupDom();
+    const root = createRoot(container);
+    try {
+      // 1. 挂载 Observer（校验初始失效态）与新建态的 InlineSecretForm（带连字符无前缀 toolId 不应抛错）
+      await act(async () => {
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(Observer),
+            React.createElement(InlineSecretForm, {
+              toolId: 'qa-pr8787-hyph-sec',
+              source: 'system',
+              version: '0.2.0',
+              inputList,
+              onCancel: vi.fn(),
+              onSaved: vi.fn()
+            })
+          )
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(latestInvalidMap).toEqual({ 'node-1': true });
+
+      // 2. 切换为编辑同一个 secretId 并保存成功后，应自动通知 Observer 重新校验并清除失效态
+      await act(async () => {
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(Observer),
+            React.createElement(InlineSecretForm, {
+              toolId: 'qa-pr8787-hyph-sec',
+              source: 'system',
+              version: '0.2.0',
+              inputList,
+              secretId,
+              onCancel: vi.fn(),
+              onSaved
+            })
+          )
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      const saveButton = Array.from(container.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === 'common:Save'
+      )!;
+      await act(async () => {
+        saveButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(getPluginToolSecretListMock).toHaveBeenCalledTimes(2);
+      expect(latestInvalidMap).toEqual({ 'node-1': false });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      dom.window.close();
+    }
   });
 });

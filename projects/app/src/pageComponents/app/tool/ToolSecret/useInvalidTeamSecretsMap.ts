@@ -1,9 +1,17 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
+
+const secretMutationListeners = new Set<(secretId?: string) => void>();
+
+/** 通知已挂载的密钥有效性校验 hook：指定密钥已更新或删除，需重新校验失效状态。 */
+export const notifyTeamSecretMutated = (secretId?: string): void => {
+  const normalizedId = secretId?.trim() ? normalizeEntityId(secretId.trim()) : undefined;
+  secretMutationListeners.forEach((listener) => listener(normalizedId));
+};
 
 export type BoundTeamSecretTarget = {
   key: string;
@@ -34,6 +42,34 @@ export const useInvalidTeamSecretsMap = ({
   targets: readonly BoundTeamSecretTarget[];
   appId?: string;
 }): Record<string, boolean> => {
+  const [mutationVersion, setMutationVersion] = useState(0);
+
+  const targetSecretIdsKey = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          targets
+            .map((item) => normalizeEntityId(item.secretId.trim()))
+            .filter((id) => id.length > 0)
+        )
+      ).join('|'),
+    [targets]
+  );
+
+  useEffect(() => {
+    if (!targetSecretIdsKey) return;
+    const targetSecretIds = new Set(targetSecretIdsKey.split('|'));
+    const onMutated = (mutatedSecretId?: string) => {
+      if (!mutatedSecretId || targetSecretIds.has(mutatedSecretId)) {
+        setMutationVersion((prev) => prev + 1);
+      }
+    };
+    secretMutationListeners.add(onMutated);
+    return () => {
+      secretMutationListeners.delete(onMutated);
+    };
+  }, [targetSecretIdsKey]);
+
   const checkKey = useMemo(
     () =>
       targets
@@ -70,7 +106,7 @@ export const useInvalidTeamSecretsMap = ({
     },
     {
       manual: false,
-      refreshDeps: [checkKey, appId],
+      refreshDeps: [checkKey, appId, mutationVersion],
       errorToast: ''
     }
   );

@@ -3,6 +3,7 @@ import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import {
   decryptSystemToolSecrets,
@@ -826,5 +827,145 @@ describe('PluginToolSecret orchestration', () => {
       available: true,
       name: 'Alice Key'
     });
+  });
+
+  it('supports hyphenated tool IDs across create, list (including canInspectSelectedSecret), detail, and update', async () => {
+    const prefixedId = 'systemTool-qa-pr8787-hyph-sec';
+    const unprefixedId = 'qa-pr8787-hyph-sec';
+    const childId = 'systemTool-qa-pr8787-hyph-sec/web-search';
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+
+    const storedSecret: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: unprefixedId,
+      source: 'system',
+      name: 'Hyphen Secret',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-hyph-1', baseUrl: 'https://hyph.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+
+    const repo = createMockPluginToolSecretRepo({
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        ...storedSecret,
+        pluginId: data.pluginId,
+        source: data.source,
+        name: data.name,
+        secretsVal: data.secretsVal
+      })),
+      listAccessibleByTool: vi.fn().mockResolvedValue([]),
+      findById: vi.fn().mockResolvedValue(storedSecret),
+      updateByOwner: vi.fn().mockImplementation(async ({ data }) => ({
+        ...storedSecret,
+        ...data,
+        updateTime: new Date('2026-12-02T11:00:00.000Z')
+      }))
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    // 1. 带前缀和无前缀均能创建，且查询 SystemToolRepo 时统一补全 systemTool- 前缀
+    await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: prefixedId,
+      source: 'system',
+      name: 'Hyphen Secret',
+      collaborators: [],
+      secretsVal: { apiKey: 'sk-hyph-1' },
+      secretService,
+      loadTeamMemberMap
+    });
+    await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: unprefixedId,
+      source: 'system',
+      name: 'Hyphen Secret 2',
+      collaborators: [],
+      secretsVal: { apiKey: 'sk-hyph-2' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.getSystemToolDetail).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+    );
+    expect(mocks.getSystemToolDetail).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+    );
+
+    // 2. list 在带前缀/无前缀/子工具路径以及 canInspectSelectedSecret 场景下均正常，不因二次归一化报错
+    const { hasTeamSecretBindingInNodes } =
+      await import('@fastgpt/service/core/plugin/secret/nodeGuard');
+    const listRes = await listPluginToolSecrets({
+      teamId,
+      tmbId: memberB,
+      toolId: childId,
+      source: 'system',
+      selectedSecretId: secretId,
+      canInspectSelectedSecret: async ({ secretId: sId, pluginId: pId, source: src }) =>
+        hasTeamSecretBindingInNodes({
+          nodes: [
+            {
+              nodeId: 'n-hyph',
+              flowNodeType: FlowNodeTypeEnum.tool,
+              pluginId: childId,
+              toolConfig: { systemTool: { toolId: childId, source: 'system' } },
+              inputs: [
+                {
+                  key: 'system_input_config',
+                  value: { type: 'team', secretId: sId }
+                }
+              ]
+            }
+          ],
+          secretId: sId,
+          pluginId: pId,
+          source: src
+        }),
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(repo.listAccessibleByTool).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: unprefixedId, source: 'system' })
+    );
+    expect(listRes.selectedSecretStatus).toMatchObject({
+      id: secretId,
+      exists: true,
+      available: true,
+      name: 'Hyphen Secret'
+    });
+
+    // 3. detail 与 update 将 DB 无前缀 pluginId 传入 SystemToolRepo 前会自动补全前缀
+    mocks.getSystemToolDetail.mockClear();
+    const detail = await getPluginToolSecretDetail({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+    expect(detail.secretsVal.apiKey).toBe(SystemToolSecretMaskedValue);
+    expect(mocks.getSystemToolDetail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+    );
+
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretsVal: { apiKey: 'sk-hyph-updated' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.getSystemToolDetail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+    );
   });
 });

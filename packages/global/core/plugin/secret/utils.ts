@@ -1,4 +1,31 @@
 import type { CollaboratorIdType } from '../../../support/permission/collaborator';
+import { AppToolSourceEnum } from '../../app/tool/constants';
+import { parseToolsetToolId, splitToolsetToolPluginId } from '../../app/tool/utils';
+
+const KNOWN_COMBINE_TOOL_PREFIXES = [
+  `${AppToolSourceEnum.systemTool}-`,
+  `${AppToolSourceEnum.commercial}-`,
+  `${AppToolSourceEnum.mcp}-`,
+  `${AppToolSourceEnum.http}-`,
+  `${AppToolSourceEnum.personal}-`,
+  'community-'
+] as const;
+
+/** 判断工具 ID 是否已携带已知组合前缀，避免对无前缀的含连字符 ID 误拆分。 */
+export const hasCombineToolPrefix = (id: string): boolean =>
+  KNOWN_COMBINE_TOOL_PREFIXES.some((prefix) => id.startsWith(prefix));
+
+/**
+ * 幂等地将工具 ID 归一化到父级 pluginId（ToolSet 子工具共享父级密钥）。
+ * 既支持带前缀的组合 ID（如 `systemTool-bocha-search/web`），也支持已剥离前缀或原始无前缀 ID（如 `bocha-search`）。
+ */
+export const normalizeToolSecretPluginId = (toolId: string): string => {
+  const trimmed = toolId.trim();
+  if (!trimmed) return '';
+  return hasCombineToolPrefix(trimmed)
+    ? parseToolsetToolId(trimmed).parentId
+    : splitToolsetToolPluginId(trimmed).parentId;
+};
 
 export type ParsedCollaboratorTarget = {
   kind: 'tmbId' | 'groupId' | 'orgId';

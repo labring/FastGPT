@@ -17,8 +17,10 @@ import {
   DEFAULT_USER_AVATAR
 } from '@fastgpt/global/common/system/constants';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { parseToolsetToolId } from '@fastgpt/global/core/app/tool/utils';
-import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
+import {
+  normalizeToolSecretPluginId,
+  parseCollaboratorTarget
+} from '@fastgpt/global/core/plugin/secret/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
   PluginToolSecretCollaboratorItemType,
@@ -37,6 +39,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { notifyTeamSecretMutated } from './useInvalidTeamSecretsMap';
 
 type InlineSecretCreateDraft = {
   name: string;
@@ -57,7 +60,7 @@ const getCreateSecretDraftKey = ({
   toolId: string;
   source?: string;
 }) => {
-  const parentId = parseToolsetToolId(toolId).parentId || toolId;
+  const parentId = normalizeToolSecretPluginId(toolId) || toolId;
   const normalizedSource = source?.trim() || 'system';
   return `${teamId ?? ''}:${tmbId ?? ''}:${parentId}:${normalizedSource}`;
 };
@@ -383,7 +386,9 @@ const InlineSecretForm = ({
     {
       onSuccess(result) {
         if (!result) return;
-        if (!isEdit) {
+        if (isEdit) {
+          notifyTeamSecretMutated(result.id);
+        } else {
           createSecretDraftMap.delete(createDraftKey);
           setName('');
           setValues({});

@@ -13,6 +13,7 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import React, { useMemo, useState } from 'react';
 import InlineSecretForm from './InlineSecretForm';
 import ToolSecretCard from './ToolSecretCard';
+import { notifyTeamSecretMutated } from './useInvalidTeamSecretsMap';
 
 export type ManagedToolSecretsListProps = {
   toolId: string;
@@ -91,6 +92,7 @@ const ManagedToolSecretsList = ({
         if (editingId === deletedId) {
           setEditingId(null);
         }
+        notifyTeamSecretMutated(deletedId);
         toast({
           status: 'success',
           title: t('common:delete_success')

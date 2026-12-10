@@ -42,6 +42,7 @@ import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/consta
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import ManagedToolSecretsList from './ToolSecret/ManagedToolSecretsList';
 import { SecretRadioDot } from './ToolSecret/ToolSecretCard';
+import { notifyTeamSecretMutated } from './ToolSecret/useInvalidTeamSecretsMap';
 
 export type ToolParamsFormType = {
   type: SystemToolSecretInputTypeEnum;
@@ -539,7 +540,17 @@ export const SecretInputForm = ({
     <Box
       as={onSubmit ? 'form' : 'div'}
       id={formId}
-      onSubmit={onSubmit ? handleSubmit((data) => onSubmit(normalizeFormValue(data))) : undefined}
+      onSubmit={
+        onSubmit
+          ? handleSubmit((data) => {
+              const normalized = normalizeFormValue(data);
+              if (normalized.type === SystemToolSecretInputTypeEnum.team && normalized.secretId) {
+                notifyTeamSecretMutated(normalized.secretId);
+              }
+              onSubmit(normalized);
+            })
+          : undefined
+      }
     >
       <>
         {showTitle && (

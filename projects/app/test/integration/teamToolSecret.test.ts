@@ -1379,4 +1379,153 @@ describe('Team tool secret end-to-end integration', () => {
       ).rejects.toThrow('Team plugins do not support system secrets');
     });
   });
+
+  describe('Hyphenated pluginId normalization end-to-end', () => {
+    it('handles hyphenated pluginId across create, list (with/without appId), detail, update, and runtime resolution', async () => {
+      const prefixedId = 'systemTool-bocha-search';
+      const unprefixedId = 'bocha-search';
+      const getDetailSpy = vi.mocked(SystemToolRepo.getInstance().getSystemToolDetail);
+
+      // 1. 带前缀与无前缀均可创建成功，且传入 SystemToolRepo 的 pluginId 统一带有 systemTool- 前缀
+      const createPrefixedRes = await Call(secretCreateHandler, {
+        auth: memberA,
+        body: {
+          toolId: prefixedId,
+          source: 'system',
+          version: 'v1',
+          name: 'Bocha Key Prefixed',
+          collaborators: [{ tmbId: memberB.tmbId }],
+          secretsVal: { apiKey: 'sk-bocha-1', baseUrl: 'https://bocha.example.com' }
+        }
+      });
+      expect(createPrefixedRes.code).toBe(200);
+      const secretId1 = createPrefixedRes.data.id;
+
+      const createUnprefixedRes = await Call(secretCreateHandler, {
+        auth: memberA,
+        body: {
+          toolId: unprefixedId,
+          source: 'system',
+          version: 'v1',
+          name: 'Bocha Key Unprefixed',
+          collaborators: [],
+          secretsVal: { apiKey: 'sk-bocha-2' }
+        }
+      });
+      expect(createUnprefixedRes.code).toBe(200);
+      const secretId2 = createUnprefixedRes.data.id;
+
+      expect(getDetailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+      );
+
+      // 2. list 在带前缀与无前缀查询下均可正常返回，不报 Invalid tool id
+      const listPrefixed = await Call(secretListHandler, {
+        auth: memberA,
+        query: { pluginId: prefixedId, source: 'system', version: 'v1' }
+      });
+      expect(listPrefixed.code).toBe(200);
+      expect(listPrefixed.data.mySecrets.map((item) => item.id)).toEqual(
+        expect.arrayContaining([secretId1, secretId2])
+      );
+
+      const listUnprefixed = await Call(secretListHandler, {
+        auth: memberB,
+        query: { pluginId: unprefixedId, source: 'system', version: 'v1' }
+      });
+      expect(listUnprefixed.code).toBe(200);
+      expect(listUnprefixed.data.teamSecrets.map((item) => item.id)).toEqual([secretId1]);
+
+      // 3. 绑定私有密钥到应用后，协作者带 appId + selectedSecretId 查询 list（触发 canInspectSelectedSecret -> nodeGuard 二次归一化）正常返回
+      const appRes = await Call(appCreateHandler, {
+        auth: memberA,
+        body: {
+          name: 'Hyphenated Tool App',
+          type: AppTypeEnum.workflow,
+          nodes: buildWorkflowNodes({
+            toolId: prefixedId,
+            toolSecretConfig: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: secretId2
+            }
+          }),
+          edges: []
+        }
+      });
+      expect(appRes.code).toBe(200);
+      const appId = appRes.data;
+
+      await grantAppRole({
+        teamId: teamOwner.teamId,
+        appId,
+        tmbId: memberB.tmbId,
+        role: WriteRoleVal
+      });
+
+      const inspectRes = await Call(secretListHandler, {
+        auth: memberB,
+        query: {
+          pluginId: prefixedId,
+          source: 'system',
+          version: 'v1',
+          appId,
+          selectedSecretId: secretId2
+        }
+      });
+      expect(inspectRes.code).toBe(200);
+      expect(inspectRes.data.selectedSecretStatus).toMatchObject({
+        id: secretId2,
+        exists: true,
+        available: true,
+        name: 'Bocha Key Unprefixed'
+      });
+
+      // 4. detail 与 update（传入 secretsVal）自动补全前缀后正常加载 schema 并更新
+      getDetailSpy.mockClear();
+      const detailRes = await Call(secretDetailHandler, {
+        auth: memberA,
+        query: { id: secretId2, version: 'v1' }
+      });
+      expect(detailRes.code).toBe(200);
+      expect(detailRes.data.secretsVal.apiKey).toBe(SystemToolSecretMaskedValue);
+      expect(getDetailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+      );
+
+      getDetailSpy.mockClear();
+      const updateRes = await Call(secretUpdateHandler, {
+        auth: memberA,
+        body: {
+          id: secretId2,
+          version: 'v1',
+          secretsVal: {
+            apiKey: 'sk-bocha-2-updated',
+            baseUrl: 'https://bocha-v2.example.com'
+          }
+        }
+      });
+      expect(updateRes.code).toBe(200);
+      expect(getDetailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginId: prefixedId, source: 'system' })
+      );
+
+      const resolved = await resolveSystemToolInputConfig({
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: secretId2
+        },
+        teamId: teamOwner.teamId,
+        toolId: prefixedId,
+        runtimeToolSource: 'system',
+        inputList: jsonSchema2SecretInput({ jsonSchema: SEARXNG_V1_SCHEMA as any })
+      });
+      expect(resolved).toEqual({
+        useSystemKey: false,
+        inputConfigParams: {
+          apiKey: 'sk-bocha-2-updated',
+          baseUrl: 'https://bocha-v2.example.com'
+        }
+      });
+    });
+  });
 });

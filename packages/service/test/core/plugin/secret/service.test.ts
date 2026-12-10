@@ -43,11 +43,23 @@ const makeSecretDoc = (
 };
 
 describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
-  it('normalizes toolId to parent pluginId and defaults source to system', () => {
+  it('normalizes toolId to parent pluginId idempotently (including hyphenated IDs) and defaults source to system', () => {
     expect(normalizeToolSecretPluginId('systemTool-dalle3')).toBe('dalle3');
     expect(normalizeToolSecretPluginId('systemTool-github/createIssue')).toBe('github');
     expect(normalizeToolSecretPluginId('commercial-search/web')).toBe('search');
     expect(normalizeToolSecretPluginId('plainTool')).toBe('plainTool');
+
+    // 带连字符插件 ID：前缀、无前缀、子工具及二次归一化均应幂等返回父级 ID
+    expect(normalizeToolSecretPluginId('systemTool-bocha-search')).toBe('bocha-search');
+    expect(normalizeToolSecretPluginId('bocha-search')).toBe('bocha-search');
+    expect(normalizeToolSecretPluginId('systemTool-bocha-search/web-search')).toBe('bocha-search');
+    expect(normalizeToolSecretPluginId('bocha-search/web-search')).toBe('bocha-search');
+    expect(normalizeToolSecretPluginId('commercial-my-tool/sub')).toBe('my-tool');
+    expect(normalizeToolSecretPluginId('community-old-tool/sub')).toBe('old-tool');
+    expect(
+      normalizeToolSecretPluginId(normalizeToolSecretPluginId('systemTool-bocha-search'))
+    ).toBe('bocha-search');
+    expect(() => normalizeToolSecretPluginId('systemTool-')).toThrow('toolId not found');
 
     expect(normalizeToolSecretSource()).toBe('system');
     expect(normalizeToolSecretSource('   ')).toBe('system');

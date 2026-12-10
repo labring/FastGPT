@@ -760,4 +760,43 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       secretId: sharedSecret._id
     });
   });
+
+  it('matches hyphenated pluginId regardless of systemTool- prefix in binding checks', () => {
+    const secretId = createEntityId();
+    const nodes = [
+      makeToolNode({
+        toolId: 'systemTool-qa-pr8787-hyph-sec/sub',
+        secretId
+      })
+    ];
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes,
+        secretId,
+        pluginId: 'qa-pr8787-hyph-sec',
+        source: 'system'
+      })
+    ).toBe(true);
+
+    expect(
+      hasTeamSecretBindingInSelectedTools({
+        tools: [
+          {
+            pluginId: 'systemTool-qa-pr8787-hyph-sec/sub',
+            source: 'system',
+            inputs: {
+              [NodeInputKeyEnum.systemInputConfig]: {
+                type: SystemToolSecretInputTypeEnum.team,
+                secretId
+              }
+            }
+          }
+        ],
+        secretId,
+        pluginId: 'qa-pr8787-hyph-sec',
+        source: 'system'
+      })
+    ).toBe(true);
+  });
 });
