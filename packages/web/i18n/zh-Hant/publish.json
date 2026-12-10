@@ -64,6 +64,7 @@
   "wechat.error.invalid_url": "微信服務位址不受支援，請重新掃碼。",
   "wechat.error.private_address": "微信網域解析為非公網 IP，請檢查 DNS 後重新登入。",
   "wechat.error.request_failed": "微信請求連續失敗，請檢查容器是否可直連微信後重新登入。",
+  "wechat.error.session_expired": "微信登入會話已過期，請重新登入。",
   "wechat.status.offline": "離線",
   "wechat.status.online": "線上",
   "wechat.status_check_failed": "狀態檢查失敗，請重試",

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { createWechatOutlinkAdapter } from '@fastgpt/service/support/outLink/wechat/adapter';
+import { ILinkClient } from '@fastgpt/service/support/outLink/wechat/ilinkClient';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -28,6 +31,21 @@ import { getWorkflowFileLimits } from '@fastgpt/service/core/workflow/utils/file
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
+
+const mockLogger = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mockLogger
+  };
+});
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   AppCollectionName: 'apps',
@@ -79,7 +97,8 @@ vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
   assertTeamFrequencyLimit: vi.fn()
 }));
-vi.mock('@fastgpt/service/support/outLink/tools', () => ({
+vi.mock('@fastgpt/service/support/outLink/tools', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/outLink/tools')>()),
   addOutLinkUsage: vi.fn()
 }));
 vi.mock('@fastgpt/global/core/workflow/runtime/utils', async (importOriginal) => {
@@ -484,6 +503,81 @@ describe('runOutlinkRuntime', () => {
       responseChatItemId: message.messageId,
       error
     });
+  });
+
+  it('logs expected UserError responder failures as warn while preserving chat errorMsg', async () => {
+    const respond = vi.fn(async (stream: AsyncIterable<OutlinkResponseEvent>) => {
+      for await (const event of stream) {
+        if (event.type === 'done') {
+          throw new UserError('session expired', 'WeChat session expired');
+        }
+      }
+    });
+
+    await expect(runOutlinkRuntime({ outLinkConfig, message, respond })).resolves.toEqual({
+      status: 'handled'
+    });
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Outlink responder failed',
+      expect.objectContaining({
+        shareId: outLinkConfig.shareId,
+        chatId: message.chatId,
+        messageId: message.messageId
+      })
+    );
+    expect(finalizeChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorMsg: 'WeChat session expired'
+      })
+    );
+  });
+
+  it('does not retry sendMessage or log errmsg across the real Wechat responder chain on -14', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue('{"errcode":-14,"errmsg":"session timeout: upstream-secret"}')
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const adapter = createWechatOutlinkAdapter({
+        client: new ILinkClient('https://ilinkai.weixin.qq.com', 'bot-token'),
+        appId: 'app-id',
+        jobData: {
+          shareId: outLinkConfig.shareId,
+          userId: message.chatUserId,
+          contextToken: 'context-1',
+          lastMsgId: message.messageId,
+          items: [{ type: 1, text_item: { text: 'hello' } }]
+        }
+      });
+
+      await expect(
+        runOutlinkRuntime({
+          outLinkConfig,
+          message: await adapter.normalizeMessage(),
+          respond: adapter.respond
+        })
+      ).resolves.toEqual({ status: 'handled' });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Outlink responder failed',
+        expect.objectContaining({
+          shareId: outLinkConfig.shareId
+        })
+      );
+      expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('upstream-secret');
+      expect(finalizeChatRound).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorMsg: 'publish:wechat.error.session_expired'
+        })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
