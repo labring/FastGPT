@@ -646,13 +646,6 @@ export type DatasetCollectionPausedTrainingItemDTO = z.infer<
   typeof DatasetCollectionPausedTrainingItemReadSchema
 >;
 
-/** 拼音排序键回填迁移原始读取记录（原样保留历史脏 `name` / `nameSortKey` 供 CAS 精确比对）。 */
-export type DatasetCollectionNameSortKeyRawRecord = {
-  _id: string;
-  name: unknown;
-  nameSortKey: unknown;
-};
-
 /* ============ DB-Agnostic Write Schemas & Query Filter Types ============ */
 
 /** 新建集合写契约（强制携带 `nameSortKey`，确保写入期排序索引零漂移）。 */
@@ -1072,9 +1065,6 @@ export type DatasetCollectionRepository = {
   unsetLegacySystemRootParentRef: (
     params: { datasetId: string; apiFileParentId: string } & DbWriteOptions
   ) => Promise<void>;
-  listLegacySystemRootRefs: (
-    params: { apiFileId: string; limit?: number } & DbReadOptions
-  ) => Promise<DatasetCollectionIdDatasetDTO[]>;
 
   /* ---- 检索、列表、归档、审计与标签 ---- */
   findNonFolderIdsByDatasetIds: (
@@ -1380,23 +1370,4 @@ export type DatasetCollectionRepository = {
       cancelParse: boolean;
     } & DbWriteOptions
   ) => Promise<boolean>;
-
-  /* ---- 拼音排序键回填迁移 ---- */
-  readNameSortKeyBackfillBounds: (
-    params?: DbReadOptions
-  ) => Promise<{ endId: string | null; total: number }>;
-  listNameSortKeyBackfillIds: (
-    params: { endId: string; afterId: string | null; limit: number } & DbReadOptions
-  ) => Promise<string[]>;
-  listNameSortKeyRecordsByIds: (
-    params: { ids: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetCollectionNameSortKeyRawRecord[]>;
-  casBulkSetNameSortKeys: (
-    params: {
-      items: readonly { id: string; expectedName: unknown; nameSortKey: string }[];
-    } & DbWriteOptions
-  ) => Promise<{ matchedCount: number; modifiedCount: number }>;
-  listNameSortKeyValidationBatch: (
-    params: { endId: string; afterId: string | null; limit: number } & DbReadOptions
-  ) => Promise<DatasetCollectionNameSortKeyRawRecord[]>;
 };

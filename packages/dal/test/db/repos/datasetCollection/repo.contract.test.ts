@@ -118,11 +118,27 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(reloaded?.metadata).toEqual({ source: 'upload' });
     expect(Object.prototype.hasOwnProperty.call(reloaded, 'nameSortKey')).toBe(false);
 
-    // 确保底层确实落库了最新的 nameSortKey
-    const rawRecords = await repo.listNameSortKeyRecordsByIds({ ids: [presetId] });
-    expect(rawRecords).toEqual([
-      { _id: presetId, name: 'Alpha Doc', nameSortKey: '0:a:1:alpha doc' }
-    ]);
+    // 通过名称索引排序验证底层确实落库了最新的 nameSortKey（原 0:d:1:doc a 会排在 Beta 之后）
+    const [beta] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Beta Doc',
+          nameSortKey: '0:b:1:beta doc'
+        }
+      ]
+    });
+    const sorted = await repo.listPage({
+      filter: { teamId, datasetId, parentId: null },
+      sortBy: 'name',
+      sortOrder: 'asc',
+      offset: 0,
+      limit: 10
+    });
+    expect(sorted.map((item) => item._id)).toEqual([presetId, beta._id]);
 
     // chunkImagePrefixId 原子初始化与核验
     const prefix = await repo.ensureChunkImagePrefixId({
@@ -914,55 +930,6 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const deletedCount = await repo.deleteByIds({ teamId, collectionIds: allIds });
     expect(deletedCount).toBe(total);
   });
-
-  it('supports nameSortKey backfill CAS and preserves readPreference/readConcern on replica queries', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const datasetId = createEntityId();
-    const id1 = createEntityId();
-
-    await ctx.insertRawRow({
-      table: DatasetColCollectionName,
-      row: {
-        _id: new Types.ObjectId(id1),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        parentId: null,
-        type: DatasetCollectionTypeEnum.file,
-        name: 'Original Name',
-        createTime: new Date(),
-        updateTime: new Date()
-      }
-    });
-
-    const bounds = await repo.readNameSortKeyBackfillBounds();
-    expect(bounds).toEqual({ endId: id1, total: 1 });
-    expect(await repo.listNameSortKeyBackfillIds({ endId: id1, afterId: null, limit: 10 })).toEqual(
-      [id1]
-    );
-
-    // CAS 错配名称不写入
-    const missed = await repo.casBulkSetNameSortKeys({
-      items: [{ id: id1, expectedName: 'Other Name', nameSortKey: '0:o:1:other' }]
-    });
-    expect(missed).toEqual({ matchedCount: 0, modifiedCount: 0 });
-
-    // CAS 精确匹配写入
-    const hit = await repo.casBulkSetNameSortKeys({
-      items: [{ id: id1, expectedName: 'Original Name', nameSortKey: '0:o:1:original name' }]
-    });
-    expect(hit).toEqual({ matchedCount: 1, modifiedCount: 1 });
-
-    const validated = await repo.listNameSortKeyValidationBatch({
-      endId: id1,
-      afterId: null,
-      limit: 10
-    });
-    expect(validated).toEqual([
-      { _id: id1, name: 'Original Name', nameSortKey: '0:o:1:original name' }
-    ]);
-  });
 });
 
 describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase 1A hybrid isolation', () => {
@@ -1085,7 +1052,6 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
       const findSpy = vi.spyOn(model, 'find');
       const findOneSpy = vi.spyOn(model, 'findOne');
       const modelBulkWriteSpy = vi.spyOn(model, 'bulkWrite');
-      const nativeBulkWriteSpy = vi.spyOn(model.collection, 'bulkWrite');
       const getCallOptions = (spy: { mock: { lastCall?: unknown[] } }) =>
         spy.mock.lastCall?.[2] as { readPreference?: unknown; readConcern?: unknown } | undefined;
       const getBulkWriteOptions = (spy: { mock: { lastCall?: unknown[] } }) =>
@@ -1142,28 +1108,10 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
           { repos: [DatasetCollectionRepoToken] }
         );
         expect(getBulkWriteOptions(modelBulkWriteSpy)?.ordered).toBe(true);
-
-        await repo.casBulkSetNameSortKeys({
-          items: [{ id: updateTargetId, expectedName: 'Missing', nameSortKey: '0:m:1:missing' }]
-        });
-        expect(getBulkWriteOptions(nativeBulkWriteSpy)?.ordered).toBe(false);
-
-        await runInTransaction(
-          (tx) =>
-            repo.casBulkSetNameSortKeys({
-              items: [
-                { id: updateTargetId, expectedName: 'Missing', nameSortKey: '0:m:1:missing' }
-              ],
-              tx
-            }),
-          { repos: [DatasetCollectionRepoToken] }
-        );
-        expect(getBulkWriteOptions(nativeBulkWriteSpy)?.ordered).toBe(true);
       } finally {
         findSpy.mockRestore();
         findOneSpy.mockRestore();
         modelBulkWriteSpy.mockRestore();
-        nativeBulkWriteSpy.mockRestore();
       }
     } finally {
       await harness.close();

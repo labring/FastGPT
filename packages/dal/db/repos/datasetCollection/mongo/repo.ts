@@ -86,7 +86,6 @@ import {
   type DatasetCollectionListSortBy,
   type DatasetCollectionListSortOrder,
   type DatasetCollectionMoveSourceStateDTO,
-  type DatasetCollectionNameSortKeyRawRecord,
   type DatasetCollectionParentLinkDTO,
   type DatasetCollectionParseTaskDTO,
   type DatasetCollectionPathNodeDTO,
@@ -310,7 +309,6 @@ const PAUSED_TRAINING_ITEM_PROJECTION = {
   'training.status': 1,
   'training.pausedAt': 1
 } as const;
-const NAME_SORT_KEY_RAW_PROJECTION = { _id: 1, name: 1, nameSortKey: 1 } as const;
 
 type ReplicaMongoReadOpts = MongoReadOpts & {
   readConcern?: { level: 'local' };
@@ -2638,37 +2636,6 @@ export class MongoDatasetCollectionRepository
     );
   }
 
-  async listLegacySystemRootRefs({
-    apiFileId,
-    limit,
-    tx,
-    useReadReplica
-  }: { apiFileId: string; limit?: number } & DbReadOptions): Promise<
-    DatasetCollectionIdDatasetDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!apiFileId) {
-      return [];
-    }
-
-    const rows = await this.model
-      .find(
-        {
-          $or: [{ apiFileId }, { apiFileParentId: apiFileId }]
-        },
-        ID_DATASET_PROJECTION,
-        {
-          ...readOpts,
-          sort: { _id: 1 },
-          ...(limit !== undefined
-            ? { limit: clampQueryLimit(limit, { defaultLimit: 50, maxLimit: 1000 }) }
-            : {})
-        }
-      )
-      .lean();
-    return this.parseList(rows, DatasetCollectionIdDatasetReadSchema);
-  }
-
   /* ============ 5. 检索、列表、归档、审计与标签 ============ */
 
   async findNonFolderIdsByDatasetIds({
@@ -4685,178 +4652,5 @@ export class MongoDatasetCollectionRepository
       txOpts
     );
     return res.matchedCount > 0;
-  }
-
-  /* ============ 7. 拼音排序键回填迁移 ============ */
-
-  async readNameSortKeyBackfillBounds(
-    options: DbReadOptions = {}
-  ): Promise<{ endId: string | null; total: number }> {
-    const readOpts = this.readOpts(options);
-    const last = await this.model.collection.findOne(
-      {},
-      { projection: ID_PROJECTION, sort: { _id: -1 }, ...readOpts }
-    );
-    const endId = last !== null ? normalizeEntityId(String(last._id)) : null;
-    if (endId === null) {
-      return { endId: null, total: 0 };
-    }
-    const total = await this.model.collection.countDocuments(
-      { _id: { $lte: this.oid(endId) } },
-      readOpts
-    );
-    return { endId, total };
-  }
-
-  async listNameSortKeyBackfillIds({
-    endId,
-    afterId,
-    limit,
-    tx,
-    useReadReplica
-  }: { endId: string; afterId: string | null; limit: number } & DbReadOptions): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    const afterOid = afterId !== null ? this.tryOid(afterId) : null;
-    if (endOid === null || (afterId !== null && afterOid === null)) {
-      return [];
-    }
-
-    const safeLimit = clampQueryLimit(limit, { defaultLimit: 500, maxLimit: 10_000 });
-    const records = await this.model.collection
-      .find(
-        {
-          _id: {
-            $lte: endOid,
-            ...(afterOid !== null ? { $gt: afterOid } : {})
-          }
-        },
-        { projection: ID_PROJECTION, ...readOpts }
-      )
-      .sort({ _id: 1 })
-      .hint({ _id: 1 })
-      .limit(safeLimit)
-      .toArray();
-    return records.map((record) => normalizeEntityId(String(record._id)));
-  }
-
-  async listNameSortKeyRecordsByIds({
-    ids,
-    tx,
-    useReadReplica
-  }: { ids: readonly string[] } & DbReadOptions): Promise<DatasetCollectionNameSortKeyRawRecord[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const oids = this.validUniqueOids(ids);
-    if (oids.length === 0) {
-      return [];
-    }
-
-    const records: DatasetCollectionNameSortKeyRawRecord[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const rawDocs = await this.model.collection
-        .find(
-          { _id: buildEqOrInFilter(chunk) },
-          { projection: NAME_SORT_KEY_RAW_PROJECTION, ...readOpts }
-        )
-        .toArray();
-      for (const raw of rawDocs) {
-        records.push({
-          _id: normalizeEntityId(String(raw._id)),
-          name: raw.name,
-          nameSortKey: raw.nameSortKey
-        });
-      }
-    }
-    return records;
-  }
-
-  async casBulkSetNameSortKeys({
-    items,
-    tx
-  }: {
-    items: readonly { id: string; expectedName: unknown; nameSortKey: string }[];
-  } & DbWriteOptions): Promise<{ matchedCount: number; modifiedCount: number }> {
-    const txOpts = this.txOpts(tx);
-    if (items.length === 0) {
-      return { matchedCount: 0, modifiedCount: 0 };
-    }
-
-    const operations: Array<{
-      updateOne: {
-        filter: Record<string, unknown>;
-        update: { $set: { nameSortKey: string } };
-      };
-    }> = [];
-    for (const item of items) {
-      const idOid = this.tryOid(item.id);
-      if (idOid === null) continue;
-      operations.push({
-        updateOne: {
-          filter: {
-            _id: idOid,
-            // 按原值精确比对，避免并发改名时写入过期排序键，并防止异常对象值被解释为查询运算符。
-            name: item.expectedName === undefined ? { $exists: false } : { $eq: item.expectedName }
-          },
-          update: {
-            $set: {
-              nameSortKey: item.nameSortKey
-            }
-          }
-        }
-      });
-    }
-
-    if (operations.length === 0) {
-      return { matchedCount: 0, modifiedCount: 0 };
-    }
-
-    let matchedCount = 0;
-    let modifiedCount = 0;
-    // 活跃事务内批量写强制 ordered: true，避免并行/乱序破坏事务一致性。
-    const ordered = this.isInActiveTransaction(txOpts);
-    for (const chunk of this.chunkBatch(operations, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const result = await this.model.collection.bulkWrite(chunk, { ordered, ...txOpts });
-      matchedCount += result.matchedCount ?? 0;
-      modifiedCount += result.modifiedCount ?? 0;
-    }
-    return { matchedCount, modifiedCount };
-  }
-
-  async listNameSortKeyValidationBatch({
-    endId,
-    afterId,
-    limit,
-    tx,
-    useReadReplica
-  }: { endId: string; afterId: string | null; limit: number } & DbReadOptions): Promise<
-    DatasetCollectionNameSortKeyRawRecord[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    const afterOid = afterId !== null ? this.tryOid(afterId) : null;
-    if (endOid === null || (afterId !== null && afterOid === null)) {
-      return [];
-    }
-
-    const safeLimit = clampQueryLimit(limit, { defaultLimit: 500, maxLimit: 10_000 });
-    const rawDocs = await this.model.collection
-      .find(
-        {
-          _id: {
-            $lte: endOid,
-            ...(afterOid !== null ? { $gt: afterOid } : {})
-          }
-        },
-        { projection: NAME_SORT_KEY_RAW_PROJECTION, ...readOpts }
-      )
-      .sort({ _id: 1 })
-      .hint({ _id: 1 })
-      .limit(safeLimit)
-      .toArray();
-    return rawDocs.map((raw) => ({
-      _id: normalizeEntityId(String(raw._id)),
-      name: raw.name,
-      nameSortKey: raw.nameSortKey
-    }));
   }
 }
