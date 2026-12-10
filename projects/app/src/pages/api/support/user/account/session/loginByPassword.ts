@@ -1,6 +1,7 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   LoginByPasswordBodySchema,
+  LoginSuccessResponseSchema,
   type LoginByPasswordBodyType,
   type LoginByPasswordResponseType
 } from '@fastgpt/global/openapi/support/user/account/login/api';
@@ -87,12 +88,14 @@ async function handler(
     return loginResult;
   }
 
-  return finishPasswordLogin({
-    ...loginResult,
-    username,
-    req,
-    res
-  });
+  return LoginSuccessResponseSchema.parse(
+    await finishPasswordLogin({
+      ...loginResult,
+      username,
+      req,
+      res
+    })
+  );
 }
 
 export default NextAPI(handler);

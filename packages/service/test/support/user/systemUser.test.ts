@@ -78,7 +78,11 @@ describe('system user initialization and agent user check', () => {
 
     userRepoOverrides.findIdByUsername = vi.fn(async () => null);
     userRepoOverrides.markInactiveIfStatusMissing = vi.fn(async () => true);
-    userRepoOverrides.create = vi.fn(async () => ({ _id: 'root-id', username: 'root' }));
+    userRepoOverrides.create = vi.fn(async () => ({
+      _id: 'root-id',
+      username: 'root',
+      status: UserStatusEnum.active
+    }));
     userRepoOverrides.listUsernamesByUsernames = vi.fn(async () => []);
     userRepoOverrides.createMany = vi.fn(async () => []);
     teamMemberRepoOverrides.createMany = vi.fn(async () => []);
@@ -130,8 +134,8 @@ describe('system user initialization and agent user check', () => {
       ]);
 
     userRepoOverrides.createMany = vi.fn(async () => [
-      { _id: 'user-a', username: 'agent-a' },
-      { _id: 'user-b', username: 'agent-b' }
+      { _id: 'user-a', username: 'agent-a', status: UserStatusEnum.active },
+      { _id: 'user-b', username: 'agent-b', status: UserStatusEnum.active }
     ]);
 
     teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => ['tmb-a', 'tmb-b']);
@@ -196,7 +200,11 @@ describe('system user initialization and agent user check', () => {
   it('creates root with the fixed default password and as unactivated', async () => {
     mutableServiceEnv.AGENT_USERS = undefined;
     userRepoOverrides.findIdByUsername = vi.fn(async () => null);
-    userRepoOverrides.create = vi.fn(async () => ({ _id: 'root-id', username: 'root' }));
+    userRepoOverrides.create = vi.fn(async () => ({
+      _id: 'root-id',
+      username: 'root',
+      status: UserStatusEnum.inactive
+    }));
 
     await initSystemUser();
 

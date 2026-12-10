@@ -6,7 +6,11 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { UserSchema } from '@fastgpt/global/support/user/type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { getUserDetail, getUsernameMap } from '@fastgpt/service/support/user/controller';
+import {
+  getUserDetail,
+  getUsernameMap,
+  type UserDetailType
+} from '@fastgpt/service/support/user/controller';
 import { createDefaultTeam } from '@fastgpt/service/support/user/team/controller';
 
 // 本测试需要真实的 mongoSessionRun 来跑事务，其余测试文件对它的全局 mock 在这里要被撤销。
@@ -56,7 +60,7 @@ describe('getUserDetail status', () => {
           { $set: { status: badStatus } }
         );
 
-      const detail = await getUserDetail({ userId: userWithBadStatus._id });
+      const detail: UserDetailType = await getUserDetail({ userId: userWithBadStatus._id });
       expect(detail.status).toBe(UNKNOWN_ENUM_VALUE);
       expect(() => UserSchema.parse(detail)).toThrow();
     }

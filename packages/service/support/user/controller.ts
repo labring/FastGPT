@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import type { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { getTmbInfoByTmbId } from './team/controller';
@@ -31,6 +32,16 @@ export async function getUsernameMap(
 }
 
 /**
+ * 服务端内部用户详情读取契约：
+ * - 如实保留持久化不可识别状态（`UNKNOWN_ENUM_VALUE`）与原始语言字符串，避免通过类型断言掩盖未知分支；
+ * - 对外接口出口须经过 `OpenAPIUserSchema.parse` / `LoginSuccessResponseSchema.parse` 等边界校验。
+ */
+export type UserDetailType = Omit<UserType, 'status' | 'language'> & {
+  status: UserStatusEnum | typeof UNKNOWN_ENUM_VALUE;
+  language: string;
+};
+
+/**
  * 加载用户及团队详情；tmb 失效时回退到用户可用团队。
  * 只有显式传入创建回调的登录流程，才允许在没有可用团队时补建团队。
  */
@@ -49,7 +60,7 @@ export async function getUserDetail({
     userId: string;
     session?: ClientSession;
   }) => Promise<string | null | undefined>;
-}): Promise<UserType> {
+}): Promise<UserDetailType> {
   const tmb = await (async () => {
     if (tmbId) {
       try {
@@ -92,15 +103,15 @@ export async function getUserDetail({
   return {
     _id: user._id,
     username: user.username,
-    // 仅在持久化 status 缺省时对齐旧 Mongoose 默认 'active'；显式 null/未知枚举保持原样透传给外层 OpenAPI UserSchema 校验。
-    status: (user.status === undefined ? UserStatusEnum.active : user.status) as UserType['status'],
+    // 仅在持久化 status 缺省时对齐旧 Mongoose 默认 'active'；显式 null/未知枚举如实返回 UNKNOWN_ENUM_VALUE，交由外层 OpenAPI UserSchema 边界校验。
+    status: user.status === undefined ? UserStatusEnum.active : user.status,
     avatar: tmb.avatar,
     timezone: user.timezone ?? 'Asia/Shanghai',
     team,
     permission,
     contact: user.contact,
-    // 透传持久化原始语言值，由外层 OpenAPI UserSchema / LangEnum 契约统一兜底回退，保持与旧 Mongoose 一致。
-    language: (user.language ?? LangEnum.zh_CN) as UserType['language'],
+    // 如实透传持久化原始语言字符串，由外层 OpenAPI UserSchema / LangEnum 契约统一兜底回退，保持与旧 Mongoose 一致。
+    language: user.language ?? LangEnum.zh_CN,
     tags: user.tags ?? [],
     ...(accountCancellation
       ? { accountCancellation: formatTeamAccountCancellationSummary(accountCancellation) }

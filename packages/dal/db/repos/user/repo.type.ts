@@ -154,9 +154,11 @@ const UserBaseReadSchema = z.object({
   avatar: optionalStringSchema
 });
 
-export const UserReadSchema = UserBaseReadSchema.transform(
+/** 写入返回专用的完整用户领域读模型（`create`/`createMany` 保证返回严格 `UserStatus`，绝不暴露 `password` 散列）。 */
+export const UserReadSchema = UserBaseReadSchema.extend({
+  status: UserStatusWriteSchema
+}).transform(
   ({
-    status,
     createTime,
     passwordUpdateTime,
     openaiAccount,
@@ -170,12 +172,13 @@ export const UserReadSchema = UserBaseReadSchema.transform(
     meta,
     avatar,
     _id,
-    username
+    username,
+    status
   }) => ({
     _id,
     username,
+    status,
     ...omitUndefinedFields({
-      status,
       createTime,
       passwordUpdateTime,
       openaiAccount,
@@ -294,7 +297,7 @@ export const UserPasswordVerificationReadSchema = z.object({
 });
 export type UserPasswordVerificationDTO = z.infer<typeof UserPasswordVerificationReadSchema>;
 
-/** 用户详情聚合窄 Read Schema（供 `getUserDetail` 组装 `UserType`，绝不透出密码散列）。 */
+/** 用户详情聚合窄 Read Schema（供 `getUserDetail` 组装 `UserDetailType`，绝不透出密码散列）。 */
 export const UserDetailReadSchema = UserBaseReadSchema.pick({
   _id: true,
   username: true,

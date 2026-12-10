@@ -102,6 +102,11 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
         password: ''
       }
     });
+    const emptyPasswordStatus: UserStatusEnum = emptyPasswordUser.status;
+    expect(emptyPasswordStatus).toBe(UserStatusEnum.active);
+    expect((await repo.findIdentityStatusById({ id: emptyPasswordUser._id }))?.status).toBe(
+      UserStatusEnum.active
+    );
     expect((await repo.findDetailById({ id: emptyPasswordUser._id }))?.hasPassword).toBe(false);
     expect((await repo.findPasswordCheckById({ id: userId }))?.hasPassword).toBe(true);
 
@@ -114,15 +119,17 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       (err: unknown) => err instanceof DbUniqueConflictError && err.constraint === 'username'
     );
 
-    // 空数组安全返回且跨分片 (>500) 有序创建
+    // 空数组安全返回且跨分片 (>500) 有序创建，缺省 status 默认落库并严格返回 active
     expect(await repo.createMany({ items: [] })).toEqual([]);
     const bulkCount = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
     const bulkItems = Array.from({ length: bulkCount }, (_, idx) => ({
       username: `bulk-user-${idx}`,
-      status: UserStatusEnum.active
+      ...(idx === 0 ? {} : { status: UserStatusEnum.active })
     }));
     const insertedBulk = await repo.createMany({ items: bulkItems });
     expect(insertedBulk).toHaveLength(bulkCount);
+    const firstBulkStatus: UserStatusEnum = insertedBulk[0]!.status;
+    expect(firstBulkStatus).toBe(UserStatusEnum.active);
     expect(insertedBulk.map((item) => item.username)).toEqual(
       bulkItems.map((item) => item.username)
     );

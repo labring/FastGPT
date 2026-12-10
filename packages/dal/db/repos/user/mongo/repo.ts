@@ -193,7 +193,8 @@ export class MongoUserRepository
       username: parsed.username,
       password:
         parsed.password !== undefined ? hashUserPasswordForStorage(parsed.password) : undefined,
-      status: parsed.status,
+      // 显式对齐 Mongo Schema default: active，确保 create/createMany 写入返回严格合法枚举值。
+      status: parsed.status ?? UserStatusEnum.active,
       passwordUpdateTime: parsed.passwordUpdateTime,
       createTime: parsed.createTime,
       timezone: parsed.timezone,
