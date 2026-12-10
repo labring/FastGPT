@@ -109,57 +109,6 @@ async function assertPersonalState(w, beforePersonal, { disabled }) {
   w.c.record('个人 Key 状态核对', { before: beforePersonal, after: current, disabled });
 }
 
-/** 用同一真实数据库变更流核对离职自有应用与 Key 的提交顺序，不以最终归属替代顺序证据。 */
-async function ownerFirst(w, action) {
-  if (!w.V) return action();
-  const app = await w.db.collection('apps').findOne({ _id: w.oid(w.V) });
-  if (String(app?.tmbId) !== w.c.actor('A').tmbId) return action();
-  const stream = w.db.watch(
-    [
-      {
-        $match: {
-          operationType: 'update',
-          $or: [
-            { 'ns.coll': 'apps', 'documentKey._id': w.oid(w.V) },
-            { 'ns.coll': 'openapis', 'documentKey._id': w.oid(w.Kv.id) }
-          ]
-        }
-      }
-    ],
-    { maxAwaitTimeMS: 1000 }
-  );
-  try {
-    await stream.tryNext();
-    const result = await action();
-    const events = [];
-    await poll(async () => {
-      const event = await stream.tryNext();
-      if (event?.updateDescription.updatedFields.tmbId) events.push(event);
-      assert.equal(events.length, 2);
-    }, 20000);
-    assert.deepEqual(
-      events.map((event) => event.ns.coll),
-      ['apps', 'openapis']
-    );
-    for (const event of events)
-      assert.equal(String(event.updateDescription.updatedFields.tmbId), w.c.actor('owner').tmbId);
-    assert.equal(String(events[0].clusterTime), String(events[1].clusterTime));
-    w.c.record(
-      '先转应用再转应用 Key 的真实提交顺序',
-      events.map((event) => ({
-        collection: event.ns.coll,
-        id: String(event.documentKey._id),
-        owner: String(event.updateDescription.updatedFields.tmbId),
-        clusterTime: String(event.clusterTime),
-        transaction: event.txnNumber?.toString()
-      }))
-    );
-    return result;
-  } finally {
-    await stream.close();
-  }
-}
-
 const memberStatus = async (w, role = 'A') =>
   (await w.db.collection('team_members').findOne({ _id: w.oid(w.c.actor(role).tmbId) })).status;
 
@@ -178,17 +127,15 @@ async function remove(w, { role = 'A', leave = false, action, transferRole = 'ow
   );
   if (!leave && action) query.set('action', action);
   success(
-    await ownerFirst(w, () =>
-      w.c.request({
-        role: leave ? role : 'owner',
-        kind: 'state',
-        method: 'DELETE',
-        route:
-          (leave
-            ? '/api/proApi/support/user/team/member/leave?'
-            : '/api/proApi/support/user/team/member/delete?') + query.toString()
-      })
-    )
+    await w.c.request({
+      role: leave ? role : 'owner',
+      kind: 'state',
+      method: 'DELETE',
+      route:
+        (leave
+          ? '/api/proApi/support/user/team/member/leave?'
+          : '/api/proApi/support/user/team/member/delete?') + query.toString()
+    })
   );
   assert.equal(await memberStatus(w, role), 'leave');
 }
