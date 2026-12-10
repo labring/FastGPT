@@ -197,6 +197,16 @@ describe('list outlink anonymous access', () => {
         type: PublishChannelEnum.share,
         usagePoints: 0,
         limit: {}
+      },
+      {
+        _id: '68ad85a7463006c963799a08',
+        shareId: 'legacy-share-no-limit',
+        teamId: foreignTeamId,
+        tmbId: id,
+        appId: id,
+        name: 'legacy-without-limit',
+        type: PublishChannelEnum.share,
+        usagePoints: 0
       }
     ]);
 
@@ -211,6 +221,13 @@ describe('list outlink anonymous access', () => {
       showCite: false,
       showWholeResponse: true,
       allowAnonymous: true,
+      limit: {
+        QPM: 1000,
+        maxUsagePoints: -1
+      }
+    });
+    expect(result[1]).toMatchObject({
+      shareId: 'legacy-share-no-limit',
       limit: {
         QPM: 1000,
         maxUsagePoints: -1

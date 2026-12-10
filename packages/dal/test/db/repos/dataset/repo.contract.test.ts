@@ -575,6 +575,102 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       await repo.lockCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
     ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
 
+    // 历史无类型 Object 存量兼容：apiDatasetServer 含 null 子字段/半截子配置、空 websiteConfig 或废弃顶层字段脏值时，
+    // 读路径必须宽容归一化，避免 findById 500 或 list/ACL 传播静默跳行；顶层非对象脏值仍必须 Fail-Fast。
+    const legacyNullServerParentId = createEntityId();
+    const legacyNullServerDocId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyNullServerDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: new Types.ObjectId(legacyNullServerParentId),
+        type: DatasetTypeEnum.apiDataset,
+        name: 'Legacy Null Subfields KB',
+        websiteConfig: {},
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'legacy-api.example.com', authorization: null, basePath: null },
+          feishuServer: null,
+          yuqueServer: { broken: true },
+          permissionSync: true
+        },
+        apiServer: { malformed: 123 },
+        feishuServer: {},
+        deleteTime: null
+      }
+    });
+    const loadedLegacyServer = await repo.findById({ id: legacyNullServerDocId, teamId });
+    expect(loadedLegacyServer?.websiteConfig).toBeUndefined();
+    expect(loadedLegacyServer?.apiServer).toBeUndefined();
+    expect(loadedLegacyServer?.feishuServer).toBeUndefined();
+    expect(loadedLegacyServer?.apiDatasetServer).toEqual({
+      apiServer: { baseUrl: 'https://legacy-api.example.com' },
+      permissionSync: true
+    });
+    expect(
+      await repo.listCollectionPermissionStatesByParents({
+        teamId,
+        parentIds: [legacyNullServerParentId]
+      })
+    ).toContainEqual(
+      expect.objectContaining({
+        _id: legacyNullServerDocId,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://legacy-api.example.com' },
+          permissionSync: true
+        }
+      })
+    );
+    await expect(repo.findById({ id: corruptedApiDocId, teamId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    // 删库/权限传播/成员交接关键列表遇到结构损坏行必须 Fail-Fast，不能静默跳行导致漏删或漏同步
+    const strictTeamId = createEntityId();
+    const strictOwnerId = createEntityId();
+    const strictParentId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(strictTeamId),
+        tmbId: new Types.ObjectId(strictOwnerId),
+        parentId: new Types.ObjectId(strictParentId),
+        type: 'unknown-corrupted-type',
+        name: 'Corrupted Child',
+        inheritPermission: 'not-a-boolean',
+        deleteTime: null
+      }
+    });
+    await expect(
+      repo.listDirectTreeChildren({ teamId: strictTeamId, parentIds: [strictParentId] })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    await expect(
+      repo.listCollectionPermissionStatesByParents({
+        teamId: strictTeamId,
+        parentIds: [strictParentId]
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    await expect(
+      repo.listTransferItemsByOwner({ teamId: strictTeamId, tmbId: strictOwnerId })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    const corruptedParentTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(corruptedParentTeamId),
+        tmbId: new Types.ObjectId(strictOwnerId),
+        parentId: 'invalid-parent-id',
+        type: DatasetTypeEnum.dataset,
+        name: 'Corrupted Parent'
+      }
+    });
+    await expect(
+      repo.listIdParentsByTeam({ teamId: corruptedParentTeamId })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
     // 目录窄投影隔离：缺失 name 的旧目录仍能进入 listFolderHierarchyNodes；损坏 ancestorIds 的旧目录仍能进入 findFolderPathNodeById
     const namelessFolderId = createEntityId();
     const dirtyAncestorFolderId = createEntityId();

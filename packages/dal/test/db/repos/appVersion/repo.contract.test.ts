@@ -1130,6 +1130,30 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(names).toHaveLength(6);
 
+        // 历史空串 tmbId 与损坏 referenceSnapshots 草稿：读路径宽容降级为 undefined，允许重新保存覆盖自愈
+        const selfHealAppId = createEntityId();
+        const selfHealDraftId = createEntityId();
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(selfHealDraftId),
+            appId: new Types.ObjectId(selfHealAppId),
+            tmbId: '',
+            time: new Date('2026-06-02T00:00:00.000Z'),
+            nodes: [makeNode('draft-self-heal')],
+            edges: [],
+            referenceSnapshots: ['corrupted-legacy-snapshot'],
+            isPublish: false
+          }
+        });
+        const loadedDraft = await repo.findLatestByAppId({ appId: selfHealAppId });
+        expect(loadedDraft).toMatchObject({
+          _id: selfHealDraftId,
+          appId: selfHealAppId,
+          tmbId: undefined,
+          referenceSnapshots: undefined
+        });
+
         // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
         const page = await repo.findPageByAppId({ appId });
         expect(page.total).toBe(6);

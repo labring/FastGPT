@@ -1,14 +1,9 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { ensureHttpProtocol } from '@fastgpt/global/common/string/url';
+import { BoolSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
-import {
-  ApiDatasetServerPatchSchema,
-  APIFileServerSchema,
-  DingtalkServerSchema,
-  FeishuServerSchema,
-  YuqueServerSchema
-} from '@fastgpt/global/core/dataset/apiDataset/type';
+import { ApiDatasetServerPatchSchema } from '@fastgpt/global/core/dataset/apiDataset/type';
 import {
   ChunkSettingModeEnum,
   ChunkTriggerConfigTypeEnum,
@@ -25,7 +20,7 @@ import {
   DatasetVectorIndexStateSchema,
   type DatasetVectorData
 } from '@fastgpt/global/core/dataset/vectorData/type';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 知识库类型严格枚举（决定目录树、权限继承与同步分发路径，不可静默降级）。 */
@@ -45,11 +40,91 @@ export const DatasetVectorIndexStateStrictSchema = strictEnum(DatasetVectorIndex
 });
 export type DatasetVectorIndexState = NonNullable<DatasetVectorData['pgIndex']>;
 
+const optionalNullToUndefinedString = optionalNullToUndefined(z.string());
+
+/**
+ * 兼容旧版无类型 Mongoose `Object` 存量文档中的半截/空对象子配置：
+ * - `null`/`undefined` 归一为 `undefined`；
+ * - 合法对象完成归一化后返回，缺失必填字段或类型损坏的历史子对象降级为 `undefined`，避免阻断整条知识库读取。
+ */
+const tolerantLegacyObjectField = <TSchema extends z.ZodTypeAny>(schema: TSchema) =>
+  z.preprocess((value) => {
+    if (value === null || value === undefined) return undefined;
+    const parsed = schema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  }, schema.optional());
+
 /** 网站知识库配置读模型。 */
 const DatasetWebsiteConfigReadSchema = z.object({
   url: z.string(),
   selector: nullishToDefault(z.string(), 'body')
 });
+
+/** 第三方知识库子配置读契约（宽出严进：兼容存量 `null` 可选子字段并保留 `baseUrl` 协议归一化）。 */
+const DatasetApiFileServerReadSchema = z
+  .object({
+    baseUrl: z.string().overwrite(ensureHttpProtocol),
+    authorization: optionalNullToUndefinedString,
+    basePath: optionalNullToUndefinedString
+  })
+  .transform(({ baseUrl, ...optionalFields }) => ({
+    baseUrl,
+    ...omitUndefinedFields(optionalFields)
+  }));
+
+const DatasetFeishuServerReadSchema = z
+  .object({
+    appId: z.string(),
+    appSecret: optionalNullToUndefinedString,
+    folderToken: z.string()
+  })
+  .transform(({ appId, folderToken, ...optionalFields }) => ({
+    appId,
+    folderToken,
+    ...omitUndefinedFields(optionalFields)
+  }));
+
+const DatasetYuqueServerReadSchema = z
+  .object({
+    userId: z.string(),
+    token: optionalNullToUndefinedString,
+    basePath: optionalNullToUndefinedString
+  })
+  .transform(({ userId, ...optionalFields }) => ({
+    userId,
+    ...omitUndefinedFields(optionalFields)
+  }));
+
+const DatasetDingtalkServerReadSchema = z
+  .object({
+    appKey: z.string(),
+    appSecret: optionalNullToUndefinedString,
+    userId: z.string(),
+    operatorId: optionalNullToUndefinedString,
+    workspaceId: optionalNullToUndefinedString,
+    rootNodeId: optionalNullToUndefinedString,
+    workspaceName: optionalNullToUndefinedString
+  })
+  .transform(({ appKey, userId, ...optionalFields }) => ({
+    appKey,
+    userId,
+    ...omitUndefinedFields(optionalFields)
+  }));
+
+/**
+ * 知识库外部来源配置读模型（宽出严进）：
+ * - 顶层非对象脏值（如字符串/数组）仍触发 Fail-Fast `DbRecordCorruptedError`；
+ * - 对象形态下兼容旧无类型 `Object` 存量文档中的 `null` 子字段、遗留半截子配置对象，以及目录上的脏 `permissionSync` 字段以便清除。
+ */
+const DatasetApiDatasetServerReadSchema = z
+  .object({
+    apiServer: tolerantLegacyObjectField(DatasetApiFileServerReadSchema),
+    feishuServer: tolerantLegacyObjectField(DatasetFeishuServerReadSchema),
+    yuqueServer: tolerantLegacyObjectField(DatasetYuqueServerReadSchema),
+    dingtalkServer: tolerantLegacyObjectField(DatasetDingtalkServerReadSchema),
+    permissionSync: optionalNullToUndefined(BoolSchema)
+  })
+  .transform((value) => omitUndefinedFields(value));
 
 /** 分块配置读模型（兼容历史缺省/未知枚举与空值，不因旧脏值阻断读取）。 */
 const DatasetChunkSettingsReadSchema = z.object({
@@ -114,22 +189,22 @@ export const DatasetReadSchema = z.object({
   agentModelId: optionalNullToUndefined(z.string()),
   vlmModel: optionalNullToUndefined(z.string()),
   vlmModelId: optionalNullToUndefined(z.string()),
-  websiteConfig: optionalNullToUndefined(DatasetWebsiteConfigReadSchema),
+  websiteConfig: tolerantLegacyObjectField(DatasetWebsiteConfigReadSchema),
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
   sangforFileParseConfig: optionalNullToUndefined(DatasetSangforFileParseConfigReadSchema),
   inheritPermission: nullishToDefault(z.boolean(), true),
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
-  apiDatasetServer: optionalNullToUndefined(ApiDatasetServerPatchSchema),
+  apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
   deleteTime: PersistedDateSchema.nullish(),
   autoSync: optionalNullToUndefined(z.boolean()),
   syncAll: optionalNullToUndefined(z.boolean()),
   externalReadUrl: optionalNullToUndefined(z.string()),
   defaultPermission: optionalNullToUndefined(z.number()),
-  apiServer: optionalNullToUndefined(APIFileServerSchema),
-  feishuServer: optionalNullToUndefined(FeishuServerSchema),
-  yuqueServer: optionalNullToUndefined(YuqueServerSchema),
-  dingtalkServer: optionalNullToUndefined(DingtalkServerSchema)
+  apiServer: tolerantLegacyObjectField(DatasetApiFileServerReadSchema),
+  feishuServer: tolerantLegacyObjectField(DatasetFeishuServerReadSchema),
+  yuqueServer: tolerantLegacyObjectField(DatasetYuqueServerReadSchema),
+  dingtalkServer: tolerantLegacyObjectField(DatasetDingtalkServerReadSchema)
 });
 export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
 

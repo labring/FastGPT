@@ -461,6 +461,38 @@ export class MongoDatasetRepository
     return super.parseList(rows.map(normalizeLegacyTopLevelObjectIds), customSchema);
   }
 
+  /** 面向权限传播/删库/交接等权威集合的分片 `$in` 查询：逐行 Fail-Fast，禁止静默跳过损坏行导致分支遗漏。 */
+  private async findManyByInChunksStrict<TValue, TSchema extends z.ZodTypeAny>({
+    values,
+    buildFilter,
+    projection,
+    chunkSize,
+    readSchema,
+    readOpts
+  }: {
+    values: readonly TValue[];
+    buildFilter: (inFilter: TValue | { $in: TValue[] }) => FilterQuery<DatasetMongoDoc>;
+    projection: Record<string, 1>;
+    chunkSize: number;
+    readSchema: TSchema;
+    readOpts: ReturnType<MongoDatasetRepository['readOpts']>;
+  }): Promise<z.output<TSchema>[]> {
+    if (values.length === 0) {
+      return [];
+    }
+
+    const parsedRows: z.output<TSchema>[] = [];
+    for (const chunk of this.chunkBatch(values, chunkSize)) {
+      const docs = await this.model
+        .find(buildFilter(buildEqOrInFilter(chunk)), projection, readOpts)
+        .lean();
+      for (const doc of docs) {
+        parsedRows.push(this.parseRow(doc, readSchema));
+      }
+    }
+    return parsedRows;
+  }
+
   private getSubtreeNodeViewConfig(view: DatasetSubtreeNodeView) {
     switch (view) {
       case 'id':
@@ -946,7 +978,8 @@ export class MongoDatasetRepository
     }
 
     const docs = await this.model.find({ teamId: teamOid }, ID_PARENT_PROJECTION, readOpts).lean();
-    return this.parseList(docs, DatasetIdParentReadSchema);
+    // 团队删库根节点枚举必须逐行 Fail-Fast，防止静默丢行遗漏整棵子树清理。
+    return docs.map((doc) => this.parseRow(doc, DatasetIdParentReadSchema));
   }
 
   async findParentLinkById({
@@ -1234,7 +1267,8 @@ export class MongoDatasetRepository
       return [];
     }
 
-    return this.findManyByInChunks({
+    // 权限树级联展开禁止 Warn & Skip 静默丢行，避免遗漏子目录权限同步。
+    return this.findManyByInChunksStrict({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: TREE_NODE_PROJECTION,
@@ -1910,7 +1944,8 @@ export class MongoDatasetRepository
       return [];
     }
 
-    return this.findManyByInChunks({
+    // 跨树集合 ACL 传播按层展开禁止 Warn & Skip，避免静默跳过子节点及其整棵子树。
+    return this.findManyByInChunksStrict({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: COLLECTION_PERMISSION_STATE_PROJECTION,
@@ -2747,7 +2782,8 @@ export class MongoDatasetRepository
     const docs = await this.model
       .find({ teamId: teamOid, tmbId: tmbOid }, TRANSFER_ITEM_PROJECTION, readOpts)
       .lean();
-    return this.parseList(docs, DatasetTransferItemReadSchema);
+    // 成员离职资产交接必须逐行 Fail-Fast，避免静默漏转归属知识库。
+    return docs.map((doc) => this.parseRow(doc, DatasetTransferItemReadSchema));
   }
 
   async transferOwnerById({

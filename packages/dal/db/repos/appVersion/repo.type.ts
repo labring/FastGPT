@@ -86,9 +86,20 @@ const ValidatedAppResourcesReadSchema = z.preprocess(
     .optional()
 );
 
+/** 历史 `tmbId` 为物理字符串字段：兼容缺失、`null` 与空串 `''`（v4.8.6 无作者或早期脏记录），归约为 `undefined`。 */
+const LegacyOptionalTmbIdReadSchema = z.preprocess(
+  (value) => (value === null || value === '' ? undefined : value),
+  EntityIdSchema.optional()
+);
+
+/** 历史 `referenceSnapshots` 读容错契约：损坏的旧草稿快照降级为 `undefined` 以便重新保存覆盖自愈，写路径仍强校验。 */
+const TolerantReferenceSnapshotsReadSchema = optionalNullToUndefined(
+  WorkflowReferenceSnapshotsSchema
+).catch(undefined);
+
 /**
  * AppVersion 领域读模型契约：
- * - `tmbId` 兼容物理 String、历史 ObjectId 以及 v4.8.6 无作者版本（缺省/`null` 归约为 `undefined`）；
+ * - `tmbId` 兼容物理 String、历史 ObjectId 以及 v4.8.6 无作者版本（缺省/`null`/空串归约为 `undefined`）；
  * - `nodes` / `edges` / `chatConfig` / `resources` 保留历史原始形态（`unknown[]` / `Record<string, unknown>`），
  *   由现有迁移与资源解析函数（`normalizeAppWorkflow` / `resolveStoredAppResources`）收窄与回退；
  * - `time` / `versionName` / `referenceSnapshots` / `isPublish` / `isAutoSave` / `resourceRefs`
@@ -96,13 +107,13 @@ const ValidatedAppResourcesReadSchema = z.preprocess(
  */
 export const AppVersionReadSchema = z.object({
   _id: EntityIdSchema,
-  tmbId: optionalNullToUndefined(EntityIdSchema),
+  tmbId: LegacyOptionalTmbIdReadSchema,
   appId: EntityIdSchema,
   time: optionalNullToUndefined(PersistedDateSchema),
   nodes: nullishToDefault(z.array(z.unknown()), () => []),
   edges: nullishToDefault(z.array(z.unknown()), () => []),
   chatConfig: optionalNullToUndefined(PlainRecordSchema),
-  referenceSnapshots: optionalNullToUndefined(WorkflowReferenceSnapshotsSchema),
+  referenceSnapshots: TolerantReferenceSnapshotsReadSchema,
   isPublish: optionalNullToUndefined(z.boolean()),
   isAutoSave: optionalNullToUndefined(z.boolean()),
   versionName: optionalNullToUndefined(z.string()),
