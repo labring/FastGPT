@@ -5,10 +5,11 @@ import {
   normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageSourceReadSchema } from '@fastgpt/global/support/wallet/usage/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -178,8 +179,8 @@ const UsageDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  // 兼容存量或滚动升级期间出现的未知来源，读路径回退为 'unknown' 避免列表页静默丢行并与 total 口径漂移。
-  source: fallbackEnum(UsageSourceEnum),
+  // 复用共享用量来源读契约，存量或滚动升级期间的未知来源统一回退为 'unknown'，避免列表页静默丢行并与 total 口径漂移。
+  source: UsageSourceReadSchema,
   appName: nullishToDefault(z.string(), ''),
   totalPoints: nullishToDefault(FiniteNumericReadSchema, 0),
   time: PersistedDateSchema,

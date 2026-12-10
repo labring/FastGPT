@@ -32,6 +32,8 @@ import { BillSchema } from '../../../../support/wallet/bill/type';
 import { InvoiceStatusEnum } from '../../../../support/wallet/bill/invoice/constants';
 import { SubTypeEnum } from '../../../../support/wallet/sub/constants';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
+import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
+import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
 
 describe('wallet OpenAPI contracts', () => {
   const routes = {
@@ -69,6 +71,10 @@ describe('wallet OpenAPI contracts', () => {
   );
 
   it('degrades unknown usage source in response while keeping request enum filters strict', () => {
+    expect(UsageSourceReadSchema.parse(UsageSourceEnum.fastgpt)).toBe(UsageSourceEnum.fastgpt);
+    expect(UsageSourceReadSchema.parse('legacy_custom_source')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(UsageSourceReadSchema.parse(null)).toBe(UNKNOWN_ENUM_VALUE);
+
     const parsedItem = UsageListItemSchema.parse({
       id: '68ee0bd23d17260b7829b139',
       time: '2026-01-01T08:00:00.000Z',
@@ -88,9 +94,27 @@ describe('wallet OpenAPI contracts', () => {
         unit: 'year'
       }).success
     ).toBe(false);
+
+    const parsedFilterOptions = UsageFilterOptionsBodySchema.parse({
+      subjectFilter: { type: 'member', ids: [] },
+      extraFutureField: 'ignored'
+    });
+    expect(parsedFilterOptions).toEqual({
+      intent: 'options',
+      expectedScope: 'team',
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(parsedFilterOptions).not.toHaveProperty('extraFutureField');
+
     expect(
       UsageFilterOptionsBodySchema.safeParse({
         intent: 'unknown_intent',
+        subjectFilter: { type: 'member', ids: [] }
+      }).success
+    ).toBe(false);
+    expect(
+      UsageFilterOptionsBodySchema.safeParse({
+        expectedScope: 'invalid',
         subjectFilter: { type: 'member', ids: [] }
       }).success
     ).toBe(false);

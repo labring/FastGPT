@@ -1,8 +1,9 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
-import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
+import { strictEnum } from '../../../../common/zod/enum';
 import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
+import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import {
   UsageCommonFiltersSchema,
@@ -95,7 +96,7 @@ export const UsageListItemSchema = z
       description: '使用时间'
     }),
     appName: z.string().meta({ example: '客服助手', description: '应用名称' }),
-    source: fallbackEnum(UsageSourceEnum).meta({
+    source: UsageSourceReadSchema.meta({
       example: UsageSourceEnum.fastgpt,
       description: '使用来源'
     }),
@@ -194,7 +195,7 @@ export const ExportUsageContentSchema = z.string().meta({
 
 export type ExportUsageContentType = z.infer<typeof ExportUsageContentSchema>;
 
-export const UsageFilterOptionsBodySchema = z.strictObject({
+export const UsageFilterOptionsBodySchema = z.object({
   intent: strictEnum(['options', 'validate'], {
     reason: '筛选选项接口操作意图协议入参，拒绝未知操作意图'
   })
