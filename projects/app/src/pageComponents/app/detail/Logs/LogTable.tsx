@@ -442,7 +442,7 @@ const LogTable = ({
     setSelectedItems((items) => items.filter(({ chatId }) => changes.get(chatId) !== null));
   };
 
-  const closeDetail = (changes: LogFeedbackChange[] = []) => {
+  const closeDetail = (changes: LogFeedbackChange[]) => {
     setDetailLogData((current) => (current === detailLogData ? undefined : current));
     const current = latestParams.current;
     if (!detailLogData || !changes.length || current?.appId !== detailLogData.appId) return;
