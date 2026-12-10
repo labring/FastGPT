@@ -25,7 +25,6 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { DAL_MONGO_COLLECTION_NAMES } from '../../../../db/repos/_catalog/mongoCollectionNames';
 import {
   TeamMemberCollectionName,
   teamMemberMongoCollection
@@ -242,6 +241,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       teamId,
       name: 'Owner'
     });
+    expect(await repo.findIdentityById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      teamId,
+      userId: ownerUserId
+    });
     expect(await repo.findIdentityAndNameById({ id: ownerTmbId })).toEqual({
       _id: ownerTmbId,
       teamId,
@@ -345,10 +349,71 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       expect(legacyFull?.status).toBeUndefined();
       expect('nameSortKey' in (legacyFull ?? {})).toBe(false);
       expect('defaultTeam' in (legacyFull ?? {})).toBe(false);
+
+      // 非字符串 name 与 avatar（如历史脏数据）在 listByTeam、findByTeamAndId、listIdsByTeam、findIdentityById 中均不得丢行或抛错
+      const badDisplayTmbId = createEntityId();
+      const badDisplayUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(badDisplayTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(badDisplayUserId),
+          name: 99999,
+          avatar: { url: 'invalid-object' },
+          status: TeamMemberStatusEnum.pendingLeave,
+          nameSortKey: '0:b:bad'
+        }
+      });
+
+      const listedTeam = await repo.listByTeam({ teamId });
+      const badListItem = listedTeam.find((m) => m._id === badDisplayTmbId);
+      expect(badListItem).toMatchObject({
+        _id: badDisplayTmbId,
+        teamId,
+        userId: badDisplayUserId,
+        name: 'Member',
+        status: TeamMemberStatusEnum.pendingLeave
+      });
+      expect(badListItem?.avatar).toBeUndefined();
+
+      const singleTeamItem = await repo.findByTeamAndId({ teamId, id: badDisplayTmbId });
+      expect(singleTeamItem?.name).toBe('Member');
+      expect(singleTeamItem?.avatar).toBeUndefined();
+
+      expect(
+        await repo.listIdsByTeam({ teamId, status: TeamMemberStatusEnum.pendingLeave })
+      ).toEqual(expect.arrayContaining([pendingTmbId, badDisplayTmbId]));
+
+      expect(await repo.findIdentityById({ id: badDisplayTmbId })).toEqual({
+        _id: badDisplayTmbId,
+        teamId,
+        userId: badDisplayUserId
+      });
+
+      // findActiveForTransfer 对非字符串成员名容错降级为 undefined，不抛 DbRecordCorruptedError
+      const badTransferTmbId = createEntityId();
+      const badTransferUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(badTransferTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(badTransferUserId),
+          name: { invalid: true },
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      expect(await repo.findActiveForTransfer({ teamId, tmbId: badTransferTmbId })).toEqual({
+        _id: badTransferTmbId,
+        userId: badTransferUserId,
+        role: undefined,
+        name: undefined
+      });
     }
   });
 
-  it('paginates with pinned, waiting, unmigrated fallback, usage filter, and switched teams', async () => {
+  it('paginates with pinned, waiting, unmigrated fallback, malformed display fields, and usage filter', async () => {
     if (ctx.dialect !== 'mongo') {
       return;
     }
@@ -495,70 +560,44 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(usagePage.list[0]?._id).toBe(activeMember._id);
     expect(usagePage.list[usagePage.list.length - 1]?._id).toBe(legacyTmbId);
 
-    // findSwitchedNonOwnedTeamsPage 过滤已软删团队与 excludeTeamId 并按 lastSwitchTime 倒序
-    const switchedUser = createEntityId();
-    const teamA = createEntityId();
-    const teamB = createEntityId();
-    const deletedTeam = createEntityId();
-    const ownedTeam = createEntityId();
+    // 历史非字符串 name / avatar 在单状态与多状态分页（含 pinned）下均保持 total 与 items 数量一致
+    const malformedActiveId = createEntityId();
     await ctx.insertRawRow({
-      table: DAL_MONGO_COLLECTION_NAMES.teams,
-      row: { _id: new Types.ObjectId(teamA), name: 'Alpha Team' }
-    });
-    await ctx.insertRawRow({
-      table: DAL_MONGO_COLLECTION_NAMES.teams,
-      row: { _id: new Types.ObjectId(teamB), name: 'Beta Team' }
-    });
-    await ctx.insertRawRow({
-      table: DAL_MONGO_COLLECTION_NAMES.teams,
+      table: TeamMemberCollectionName,
       row: {
-        _id: new Types.ObjectId(deletedTeam),
-        name: 'Deleted Team',
-        deleteTime: new Date('2026-12-01T00:00:00.000Z')
+        _id: new Types.ObjectId(malformedActiveId),
+        teamId: new Types.ObjectId(teamId),
+        userId: new Types.ObjectId(),
+        name: 42,
+        avatar: ['bad-avatar'],
+        nameSortKey: '0:m:malformed',
+        status: TeamMemberStatusEnum.active
       }
     });
-    await ctx.insertRawRow({
-      table: DAL_MONGO_COLLECTION_NAMES.teams,
-      row: { _id: new Types.ObjectId(ownedTeam), name: 'Owned Team' }
-    });
-
-    await repo.createMany({
-      items: [
-        {
-          teamId: teamA,
-          userId: switchedUser,
-          status: TeamMemberStatusEnum.active,
-          lastSwitchTime: new Date('2026-12-02T00:00:00.000Z')
-        },
-        {
-          teamId: teamB,
-          userId: switchedUser,
-          status: TeamMemberStatusEnum.active,
-          lastSwitchTime: new Date('2026-12-05T00:00:00.000Z')
-        },
-        {
-          teamId: deletedTeam,
-          userId: switchedUser,
-          status: TeamMemberStatusEnum.active,
-          lastSwitchTime: new Date('2026-12-06T00:00:00.000Z')
-        },
-        {
-          teamId: ownedTeam,
-          userId: switchedUser,
-          status: TeamMemberStatusEnum.active,
-          lastSwitchTime: new Date('2026-12-07T00:00:00.000Z')
-        }
-      ]
-    });
-
-    const switchedPage = await repo.findSwitchedNonOwnedTeamsPage({
-      userId: switchedUser,
-      excludeTeamId: ownedTeam,
+    const activeOnlyPage = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
       offset: 0,
-      limit: 10
+      pageSize: 10
     });
-    expect(switchedPage.total).toBe(2);
-    expect(switchedPage.list.map((t) => t._id)).toEqual([teamB, teamA]);
+    expect(activeOnlyPage.total).toBe(2);
+    expect(activeOnlyPage.members).toHaveLength(2);
+    expect(activeOnlyPage.members.find((m) => m._id === malformedActiveId)).toMatchObject({
+      _id: malformedActiveId,
+      name: 'Member'
+    });
+    expect(activeOnlyPage.members.find((m) => m._id === malformedActiveId)?.avatar).toBeUndefined();
+
+    const pinnedMalformedPage = await repo.findPage({
+      teamId,
+      pinnedTmbId: malformedActiveId,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(pinnedMalformedPage.total).toBe(7);
+    expect(pinnedMalformedPage.members).toHaveLength(7);
+    expect(pinnedMalformedPage.members[0]?._id).toBe(malformedActiveId);
+    expect(pinnedMalformedPage.members[0]?.name).toBe('Member');
   });
 
   it('supports atomic status transitions, name/avatar updates, transactional owner transfer, and deleteByTeam', async () => {
@@ -622,24 +661,83 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       })
     ).toBeNull();
 
-    // CAS pendingLeave 转换与 clearForbiddenBeforePendingLeave
+    // markPendingLeaveIfNotLeft：覆盖 active / forbidden / leave / pendingLeave / 缺失与未知状态
+    const missingStatusTmbId = createEntityId();
+    const unknownStatusTmbId = createEntityId();
+    const forbiddenTmb = await repo.create({
+      data: {
+        teamId,
+        userId: createEntityId(),
+        name: 'Forbidden Member',
+        nameSortKey: '0:f:forbidden',
+        status: TeamMemberStatusEnum.forbidden
+      }
+    });
     expect(
-      await repo.markPendingLeaveIfStatusMatches({
+      await repo.markPendingLeaveIfNotLeft({
         id: normalMember._id,
         teamId,
-        expectedStatus: TeamMemberStatusEnum.forbidden,
-        updateTime: new Date('2026-12-04T01:00:00.000Z')
-      })
-    ).toBe(false);
-    expect(
-      await repo.markPendingLeaveIfStatusMatches({
-        id: normalMember._id,
-        teamId,
-        expectedStatus: TeamMemberStatusEnum.active,
-        forbiddenBeforePendingLeave: true,
         updateTime: new Date('2026-12-04T01:00:00.000Z')
       })
     ).toBe(true);
+    expect(
+      await repo.markPendingLeaveIfNotLeft({
+        id: normalMember._id,
+        teamId,
+        updateTime: new Date('2026-12-04T01:30:00.000Z')
+      })
+    ).toBe(false);
+    expect(
+      await repo.markPendingLeaveIfNotLeft({
+        id: forbiddenTmb._id,
+        teamId,
+        updateTime: new Date('2026-12-04T01:40:00.000Z')
+      })
+    ).toBe(true);
+    expect(
+      (await repo.listByIds({ ids: [forbiddenTmb._id], teamId }))[0]?.forbiddenBeforePendingLeave
+    ).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(missingStatusTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(),
+          name: 'Missing Status'
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(unknownStatusTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(),
+          name: 'Unknown Status',
+          status: 'unknown_future_status'
+        }
+      });
+      expect(
+        await repo.markPendingLeaveIfNotLeft({
+          id: missingStatusTmbId,
+          teamId,
+          updateTime: new Date('2026-12-04T01:50:00.000Z')
+        })
+      ).toBe(true);
+      expect(
+        await repo.markPendingLeaveIfNotLeft({
+          id: unknownStatusTmbId,
+          teamId,
+          updateTime: new Date('2026-12-04T01:55:00.000Z')
+        })
+      ).toBe(true);
+      expect((await repo.findStatusByTeamAndId({ teamId, id: missingStatusTmbId }))?.status).toBe(
+        TeamMemberStatusEnum.pendingLeave
+      );
+      expect((await repo.findStatusByTeamAndId({ teamId, id: unknownStatusTmbId }))?.status).toBe(
+        TeamMemberStatusEnum.pendingLeave
+      );
+    }
     expect(
       await repo.updateStatusByTeamAndId({
         teamId,
@@ -684,8 +782,8 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       TeamMemberRoleEnum.owner
     );
 
-    expect(await repo.countByTeam({ teamId })).toBe(3);
-    expect(await repo.deleteByTeam({ teamId })).toBe(3);
+    expect(await repo.countByTeam({ teamId })).toBe(6);
+    expect(await repo.deleteByTeam({ teamId })).toBe(6);
     expect(await repo.countByTeam({ teamId })).toBe(0);
   });
 });
@@ -760,10 +858,18 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
+        () => injectRepo(TeamMemberRepoToken).findIdentityById({ id: createEntityId() }),
         () => injectRepo(TeamMemberRepoToken).findByTeamAndId({ teamId, id: createEntityId() }),
+        () => injectRepo(TeamMemberRepoToken).listIdsByTeam({ teamId }),
         () =>
           injectRepo(TeamMemberRepoToken).create({
             data: { teamId, userId, status: TeamMemberStatusEnum.active }
+          }),
+        () =>
+          injectRepo(TeamMemberRepoToken).markPendingLeaveIfNotLeft({
+            id: createEntityId(),
+            teamId,
+            updateTime: new Date()
           }),
         () => injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId })
       ],
@@ -795,6 +901,20 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
         );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.findByTeamAndId({ teamId: 'invalid', id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findIdentityById({ id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.listIdsByTeam({ teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.markPendingLeaveIfNotLeft({
+            id: 'invalid',
+            teamId: 'invalid',
+            updateTime: new Date(),
+            tx: obTx
+          })
         );
         await assertRejectsOceanBaseTx((obTx) => currentRepo.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
@@ -931,16 +1051,18 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
 
       const origCountDocuments = model.collection.countDocuments.bind(model.collection);
       let mutated = false;
-      vi.spyOn(model.collection, 'countDocuments').mockImplementation(async (filter, options) => {
-        if (!mutated) {
-          mutated = true;
-          await model.updateOne(
-            { _id: new Types.ObjectId(zoe._id) },
-            { $set: { status: TeamMemberStatusEnum.leave } }
-          );
+      vi.spyOn(model.collection, 'countDocuments').mockImplementation(
+        async (...args: Parameters<typeof origCountDocuments>) => {
+          if (!mutated) {
+            mutated = true;
+            await model.updateOne(
+              { _id: new Types.ObjectId(zoe._id) },
+              { $set: { status: TeamMemberStatusEnum.leave } }
+            );
+          }
+          return origCountDocuments(...args);
         }
-        return origCountDocuments(filter, options);
-      });
+      );
 
       const res = await concurrentRepo.findPage({
         teamId,

@@ -13,7 +13,7 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 export const LEGACY_TEAM_MEMBER_WAITING_STATUS = 'waiting' as const;
 
 /** 存储层允许出现的全部成员状态值（含历史 `'waiting'` 兼容值）。 */
-export const TEAM_MEMBER_STORED_STATUS_VALUES = [
+const TEAM_MEMBER_STORED_STATUS_VALUES = [
   TeamMemberStatusEnum.active,
   TeamMemberStatusEnum.pendingLeave,
   TeamMemberStatusEnum.leave,
@@ -34,31 +34,36 @@ export const ORDERED_TEAM_MEMBER_STATUSES = [
 const TeamMemberStatusFieldReadSchema = optionalFallbackEnum(TEAM_MEMBER_STORED_STATUS_VALUES);
 const TeamMemberRoleFieldReadSchema = optionalFallbackEnum(TeamMemberRoleEnum);
 
-export const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
+const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
   reason: '团队成员写入状态决定账号登录、凭证校验与离职交接状态机流转，不可静默降级'
 });
 
-export const TeamMemberRoleWriteSchema = strictEnum(TeamMemberRoleEnum, {
+const TeamMemberRoleWriteSchema = strictEnum(TeamMemberRoleEnum, {
   reason: '团队成员写入角色决定所有者判定与所有权校验，不可静默降级'
 });
 
 const optionalAuditDisplayStringSchema = z
+  .preprocess((value) => (typeof value === 'string' ? value : undefined), z.string().optional())
+  .optional();
+
+const tolerantMemberNameSchema = z
   .unknown()
   .optional()
-  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
+  .transform((value): string => (typeof value === 'string' ? value : 'Member'));
 
 /**
  * 团队成员领域读模型基准 Schema：
  * - 统一将 `_id`/`teamId`/`userId` 归一化为小写 24-hex `EntityId`；
  * - 刻意排除内部排序键 `nameSortKey` 与已废弃字段 `defaultTeam`，防止泄露至业务出参；
+ * - 历史非字符串或缺失 `name`/`avatar` 按字段独立降级，避免列表/分页/导出静默跳过有效成员；
  * - 历史 `status`/`role` 未知或缺失值经 `optionalFallbackEnum` 降级为 `undefined`，保留 `'waiting'` 历史值。
  */
 const TeamMemberBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   userId: EntityIdSchema,
-  name: nullishToDefault(z.string(), 'Member'),
-  avatar: optionalNullToUndefined(z.string()),
+  name: tolerantMemberNameSchema,
+  avatar: optionalAuditDisplayStringSchema,
   isSetMemberName: optionalNullToUndefined(z.boolean()),
   role: TeamMemberRoleFieldReadSchema,
   status: TeamMemberStatusFieldReadSchema,
@@ -221,7 +226,7 @@ export const TeamMemberTransferTargetReadSchema = z.object({
   _id: EntityIdSchema,
   userId: EntityIdSchema,
   role: TeamMemberRoleFieldReadSchema,
-  name: optionalNullToUndefined(z.string())
+  name: optionalAuditDisplayStringSchema
 });
 export type TeamMemberTransferTargetDTO = z.infer<typeof TeamMemberTransferTargetReadSchema>;
 
@@ -264,14 +269,6 @@ export const TeamMemberListItemReadSchema = TeamMemberBaseReadSchema.pick({
   updateTime: true
 });
 export type TeamMemberListItemDTO = z.infer<typeof TeamMemberListItemReadSchema>;
-
-/** 管理员跨团队选择器最近切换团队窄 Read Schema。 */
-export const TeamMemberSwitchedTeamReadSchema = z.object({
-  _id: EntityIdSchema,
-  name: z.string(),
-  avatar: optionalNullToUndefined(z.string())
-});
-export type TeamMemberSwitchedTeamDTO = z.infer<typeof TeamMemberSwitchedTeamReadSchema>;
 
 /* ============ DB-Agnostic Write Schemas & Query Parameter Types ============ */
 
@@ -362,6 +359,11 @@ export type TeamMemberRepository = {
   findTeamDisplayById: (
     params: { id: string } & DbReadOptions
   ) => Promise<TeamMemberTeamNameDTO | null>;
+
+  /** 按主键查询成员身份三元组（仅投影 `_id`/`teamId`/`userId`，隔离非身份字段）。 */
+  findIdentityById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamMemberIdentityDTO | null>;
 
   /** 按主键查询成员身份与名称（仅投影 `_id`/`teamId`/`userId`/`name`）。 */
   findIdentityAndNameById: (
@@ -534,6 +536,11 @@ export type TeamMemberRepository = {
   /** 按用户 ID 列表分片查询所属全部成员 ID（仅投影 `_id`）。 */
   listIdsByUserIds: (params: { userIds: readonly string[] } & DbReadOptions) => Promise<string[]>;
 
+  /** 按团队（可选按单个状态过滤）列举成员主键列表（仅投影 `_id`，隔离非身份字段）。 */
+  listIdsByTeam: (
+    params: { teamId: string; status?: TeamMemberStatusEnum } & DbReadOptions
+  ) => Promise<string[]>;
+
   /** 按团队列举成员用户 ID（仅投影 `_id`/`userId`，可选按单个状态过滤）。 */
   listUserIdsByTeam: (
     params: { teamId: string; status?: TeamMemberStatusEnum } & DbReadOptions
@@ -653,17 +660,6 @@ export type TeamMemberRepository = {
     } & DbReadOptions
   ) => Promise<{ list: TeamMemberAuditDisplayDTO[]; total: number }>;
 
-  /** 分页查询用户最近切换的非自有团队（按 `lastSwitchTime` 倒序）。 */
-  findSwitchedNonOwnedTeamsPage: (
-    params: {
-      userId: string;
-      excludeTeamId?: string;
-      searchKey?: string;
-      offset: number;
-      limit: number;
-    } & DbReadOptions
-  ) => Promise<{ list: TeamMemberSwitchedTeamDTO[]; total: number }>;
-
   /** 创建单个团队成员，违反 `(userId, teamId)` 唯一约束时映射为 `DbUniqueConflictError`。 */
   create: (params: { data: CreateTeamMemberWriteInput } & DbWriteOptions) => Promise<TeamMemberDTO>;
 
@@ -767,13 +763,11 @@ export type TeamMemberRepository = {
     params: { id: string; teamId: string; updateTime: Date } & DbWriteOptions
   ) => Promise<TeamMemberDisplayDTO | null>;
 
-  /** 按预期当前状态 CAS 推进非自有团队成员进入 `pendingLeave`。 */
-  markPendingLeaveIfStatusMatches: (
+  /** 在团队锁内读取最新原始状态，若尚未离开且未待离开则以原状态等值条件原子推进为 `pendingLeave`。 */
+  markPendingLeaveIfNotLeft: (
     params: {
       id: string;
       teamId: string;
-      expectedStatus: TeamMemberStoredStatus;
-      forbiddenBeforePendingLeave?: boolean;
       updateTime: Date;
     } & DbWriteOptions
   ) => Promise<boolean>;

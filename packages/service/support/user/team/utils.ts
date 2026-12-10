@@ -101,6 +101,15 @@ export async function getTeamMemberMap({
     const ids = toUniqueEntityIds(memberIds.map((id) => String(id)));
     if (ids.length === 0) return new Map();
 
+    if (fields === '_id' && normalizedTeamId !== undefined) {
+      const matchedIds = await teamMemberRepo.listIdsByTeamAndIds({
+        teamId: normalizedTeamId,
+        ids,
+        tx
+      });
+      return new Map(matchedIds.map((id) => [id, { _id: id }]));
+    }
+
     const members = await (() => {
       if (fields === '_id' || fields === '_id name') {
         return teamMemberRepo.listNamesByIds({ ids, teamId: normalizedTeamId, tx });
@@ -121,11 +130,13 @@ export async function getTeamMemberMap({
     return new Map();
   }
 
+  if (fields === '_id') {
+    const matchedIds = await teamMemberRepo.listIdsByTeam({ teamId: normalizedTeamId, tx });
+    return new Map(matchedIds.map((id) => [id, { _id: id }]));
+  }
+
   const members =
-    fields === '_id' ||
-    fields === '_id name' ||
-    fields === '_id name avatar' ||
-    fields === '_id avatar name'
+    fields === '_id name' || fields === '_id name avatar' || fields === '_id avatar name'
       ? await teamMemberRepo.listDisplaysByTeam({ teamId: normalizedTeamId, tx })
       : await teamMemberRepo.listByTeam({ teamId: normalizedTeamId, tx });
 
@@ -176,7 +187,7 @@ export async function getRunningUserInfoByTmbId(tmbId: string) {
 
 export async function getUserChatInfo(tmbId: string) {
   const tmb = tmbId
-    ? await injectRepo(TeamMemberRepoToken).findIdentityAndNameById({ id: String(tmbId) })
+    ? await injectRepo(TeamMemberRepoToken).findIdentityById({ id: String(tmbId) })
     : null;
   if (!tmb) return Promise.reject(TeamErrEnum.notUser);
 

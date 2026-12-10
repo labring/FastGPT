@@ -22,6 +22,7 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
 import {
+  TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
@@ -706,5 +707,32 @@ describe('transferTeamMemberResources', () => {
         { kind: 'dataset', name: 'Normal Dataset' }
       ])
     );
+  });
+
+  it('transfers resources even when the target member has a malformed non-string name', async () => {
+    const { owner, members } = await getFakeUsers(2);
+    const [leaving, target] = members;
+    const app = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: leaving.tmbId,
+      name: 'App for malformed target',
+      type: AppTypeEnum.simple
+    });
+
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne({ _id: new Types.ObjectId(target.tmbId) }, { $set: { name: 12345 } });
+
+    const result = await transferTeamMemberResources({
+      teamId: owner.teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    expect(await ownerOf(MongoApp, app._id)).toBe(target.tmbId);
+    expect(result.transferredResources).toContainEqual({
+      kind: 'agent',
+      name: 'App for malformed target'
+    });
   });
 });

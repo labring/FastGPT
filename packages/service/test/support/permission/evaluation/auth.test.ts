@@ -125,11 +125,12 @@ describe('authEval', () => {
     });
 
     // 进入 pendingLeave 前已被手动停用的成员，个人 API Key 亦保持拦截。
-    await teamMemberRepo.markPendingLeaveIfStatusMatches({
-      id: creatorTmbId,
+    await teamMemberRepo.batchUpdateStatusByIds({
       teamId,
+      ids: [creatorTmbId],
       expectedStatus: TeamMemberStatusEnum.pendingLeave,
-      forbiddenBeforePendingLeave: true,
+      status: TeamMemberStatusEnum.pendingLeave,
+      setForbiddenBeforePendingLeave: true,
       updateTime: new Date()
     });
     await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).rejects.toBe(TeamErrEnum.unAuthTeam);

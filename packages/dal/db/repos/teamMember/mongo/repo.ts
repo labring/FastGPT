@@ -9,8 +9,7 @@ import {
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   TeamMemberRoleEnum,
-  TeamMemberStatusEnum,
-  effectiveTeamMemberStatuses
+  TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
@@ -18,7 +17,6 @@ import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/ses
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
-import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import {
   CreateTeamMemberWriteSchema,
   ORDERED_TEAM_MEMBER_STATUSES,
@@ -36,7 +34,6 @@ import {
   TeamMemberRoleSummaryReadSchema,
   TeamMemberSessionInfoReadSchema,
   TeamMemberStatusSummaryReadSchema,
-  TeamMemberSwitchedTeamReadSchema,
   TeamMemberSyncStateReadSchema,
   TeamMemberTeamIdReadSchema,
   TeamMemberTeamNameReadSchema,
@@ -62,7 +59,6 @@ import {
   type TeamMemberSessionInfoDTO,
   type TeamMemberStatusSummaryDTO,
   type TeamMemberStoredStatus,
-  type TeamMemberSwitchedTeamDTO,
   type TeamMemberSyncStateDTO,
   type TeamMemberTeamIdDTO,
   type TeamMemberTeamNameDTO,
@@ -166,7 +162,6 @@ const ACTIVE_OR_PENDING_LEAVE_FILTER: FilterQuery<TeamMemberMongoDoc> = {
   ]
 };
 
-const MAX_ADMIN_TEAM_SELECTOR_LIMIT = 200;
 const MAX_USAGE_FILTER_PAGE_SIZE = 1000;
 
 const normalizeStatusesFilter = ({
@@ -217,13 +212,6 @@ const buildMemberIdRemainderFilter = ({
   }
   return { empty: false, filter: {} };
 };
-
-const isSwitchedTeamFacetDoc = (
-  value: unknown
-): value is {
-  total?: Array<{ count?: unknown }>;
-  list?: unknown[];
-} => typeof value === 'object' && value !== null;
 
 /** `team_members` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTeamMemberRepository
@@ -533,6 +521,22 @@ export class MongoTeamMemberRepository
       filter: { _id: idOid },
       projection: TEAM_MEMBER_TEAM_NAME_PROJECTION,
       readSchema: TeamMemberTeamNameReadSchema,
+      readOpts
+    });
+  }
+
+  async findIdentityById({
+    id,
+    tx,
+    useReadReplica
+  }: { id: string } & DbReadOptions): Promise<TeamMemberIdentityDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) return null;
+    return this.findOneProjected({
+      filter: { _id: idOid },
+      projection: TEAM_MEMBER_IDENTITY_PROJECTION,
+      readSchema: TeamMemberIdentityReadSchema,
       readOpts
     });
   }
@@ -1210,6 +1214,28 @@ export class MongoTeamMemberRepository
     return rows.map((row) => row._id);
   }
 
+  async listIdsByTeam({
+    teamId,
+    status,
+    tx,
+    useReadReplica
+  }: { teamId: string; status?: TeamMemberStatusEnum } & DbReadOptions): Promise<string[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) return [];
+    const docs = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          ...(status !== undefined ? { status } : {})
+        },
+        TEAM_MEMBER_ID_PROJECTION,
+        readOpts
+      )
+      .lean();
+    return this.parseList(docs, TeamMemberIdReadSchema).map((item) => item._id);
+  }
+
   async listUserIdsByTeam({
     teamId,
     status,
@@ -1871,93 +1897,6 @@ export class MongoTeamMemberRepository
     };
   }
 
-  async findSwitchedNonOwnedTeamsPage({
-    userId,
-    excludeTeamId,
-    searchKey,
-    offset,
-    limit,
-    tx,
-    useReadReplica
-  }: {
-    userId: string;
-    excludeTeamId?: string;
-    searchKey?: string;
-    offset: number;
-    limit: number;
-  } & DbReadOptions): Promise<{ list: TeamMemberSwitchedTeamDTO[]; total: number }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const userOid = this.oid(EntityIdStringSchema.parse(userId));
-    const excludeTeamOid = excludeTeamId !== undefined ? this.tryOid(excludeTeamId) : null;
-    const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: 20,
-      maxLimit: MAX_ADMIN_TEAM_SELECTOR_LIMIT
-    });
-
-    const baseTeamFilter: Record<string, unknown> = {
-      $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }],
-      ...(searchKey !== undefined && searchKey.length > 0
-        ? { name: { $regex: new RegExp(replaceRegChars(searchKey), 'i') } }
-        : {})
-    };
-
-    const [facet] = await this.model
-      .aggregate([
-        {
-          $match: {
-            userId: userOid,
-            status: { $in: [...effectiveTeamMemberStatuses] },
-            lastSwitchTime: { $exists: true, $ne: null },
-            ...(excludeTeamOid !== null ? { teamId: { $ne: excludeTeamOid } } : {})
-          }
-        },
-        {
-          $lookup: {
-            from: DAL_MONGO_COLLECTION_NAMES.teams,
-            let: { teamId: { $ifNull: ['$teamId', null] } },
-            pipeline: [
-              {
-                $match: {
-                  $and: [
-                    { $expr: { $eq: ['$_id', '$$teamId'] } },
-                    baseTeamFilter,
-                    { ownerId: { $ne: userOid } }
-                  ]
-                }
-              },
-              { $project: { _id: 1, name: 1, avatar: 1, createTime: 1 } }
-            ],
-            as: 'team'
-          }
-        },
-        { $unwind: '$team' },
-        { $sort: { lastSwitchTime: -1, 'team.createTime': -1, 'team._id': -1 } },
-        {
-          $facet: {
-            total: [{ $count: 'count' }],
-            list: [
-              { $skip: safeOffset },
-              { $limit: safeLimit },
-              { $project: { _id: '$team._id', name: '$team.name', avatar: '$team.avatar' } }
-            ]
-          }
-        }
-      ])
-      .option(readOpts);
-
-    if (!isSwitchedTeamFacetDoc(facet)) {
-      return { list: [], total: 0 };
-    }
-    const rawCount = facet.total?.[0]?.count;
-    const total = typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : 0;
-    const rawList = Array.isArray(facet.list) ? facet.list : [];
-    return {
-      list: this.parseList(rawList, TeamMemberSwitchedTeamReadSchema),
-      total
-    };
-  }
-
   async create({
     data,
     tx
@@ -2251,39 +2190,52 @@ export class MongoTeamMemberRepository
     return this.parseNullable(doc, TeamMemberDisplayReadSchema);
   }
 
-  async markPendingLeaveIfStatusMatches({
+  async markPendingLeaveIfNotLeft({
     id,
     teamId,
-    expectedStatus,
-    forbiddenBeforePendingLeave,
     updateTime,
     tx
   }: {
     id: string;
     teamId: string;
-    expectedStatus: TeamMemberStoredStatus;
-    forbiddenBeforePendingLeave?: boolean;
     updateTime: Date;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const idOid = this.tryOid(id);
     const teamOid = this.tryOid(teamId);
     if (idOid === null || teamOid === null) return false;
+
+    const latest = await this.model
+      .findOne({ _id: idOid, teamId: teamOid }, TEAM_MEMBER_STATUS_PROJECTION, txOpts)
+      .lean();
+    if (
+      !latest ||
+      latest.status === TeamMemberStatusEnum.leave ||
+      latest.status === TeamMemberStatusEnum.pendingLeave
+    ) {
+      return false;
+    }
+
+    const wasForbidden = latest.status === TeamMemberStatusEnum.forbidden;
+    // 保留原始状态等值比较条件：缺失/null 匹配 null（MongoDB 同时命中缺失字段与 null），
+    // 历史或未知字符串状态原样等值匹配，确保注销流转不因 ReadSchema 折叠或跳过而漏转。
+    const statusFilter: FilterQuery<TeamMemberMongoDoc> = Object.hasOwn(latest, 'status')
+      ? { status: latest.status === undefined ? null : latest.status }
+      : { status: null };
+
     const res = await this.model.updateOne(
       {
         _id: idOid,
         teamId: teamOid,
-        status: expectedStatus
+        ...statusFilter
       },
       {
         $set: {
           status: TeamMemberStatusEnum.pendingLeave,
-          ...(forbiddenBeforePendingLeave === true ? { forbiddenBeforePendingLeave: true } : {}),
+          ...(wasForbidden ? { forbiddenBeforePendingLeave: true } : {}),
           updateTime
         },
-        ...(forbiddenBeforePendingLeave !== true
-          ? { $unset: { forbiddenBeforePendingLeave: 1 } }
-          : {})
+        ...(wasForbidden ? {} : { $unset: { forbiddenBeforePendingLeave: 1 } })
       },
       txOpts
     );

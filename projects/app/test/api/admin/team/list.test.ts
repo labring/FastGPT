@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as listTeamsApi from '@/pages/api/admin/team/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
-  TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
@@ -242,8 +242,9 @@ describe('GET /api/admin/team/list', () => {
       sessionId: 'root-session'
     } as any;
 
-    const teamMemberModel = connectionMongo.connection.models[TeamMemberCollectionName];
-    const aggregateSpy = vi.spyOn(teamMemberModel, 'aggregate');
+    injectRepo(AdminTeamSelectorRepoToken);
+    const selectorModel = connectionMongo.connection.models.dal_admin_team_selector_view;
+    const aggregateSpy = vi.spyOn(selectorModel, 'aggregate');
     const pageSize1Res = await Call(listTeamsApi.default, {
       method: 'GET',
       query: { offset: '2', pageSize: '1' },

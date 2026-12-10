@@ -1,5 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -136,7 +136,7 @@ async function handler(
   const visitedSkip = Math.max(0, offset - ownedCount - currentCount);
   const { total: visitedCount, list: visitedSlice } =
     visitedLimit > 0
-      ? await injectRepo(TeamMemberRepoToken).findSwitchedNonOwnedTeamsPage({
+      ? await injectRepo(AdminTeamSelectorRepoToken).findSwitchedNonOwnedTeamsPage({
           userId: String(currentUserId),
           ...(currentTeamObjectId ? { excludeTeamId: String(currentTeamObjectId) } : {}),
           ...(search ? { searchKey: search } : {}),

@@ -20,7 +20,7 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
 const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set(['user']);
 
 /** 独立跨集合只读 CQRS 视图仓储白名单（不拥有物理集合写契约与索引定义）。 */
-const CQRS_READ_VIEW_REPOS = new Set(['datasetTrainingError']);
+const CQRS_READ_VIEW_REPOS = new Set(['adminTeamSelector', 'datasetTrainingError']);
 
 describe('CI schema & registry guardrails (Main OSS)', () => {
   afterEach(async () => {

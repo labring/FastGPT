@@ -506,11 +506,12 @@ describe('openapi auth', () => {
     ).resolves.toMatchObject({ status: TeamMemberStatusEnum.pendingLeave });
 
     // 进入 pendingLeave 前已被管理员停用时，个人 Key 与下游放行链均持续拒绝。
-    await injectRepo(TeamMemberRepoToken).markPendingLeaveIfStatusMatches({
-      id: member._id,
+    await injectRepo(TeamMemberRepoToken).batchUpdateStatusByIds({
       teamId: String(team._id),
+      ids: [member._id],
       expectedStatus: TeamMemberStatusEnum.pendingLeave,
-      forbiddenBeforePendingLeave: true,
+      status: TeamMemberStatusEnum.pendingLeave,
+      setForbiddenBeforePendingLeave: true,
       updateTime: new Date()
     });
     await expect(authOpenApiKey({ apikey: personalKey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
