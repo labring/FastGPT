@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   OAUTH_CLI_CLIENT_ID,
@@ -12,6 +13,7 @@ import {
   OAUTH_WELL_KNOWN_PATH
 } from '@fastgpt/global/support/user/oauth/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { OAuthMetadataResponseSchema } from '@fastgpt/global/openapi/support/user/account/oauth/api';
 import { OAuthGrantCache } from '@fastgpt/dal/redis/session/oauth/oauthGrant';
 import { userSessionTokenService } from '@fastgpt/service/support/user/session';
@@ -32,16 +34,41 @@ const siteConfigMock = vi.hoisted(() => ({
 }));
 
 const refreshUserSessionMock = vi.hoisted(() => vi.fn());
+const findActiveSessionAccountMock = vi.hoisted(() => vi.fn());
+const createUserSessionMock = vi.hoisted(() => vi.fn());
+const addAuditLogMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: envMock
 }));
+
+vi.mock('@fastgpt/service/support/user/audit/util', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/support/user/audit/util')>();
+  return {
+    ...actual,
+    addAuditLog: addAuditLogMock
+  };
+});
+
+vi.mock('@fastgpt/service/support/user/lock', () => ({
+  withUserLock: async (_userId: string, fn: (ctx: { assertValid: () => void }) => unknown) =>
+    fn({ assertValid: () => {} })
+}));
+
+vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/support/user/session')>();
+  return {
+    ...actual,
+    createUserSession: createUserSessionMock
+  };
+});
 
 vi.mock('@fastgpt/service/support/user/session/service', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@fastgpt/service/support/user/session/service')>();
   return {
     ...actual,
+    findActiveSessionAccount: findActiveSessionAccountMock,
     refreshUserSession: refreshUserSessionMock
   };
 });
@@ -137,6 +164,9 @@ describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => 
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     refreshUserSessionMock.mockReset();
+    findActiveSessionAccountMock.mockReset();
+    createUserSessionMock.mockReset();
+    addAuditLogMock.mockReset();
     envMock.NEXT_PUBLIC_BASE_URL = '';
     envMock.TRUSTED_PROXY_ENABLE = false;
     siteConfigMock.publicUrl = '';
@@ -242,10 +272,12 @@ describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => 
   it('rejects browser Cookie/Origin on /api/oauth/token with RFC flat error and returns unsupported_grant_type for unknown grants', async () => {
     const invokeToken = async ({
       body,
-      headers = {}
+      headers = {},
+      remoteAddress
     }: {
       body: Record<string, unknown>;
       headers?: Record<string, string>;
+      remoteAddress?: string;
     }) => {
       const { req, res } = createNextHttpContext({
         method: 'POST',
@@ -254,6 +286,12 @@ describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => 
         query: {}
       });
       Object.assign(req.headers, headers);
+      if (remoteAddress) {
+        Object.defineProperty(req.socket, 'remoteAddress', {
+          value: remoteAddress,
+          configurable: true
+        });
+      }
       const jsonSpy = vi.mocked(res.json);
       jsonSpy.mockImplementation((payload: unknown) => {
         res.end(JSON.stringify(payload));
@@ -415,5 +453,82 @@ describe('OAuth RFC 8414 discovery and RFC 6749 token endpoint contract', () => 
       scope: OAUTH_DEFAULT_SCOPE
     });
     expect(refreshUserSessionMock).toHaveBeenCalledTimes(2);
+    // 普通刷新与失败换票绝不产生团队登录审计事件。
+    expect(addAuditLogMock).not.toHaveBeenCalled();
+
+    // 生产 oauthService 装配验证：PKCE 与 Device Code 首次成功换票各写入一次 AuditEventEnum.LOGIN 且不包含任何令牌/授权码。
+    findActiveSessionAccountMock.mockResolvedValue({ username: 'zhangyan', avatar: '/avatar.png' });
+    createUserSessionMock.mockResolvedValue(rotatedCredentials);
+    const verifier = 'a'.repeat(43) + '_audit_verifier_1234';
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    vi.spyOn(OAuthGrantCache.prototype, 'consumeAuthCode').mockResolvedValueOnce({
+      status: 'consumed',
+      data: {
+        clientId: OAUTH_CLI_CLIENT_ID,
+        source: 'cli',
+        scopes: [OAUTH_DEFAULT_SCOPE],
+        userId: 'u1',
+        teamId: 'team_audit_1',
+        tmbId: 'tmb_audit_1',
+        isRoot: true,
+        redirectUri: 'http://127.0.0.1:49200/callback',
+        codeChallenge: challenge,
+        codeChallengeMethod: OAUTH_CODE_CHALLENGE_METHOD_S256,
+        createdAt: now - 1_000,
+        expiresAt: now + 59_000
+      }
+    });
+    const pkceSuccessRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        code: 'fgac_audit_ok',
+        redirect_uri: 'http://127.0.0.1:49200/callback',
+        code_verifier: verifier
+      },
+      remoteAddress: '203.0.113.50'
+    });
+    expect(pkceSuccessRes.statusCode).toBe(200);
+    expect(addAuditLogMock).toHaveBeenCalledTimes(1);
+    expect(addAuditLogMock).toHaveBeenLastCalledWith({
+      teamId: 'team_audit_1',
+      tmbId: 'tmb_audit_1',
+      event: AuditEventEnum.LOGIN,
+      params: { ip: '203.0.113.50' }
+    });
+
+    vi.spyOn(OAuthGrantCache.prototype, 'pollDeviceGrant').mockResolvedValueOnce({
+      status: 'approved',
+      data: {
+        status: 'approved',
+        clientId: OAUTH_CLI_CLIENT_ID,
+        source: 'cli',
+        scopes: [OAUTH_DEFAULT_SCOPE],
+        userCodeHash: 'a'.repeat(64),
+        interval: 5,
+        lastPolledAt: now - 5_000,
+        createdAt: now - 10_000,
+        expiresAt: now + 590_000,
+        userId: 'u1',
+        teamId: 'team_audit_2',
+        tmbId: 'tmb_audit_2',
+        isRoot: true,
+        approvedAt: now - 1_000
+      }
+    });
+    const deviceSuccessRes = await invokeToken({
+      body: {
+        grant_type: OAUTH_GRANT_TYPE_DEVICE_CODE,
+        client_id: OAUTH_CLI_CLIENT_ID,
+        device_code: 'fgdc_audit_ok'
+      }
+    });
+    expect(deviceSuccessRes.statusCode).toBe(200);
+    expect(addAuditLogMock).toHaveBeenCalledTimes(2);
+    expect(addAuditLogMock).toHaveBeenLastCalledWith({
+      teamId: 'team_audit_2',
+      tmbId: 'tmb_audit_2',
+      event: AuditEventEnum.LOGIN
+    });
   });
 });

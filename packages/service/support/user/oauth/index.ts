@@ -2,6 +2,7 @@ import { ZodError } from 'zod';
 import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
@@ -18,6 +19,7 @@ import { getSystemInstanceConfig } from '../../../common/system/systemInstanceCo
 import { getZodParseErrorInputSource } from '../../../common/zod/requestParseError';
 import { authCert } from '../../permission/auth/common';
 import { assertUserCanLogin } from '../account/cancellation/guard';
+import { addAuditLog } from '../audit/util';
 import { withUserLock } from '../lock';
 import { createUserSession, userSessionTokenService } from '../session';
 import { assertBrowserCookieSessionRequest, readRequestSessionCredentials } from '../session/http';
@@ -54,6 +56,13 @@ export const oauthService = new OAuthService({
   createSession: createUserSession,
   verifyRefreshToken: (refreshToken) => userSessionTokenService.verifyRefresh(refreshToken),
   refreshSession: ({ refreshToken }) => refreshUserSession({ refreshToken }),
+  recordLoginAudit: ({ teamId, tmbId, ip }) =>
+    addAuditLog({
+      tmbId,
+      teamId,
+      event: AuditEventEnum.LOGIN,
+      ...(ip ? { params: { ip } } : {})
+    }),
   withUserLock
 });
 

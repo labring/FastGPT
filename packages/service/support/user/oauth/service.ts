@@ -79,6 +79,12 @@ type RefreshOAuthSessionFn = (params: { refreshToken: string }) => Promise<{
   credentials?: SessionCredentials;
 }>;
 
+type RecordOAuthLoginAuditFn = (params: {
+  teamId: string;
+  tmbId: string;
+  ip?: string | null;
+}) => void | Promise<void>;
+
 type OAuthPolicy = {
   codeTtlSeconds: number;
   deviceTtlSeconds: number;
@@ -104,6 +110,7 @@ type OAuthServiceDeps = {
   createSession: CreateOAuthSessionFn;
   verifyRefreshToken?: VerifyOAuthRefreshTokenFn;
   refreshSession?: RefreshOAuthSessionFn;
+  recordLoginAudit?: RecordOAuthLoginAuditFn;
   withUserLock: RunWithOAuthUserLockFn;
   now?: () => number;
   policy?: Partial<OAuthPolicy>;
@@ -163,6 +170,7 @@ export class OAuthService {
   private readonly createSession: CreateOAuthSessionFn;
   private readonly verifyRefreshToken?: VerifyOAuthRefreshTokenFn;
   private readonly refreshSession?: RefreshOAuthSessionFn;
+  private readonly recordLoginAudit?: RecordOAuthLoginAuditFn;
   private readonly withUserLock: RunWithOAuthUserLockFn;
   private readonly now: () => number;
   private readonly policy: OAuthPolicy;
@@ -174,6 +182,7 @@ export class OAuthService {
     this.createSession = deps.createSession;
     this.verifyRefreshToken = deps.verifyRefreshToken;
     this.refreshSession = deps.refreshSession;
+    this.recordLoginAudit = deps.recordLoginAudit;
     this.withUserLock = deps.withUserLock;
     this.now = deps.now ?? Date.now;
     this.policy = {
@@ -532,6 +541,17 @@ export class OAuthService {
         }
       });
     });
+
+    // 仅在独立 OAuth 会话首次签发成功后写入团队登录审计，复用密码登录的 IP 元数据约定且绝不记录授权码或令牌。
+    if (this.recordLoginAudit) {
+      void Promise.resolve(
+        this.recordLoginAudit({
+          teamId: identity.teamId,
+          tmbId: identity.tmbId,
+          ip
+        })
+      ).catch(() => {});
+    }
 
     return toOAuthTokenResponse({ credentials, scopes });
   }

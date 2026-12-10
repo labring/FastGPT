@@ -176,6 +176,8 @@ const createTestHarness = ({
     _oauth: oauth
   }));
 
+  const recordLoginAudit = vi.fn();
+
   const service = new OAuthService({
     grantCache,
     clientRegistry: registry,
@@ -183,6 +185,7 @@ const createTestHarness = ({
     createSession,
     verifyRefreshToken,
     refreshSession,
+    recordLoginAudit,
     withUserLock: async (_userId, fn) => fn({ assertValid: () => {} }),
     now: () => currentNow
   });
@@ -190,6 +193,7 @@ const createTestHarness = ({
   return {
     service,
     createSession,
+    recordLoginAudit,
     advanceMs: (ms: number) => {
       currentNow += ms;
     },
@@ -462,7 +466,7 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
   const identity = { userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false };
 
   it('completes Loopback PKCE S256 flow once and blocks replay, verifier tamper, and redirect mismatch', async () => {
-    const { service, createSession } = createTestHarness();
+    const { service, createSession, recordLoginAudit } = createTestHarness();
     const { verifier, challenge } = makePkcePair();
     const redirectUri = 'http://127.0.0.1:49200/callback';
     const state = 'state_token_12345678';
@@ -520,6 +524,13 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       })
     );
 
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
+    expect(recordLoginAudit).toHaveBeenCalledWith({
+      teamId: 't1',
+      tmbId: 'm1',
+      ip: '198.51.100.10'
+    });
+
     // Replay of consumed code must fail closed
     await expect(
       service.exchangeAuthorizationCode({
@@ -548,10 +559,12 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         codeVerifier: 'b'.repeat(43) + '_wrong_verifier_012345678'
       })
     ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+    // 重放与失败换票不得新增登录审计。
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
   });
 
   it('rejects token exchange when code expires or account is disabled between approve and exchange', async () => {
-    const { service, advanceMs, setAccountActive } = createTestHarness();
+    const { service, advanceMs, setAccountActive, recordLoginAudit } = createTestHarness();
     const { verifier, challenge } = makePkcePair();
     const redirectUri = 'http://127.0.0.1:49201/callback';
 
@@ -592,10 +605,11 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         codeVerifier: verifier
       })
     ).rejects.toThrow(OAuthErrEnum.accessDenied);
+    expect(recordLoginAudit).not.toHaveBeenCalled();
   });
 
   it('completes RFC 8628 Device Code flow with pending, slow_down backoff, normalization, and single-use exchange', async () => {
-    const { service, advanceMs } = createTestHarness();
+    const { service, advanceMs, recordLoginAudit } = createTestHarness();
 
     const initiated = await service.createDeviceCode({
       clientId: OAUTH_CLI_CLIENT_ID,
@@ -636,16 +650,25 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       identity
     });
 
+    expect(recordLoginAudit).not.toHaveBeenCalled();
+
     const exchanged = OAuthTokenResponseSchema.parse(
       await service.exchangeDeviceCode({
         clientId: OAUTH_CLI_CLIENT_ID,
-        deviceCode: initiated.device_code
+        deviceCode: initiated.device_code,
+        ip: '203.0.113.20'
       })
     );
     expect(exchanged.access_token).toMatch(/^at\./);
     expect(exchanged.token_type).toBe('Bearer');
     expect(exchanged.refresh_token).toMatch(/^rt\./);
     expect(exchanged.scope).toBe(OAUTH_DEFAULT_SCOPE);
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
+    expect(recordLoginAudit).toHaveBeenCalledWith({
+      teamId: 't1',
+      tmbId: 'm1',
+      ip: '203.0.113.20'
+    });
 
     await expect(
       service.exchangeDeviceCode({
@@ -666,6 +689,8 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         deviceCode: expiringDevice.device_code
       })
     ).rejects.toThrow(OAuthErrEnum.expiredToken);
+    // 重放与过期设备码均不得新增登录审计。
+    expect(recordLoginAudit).toHaveBeenCalledTimes(1);
   });
 
   it('supports RFC 6749 §6 refresh_token grant with client binding and fail-closed scope validation without consuming RT on error', async () => {
@@ -686,7 +711,7 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     };
     const refreshSession = vi.fn(async () => ({ credentials: rotated }));
 
-    const { service } = createTestHarness({
+    const { service, recordLoginAudit } = createTestHarness({
       initialNow: now,
       verifyRefreshToken: async (rt) => {
         if (rt === 'rt.browser') return { oauth: undefined };
@@ -802,6 +827,8 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
         refreshToken: 'rt.revoked'
       })
     ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+    // 普通续期与失败刷新均不记入首次成功登录审计。
+    expect(recordLoginAudit).not.toHaveBeenCalled();
   });
 
   it('generates strict RFC 8414 metadata preserving subpath prefix and required fields', () => {
