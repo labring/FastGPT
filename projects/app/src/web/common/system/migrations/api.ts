@@ -6,12 +6,15 @@ import type {
   SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
+import { normalizeSystemMigrationListResponse } from './utils';
 
 const systemMigrationPath = '/admin/migrations';
 
-/** 获取用于轮询的轻量任务列表，不包含 failedRecords 正文。 */
-export const getSystemMigrationList = () =>
-  GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` });
+/** 获取用于轮询的轻量任务列表，不包含 failedRecords 正文，并在读边界归一化跨版本状态。 */
+export const getSystemMigrationList = async () =>
+  normalizeSystemMigrationListResponse(
+    await GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` })
+  );
 
 /** 仅请求把failed 重置为 pending，任务仍由 runner 获取 lease 后执行。 */
 export const retrySystemMigration = (body: RetrySystemMigrationBody) =>

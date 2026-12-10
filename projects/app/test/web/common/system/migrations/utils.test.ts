@@ -11,6 +11,8 @@ import {
   getSystemMigrationDisplayStatus,
   getSystemMigrationErrorText,
   getSystemMigrationProgressPercent,
+  normalizeSystemMigrationListResponse,
+  normalizeSystemMigrationStatus,
   sortSystemMigrationsForDisplay
 } from '@/web/common/system/migrations/utils';
 
@@ -216,17 +218,45 @@ describe('system migration UI state', () => {
     expect(input.map((item) => item.id)).toEqual(originalIds);
 
     const unknownMigration = createMigration({ id: 'unknown-1', status: UNKNOWN_ENUM_VALUE });
+    const rawUnknownMigration: SystemMigrationListItem = JSON.parse(
+      JSON.stringify({
+        ...createMigration({ id: 'raw-future-1' }),
+        status: 'paused_future',
+        progress: [
+          {
+            key: 'stage-future',
+            labelKey: 'system_migration:migrations.example.progress',
+            status: 'paused_future',
+            current: 0,
+            total: 0
+          }
+        ]
+      })
+    );
+    expect(normalizeSystemMigrationStatus('paused_future')).toBe(UNKNOWN_ENUM_VALUE);
     expect(getSystemMigrationDisplayStatus({ migration: unknownMigration, serverTime })).toBe(
       UNKNOWN_ENUM_VALUE
     );
+    expect(getSystemMigrationDisplayStatus({ migration: rawUnknownMigration, serverTime })).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(getSystemMigrationProgressPercent(rawUnknownMigration.progress[0])).toBe(0);
     expect(
       sortSystemMigrationsForDisplay({
         migrations: [
+          rawUnknownMigration,
           unknownMigration,
           createMigration({ id: 'ok-1', status: SystemMigrationStatusEnum.succeeded })
         ],
         serverTime
       }).map((item) => item.id)
-    ).toEqual(['ok-1', 'unknown-1']);
+    ).toEqual(['ok-1', 'raw-future-1', 'unknown-1']);
+
+    const normalized = normalizeSystemMigrationListResponse({
+      serverTime,
+      migrations: [rawUnknownMigration]
+    });
+    expect(normalized.migrations[0].status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(normalized.migrations[0].progress[0].status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

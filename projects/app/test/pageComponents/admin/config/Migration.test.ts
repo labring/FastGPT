@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { createInstance } from 'i18next';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { theme } from '@fastgpt/web/styles/theme';
+import zhCommon from '@fastgpt/web/i18n/zh-CN/common.json';
 import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type {
@@ -39,7 +40,10 @@ import SystemMigrationsPage from '@/pageComponents/admin/config/Migration';
 
 beforeAll(async () => {
   vi.stubGlobal('React', React);
-  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { system_migration: zhMigration } } });
+  await i18n.init({
+    lng: 'zh-CN',
+    resources: { 'zh-CN': { common: zhCommon, system_migration: zhMigration } }
+  });
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -257,6 +261,93 @@ describe('migration stage progress', () => {
       const positions = orderedNames.map((name) => text.indexOf(name));
       expect(positions.every((pos) => pos >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('renders raw cross-version task and stage statuses as unknown badges without crashing or exposing write actions', () => {
+    const serverTime = new Date('2026-12-10T04:00:00.000Z');
+    // 模拟旧版管理页直接收到新版后端 JSON 响应（含未识别任务态、阶段态及 ISO 时间字符串）。
+    const rawPayload: SystemMigrationListResponse = JSON.parse(
+      JSON.stringify({
+        serverTime,
+        migrations: [
+          {
+            id: 'm-raw-future-task',
+            version: '4.19.0',
+            order: 1,
+            nameKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.name',
+            descriptionKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.description',
+            blockStartup: false,
+            independent: false,
+            status: 'paused_future',
+            failedRecordCount: 0,
+            progress: [
+              {
+                key: 'stage-task-future',
+                labelKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.chats',
+                status: SystemMigrationStatusEnum.pending
+              }
+            ]
+          },
+          {
+            id: 'm-raw-future-stage',
+            version: '4.19.0',
+            order: 2,
+            nameKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.name',
+            descriptionKey:
+              'system_migration:migrations.20261104_backfill_chat_publish_source.description',
+            blockStartup: false,
+            independent: true,
+            status: SystemMigrationStatusEnum.running,
+            leaseExpireAt: new Date('2026-12-10T04:05:00.000Z'),
+            failedRecordCount: 0,
+            progress: [
+              {
+                key: 'stage-future',
+                labelKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.chats',
+                status: 'paused_future',
+                current: 2,
+                total: 10
+              }
+            ]
+          },
+          {
+            id: 'm-succeeded',
+            version: '4.18.0',
+            order: 3,
+            nameKey: 'system_migration:migrations.20261116_migrate_system_configs.name',
+            descriptionKey:
+              'system_migration:migrations.20261116_migrate_system_configs.description',
+            blockStartup: true,
+            independent: false,
+            status: SystemMigrationStatusEnum.succeeded,
+            failedRecordCount: 0,
+            progress: []
+          }
+        ]
+      })
+    );
+    mocks.data = rawPayload;
+
+    let markup = '';
+    expect(() => {
+      markup = renderToStaticMarkup(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      );
+    }).not.toThrow();
+
+    const dom = new JSDOM(markup);
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      // 任务未知态与阶段未知态各自渲染一枚中性「未知」徽标，且未知任务排在已完成任务之后、不展示启动/重试按钮。
+      expect(text.match(new RegExp(zhCommon.UnKnow, 'g'))).toHaveLength(2);
+      expect(text).not.toContain(zhMigration.start_migration);
+      expect(text).not.toContain(zhMigration.retry_migration);
+      expect(
+        text.indexOf(zhMigration['migrations.20261116_migrate_system_configs.name'])
+      ).toBeLessThan(text.indexOf(zhMigration['migrations.20261110_migrate_sql_fulltext.name']));
     } finally {
       dom.window.close();
     }

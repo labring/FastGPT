@@ -37,17 +37,13 @@ const ChatInputDraftSchema = z.object({
 export type ChatInputDraft = z.infer<typeof ChatInputDraftSchema>;
 
 /** 读路径逐项容错过滤未知/损坏附件，避免单个跨版本文件类型枚举炸丢整条文字草稿与合法附件。 */
-const ChatInputDraftReadSchema = z.object({
-  identity: ChatInputDraftIdentitySchema,
-  revision: z.string().min(1),
-  text: z.string(),
+const ChatInputDraftReadSchema = ChatInputDraftSchema.extend({
   files: z.array(z.unknown()).transform((items) =>
     items.flatMap((item) => {
       const parsed = ChatInputDraftFileSchema.safeParse(item);
       return parsed.success ? [parsed.data] : [];
     })
-  ),
-  updatedAt: z.number().finite().nonnegative()
+  )
 });
 
 const ChatInputDraftStorageSchema = z.object({

@@ -557,6 +557,7 @@ export const createSystemMigrationRunner = ({
         const stateMap = new Map(states.map((state) => [state._id, state]));
         let migration: SystemMigration | undefined;
         let hasActiveDependencies = false;
+        let hasUnknownState = false;
 
         for (const item of queueMigrations) {
           const state = stateMap.get(item.id);
@@ -579,12 +580,13 @@ export const createSystemMigrationRunner = ({
             (id) => stateMap.get(id)?.status !== SystemMigrationStatusEnum.succeeded
           );
           if (incompleteDependencies?.length) {
-            // 独立前置任务可能仍在另一个队列执行，保留探活才能在其成功后自动推进。
+            // 独立前置任务可能仍在另一个队列执行或处于新版未知状态，保留探活才能在其恢复/成功后自动推进。
             hasActiveDependencies ||= incompleteDependencies.some((id) => {
               const status = stateMap.get(id)?.status;
               return (
                 status === SystemMigrationStatusEnum.pending ||
-                status === SystemMigrationStatusEnum.running
+                status === SystemMigrationStatusEnum.running ||
+                status === UNKNOWN_ENUM_VALUE
               );
             });
             continue;
@@ -596,16 +598,20 @@ export const createSystemMigrationRunner = ({
             if (!startup) continue;
           }
 
-          // 未知状态来自更高版本或脏数据，调度层保守跳过，不抢占也不阻断后续可执行任务。
-          if (state?.status === UNKNOWN_ENUM_VALUE) continue;
+          // 未知状态来自更高版本或脏数据，调度层保守跳过，不抢占也不阻断后续可执行任务，
+          // 但保留低频重扫，确保状态恢复为 pending 后可自动推进而无需显式 wake。
+          if (state?.status === UNKNOWN_ENUM_VALUE) {
+            hasUnknownState = true;
+            continue;
+          }
 
           migration = item;
           // 选中即记账：首次从 pending 跑成 succeeded 的同一轮也不该再被补跑。
           if (item.resumable) executedResumableIds.add(item.id);
           break;
         }
-        // 仍有其他队列中的前置任务执行时保留探活；仅等待人工操作时停止扫描。
-        if (!migration) return hasActiveDependencies;
+        // 仍有其他队列中的前置任务执行或未知状态待观察恢复时保留探活；仅等待人工操作时停止扫描。
+        if (!migration) return hasActiveDependencies || hasUnknownState;
 
         /** 先取得共享名额再领取任务，避免排队期间持有未执行任务的 Mongo lease。 */
         const claimAndExecute = async (
@@ -663,7 +669,7 @@ export const createSystemMigrationRunner = ({
       scanTimer = undefined;
     };
 
-    /** 仅在存在 pending/running 时保留分钟级扫描器。 */
+    /** 仅在存在 pending/running/未知状态时保留分钟级扫描器。 */
     const ensureScanTimer = () => {
       if (scanTimer || stopped) return;
       scanTimer = setInterval(() => void tick(), resolvedTiming.scanIntervalMs);
