@@ -198,12 +198,12 @@ const PERMISSION_SYNC_TARGET_PROJECTION = {
 const COLLECTION_PERMISSION_META_PROJECTION = {
   _id: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const TYPE_API_SERVER_PROJECTION = {
   _id: 1,
   type: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
   _id: 1,
@@ -217,7 +217,7 @@ const COLLECTION_PERMISSION_STATE_PROJECTION = {
   type: 1,
   inheritPermission: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const SYNC_SCOPE_PROJECTION = { _id: 1, syncAll: 1 } as const;
 const SEARCH_TARGET_PROJECTION = {
@@ -459,38 +459,6 @@ export class MongoDatasetRepository
     customSchema?: TSchema
   ): Array<DatasetDTO | z.output<TSchema>> {
     return super.parseList(rows.map(normalizeLegacyTopLevelObjectIds), customSchema);
-  }
-
-  /** 面向权限传播/删库/交接等权威集合的分片 `$in` 查询：逐行 Fail-Fast，禁止静默跳过损坏行导致分支遗漏。 */
-  private async findManyByInChunksStrict<TValue, TSchema extends z.ZodTypeAny>({
-    values,
-    buildFilter,
-    projection,
-    chunkSize,
-    readSchema,
-    readOpts
-  }: {
-    values: readonly TValue[];
-    buildFilter: (inFilter: TValue | { $in: TValue[] }) => FilterQuery<DatasetMongoDoc>;
-    projection: Record<string, 1>;
-    chunkSize: number;
-    readSchema: TSchema;
-    readOpts: ReturnType<MongoDatasetRepository['readOpts']>;
-  }): Promise<z.output<TSchema>[]> {
-    if (values.length === 0) {
-      return [];
-    }
-
-    const parsedRows: z.output<TSchema>[] = [];
-    for (const chunk of this.chunkBatch(values, chunkSize)) {
-      const docs = await this.model
-        .find(buildFilter(buildEqOrInFilter(chunk)), projection, readOpts)
-        .lean();
-      for (const doc of docs) {
-        parsedRows.push(this.parseRow(doc, readSchema));
-      }
-    }
-    return parsedRows;
   }
 
   private getSubtreeNodeViewConfig(view: DatasetSubtreeNodeView) {
@@ -1268,11 +1236,12 @@ export class MongoDatasetRepository
     }
 
     // 权限树级联展开禁止 Warn & Skip 静默丢行，避免遗漏子目录权限同步。
-    return this.findManyByInChunksStrict({
+    return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: TREE_NODE_PROJECTION,
       readSchema: DatasetTreeNodeReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -1945,11 +1914,12 @@ export class MongoDatasetRepository
     }
 
     // 跨树集合 ACL 传播按层展开禁止 Warn & Skip，避免静默跳过子节点及其整棵子树。
-    return this.findManyByInChunksStrict({
+    return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: COLLECTION_PERMISSION_STATE_PROJECTION,
       readSchema: DatasetCollectionPermissionStateReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,

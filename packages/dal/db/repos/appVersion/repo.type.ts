@@ -12,7 +12,11 @@ import {
 } from '@fastgpt/global/core/app/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
-import { WorkflowReferenceSnapshotsSchema } from '@fastgpt/global/core/workflow/type/io';
+import {
+  WorkflowReferenceSnapshotSchema,
+  WorkflowReferenceSnapshotsSchema,
+  type WorkflowReferenceSnapshot
+} from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -92,10 +96,21 @@ const LegacyOptionalTmbIdReadSchema = z.preprocess(
   EntityIdSchema.optional()
 );
 
-/** 历史 `referenceSnapshots` 读容错契约：损坏的旧草稿快照降级为 `undefined` 以便重新保存覆盖自愈，写路径仍强校验。 */
-const TolerantReferenceSnapshotsReadSchema = optionalNullToUndefined(
-  WorkflowReferenceSnapshotsSchema
-).catch(undefined);
+/**
+ * 历史 `referenceSnapshots` 读容错契约（对齐 `ValidatedAppResourcesReadSchema`）：
+ * - 缺失、`null` 与非数组脏值归一化为 `undefined`；
+ * - 数组逐条复用共享 `WorkflowReferenceSnapshotSchema`，仅丢弃损坏条目并保留有效快照，
+ *   避免草稿自动保存继承时把有效历史引用快照一并清空；写路径仍使用完整 `WorkflowReferenceSnapshotsSchema` 强校验。
+ */
+const TolerantReferenceSnapshotsReadSchema = z.preprocess(
+  (value) => (Array.isArray(value) ? value : undefined),
+  z
+    .array(WorkflowReferenceSnapshotSchema.optional().catch(undefined))
+    .transform((items) =>
+      items.filter((item): item is WorkflowReferenceSnapshot => item !== undefined)
+    )
+    .optional()
+);
 
 /**
  * AppVersion 领域读模型契约：

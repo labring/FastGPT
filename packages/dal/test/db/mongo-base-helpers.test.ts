@@ -288,17 +288,20 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     teamId,
     codes,
     chunkSize,
+    onRowError,
     tx
   }: {
     teamId: string;
     codes: readonly string[];
     chunkSize?: number;
+    onRowError?: 'skip' | 'strict';
     tx?: DbSession;
   }) {
     const readOpts = this.readOpts({ tx });
     return this.findManyByInChunks({
       values: codes,
       chunkSize,
+      onRowError,
       buildFilter: (codeFilter) => ({
         teamId: this.oid(teamId),
         code: codeFilter
@@ -1875,6 +1878,22 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     expect(keysetPage.items).toHaveLength(4);
     expect(keysetPage.items.every((item) => item.label === 'transformed')).toBe(true);
     expect(keysetPage.nextCursor).toBe(corruptedTailId);
+
+    // 5. findManyByInChunks onRowError: default 'skip' skips dirty rows while 'strict' fails fast
+    const skippedChunked = await repo.findByCodesInChunks({
+      teamId,
+      codes: ['c1', 'c5-corrupted', 'c6-valid'],
+      chunkSize: 2
+    });
+    expect(skippedChunked.map((row) => row.code).sort()).toEqual(['c1', 'c6-valid']);
+    await expect(
+      repo.findByCodesInChunks({
+        teamId,
+        codes: ['c1', 'c5-corrupted', 'c6-valid'],
+        chunkSize: 2,
+        onRowError: 'strict'
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
   });
 
   it('supports bulkUpsertChunked collidingOnly mode: retries only colliding indices and preserves uniqueConflictConstraint', async () => {
