@@ -2,26 +2,19 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatLogItemSchema } from '@fastgpt/global/openapi/core/app/log/api';
 import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
 
 const getLogRows = vi.hoisted(() => vi.fn());
-const getLogRow = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('next/dynamic', () => ({
-  default:
-    () =>
-    ({ onClose, onFeedbackSaved }: { onClose: () => void; onFeedbackSaved?: () => void }) =>
-      React.createElement(
-        React.Fragment,
-        null,
-        React.createElement('button', { onClick: onClose }, 'common:Close'),
-        React.createElement('button', { onClick: onFeedbackSaved }, 'feedback-saved')
-      )
-}));
+vi.mock('next/dynamic', () => {
+  const Detail = ({ onClose }: { onClose: () => void }) =>
+    React.createElement('button', { onClick: onClose }, 'close-detail');
+  return { default: () => Detail };
+});
+vi.mock('@/web/core/chat/history/api', () => ({ batchDeleteChatHistories: vi.fn() }));
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
   useDebounce: <T>(value: T) => value
@@ -33,7 +26,6 @@ vi.mock('@/pageComponents/app/detail/context', () => ({ AppContext: {} }));
 vi.mock('use-context-selector', () => ({ useContextSelector: () => 'App' }));
 vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
 vi.mock('@/web/core/app/api/log', () => ({
-  getAppChatLogRow: getLogRow,
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
   searchAppChatLogs: vi.fn(),
   updateLogKeys: vi.fn()
@@ -87,25 +79,7 @@ vi.mock('@/pageComponents/app/detail/Logs/UserFilter', () => ({
   default: () => null,
   parseUserKey: () => ({})
 }));
-vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({
-  default: ({
-    setFeedbackType,
-    setUnreadOnly
-  }: {
-    setFeedbackType: (type: 'bad') => void;
-    setUnreadOnly: (unread: boolean) => void;
-  }) =>
-    React.createElement(
-      'button',
-      {
-        onClick: () => {
-          setFeedbackType('bad');
-          setUnreadOnly(true);
-        }
-      },
-      'unread-dislikes'
-    )
-}));
+vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/UserIpTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/ErrorCountFilter', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', async () => {
@@ -227,7 +201,6 @@ describe('LogTable identity columns UI', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.clear();
     vi.clearAllMocks();
-    getLogRow.mockReset();
     translate.mockImplementation((key: string) => key);
     vi.mocked(getLogKeys).mockResolvedValue({ logKeys: [] });
     vi.mocked(searchAppChatLogs).mockImplementation(async () => ({ list: getLogRows() }));
@@ -274,20 +247,6 @@ describe('LogTable identity columns UI', () => {
   const click = async (element: Element | undefined | null) => {
     expect(element).toBeTruthy();
     await act(async () => element!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-  };
-  const findButton = (label: string) =>
-    [...container.querySelectorAll('button')].find((button) => button.textContent === label);
-  const findLog = (title: string) =>
-    [...container.querySelectorAll('tbody tr')].find((row) => row.textContent?.includes(title));
-  const scrollToNextPage = async () => {
-    const scrollContainer = container.querySelector('table')!.parentElement!;
-    Object.defineProperties(scrollContainer, {
-      clientHeight: { value: 50 },
-      scrollHeight: { value: 57 }
-    });
-    scrollContainer.scrollTop = 7;
-    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
-    return scrollContainer;
   };
   const setSearch = async () => {
     const input = container.querySelector('button[aria-label="app:logs_search_title_placeholder"]');
@@ -454,168 +413,6 @@ describe('LogTable identity columns UI', () => {
     expect(container.textContent).not.toContain('common:request_end');
     expect(container.textContent).toContain('app:logs_empty');
   });
-  const createPagedLogs = () => {
-    const firstLog = ChatLogItemSchema.parse({
-      ...getLogRows()[0],
-      _id: '68ad85a7463006c963799a05',
-      title: 'Question on the first page',
-      updateTime: new Date('2026-01-02T00:00:00Z')
-    });
-    const nextLog = {
-      ...firstLog,
-      _id: '68ad85a7463006c963799a04',
-      chatId: 'next-chat',
-      title: 'Question on the next page'
-    };
-    const cursor = { timestamp: firstLog.updateTime.getTime(), id: firstLog._id };
-    return { firstLog, nextLog, cursor };
-  };
-  it('keeps the loaded page and scroll position when closing log details', async () => {
-    const { firstLog, nextLog, cursor } = createPagedLogs();
-    vi.mocked(searchAppChatLogs)
-      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
-      .mockResolvedValueOnce({ list: [nextLog] });
-    await render();
-
-    const scrollContainer = await scrollToNextPage();
-    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cursor }),
-      expect.any(AbortController)
-    );
-
-    await click(findLog(nextLog.title));
-    const closeButton = findButton('common:Close');
-    await click(closeButton);
-
-    expect(closeButton?.isConnected).toBe(false);
-    expect(container.querySelector('tbody')?.textContent).toContain(nextLog.title);
-    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
-    expect(getLogRow).not.toHaveBeenCalled();
-    expect(scrollContainer.scrollTop).toBe(7);
-  });
-  it('removes a later-page log after its last unread dislike is read', async () => {
-    const { firstLog, nextLog, cursor } = createPagedLogs();
-    const nextCursor = { timestamp: nextLog.updateTime.getTime(), id: nextLog._id };
-    vi.mocked(searchAppChatLogs)
-      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
-      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
-      .mockResolvedValueOnce({ list: [nextLog], nextCursor })
-      .mockResolvedValueOnce({ list: [] });
-    getLogRow.mockResolvedValueOnce(null);
-    await render();
-    await click(findButton('unread-dislikes'));
-    const scrollContainer = await scrollToNextPage();
-    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cursor, feedbackType: 'bad', unreadOnly: true }),
-      expect.any(AbortController)
-    );
-    const requestCount = vi.mocked(searchAppChatLogs).mock.calls.length;
-
-    await click(findLog(nextLog.title));
-    await click(findButton('feedback-saved'));
-    await click(findButton('common:Close'));
-
-    expect(findLog(nextLog.title)).toBeUndefined();
-    expect(findLog('Question on the first page')).toBeDefined();
-    expect(getLogRow).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ logId: nextLog._id, feedbackType: 'bad', unreadOnly: true }),
-      expect.any(AbortController)
-    );
-    expect(searchAppChatLogs).toHaveBeenCalledTimes(requestCount);
-    expect(scrollContainer.scrollTop).toBe(7);
-
-    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
-    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cursor: nextCursor, feedbackType: 'bad', unreadOnly: true }),
-      expect.any(AbortController)
-    );
-  });
-  it('loads the next unread page when feedback removals leave no room to scroll', async () => {
-    const { firstLog, nextLog } = createPagedLogs();
-    const firstPage = Array.from({ length: 50 }, (_, index) => ({
-      ...firstLog,
-      _id: (index + 1).toString(16).padStart(24, '0'),
-      chatId: `chat-${index + 1}`,
-      title: `Unread feedback #${String(index + 1).padStart(2, '0')}`
-    }));
-    const cursor = { timestamp: firstLog.updateTime.getTime(), id: firstPage[49]._id };
-    const nextPage = Promise.withResolvers<{ list: (typeof nextLog)[] }>();
-    vi.mocked(searchAppChatLogs)
-      .mockResolvedValueOnce({ list: [] })
-      .mockResolvedValueOnce({ list: firstPage, nextCursor: cursor })
-      .mockReturnValueOnce(nextPage.promise);
-
-    const rowHeight = 57;
-    const viewportHeight = 10 * rowHeight;
-    let remainingRows = firstPage.length;
-    getLogRow.mockImplementation(async () => {
-      remainingRows -= 1;
-      return null;
-    });
-    await render();
-    await click(findButton('unread-dislikes'));
-    const scrollContainer = container.querySelector('table')!.parentElement!;
-    Object.defineProperties(scrollContainer, {
-      clientHeight: { value: viewportHeight },
-      scrollHeight: { get: () => Math.max(viewportHeight, remainingRows * rowHeight) }
-    });
-
-    for (const [index, row] of firstPage.entries()) {
-      await click(findLog(row.title));
-      await click(findButton('feedback-saved'));
-      await click(findButton('common:Close'));
-      if (index === 38) expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
-      if (index === 39) {
-        expect(searchAppChatLogs).toHaveBeenLastCalledWith(
-          expect.objectContaining({ cursor, feedbackType: 'bad', unreadOnly: true }),
-          expect.any(AbortController)
-        );
-        expect(findLog(firstPage[40].title)).toBeDefined();
-      }
-    }
-
-    expect(scrollContainer.scrollTop).toBe(0);
-    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
-    expect(container.textContent).not.toContain('app:logs_empty');
-    await act(async () => nextPage.resolve({ list: [nextLog] }));
-    expect(findLog(nextLog.title)).toBeDefined();
-    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
-  });
-  it('restores a hidden log at its original position when feedback matches again', async () => {
-    const { firstLog, nextLog, cursor } = createPagedLogs();
-    vi.mocked(searchAppChatLogs)
-      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
-      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
-      .mockResolvedValueOnce({ list: [nextLog] });
-    const refreshedTitle = 'Refreshed question';
-    getLogRow
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ ...nextLog, title: refreshedTitle });
-    await render();
-    await click(findButton('unread-dislikes'));
-    await scrollToNextPage();
-    await click(findLog(nextLog.title));
-    await click(findButton('feedback-saved'));
-    expect(findLog(nextLog.title)).toBeUndefined();
-    await click(findButton('feedback-saved'));
-    expect(container.querySelectorAll('tbody tr')[1]?.textContent).toContain(refreshedTitle);
-    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
-  });
-  it('discards a row refresh when the list query changes', async () => {
-    const { nextLog } = createPagedLogs();
-    vi.mocked(searchAppChatLogs).mockResolvedValue({ list: [nextLog] });
-    const refresh = Promise.withResolvers<null>();
-    getLogRow.mockReturnValueOnce(refresh.promise);
-    await render();
-    await click(findLog(nextLog.title));
-    await click(findButton('feedback-saved'));
-    await click(findButton('common:Close'));
-
-    await setSearch();
-    expect(getLogRow.mock.lastCall?.[1].signal.aborted).toBe(true);
-    await act(async () => refresh.resolve(null));
-    expect(findLog(nextLog.title)).toBeDefined();
-  });
   it('uses the export confirmation without total in search mode', async () => {
     await render();
     await setSearch();
@@ -623,14 +420,25 @@ describe('LogTable identity columns UI', () => {
       'app:logs_export_confirm_tip_without_total'
     );
   });
-  it('loads logs without a search term', async () => {
+  it('keeps the cursor after opening, closing and deleting a log', async () => {
+    const cursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
+    vi.mocked(searchAppChatLogs).mockResolvedValueOnce({ list: getLogRows(), nextCursor: cursor });
     await render();
     expect(searchAppChatLogs).toHaveBeenCalledWith(
       expect.objectContaining({ chatSearch: '', searchType: 'title', cursor: undefined }),
       expect.any(AbortController)
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
-    expect(container.textContent).toContain('common:request_end');
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+    const row = container.querySelector('tbody tr')!;
+    await click(row);
+    await click(button('close-detail'));
+    await click(row.querySelector('[data-testid="export-confirm-content"] + button'));
+    expect(row.isConnected).toBe(false);
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+    await click(button('common:request_more'));
+    expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(cursor);
   });
   it('restores the selected ID mode and exports with the same filter', async () => {
     localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));

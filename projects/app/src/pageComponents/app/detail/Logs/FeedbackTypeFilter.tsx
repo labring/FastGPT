@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import type { ButtonProps, PlacementWithLogical } from '@chakra-ui/react';
 import {
   Checkbox,
@@ -16,7 +16,6 @@ import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
-import { eventBus, EventNameEnum } from '@/web/common/utils/eventbus';
 
 type FilterProps = {
   feedbackType: 'all' | 'has_feedback' | 'good' | 'bad';
@@ -184,31 +183,41 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   appId,
   chatId,
   currentRecordId,
-  onRecordChange
+  onRecordChange,
+  readChanges
 }: FilterProps & {
   appId?: string;
   chatId?: string;
   currentRecordId?: string;
   onRecordChange?: (recordId: string | undefined) => void;
+  readChanges: ReadonlyMap<string, boolean>;
 }) => {
   const { t } = useTranslation();
 
   // Get feedback record IDs when in feedback mode
-  const { data: feedbackRecords, runAsync: loadFeedbackRecords } = useRequest(
-    async (_feedbackType = feedbackType, _unreadOnly = unreadOnly) => {
+  const { data: records, runAsync: loadFeedbackRecords } = useRequest(
+    async (_feedbackType = feedbackType, _unreadOnly: boolean = unreadOnly) => {
       if (!appId || !chatId || _feedbackType === 'all') return null;
-      return await getFeedbackRecordIds({
-        appId,
-        chatId,
-        feedbackType: _feedbackType,
-        unreadOnly: _unreadOnly
-      });
+      const params = { appId, chatId, feedbackType: _feedbackType };
+      const [matching, all] = await Promise.all([
+        getFeedbackRecordIds({ ...params, unreadOnly: _unreadOnly }),
+        _unreadOnly && getFeedbackRecordIds(params)
+      ]);
+      return { ...matching, orderedIds: all ? all.dataIds : undefined };
     },
     {
       manual: false,
       refreshDeps: [appId, chatId]
     }
   );
+
+  const feedbackRecords = useMemo(() => {
+    const unreadIds = new Set(records?.dataIds);
+    const dataIds = records?.orderedIds?.filter(
+      (id) => !(readChanges.get(id) ?? !unreadIds.has(id))
+    );
+    return dataIds ? { dataIds, total: dataIds.length } : records;
+  }, [records, readChanges]);
 
   // Calculate current position
   const currentIndex = feedbackRecords?.dataIds.findIndex((id) => id === currentRecordId) ?? -1;
@@ -267,15 +276,6 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   }, [feedbackRecords, currentIndex, onRecordChange]);
 
   const showNavigation = appId && chatId && feedbackType !== 'all';
-
-  useEffect(() => {
-    eventBus.on(EventNameEnum.refreshFeedback, () => {
-      loadFeedbackRecords();
-    });
-    return () => {
-      eventBus.off(EventNameEnum.refreshFeedback);
-    };
-  }, [loadFeedbackRecords]);
 
   return (
     <Flex alignItems={'center'} gap={3} w={'100%'}>

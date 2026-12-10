@@ -9,8 +9,6 @@ import type {
   getTotalDataResponse,
   SearchAppChatLogsBody,
   SearchAppChatLogsResponse,
-  GetAppChatLogRowBody,
-  GetAppChatLogRowResponse,
   GetLogUsersBody,
   GetLogUsersResponse,
   updateLogKeysResponseType
@@ -24,9 +22,6 @@ export const getLogKeys = (data: getLogKeysQuery) =>
 
 export const searchAppChatLogs = (data: SearchAppChatLogsBody, cancelToken?: AbortController) =>
   POST<SearchAppChatLogsResponse>({ url: '/core/app/logs/search', data, config: { cancelToken } });
-
-export const getAppChatLogRow = (data: GetAppChatLogRowBody, cancelToken: AbortController) =>
-  POST<GetAppChatLogRowResponse>({ url: '/core/app/logs/getRow', data, config: { cancelToken } });
 
 export const getAppTotalData = (data: getTotalDataQuery) =>
   GET<getTotalDataResponse>({ url: '/proApi/core/app/logs/getTotalData', params: data });

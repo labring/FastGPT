@@ -8,7 +8,6 @@ import { ChatSourceEnum } from '../../../../core/chat/constants';
 import { AppChatLogSchema, AppLogKeysSchema } from '../../../../core/app/logs/type';
 import { SourceMemberSchema } from '../../../../support/user/type';
 import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
-import { EntityIdStringSchema } from '../../../../common/string/entityId';
 
 /** 保留 offset/page 两种分页方式，并为每种方式提供应用 Key 免 appId 分支。 */
 const createPaginatedAppLogInputSchema = <T extends z.ZodRawShape & { appId: z.ZodString }>(
@@ -253,25 +252,6 @@ export const SearchAppChatLogsResponseSchema = z
   })
   .meta({ example: { list: [], nextCursor: undefined }, description: '应用对话日志搜索结果' });
 export type SearchAppChatLogsResponse = z.infer<typeof SearchAppChatLogsResponseSchema>;
-
-/* ============================================================================
- * API: 获取符合当前筛选的一条应用对话日志
- * Route: POST /api/core/app/logs/getRow
- * Method: POST
- * Description: 日志详情写入反馈后回读受影响的日志行
- * Tags: ['App', 'Log', 'Read']
- * ============================================================================ */
-export const GetAppChatLogRowBodySchema = AppChatLogsFilterSchema.extend({
-  logId: EntityIdStringSchema.meta({ description: '日志行 ID' }),
-  searchType: AppChatLogSearchTypeSchema
-});
-export type GetAppChatLogRowBody = z.infer<typeof GetAppChatLogRowBodySchema>;
-
-export const GetAppChatLogRowResponseSchema = ChatLogItemSchema.nullable().meta({
-  description: '日志行，未匹配当前筛选时返回 null',
-  example: null
-});
-export type GetAppChatLogRowResponse = z.infer<typeof GetAppChatLogRowResponseSchema>;
 
 export const ExportChatLogsResponseSchema = z.string().meta({
   format: 'binary',

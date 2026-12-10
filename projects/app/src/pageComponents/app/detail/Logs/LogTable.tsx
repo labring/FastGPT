@@ -36,8 +36,8 @@ import {
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useDebounce, useEventListener, useLocalStorageState, useMemoizedFn } from 'ahooks';
-import { getAppChatLogRow, getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
+import { useDebounce, useEventListener, useLatest, useLocalStorageState } from 'ahooks';
+import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
@@ -55,7 +55,7 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
   AppChatLogsSearchCursor,
   AppLogsListItemType,
-  GetAppChatLogRowBody,
+  SearchAppChatLogsBody,
   AppChatLogSearchType
 } from '@fastgpt/global/openapi/core/app/log/api';
 import dayjs from 'dayjs';
@@ -76,9 +76,8 @@ import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
-import { useToast } from '@fastgpt/web/hooks/useToast';
-import { ToastHandledError } from '@fastgpt/global/common/error/utils';
 import MyLoading from '@fastgpt/web/components/common/MyLoading';
+import type { DetailLogChange } from './DetailLogsModal';
 
 const DetailLogsModal = dynamic(() => import('./DetailLogsModal'));
 const logRowHeight = 57;
@@ -156,14 +155,13 @@ const LogTable = ({
   px = [4, 8]
 }: LogTableProps) => {
   const { t } = useSafeTranslation();
-  const { toast } = useToast();
   const labels = useCommonFilterLabels();
   const { feConfigs } = useSystemStore();
 
   const [detailLogData, setDetailLogData] = useState<{
-    logId: string;
     chatId: string;
     feedbackUserName?: string;
+    params: SearchAppChatLogsBody & { appId: string };
   }>();
   const appName = useContextSelector(AppContext, (v) => v.appDetail.name);
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
@@ -191,16 +189,15 @@ const LogTable = ({
   );
   const searchType: AppChatLogSearchType = storedSearchType === 'chatId' ? 'chatId' : 'title';
   const [searchResult, setSearchResult] = useState<{
-    rows: Map<string, AppLogsListItemType | null>;
+    list: (AppLogsListItemType & { hidden?: boolean })[];
     nextCursor?: AppChatLogsSearchCursor;
     loading: boolean;
     error: boolean;
-  }>({ rows: new Map(), loading: false, error: false });
+  }>({ list: [], loading: false, error: false });
   const searchNextCursorRef = useRef<AppChatLogsSearchCursor>();
   const searchLoadingRef = useRef(false);
   const searchRequestIdRef = useRef(0);
   const searchControllerRef = useRef<AbortController>();
-  const rowRefreshControllersRef = useRef<Map<string, AbortController>>();
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -276,7 +273,7 @@ const LogTable = ({
       }
     });
   };
-  const params = useMemoEnhance<Omit<GetAppChatLogRowBody, 'logId'>>(
+  const params = useMemoEnhance<SearchAppChatLogsBody & { appId: string }>(
     () => ({
       appId,
       dateStart: dateRange.from!,
@@ -304,13 +301,11 @@ const LogTable = ({
       errorFilter
     ]
   );
+  const latestParams = useLatest(params);
 
   // @types/react 18 的 DOM ref 与 FixedTable 的 RefObject<HTMLDivElement> 签名兼容。
   const virtualContainerRef = useRef<HTMLDivElement>(null!);
-  const logs = useMemo(
-    () => [...searchResult.rows.values()].filter((row) => row !== null),
-    [searchResult.rows]
-  );
+  const logs = useMemo(() => searchResult.list.filter((item) => !item.hidden), [searchResult.list]);
   const { virtualDataList, topPlaceholderHeight, bottomPlaceholderHeight } = useStaticVirtualList({
     data: logs,
     itemHeight: logRowHeight,
@@ -328,9 +323,6 @@ const LogTable = ({
 
       if (reset) {
         searchControllerRef.current?.abort();
-        const rowRefreshControllers = rowRefreshControllersRef.current;
-        rowRefreshControllers?.forEach((controller) => controller.abort());
-        rowRefreshControllers?.clear();
         searchNextCursorRef.current = undefined;
         if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
       }
@@ -340,7 +332,7 @@ const LogTable = ({
       searchControllerRef.current = controller;
       searchLoadingRef.current = true;
       setSearchResult((prev) => ({
-        rows: reset ? new Map() : prev.rows,
+        list: reset ? [] : prev.list,
         nextCursor: reset ? undefined : prev.nextCursor,
         loading: true,
         error: false
@@ -358,11 +350,12 @@ const LogTable = ({
         if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
 
         searchNextCursorRef.current = res.nextCursor;
-        setSearchResult((prev) => {
-          const rows = new Map(prev.rows);
-          res.list.forEach((row) => rows.set(row._id, row));
-          return { rows, nextCursor: res.nextCursor, loading: false, error: false };
-        });
+        setSearchResult((prev) => ({
+          list: reset ? res.list : [...prev.list, ...res.list],
+          nextCursor: res.nextCursor,
+          loading: false,
+          error: false
+        }));
       } catch {
         if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
         setSearchResult((prev) => ({ ...prev, loading: false, error: true }));
@@ -375,15 +368,12 @@ const LogTable = ({
   );
 
   React.useEffect(() => {
-    const rowRefreshControllers = new Map<string, AbortController>();
-    rowRefreshControllersRef.current = rowRefreshControllers;
+    searchNextCursorRef.current = undefined;
     loadSearchPage({ reset: true });
     return () => {
       searchRequestIdRef.current += 1;
       searchControllerRef.current?.abort();
       searchLoadingRef.current = false;
-      rowRefreshControllersRef.current = undefined;
-      rowRefreshControllers.forEach((controller) => controller.abort());
     };
   }, [loadSearchPage]);
 
@@ -406,28 +396,6 @@ const LogTable = ({
     { target: virtualContainerRef, passive: true }
   );
 
-  React.useEffect(() => {
-    const container = virtualContainerRef.current;
-    // 反馈筛选隐藏行后，列表可能无法滚动，需要主动用当前游标续页。
-    if (
-      logs.length < searchResult.rows.size &&
-      searchResult.nextCursor &&
-      !searchResult.loading &&
-      !searchResult.error &&
-      container &&
-      container.scrollHeight <= container.clientHeight
-    ) {
-      void loadSearchPage();
-    }
-  }, [
-    logs.length,
-    searchResult.rows.size,
-    searchResult.nextCursor,
-    searchResult.loading,
-    searchResult.error,
-    loadSearchPage
-  ]);
-
   const {
     selectedItems,
     toggleSelect,
@@ -445,33 +413,27 @@ const LogTable = ({
     setSelectedItems([]);
   }, [params, setSelectedItems]);
   const chatIds = useMemoEnhance(() => selectedItems.map((item) => item.chatId), [selectedItems]);
+  const { loading, error, nextCursor } = searchResult;
+  const unreadFeedbackType = detailLogData?.params.unreadOnly
+    ? detailLogData.params.feedbackType
+    : undefined;
 
-  /** 回读受影响的行。暂时不匹配的行保留键，以便同一详情再次切回未读时恢复原位。 */
-  const refreshLogRow = useMemoizedFn((logId: string) => {
-    const controllers = rowRefreshControllersRef.current;
-    if (!controllers || !searchResult.rows.has(logId)) return;
-
-    controllers.get(logId)?.abort();
-    const controller = new AbortController();
-    controllers.set(logId, controller);
-    getAppChatLogRow({ ...params, logId }, controller)
-      .then((row) => {
-        if (controller.signal.aborted) return;
-        setSearchResult((prev) => {
-          if (!prev.rows.has(logId)) return prev;
-          return { ...prev, rows: new Map(prev.rows).set(logId, row) };
-        });
-        if (row === null) setSelectedItems((items) => items.filter((item) => item._id !== logId));
+  const applyDetailChange = (change: DetailLogChange) => {
+    if (!detailLogData || latestParams.current !== detailLogData.params) return;
+    const { chatId } = detailLogData;
+    if (change.type === 'unread' && !change.hasUnread) {
+      setSelectedItems((items) => items.filter((item) => item.chatId !== chatId));
+    }
+    setSearchResult((prev) => ({
+      ...prev,
+      list: prev.list.map((item) => {
+        if (item.chatId !== chatId) return item;
+        if (change.type === 'unread') return { ...item, hidden: !change.hasUnread };
+        if (change.type === 'markAdded') return { ...item, markCount: (item.markCount ?? 0) + 1 };
+        return { ...item, customFeedbacksCount: Math.max(0, (item.customFeedbacksCount ?? 0) - 1) };
       })
-      .catch((error) => {
-        if (!controller.signal.aborted && !(error instanceof ToastHandledError)) {
-          toast({ title: t('common:load_failed'), status: 'error' });
-        }
-      })
-      .finally(() => {
-        if (controllers.get(logId) === controller) controllers.delete(logId);
-      });
-  });
+    }));
+  };
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
     type: 'delete'
@@ -480,7 +442,14 @@ const LogTable = ({
   const { runAsync: handleDelete } = useRequest(
     async (chatIds: string[]) => {
       await batchDeleteChatHistories({ appId, chatIds });
-      await loadSearchPage({ reset: true });
+      if (latestParams.current?.appId !== appId) return;
+
+      const deleted = new Set(chatIds);
+      setSearchResult((prev) => ({
+        ...prev,
+        list: prev.list.filter((item) => !deleted.has(item.chatId))
+      }));
+      setSelectedItems((items) => items.filter((item) => !deleted.has(item.chatId)));
     },
     {
       successToast: t('common:delete_success')
@@ -833,9 +802,9 @@ const LogTable = ({
                   {...getRowSelectionProps(item, {
                     onClick: () =>
                       setDetailLogData({
-                        logId: item._id,
                         chatId: item.chatId,
-                        feedbackUserName: getLogIdentity(item).name
+                        feedbackUserName: getLogIdentity(item).name,
+                        params
                       })
                   })}
                 >
@@ -874,23 +843,21 @@ const LogTable = ({
             )}
           </Tbody>
         </Table>
-        {(searchResult.loading ||
-          searchResult.error ||
-          (!searchResult.nextCursor && logs.length > 0)) && (
+        {(loading || error || nextCursor || logs.length > 0) && (
           <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
-            {searchResult.loading ? (
+            {loading ? (
               <MyLoading fixed={false} bg={'transparent'} size={'md'} />
-            ) : searchResult.error ? (
+            ) : error || nextCursor ? (
               <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
-                <Box>{t('common:load_failed')}</Box>
+                {error && <Box>{t('common:load_failed')}</Box>}
                 <Box
                   as={'button'}
                   type={'button'}
                   color={'primary.600'}
                   cursor={'pointer'}
-                  onClick={() => loadSearchPage({ reset: searchResult.rows.size === 0 })}
+                  onClick={() => loadSearchPage({ reset: !nextCursor })}
                 >
-                  {t('common:refresh')}
+                  {error ? t('common:refresh') : t('common:request_more')}
                 </Box>
               </Flex>
             ) : (
@@ -898,18 +865,19 @@ const LogTable = ({
             )}
           </Box>
         )}
-        {logs.length === 0 &&
-          !searchResult.nextCursor &&
-          !searchResult.loading &&
-          !searchResult.error && <EmptyTip text={t('app:logs_empty')}></EmptyTip>}
+        {logs.length === 0 && !nextCursor && !loading && !error && (
+          <EmptyTip text={t('app:logs_empty')}></EmptyTip>
+        )}
       </FixedTableContainer>
 
       {!!detailLogData && (
         <DetailLogsModal
-          appId={appId}
+          key={detailLogData.chatId}
+          appId={detailLogData.params.appId}
           chatId={detailLogData.chatId}
           feedbackUserName={detailLogData.feedbackUserName}
-          onFeedbackSaved={() => refreshLogRow(detailLogData.logId)}
+          unreadFeedbackType={unreadFeedbackType === 'all' ? undefined : unreadFeedbackType}
+          onLogChange={applyDetailChange}
           onClose={() => setDetailLogData(undefined)}
         />
       )}

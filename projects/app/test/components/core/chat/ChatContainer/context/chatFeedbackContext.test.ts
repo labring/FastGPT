@@ -469,8 +469,6 @@ describe('ChatFeedbackProvider', () => {
       q: '修改的问题',
       a: '修改的回答'
     };
-    const write = Promise.withResolvers<void>();
-    mocks.updateAdmin.mockReturnValueOnce(write.promise);
     await act(async () => {
       setRecords([message, human]);
       result.onAdminMarkSuccess(adminFeedback);
@@ -480,11 +478,8 @@ describe('ChatFeedbackProvider', () => {
       dataId: message.dataId,
       ...adminFeedback
     });
-    expect(mocks.refresh).not.toHaveBeenCalled();
-    expect(ai().adminFeedback).toBeUndefined();
-    await act(async () => write.resolve());
     expect(ai().adminFeedback).toEqual(adminFeedback);
-    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith({ type: 'markAdded' });
     expect(records[1]).not.toHaveProperty('adminFeedback');
     await act(async () => result.onMark(ai(), { q: '默认问题', a: '默认回答' })?.());
     expect(result.adminMarkData).toEqual({ dataId: message.dataId, ...adminFeedback });
@@ -512,7 +507,7 @@ describe('ChatFeedbackProvider', () => {
       index: 1
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
-    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith({ type: 'customRemoved' });
     expect(result.onToggleFeedbackReadStatus(human)).toBeUndefined();
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
@@ -525,7 +520,7 @@ describe('ChatFeedbackProvider', () => {
       isRead: true
     });
     expect(ai().isFeedbackRead).toBe(true);
-    expect(mocks.refresh).toHaveBeenCalledTimes(2);
+    expect(mocks.refresh.mock.lastCall?.[0]).toMatchObject({ type: 'read', isRead: true });
     expect(records[1]).not.toHaveProperty('isFeedbackRead');
   });
 
