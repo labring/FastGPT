@@ -81,7 +81,7 @@ public final class AppsLogsSearchRes {
 
     /**
      * 最近一次运行的调用渠道类型；无法识别时归为 unknown
-     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -342,7 +342,7 @@ public final class AppsLogsSearchRes {
 
     /**
      * 旧调用渠道类型，兼容保留；使用 publishSource.type
-     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
      * @deprecated Deprecated endpoint or field.
      */
     @Deprecated

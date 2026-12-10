@@ -96,19 +96,19 @@ with user_client.chat.completions_v2_stream(
 ### Workflow Interactive Pause & Resume
 
 ```python
-if user_client.chat.interactive.is_pending(completion):
-    prompt = user_client.chat.interactive.unwrap(
-        user_client.chat.interactive.extract(completion)
-    )
+prompt = user_client.chat.interactive.extract(completion)
+if prompt is not None and user_client.chat.interactive.is_pending(prompt):
     if prompt.type == "userSelect":
         user_client.chat.interactive.reply_user_select(
             chat_id="chat_001",
             value=prompt.params.user_select_options[0].value,
+            interrupt_id=prompt.interrupt_id,
         )
     elif prompt.type == "userInput":
         user_client.chat.interactive.reply_user_form(
             chat_id="chat_001",
             values={"project": "FastGPT", "priority": "P0"},
+            interrupt_id=prompt.interrupt_id,
         )
 ```
 
