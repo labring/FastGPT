@@ -43,7 +43,9 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  AdminAuditLogReadSchema,
   CreateTeamAuditWriteSchema,
   MAX_TEAM_AUDIT_IDS_BATCH_LIMIT,
   type TeamAuditArchiveCursor,
@@ -291,20 +293,52 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(sysAudit).not.toHaveProperty('tmbId');
         expect(sysAudit).not.toHaveProperty('resources');
 
-        // 严格写契约拒绝非法 ID、member 缺 tmbId 与 system 混入 tmbId
+        // 严格写契约拒绝非法 ID、member 缺 tmbId、system 混入 tmbId 与非法枚举值（event / scope / resource）
         for (const badInput of [
           { teamId: 'not-an-id', tmbId, event: AuditEventEnum.LOGIN },
           { teamId, event: AuditEventEnum.LOGIN },
           { teamId, tmbId, scope: 'system', event: AuditEventEnum.LOGIN },
+          { teamId, tmbId, scope: 'automation', event: AuditEventEnum.LOGIN },
+          { teamId, tmbId, scope: UNKNOWN_ENUM_VALUE, event: AuditEventEnum.LOGIN },
+          { teamId, tmbId, event: 'FUTURE_UNKNOWN_AUDIT_EVENT' },
+          { teamId, tmbId, event: UNKNOWN_ENUM_VALUE },
           {
             teamId,
             tmbId,
             event: AuditEventEnum.LOGIN,
             resources: [{ type: AuditResourceTypeEnum.app }]
+          },
+          {
+            teamId,
+            tmbId,
+            event: AuditEventEnum.LOGIN,
+            resources: [{ type: 'futureWidget', id: collectionId, name: 'Widget' }]
+          },
+          {
+            teamId,
+            tmbId,
+            event: AuditEventEnum.LOGIN,
+            resources: [
+              {
+                type: AuditResourceTypeEnum.collection,
+                id: collectionId,
+                collectionType: 'future_collection_type'
+              }
+            ]
           }
         ]) {
           expect(CreateTeamAuditWriteSchema.safeParse(badInput).success).toBe(false);
         }
+
+        await expect(
+          repo.create({
+            data: {
+              teamId,
+              tmbId,
+              event: 'FUTURE_UNKNOWN_AUDIT_EVENT' as AuditEventEnum
+            }
+          })
+        ).rejects.toThrow();
       });
 
       it('matches legacy Mongoose minimize semantics for omitted, explicit empty, and non-empty metadata on single and batch writes', async () => {
@@ -804,10 +838,20 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             _id: unknownEventId,
             teamId: new Types.ObjectId(teamId),
             tmbId: new Types.ObjectId(tmbId),
+            scope: 'future_automation_scope',
             timestamp: new Date(t0.getTime() + 1000),
             event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
-            resources: null,
-            metadata: null
+            resources: [
+              { type: 'futureWidget', id: appId, name: 'Widget A' },
+              {
+                type: AuditResourceTypeEnum.collection,
+                id: collectionId,
+                datasetId: new Types.ObjectId(datasetId),
+                name: 'future-col.pdf',
+                collectionType: 'future_collection_type'
+              }
+            ],
+            metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
           }
         });
         // 缺少合法 Date 时间戳的脏行应在列表读取时被 Warn & Skip 隔离，不影响正常记录
@@ -833,16 +877,62 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           _id: unknownEventId.toHexString(),
           teamId,
           tmbId,
+          scope: UNKNOWN_ENUM_VALUE,
           timestamp: new Date(t0.getTime() + 1000),
           event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
-          metadata: {}
+          resources: [
+            {
+              type: AuditResourceTypeEnum.collection,
+              id: collectionId,
+              datasetId,
+              name: 'future-col.pdf'
+            }
+          ],
+          metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
         });
-        expect(page.list[0]).not.toHaveProperty('resources');
         const byIds = await repo.findTeamLogsByIds({
           teamId,
           ids: [unknownEventId.toHexString()]
         });
         expect(byIds[0]?.event).toBe('FUTURE_AUDIT_EVENT_FROM_NEW_VERSION');
+        expect(byIds[0]?.scope).toBe(UNKNOWN_ENUM_VALUE);
+        expect(byIds[0]?.metadata).toEqual({
+          resourceType: 'futureMetaResource',
+          note: 'keep-me'
+        });
+
+        // 管理员读契约同样容忍跨版本未知 event 与 scope，保留其余字段且不虚构缺失 scope
+        const adminFallback = AdminAuditLogReadSchema.parse({
+          _id: unknownEventId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          scope: 'future_admin_scope',
+          timestamp: t0,
+          event: 'FUTURE_ADMIN_AUDIT_EVENT',
+          metadata: { resourceType: 'futureMetaResource' }
+        });
+        expect(adminFallback).toEqual({
+          _id: unknownEventId.toHexString(),
+          teamId,
+          tmbId,
+          scope: UNKNOWN_ENUM_VALUE,
+          timestamp: t0,
+          event: UNKNOWN_ENUM_VALUE,
+          metadata: { resourceType: 'futureMetaResource' }
+        });
+
+        const adminWithoutScope = AdminAuditLogReadSchema.parse({
+          _id: unknownEventId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          scope: null,
+          timestamp: t0,
+          event: AdminAuditEventEnum.ADMIN_LOGIN,
+          metadata: null
+        });
+        expect(adminWithoutScope).not.toHaveProperty('scope');
+        expect(adminWithoutScope.event).toBe(AdminAuditEventEnum.ADMIN_LOGIN);
+        expect(adminWithoutScope.metadata).toEqual({});
         expect(page.list[1]).toEqual({
           _id: legacyId.toHexString(),
           teamId,

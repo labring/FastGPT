@@ -8,10 +8,11 @@ import {
   AuditResourcesSchema,
   AuditResourceTypeEnum,
   isCollectionAuditResource,
-  type AuditResourceType
+  TeamAuditScopeValues,
+  type AuditResourceType,
+  type TeamAuditScope
 } from '@fastgpt/global/support/user/audit/type';
 import { defineMongoCollection } from '../../../mongo/collection';
-import { TeamAuditScopeValues, type TeamAuditScope } from '../repo.type';
 
 /**
  * 存量 `getMongoLogModel('operationLogs', TeamAuditSchema)` 未传第三参数时由 Mongoose 自动小写化为

@@ -1,15 +1,19 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import {
+import type {
   AdminAuditEventEnum,
-  TeamAuditEventList,
-  type TeamAuditEvent
+  TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
 import {
+  AdminAuditEventReadSchema,
+  AdminAuditEventWriteSchema,
   AuditResourcesSchema,
   normalizeStoredAuditResources,
-  type AuditResourceType
+  TeamAuditEventWriteSchema,
+  TeamAuditScopeReadSchema,
+  type AuditResourceType,
+  type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -27,13 +31,7 @@ export const DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT = 500;
 /** 过期审计日志归档 Keyset 分页单页条数上限。 */
 export const MAX_TEAM_AUDIT_ARCHIVE_LIMIT = 1000;
 
-export const TeamAuditScopeValues = ['member', 'system'] as const;
-export type TeamAuditScope = (typeof TeamAuditScopeValues)[number];
-
-const TeamAuditScopeSchema = z.enum(TeamAuditScopeValues);
-const TeamAuditEventSchema = z.enum(TeamAuditEventList);
-const AdminAuditEventSchema = z.enum(AdminAuditEventEnum);
-const AllAuditEventSchema = z.union([TeamAuditEventSchema, AdminAuditEventSchema]);
+const AllAuditEventWriteSchema = z.union([TeamAuditEventWriteSchema, AdminAuditEventWriteSchema]);
 
 const StoredAuditResourcesReadSchema = z
   .array(z.record(z.string(), z.unknown()))
@@ -44,7 +42,7 @@ const TeamAuditReadBaseFields = {
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  scope: optionalNullToUndefined(TeamAuditScopeSchema),
+  scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
   timestamp: PersistedDateSchema,
   event: z.string().min(1),
   metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
@@ -59,7 +57,7 @@ const omitUndefinedOptionalFields = <TResources extends object | null>({
   _id: string;
   teamId: string;
   tmbId?: string;
-  scope?: TeamAuditScope;
+  scope?: TeamAuditScopeRead;
   timestamp: Date;
   event: string;
   resources?: TResources;
@@ -90,15 +88,15 @@ export const TeamAuditArchiveReadSchema = z
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;
 
-/** 系统管理员操作日志读契约（强约束存在操作人成员 ID 与管理员事件枚举，兼容可选资源快照）。 */
+/** 系统管理员操作日志读契约（强约束存在操作人成员 ID；未识别历史/跨版本管理员事件与作用域回退为 `'unknown'`，兼容可选资源快照）。 */
 export const AdminAuditLogReadSchema = z
   .object({
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     tmbId: EntityIdSchema,
-    scope: optionalNullToUndefined(TeamAuditScopeSchema),
+    scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
     timestamp: PersistedDateSchema,
-    event: AdminAuditEventSchema,
+    event: AdminAuditEventReadSchema,
     resources: StoredAuditResourcesReadSchema,
     metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
   })
@@ -113,7 +111,7 @@ const CreateTeamAuditBaseFields = {
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   timestamp: PersistedDateSchema.optional(),
-  event: AllAuditEventSchema,
+  event: AllAuditEventWriteSchema,
   resources: AuditResourcesSchema.optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 };

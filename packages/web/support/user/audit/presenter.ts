@@ -7,6 +7,7 @@ import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
 import { AuditEventEnum, type TeamAuditEvent } from '@fastgpt/global/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import {
   AuditResourceTypeEnum,
   isCollectionAuditResource,
@@ -23,7 +24,7 @@ export type AuditTranslator = (key: any, options?: Record<string, any>) => strin
 
 export type PresentedAuditResource = {
   key: string;
-  type?: AuditResourceTypeEnum;
+  type?: AuditResourceTypeEnum | UnknownEnumValue;
   name: string;
   avatar?: string;
   href?: string;
@@ -558,7 +559,7 @@ const formatDeletedResourceLines = ({
   t
 }: {
   event: string;
-  resources?: AuditResourceType[];
+  resources?: AuditListResourceType[];
   metadata?: Record<string, unknown>;
   t: AuditTranslator;
 }): string[] => {
@@ -585,7 +586,7 @@ const formatDeletedResourceLines = ({
 };
 
 const resolveResourceTypeLabel = (
-  resourceType: AuditResourceTypeEnum,
+  resourceType: AuditResourceTypeEnum | UnknownEnumValue,
   t: AuditTranslator
 ): string | undefined => {
   switch (resourceType) {
@@ -683,7 +684,9 @@ export const formatAuditSummary = ({
   t: AuditTranslator;
   formatTime?: (time: Date) => string;
 }): string => {
-  const config = auditLogMap[event as TeamAuditEvent];
+  const config = Object.hasOwn(auditLogMap, event)
+    ? auditLogMap[event as TeamAuditEvent]
+    : undefined;
   if (!config) {
     return metadata && Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : '-';
   }

@@ -965,4 +965,52 @@ describe('audit presenter summary', () => {
       ].join('\n')
     );
   });
+
+  it('handles unknown event names, prototype keys, and unknown resource types without throwing or generating broken links', () => {
+    const id = '68ad85a7463006c963799a05';
+    const presented = resolveAuditResources({
+      event: 'unknown',
+      resources: [
+        { type: 'futureWidget', id, name: 'Future Widget' },
+        {
+          type: AuditResourceTypeEnum.collection,
+          id,
+          datasetId: '68ad85a7463006c963799a06',
+          name: 'spec.pdf',
+          collectionType: 'future_collection_type'
+        }
+      ]
+    });
+
+    expect(presented).toEqual([
+      {
+        key: `unknown:${id}:0`,
+        type: 'unknown',
+        name: 'Future Widget',
+        avatar: undefined,
+        href: undefined
+      },
+      expect.objectContaining({
+        type: AuditResourceTypeEnum.collection,
+        name: 'spec.pdf',
+        href: `/dataset/detail?datasetId=68ad85a7463006c963799a06&currentTab=dataCard&collectionId=${id}`
+      })
+    ]);
+    expect(presented[1]?.avatar).toBeTruthy();
+
+    expect(formatAuditSummary({ event: 'unknown', metadata: { foo: 'bar' }, t })).toBe(
+      '{"foo":"bar"}'
+    );
+    expect(formatAuditSummary({ event: 'toString', metadata: { foo: 'bar' }, t })).toBe(
+      '{"foo":"bar"}'
+    );
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
+        resources: [{ type: 'futureWidget', id, name: 'Future Widget' }],
+        metadata: { parentResource: 'Root' },
+        t
+      })
+    ).toBe('account_team:audit_detail_inherit_parent(parentResource=Root)');
+  });
 });

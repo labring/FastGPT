@@ -7,6 +7,7 @@ import MyBox from '@fastgpt/web/components/common/MyBox';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { getOperationLogs } from '@/web/support/user/team/operantionLog/api';
 import { auditLogMap } from '@fastgpt/web/support/user/audit/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   TeamAuditEventList,
   type TeamAuditEvent
@@ -212,7 +213,10 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                 </Tr>
               )}
               {auditLog.map((log) => {
-                const i18nData = log.event === 'unknown' ? undefined : auditLogMap[log.event];
+                const i18nData =
+                  log.event !== UNKNOWN_ENUM_VALUE && Object.hasOwn(auditLogMap, log.event)
+                    ? auditLogMap[log.event]
+                    : undefined;
                 const resources = resolveAuditResources({
                   event: log.event,
                   resources: log.resources,
@@ -236,7 +240,7 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                         spacing={0.5}
                       />
                     </Td>
-                    <Td>{i18nData ? t(i18nData.typeLabel) : log.event}</Td>
+                    <Td>{i18nData ? t(i18nData.typeLabel) : t('common:UnKnow')}</Td>
                     <Td whiteSpace="normal" overflowWrap="anywhere">
                       {resources.length > 0 ? (
                         <Flex direction="column" align="flex-start" gap={1}>
