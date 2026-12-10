@@ -11,7 +11,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDoc, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -60,7 +60,7 @@ describe('training error list test', () => {
         }
       ]
     });
-    await MongoDatasetData.insertMany(
+    await insertDatasetDataDocs(
       Array.from({ length: 11 }, (_, chunkIndex) => ({
         teamId: root.teamId,
         tmbId: root.tmbId,
@@ -126,7 +126,7 @@ describe('training error list test', () => {
             }
           ]
         }),
-        MongoDatasetData.create({
+        insertDatasetDataDoc({
           ...scope,
           q: 'Pending data',
           indexStatus: DatasetDataIndexStageEnum.index

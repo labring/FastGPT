@@ -3,6 +3,7 @@
 */
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
@@ -11,8 +12,6 @@ import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
 import { getVectorCount } from '@fastgpt/service/common/vectorDB/controller';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
-import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
-import { Types } from '@fastgpt/service/common/mongo';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
@@ -25,12 +24,6 @@ import {
   GetCollectionDetailResponseSchema
 } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { getCollectionTrainingStatusFromCounts } from '@fastgpt/service/core/dataset/training/query';
-import {
-  datasetDataTrainingStatusCountFields,
-  datasetDataTrainingStatusMatch,
-  type DatasetDataTrainingStatusCounts
-} from '@fastgpt/service/core/dataset/data/query';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 
 async function handler(req: ApiRequestProps): Promise<GetCollectionDetailResponseType> {
   const { id } = parseApiInput({ req, querySchema: GetCollectionDetailQuerySchema }).query;
@@ -56,11 +49,6 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionDetailRespons
 
   /** 按集合查询解析、QA 和分块状态，再统一计算前端展示的训练进度。 */
   const getCollectionTrainingStatus = async () => {
-    const match = {
-      teamId: new Types.ObjectId(collection.teamId),
-      datasetId: new Types.ObjectId(collection.datasetId),
-      collectionId: new Types.ObjectId(collection._id)
-    };
     const [document, [dataCounts], [qaCounts]] = await Promise.all([
       injectRepo(DatasetCollectionRepoToken).findTrainingStatusById({
         id: String(collection._id),
@@ -68,13 +56,12 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionDetailRespons
         datasetId: String(collection.datasetId),
         useReadReplica: true
       }),
-      MongoDatasetData.aggregate<DatasetDataTrainingStatusCounts>(
-        [
-          { $match: { ...match, ...datasetDataTrainingStatusMatch } },
-          { $group: { _id: null, ...datasetDataTrainingStatusCountFields } }
-        ],
-        readFromSecondary
-      ),
+      injectRepo(DatasetDataRepoToken).countTrainingStatusByCollections({
+        teamId: String(collection.teamId),
+        datasetId: String(collection.datasetId),
+        collectionIds: [String(collection._id)],
+        useReadReplica: true
+      }),
       countDatasetQaTrainingByCollection({
         teamId: collection.teamId,
         datasetId: collection.datasetId,

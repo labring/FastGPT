@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type { DatasetDataTrainingWorkMode } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -11,17 +13,12 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
 import {
-  datasetDataDocumentWorkStatuses,
-  rebuildableDatasetDataMatch
-} from '@fastgpt/global/core/dataset/data/utils';
-import {
   getLLMMaxChunkSize,
   isDatasetTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/training/utils';
 import type { DatasetTrainingAppendResultType } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
-import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
 import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
@@ -33,8 +30,6 @@ import {
 } from '../../../support/wallet/usage/controller';
 import { serviceEnv } from '../../../env';
 import { persistChunkImageReferences } from '../data/inlineImages/entity';
-import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '../data/query';
-import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
@@ -57,9 +52,12 @@ export const createPendingDatasetData = async (
   }
   const { scope, data, indexStatus, synonymVersion, indexSize } = input;
   const session = bridgeDbSessionToClientSession(tx);
-  const createdData = await MongoDatasetData.create(
-    data.map((item) => ({
-      ...scope,
+  const createdData = await injectRepo(DatasetDataRepoToken).createMany({
+    items: data.map((item) => ({
+      teamId: String(scope.teamId),
+      tmbId: String(scope.tmbId),
+      datasetId: String(scope.datasetId),
+      collectionId: String(scope.collectionId),
       q: item.q ?? '',
       a: item.a,
       imageId: item.imageId,
@@ -70,8 +68,8 @@ export const createPendingDatasetData = async (
       synonymVersion,
       trainingIndexSize: indexSize
     })),
-    { session, ordered: true }
-  );
+    tx
+  });
 
   const imageKeys = data
     .map((item) => item.imageId)
@@ -116,18 +114,21 @@ type DatasetTrainingScope = { teamId: string; datasetId: string };
 /** 按调用方的分块阶段条件检查知识库训练状态，复用 QA 和解析的判断。 */
 const hasDatasetTrainingTaskMatching = async ({
   scope,
-  indexStatus,
+  mode,
   tx
 }: {
   scope: DatasetTrainingScope;
-  indexStatus: typeof datasetDataTrainingStatusMatch.indexStatus;
+  mode: Extract<DatasetDataTrainingWorkMode, 'allTraining' | 'documentWork'>;
   tx?: DbSession;
 }): Promise<boolean> => {
-  const session = bridgeDbSessionToClientSession(tx) ?? null;
   if (
-    await MongoDatasetData.exists({ ...scope, indexStatus })
-      .read('primary')
-      .session(session)
+    await injectRepo(DatasetDataRepoToken).existsTrainingWork({
+      teamId: String(scope.teamId),
+      datasetId: String(scope.datasetId),
+      mode,
+      useReadReplica: false,
+      tx
+    })
   )
     return true;
   if (
@@ -149,7 +150,7 @@ const hasDatasetTrainingTaskMatching = async ({
 export const hasDatasetTrainingTask = (scope: DatasetTrainingScope, tx?: DbSession) =>
   hasDatasetTrainingTaskMatching({
     scope,
-    indexStatus: datasetDataTrainingStatusMatch.indexStatus,
+    mode: 'allTraining',
     tx
   });
 
@@ -176,7 +177,6 @@ export const hasActiveDatasetTrainingTask = async (
   });
   if (collectionIds.length === 0) return false;
 
-  const workScope = { ...scope, collectionId: { $in: collectionIds } };
   return Boolean(
     (await datasetQaTrainingService.exists({
       teamId: normalizedTeamId,
@@ -184,10 +184,14 @@ export const hasActiveDatasetTrainingTask = async (
       collectionIds,
       status: 'active'
     })) ||
-    (await MongoDatasetData.exists({
-      ...workScope,
-      ...getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED)
-    }).read('primary'))
+    (await injectRepo(DatasetDataRepoToken).existsTrainingWork({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      collectionIds,
+      mode: 'runnable',
+      synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+      useReadReplica: false
+    }))
   );
 };
 
@@ -195,7 +199,7 @@ export const hasActiveDatasetTrainingTask = async (
 export const hasBlockingDatasetTrainingTask = (scope: DatasetTrainingScope, tx?: DbSession) =>
   hasDatasetTrainingTaskMatching({
     scope,
-    indexStatus: { $in: datasetDataDocumentWorkStatuses },
+    mode: 'documentWork',
     tx
   });
 
@@ -448,33 +452,20 @@ export const markDatasetDocumentRebuild = async (
     return runInTransaction((tx) => markDatasetDocumentRebuild(input, tx), { dialect: 'mongo' });
   }
   const { teamId, tmbId, datasetId, vectorModelId, ...rebuild } = input;
-  const session = bridgeDbSessionToClientSession(tx);
-  const scope = { teamId, datasetId };
-  const match = {
-    ...scope,
-    ...rebuildableDatasetDataMatch,
-    ...(rebuild.synonymVersion !== undefined && {
-      synonymVersion: { $ne: rebuild.synonymVersion }
-    })
-  };
-  const targets = await MongoDatasetData.aggregate<{ _id: Types.ObjectId }>([
-    {
-      $match: {
-        ...match,
-        teamId: new Types.ObjectId(teamId),
-        datasetId: new Types.ObjectId(datasetId)
-      }
-    },
-    { $group: { _id: '$collectionId' } }
-  ]).session(session ?? null);
-  const targetIds = targets.map(({ _id }) => _id);
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetId = String(datasetId);
+  const targetIds = await datasetDataRepo.findCollectionIdsWithRebuildableData({
+    teamId: normalizedTeamId,
+    datasetId: normalizedDatasetId,
+    synonymVersion: rebuild.synonymVersion,
+    tx
+  });
   const collectionIds: string[] = [];
   let affectedDataCount = 0;
   const batchSize = 1000;
 
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-  const normalizedTeamId = String(teamId);
-  const normalizedDatasetId = String(datasetId);
 
   for (let offset = 0; offset < targetIds.length; offset += batchSize) {
     const collections = await datasetCollectionRepo.listTrainingAdmissionsByIds({
@@ -537,19 +528,14 @@ export const markDatasetDocumentRebuild = async (
       tx
     });
     const batchIds = collections.map(({ _id }) => String(_id));
-    const { modifiedCount } = await MongoDatasetData.updateMany(
-      { ...match, collectionId: { $in: batchIds } },
-      {
-        $set: { indexStatus: rebuild.indexStatus },
-        $unset: {
-          indexError: '',
-          indexErrorMsg: '',
-          trainingIndexSize: '',
-          synonymRebuildingVersion: ''
-        }
-      },
-      { session }
-    );
+    const modifiedCount = await datasetDataRepo.markCollectionsRebuildPending({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      collectionIds: batchIds,
+      indexStatus: rebuild.indexStatus,
+      synonymVersion: rebuild.synonymVersion,
+      tx
+    });
     affectedDataCount += modifiedCount;
     collectionIds.push(...batchIds);
   }

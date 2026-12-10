@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
   deleteDatasetDataVector,
   insertDatasetDataVector
@@ -728,8 +729,11 @@ export class DatasetDataIndexOperation {
       return Promise.reject('Dataset data index text is too long');
     }
 
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
-    const currentData = synonymEnabled ? await MongoDatasetData.findById(data.id) : undefined;
+    const currentData = synonymEnabled
+      ? await datasetDataRepo.findById({ id: String(data.id) })
+      : undefined;
     if (synonymEnabled && !currentData) {
       return Promise.reject('Dataset data not found');
     }
@@ -791,53 +795,38 @@ export class DatasetDataIndexOperation {
       if (!newIndex) {
         throw new Error('Dataset data index vector was not created');
       }
+      const createdIndex = newIndex;
       if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
         throw new Error('同义词配置已变化，请重试索引更新');
       }
 
       await mongoSessionRun(async (session) => {
+        const tx = bridgeClientSessionToDbSession(session);
+        const now = new Date();
         await persistChunkImageReferences({
           teamId: String(sourceData.teamId),
           datasetId: String(sourceData.datasetId),
           collectionId: String(sourceData.collectionId),
           data: [{ indexes: [{ text: trimText }] }],
-          tx: bridgeClientSessionToDbSession(session)
+          tx
         });
-        const updateResult = targetIndex
-          ? await MongoDatasetData.updateOne(
-              {
-                _id: sourceData.id,
-                ...(synonymContext && { updateTime: sourceData.updateTime }),
-                'indexes.dataId': targetIndex.dataId
-              },
-              {
-                $set: {
-                  'indexes.$': newIndex,
-                  updateTime: new Date()
-                }
-              },
-              { session }
-            )
-          : await MongoDatasetData.updateOne(
-              {
-                _id: sourceData.id,
-                ...(synonymContext && { updateTime: sourceData.updateTime })
-              },
-              {
-                // 人工添加的索引放在前面，后续读取时优先展示用户创建的检索提示。
-                $push: {
-                  indexes: {
-                    $each: [newIndex],
-                    $position: 0
-                  }
-                },
-                $set: {
-                  updateTime: new Date()
-                }
-              },
-              { session }
-            );
-        if (synonymContext && updateResult.modifiedCount !== 1) {
+        const modifiedCount = targetIndex
+          ? await datasetDataRepo.replaceCustomIndex({
+              id: String(sourceData.id),
+              oldVectorId: targetIndex.dataId,
+              newIndex: createdIndex,
+              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              updateTime: now,
+              tx
+            })
+          : await datasetDataRepo.prependCustomIndex({
+              id: String(sourceData.id),
+              newIndex: createdIndex,
+              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              updateTime: now,
+              tx
+            });
+        if (synonymContext && modifiedCount !== 1) {
           throw new Error('数据已变化，请重试索引更新');
         }
 
@@ -892,18 +881,12 @@ export class DatasetDataIndexOperation {
     }
 
     await mongoSessionRun(async (session) => {
-      await MongoDatasetData.updateOne(
-        { _id: data.id },
-        {
-          $pull: {
-            indexes: { dataId: indexDataId }
-          },
-          $set: {
-            updateTime: new Date()
-          }
-        },
-        { session }
-      );
+      await injectRepo(DatasetDataRepoToken).removeCustomIndex({
+        id: String(data.id),
+        vectorId: indexDataId,
+        updateTime: new Date(),
+        tx: bridgeClientSessionToDbSession(session)
+      });
 
       await this.deleteVectors({
         teamId: data.teamId,

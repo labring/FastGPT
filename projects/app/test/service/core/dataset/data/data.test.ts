@@ -43,7 +43,14 @@ import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  getDatasetDataMongoModel,
+  insertDatasetDataDoc,
+  updateOneDatasetDataDoc,
+  type DatasetDataStoredDoc
+} from '@test/utils/datasetDataFixture';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
@@ -167,7 +174,7 @@ const createMongoData = async ({
   history?: DatasetDataItemType['history'];
 } = {}) => {
   const { root, dataset, collection } = await createDatasetContext();
-  const data = await MongoDatasetData.create({
+  const data = await insertDatasetDataDoc({
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,
@@ -193,22 +200,26 @@ const createMongoData = async ({
   return { root, dataset, collection, data };
 };
 
-const toDataItem = (
-  data: Awaited<ReturnType<typeof MongoDatasetData.create>>
-): DatasetDataItemType =>
+const toDataItem = (data: DatasetDataStoredDoc): DatasetDataItemType =>
   ({
     id: String(data._id),
     teamId: String(data.teamId),
     tmbId: String(data.tmbId),
     datasetId: String(data.datasetId),
     collectionId: String(data.collectionId),
-    q: data.q,
-    a: data.a,
-    imageId: data.imageId,
-    chunkIndex: data.chunkIndex,
-    updateTime: data.updateTime,
-    history: data.history,
-    indexes: data.indexes.map((index) => ({
+    q: data.q ?? '',
+    a: data.a ?? undefined,
+    imageId: data.imageId ?? undefined,
+    sourceName: '',
+    isOwner: true,
+    chunkIndex: data.chunkIndex ?? 0,
+    updateTime: data.updateTime ?? new Date(),
+    history: data.history?.map((item) => ({
+      q: item.q ?? '',
+      a: item.a ?? undefined,
+      updateTime: item.updateTime
+    })),
+    indexes: (data.indexes ?? []).map((index) => ({
       type: index.type,
       text: index.text,
       dataId: index.dataId
@@ -240,17 +251,20 @@ describe('Dataset data service', () => {
     it('builds the saved drafts when manually repairing an initial index failure', async () => {
       const { data } = await createMongoData({ indexes: [] });
       const draft = { type: DatasetDataIndexTypeEnum.custom, text: 'User supplied index' };
-      await data.updateOne({
-        $set: {
-          indexStatus: DatasetDataIndexStageEnum.index,
-          indexError: true,
-          draftIndexes: [draft]
+      await updateOneDatasetDataDoc(
+        { _id: data._id },
+        {
+          $set: {
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            draftIndexes: [draft]
+          }
         }
-      });
+      );
 
       await updateDatasetDataSystemIndexes({ dataId: String(data._id), model: embeddingModel });
 
-      const repaired = await MongoDatasetData.findById(data._id).lean();
+      const repaired = await findDatasetDataDocById(data._id);
       expect(repaired).toMatchObject({
         indexes: expect.arrayContaining([
           expect.objectContaining({ ...draft, dataId: expect.stringMatching(/.+/) })
@@ -276,15 +290,18 @@ describe('Dataset data service', () => {
           }
         }
       );
-      await data.updateOne({
-        $set: {
-          indexStatus: stage,
-          indexError: true,
-          indexErrorMsg: 'rebuild failed',
-          synonymVersion: 1,
-          synonymRebuildingVersion: 2
+      await updateOneDatasetDataDoc(
+        { _id: data._id },
+        {
+          $set: {
+            indexStatus: stage,
+            indexError: true,
+            indexErrorMsg: 'rebuild failed',
+            synonymVersion: 1,
+            synonymRebuildingVersion: 2
+          }
         }
-      });
+      );
       return context;
     };
 
@@ -325,7 +342,7 @@ describe('Dataset data service', () => {
             indexes: data.indexes.map(({ type, text, dataId }) => ({ type, text, dataId }))
           })
         : updateDatasetDataSystemIndexes(props));
-      const repaired = await MongoDatasetData.findById(data._id).lean();
+      const repaired = await findDatasetDataDocById(data._id);
       expect(repaired).not.toHaveProperty('indexStatus');
       expect(repaired).toMatchObject({
         q: 'old question',
@@ -343,7 +360,9 @@ describe('Dataset data service', () => {
       expect(repaired?.indexErrorMsg).toBeUndefined();
       expect(repaired?.synonymRebuildingVersion).toBeUndefined();
       expect(
-        repaired?.indexes.every(({ dataId }) => !['custom_old', 'default_old'].includes(dataId))
+        repaired?.indexes?.every(
+          ({ dataId }) => !['custom_old', 'default_old'].includes(dataId ?? '')
+        )
       ).toBe(true);
       expect(mockGetVectors).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -362,7 +381,7 @@ describe('Dataset data service', () => {
       ).not.toHaveProperty('training');
       // 已清理的失败任务不会再恢复旧答案或重新进入训练。
       await retry(data);
-      const completed = await MongoDatasetData.findById(data._id).lean();
+      const completed = await findDatasetDataDocById(data._id);
       expect(completed).not.toHaveProperty('indexStatus');
       expect(completed).toMatchObject({
         a: ''
@@ -387,7 +406,7 @@ describe('Dataset data service', () => {
       ).rejects.toBe(DatasetErrEnum.dataNotIndexed);
       expect(mockGetVectors).not.toHaveBeenCalled();
       expect(mockVectorDelete).not.toHaveBeenCalled();
-      expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(data._id)).toMatchObject({
         q: 'old question',
         a: 'old answer',
         indexStatus: item.stage
@@ -415,7 +434,7 @@ describe('Dataset data service', () => {
           ? updateDatasetDataByIndexes({ ...props, indexes: [] })
           : updateDatasetDataSystemIndexes(props);
       await expect(repair).rejects.toThrow('数据已变化');
-      expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(data._id)).toMatchObject({
         indexStatus: item.stage,
         q: 'old question'
       });
@@ -444,7 +463,7 @@ describe('Dataset data service', () => {
         })
       );
 
-      const data = await MongoDatasetData.findById(insertId).lean();
+      const data = await findDatasetDataDocById(insertId);
       expect(data).not.toHaveProperty('synonymVersion');
       expect(data?.indexStatus).toBeUndefined();
       expect(findSynonymSpy).not.toHaveBeenCalled();
@@ -491,7 +510,7 @@ describe('Dataset data service', () => {
         })
       );
 
-      const data = await MongoDatasetData.findById(insertId).lean();
+      const data = await findDatasetDataDocById(insertId);
       expect(data?.indexStatus).toBeUndefined();
       expect(data?.synonymVersion).toBe(1);
     });
@@ -606,7 +625,7 @@ describe('Dataset data service', () => {
         )
       ).rejects.toThrow('同义词配置已变化');
 
-      await expect(MongoDatasetData.countDocuments({ datasetId: dataset._id })).resolves.toBe(0);
+      await expect(countDatasetDataDocs({ datasetId: dataset._id })).resolves.toBe(0);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(root.teamId),
         idList: ['id_1']
@@ -646,7 +665,7 @@ describe('Dataset data service', () => {
         })
       );
 
-      const data = await MongoDatasetData.findById(result.insertId).lean();
+      const data = await findDatasetDataDocById(result.insertId);
       const pendingKeys = await injectRepo(S3TtlRepoToken).findPendingKeys({
         bucketName: S3Buckets.private,
         keys: [imageId]
@@ -747,7 +766,7 @@ describe('Dataset data service', () => {
         })
       );
 
-      const data = await MongoDatasetData.findById(result.insertId).lean();
+      const data = await findDatasetDataDocById(result.insertId);
 
       expect(data?.q).toBe('');
       expect(data?.indexes).toEqual(
@@ -780,10 +799,10 @@ describe('Dataset data service', () => {
     it('updates data only after vector generation when the feature is disabled', async () => {
       serviceEnv.DATASET_SYNONYM_ENABLED = false;
       const { data } = await createMongoData();
-      const saveSpy = vi.spyOn(MongoDatasetData.prototype, 'save');
+      const saveSpy = vi.spyOn(getDatasetDataMongoModel().prototype, 'save');
       const concurrentUpdateTime = new Date(Date.now() + 60_000);
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { q: 'concurrent question', updateTime: concurrentUpdateTime } }
         );
@@ -800,9 +819,9 @@ describe('Dataset data service', () => {
         })
       ).resolves.toEqual(expect.objectContaining({ tokens: expect.any(Number) }));
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.q).toBe('requested question');
-      expect(updatedData?.updateTime.getTime()).toBeLessThan(concurrentUpdateTime.getTime());
+      expect(updatedData?.updateTime?.getTime()).toBeLessThan(concurrentUpdateTime.getTime());
       expect(saveSpy).not.toHaveBeenCalled();
       saveSpy.mockRestore();
     });
@@ -845,7 +864,7 @@ describe('Dataset data service', () => {
         indexSize: 50
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
 
       expect(result.tokens).toBeGreaterThan(0);
       expect(updatedData?.q).toBe('new question');
@@ -921,7 +940,7 @@ describe('Dataset data service', () => {
         forceRebuild: true
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       const deleteCall = mockVectorDelete.mock.calls[0]?.[0];
 
       expect(result.tokens).toBeGreaterThan(0);
@@ -962,7 +981,7 @@ describe('Dataset data service', () => {
         }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { q: 'user edited question', updateTime: new Date(Date.now() + 10_000) } }
         );
@@ -978,7 +997,7 @@ describe('Dataset data service', () => {
         })
       ).rejects.toThrow('数据已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: 'user edited question'
       });
       expect(mockVectorDelete).toHaveBeenCalledWith(
@@ -1013,7 +1032,7 @@ describe('Dataset data service', () => {
       const mainImage = `dataset/${dataset._id}/main.png`;
       const oldMarkdownImage = `dataset/${dataset._id}/old.png`;
       const newMarkdownImage = `dataset/${dataset._id}/new.png`;
-      const data = await MongoDatasetData.create({
+      const data = await insertDatasetDataDoc({
         teamId: root.teamId,
         tmbId: root.tmbId,
         datasetId: dataset._id,
@@ -1061,7 +1080,7 @@ describe('Dataset data service', () => {
         indexSize: 50
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.indexes).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -1162,7 +1181,7 @@ describe('Dataset data service', () => {
           ]
         });
       }
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: data._id },
         {
           $set: {
@@ -1198,7 +1217,7 @@ describe('Dataset data service', () => {
       expect(
         mockGetVectors.mock.calls.flatMap(([props]) => props.inputs.map((input) => input.input))
       ).toEqual(expected);
-      const updated = await MongoDatasetData.findById(data._id).lean();
+      const updated = await findDatasetDataDocById(data._id);
       expect(updated).not.toHaveProperty('indexStatus');
       expect(updated).toMatchObject({
         synonymVersion: 2,
@@ -1207,13 +1226,13 @@ describe('Dataset data service', () => {
       });
       expect(updated).not.toHaveProperty('synonymRebuildingVersion');
       expect(updated).not.toHaveProperty('indexErrorMsg');
-      expect(updated?.indexes.map(({ text }) => text)).toEqual(
-        data.indexes.map(({ text }) => text)
+      expect(updated?.indexes?.map(({ text }) => text)).toEqual(
+        data.indexes?.map(({ text }) => text)
       );
-      expect(updated?.indexes[2].dataId).toBe('old_image');
+      expect(updated?.indexes?.[2]?.dataId).toBe('old_image');
       if (expected.length === 0) {
         expect(result.tokens).toBe(0);
-        expect(updated?.indexes.map(({ dataId }) => dataId)).toEqual([
+        expect(updated?.indexes?.map(({ dataId }) => dataId)).toEqual([
           'old_alias',
           'old_stable',
           'old_image'
@@ -1221,8 +1240,8 @@ describe('Dataset data service', () => {
         expect(mockVectorInsert).not.toHaveBeenCalled();
         expect(mockVectorDelete).not.toHaveBeenCalled();
       } else {
-        expect(updated?.indexes[0].dataId).toBe('id_1');
-        expect(updated?.indexes[1].dataId).toBe(expected.length === 1 ? 'old_stable' : 'id_2');
+        expect(updated?.indexes?.[0]?.dataId).toBe('id_1');
+        expect(updated?.indexes?.[1]?.dataId).toBe(expected.length === 1 ? 'old_stable' : 'id_2');
         expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             idList: expected.length === 1 ? ['old_alias'] : ['old_alias', 'old_stable']
@@ -1237,7 +1256,7 @@ describe('Dataset data service', () => {
         currentTerm: '返款'
       });
       const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
-      await MongoDatasetData.updateOne({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
 
       await rebuildDatasetDataIndexes({
         dataId: String(data._id),
@@ -1245,7 +1264,7 @@ describe('Dataset data service', () => {
         diffSynonym: true
       });
 
-      const updated = await MongoDatasetData.findById(data._id).lean();
+      const updated = await findDatasetDataDocById(data._id);
       expect(updated?.synonymVersion).toBe(2);
       expect(updated?.updateTime).toEqual(oldUpdateTime);
       expect(mockPushCollectionUpdateJob).not.toHaveBeenCalled();
@@ -1254,7 +1273,7 @@ describe('Dataset data service', () => {
     it('refreshes updateTime and collection stats when synonym rebuild rewrites indexes', async () => {
       const { data } = await createSynonymRebuildData({ previousVersion: 1 });
       const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
-      await MongoDatasetData.updateOne({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
 
       await rebuildDatasetDataIndexes({
         dataId: String(data._id),
@@ -1262,8 +1281,8 @@ describe('Dataset data service', () => {
         diffSynonym: true
       });
 
-      const updated = await MongoDatasetData.findById(data._id).lean();
-      expect(updated?.updateTime.getTime()).toBeGreaterThan(oldUpdateTime.getTime());
+      const updated = await findDatasetDataDocById(data._id);
+      expect(updated?.updateTime?.getTime()).toBeGreaterThan(oldUpdateTime.getTime());
       expect(mockPushCollectionUpdateJob).toHaveBeenCalledExactlyOnceWith({
         collectionId: String(data.collectionId),
         datasetId: String(data.datasetId),
@@ -1311,7 +1330,7 @@ describe('Dataset data service', () => {
           ]
         });
         const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { synonymVersion: 2, updateTime: oldUpdateTime } }
         );
@@ -1322,15 +1341,15 @@ describe('Dataset data service', () => {
           diffSynonym: true
         });
 
-        const updated = await MongoDatasetData.findById(data._id).lean();
+        const updated = await findDatasetDataDocById(data._id);
         expect(updated?.synonymVersion).toBe(3);
         if (unchanged) {
           expect(updated?.updateTime).toEqual(oldUpdateTime);
-          expect(updated?.indexes.map((index) => index.dataId)).toEqual(['old_stable']);
+          expect(updated?.indexes?.map((index) => index.dataId)).toEqual(['old_stable']);
           expect(mockVectorInsert).not.toHaveBeenCalled();
         } else {
-          expect(updated?.updateTime.getTime()).toBeGreaterThan(oldUpdateTime.getTime());
-          expect(updated?.indexes.map((index) => index.dataId)).toEqual(['id_1']);
+          expect(updated?.updateTime?.getTime()).toBeGreaterThan(oldUpdateTime.getTime());
+          expect(updated?.indexes?.map((index) => index.dataId)).toEqual(['id_1']);
         }
       }
     );
@@ -1349,7 +1368,7 @@ describe('Dataset data service', () => {
             })
         })
       ).rejects.toThrow('abort commit');
-      expect((await MongoDatasetData.findById(data._id).lean())?.synonymVersion).toBe(1);
+      expect((await findDatasetDataDocById(data._id))?.synonymVersion).toBe(1);
     });
 
     it.each([true, false])(
@@ -1405,12 +1424,12 @@ describe('Dataset data service', () => {
       expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ idList: ['id_1'] })
       );
-      const updated = await MongoDatasetData.findById(data._id).lean();
+      const updated = await findDatasetDataDocById(data._id);
       expect(updated).toMatchObject({
         synonymVersion: 1,
         indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymRunning
       });
-      expect(updated?.indexes.map(({ dataId }) => dataId)).toEqual([
+      expect(updated?.indexes?.map(({ dataId }) => dataId)).toEqual([
         'old_alias',
         'old_stable',
         'old_image'
@@ -1433,7 +1452,7 @@ describe('Dataset data service', () => {
           dataId: String(data._id),
           model: vision ? visionEmbeddingModel : embeddingModel
         });
-        const updated = await MongoDatasetData.findById(data._id).lean();
+        const updated = await findDatasetDataDocById(data._id);
         expect(updated?.q).toBe(data.q);
         expect(updated?.imageId).toBe(data.imageId);
         if (vision) {
@@ -1465,13 +1484,13 @@ describe('Dataset data service', () => {
         history: [{ q: 'previous', a: 'previous answer', updateTime: new Date(0) }]
       });
       await rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel });
-      const updated = await MongoDatasetData.findById(data._id).lean();
+      const updated = await findDatasetDataDocById(data._id);
       expect(updated).toMatchObject({
         q: data.q,
         a: data.a,
         history: [{ q: 'previous', a: 'previous answer' }]
       });
-      expect(updated!.indexes.map(({ type, text }) => ({ type, text }))).toEqual(
+      expect(updated!.indexes!.map(({ type, text }) => ({ type, text }))).toEqual(
         storedIndexes.map(({ type, text }) => ({ type, text }))
       );
       expect(
@@ -1488,7 +1507,7 @@ describe('Dataset data service', () => {
       });
       expect(result.tokens).toBe(0);
       expect(mockGetVectors).not.toHaveBeenCalled();
-      expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(data._id)).toMatchObject({
         q: data.q,
         a: data.a,
         indexes: []
@@ -1502,7 +1521,7 @@ describe('Dataset data service', () => {
         { type: DatasetDataIndexTypeEnum.custom, text: 'concurrent', dataId: 'concurrent_vector' }
       ];
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           {
             $set: { indexes: replacement, updateTime: new Date(Date.now() + 10_000) }
@@ -1513,7 +1532,7 @@ describe('Dataset data service', () => {
       await expect(
         rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel })
       ).rejects.toThrow('数据已变化');
-      const updated = await MongoDatasetData.findById(data._id).lean();
+      const updated = await findDatasetDataDocById(data._id);
       expect(updated?.indexes).toMatchObject(replacement);
       expect(mockVectorDelete).toHaveBeenCalledWith(
         expect.objectContaining({ idList: ['id_1', 'id_2'] })
@@ -1553,22 +1572,17 @@ describe('Dataset data service', () => {
           }
         ]
       });
-      await MongoDatasetData.updateOne(
-        { _id: data._id },
-        { $set: { synonymRebuildingVersion: 1 } }
-      );
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { synonymRebuildingVersion: 1 } });
       await rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel });
       expect(
         mockGetVectors.mock.calls.flatMap(([props]) => props.inputs.map((input) => input.input))
       ).toEqual(['退款']);
-      expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(data._id)).toMatchObject({
         q: 'unrelated body',
         indexes: [{ text: '退钱' }],
         synonymVersion: 1
       });
-      expect(await MongoDatasetData.findById(data._id).lean()).not.toHaveProperty(
-        'synonymRebuildingVersion'
-      );
+      expect(await findDatasetDataDocById(data._id)).not.toHaveProperty('synonymRebuildingVersion');
     });
 
     it('rolls back rebuilt indexes when the synonym snapshot changes during embedding', async () => {
@@ -1597,8 +1611,8 @@ describe('Dataset data service', () => {
       await expect(
         rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel })
       ).rejects.toThrow('同义词配置已变化');
-      expect((await MongoDatasetData.findById(data._id).lean())?.indexes).toMatchObject(
-        data.indexes.map(({ type, text, dataId }) => ({ type, text, dataId }))
+      expect((await findDatasetDataDocById(data._id))?.indexes).toMatchObject(
+        data.indexes!.map(({ type, text, dataId }) => ({ type, text, dataId }))
       );
       expect(mockVectorDelete).toHaveBeenCalledWith(
         expect.objectContaining({ idList: ['id_1', 'id_2'] })
@@ -1632,7 +1646,7 @@ describe('Dataset data service', () => {
         indexSize: 512
       });
 
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: data._id },
         {
           $push: {
@@ -1651,7 +1665,7 @@ describe('Dataset data service', () => {
       );
       await updatePromise;
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.q).toBe('new question');
       expect(updatedData?.indexes).toEqual(
         expect.arrayContaining([
@@ -1715,7 +1729,7 @@ describe('Dataset data service', () => {
         indexSize: 50
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(result.tokens).toBe(0);
       expect(updatedData?.history).toEqual([expect.objectContaining(history[0])]);
       expect(mockVectorInsert).not.toHaveBeenCalled();
@@ -1734,7 +1748,7 @@ describe('Dataset data service', () => {
         }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { q: 'concurrent question', updateTime: new Date(Date.now() + 10_000) } }
         );
@@ -1750,7 +1764,7 @@ describe('Dataset data service', () => {
         })
       ).rejects.toThrow('数据已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: 'concurrent question',
         indexes: expect.arrayContaining([
           expect.objectContaining({ dataId: 'default_old', text: 'old question' })
@@ -1795,7 +1809,7 @@ describe('Dataset data service', () => {
         })
       ).rejects.toThrow('同义词配置已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: '退钱',
         indexes: expect.arrayContaining([expect.objectContaining({ dataId: 'default_old' })])
       });
@@ -1887,7 +1901,7 @@ describe('Dataset data service', () => {
         indexSize: 50
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.indexes).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -1959,12 +1973,12 @@ describe('Dataset data service', () => {
         ]
       });
       data.imageId = `dataset/${data.datasetId}/image.png`;
-      await data.save();
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { imageId: data.imageId } });
       const dataItem = toDataItem(data);
 
       await deleteDatasetData(dataItem);
 
-      expect(await MongoDatasetData.findById(data._id).lean()).toBeNull();
+      expect(await findDatasetDataDocById(data._id)).toBeNull();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
@@ -1983,7 +1997,7 @@ describe('Dataset data service', () => {
         ]
       });
       data.imageId = `dataset/${data.datasetId}/rollback-image.png`;
-      await data.save();
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { imageId: data.imageId } });
 
       await expect(
         mongoSessionRun(async (session) => {
@@ -1992,14 +2006,14 @@ describe('Dataset data service', () => {
         })
       ).rejects.toThrow('tx abort after delete');
 
-      expect(await MongoDatasetData.findById(data._id).lean()).not.toBeNull();
+      expect(await findDatasetDataDocById(data._id)).not.toBeNull();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
 
     it('should skip image deletion and vector deletion for non-dataset image and empty indexes', async () => {
       const { data } = await createMongoData({ indexes: [] });
       data.imageId = 'chat/app/file.png';
-      await data.save();
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { imageId: data.imageId } });
 
       await deleteDatasetData(toDataItem(data));
 
@@ -2011,7 +2025,7 @@ describe('Dataset data service', () => {
       const { data } = await createMongoData({ indexes: [] });
       // 脏数据：图片来源 key 属于另一个 dataset
       data.imageId = 'dataset/507f1f77bcf86cd799439099/foreign.png';
-      await data.save();
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { imageId: data.imageId } });
 
       await deleteDatasetData(toDataItem(data));
 

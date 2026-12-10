@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type { DatasetDataTrainingWorkItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -9,31 +10,11 @@ import type {
   DatasetCollectionTrainingPausedStatus,
   DatasetDataSchemaType
 } from '@fastgpt/global/core/dataset/type';
-import { Types } from '../../../../common/mongo';
-import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { serviceEnv } from '../../../../env';
-import { getRunnableDatasetIndexMatch } from '../../data/query';
-import { MongoDatasetData } from '../../data/schema';
 
 export type DatasetTrainingRun = { collectionId: string; runId: string };
 
-/** 首次读取和领取后回读共用分块投影。 */
-export const datasetTrainingIndexWorkProjection = {
-  _id: 1,
-  tmbId: 1,
-  q: 1,
-  a: 1,
-  imageId: 1,
-  imageDescMap: 1,
-  draftIndexes: 1,
-  indexStatus: 1,
-  trainingIndexSize: 1
-} as const;
-
-export type DatasetTrainingIndexWorkItem = Pick<
-  DatasetDataSchemaType,
-  keyof typeof datasetTrainingIndexWorkProjection
->;
+export type DatasetTrainingIndexWorkItem = DatasetDataTrainingWorkItemDTO;
 
 type DatasetTrainingRebuildClaim = {
   pending:
@@ -86,33 +67,19 @@ export const markDatasetTrainingRebuildBatchRunning = async (
     claims: DatasetTrainingRebuildClaim[];
   },
   tx: DbSession | undefined
-): Promise<DatasetTrainingIndexWorkItem[]> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  if (!session)
-    throw new DbConfigurationError('Dataset training rebuild claim requires a Mongo transaction');
-  const pendingIndex = {
-    ...scope,
-    ...getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED)
-  };
-  await MongoDatasetData.bulkWrite(
-    claims.map(({ pending, running, ids }) => ({
-      updateMany: {
-        filter: { ...pendingIndex, _id: { $in: ids }, indexStatus: pending },
-        update: { $set: { indexStatus: running } }
-      }
+): Promise<DatasetTrainingIndexWorkItem[]> =>
+  injectRepo(DatasetDataRepoToken).claimRebuildBatchRunning({
+    teamId: String(scope.teamId),
+    datasetId: String(scope.datasetId),
+    collectionId: String(scope.collectionId),
+    synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+    claims: claims.map(({ pending, running, ids }) => ({
+      pending,
+      running,
+      ids: ids.map(String)
     })),
-    { session }
-  );
-  return MongoDatasetData.find(
-    {
-      ...pendingIndex,
-      $or: claims.map(({ running, ids }) => ({ _id: { $in: ids }, indexStatus: running }))
-    },
-    datasetTrainingIndexWorkProjection
-  )
-    .session(session)
-    .lean<DatasetTrainingIndexWorkItem[]>();
-};
+    tx
+  });
 
 /** 标记当前执行实际开始处理的阶段。 */
 export const markDatasetTrainingItemRunning = async (
@@ -195,22 +162,14 @@ export const findCollectionIdsWithRunnableDatasetIndex = async (
     collectionIds: string[];
   },
   tx?: DbSession
-): Promise<string[]> => {
-  if (collectionIds.length === 0) return [];
-  const rows = await MongoDatasetData.aggregate<{ _id: Types.ObjectId }>([
-    {
-      $match: {
-        teamId: new Types.ObjectId(teamId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: { $in: collectionIds.map((id) => new Types.ObjectId(id)) },
-        ...getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED)
-      }
-    },
-    { $group: { _id: '$collectionId' } }
-  ]).session(bridgeDbSessionToClientSession(tx) ?? null);
-
-  return rows.map(({ _id }) => String(_id));
-};
+): Promise<string[]> =>
+  injectRepo(DatasetDataRepoToken).findCollectionIdsWithRunnableIndex({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionIds: collectionIds.map(String),
+    synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+    tx
+  });
 
 /** 在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
 export const pauseTeamDatasetTrainingCollections = async (

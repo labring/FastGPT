@@ -9,10 +9,10 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { clearDatasetDataCollection, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
 const { datasetCollectionRepoOverrides, actualInjectRepo } = vi.hoisted(() => ({
   datasetCollectionRepoOverrides: {} as Partial<DatasetCollectionRepository>,
@@ -75,7 +75,7 @@ describe('team-level dataset training progress locks', () => {
   beforeEach(async () => {
     await Promise.all([
       connectionMongo.connection.db!.collection('dataset_collections').deleteMany({}),
-      MongoDatasetData.deleteMany({}),
+      clearDatasetDataCollection(),
       datasetQaTrainingService.deleteMany({ teamId: String(teamA) }),
       datasetQaTrainingService.deleteMany({ teamId: String(teamB) })
     ]);
@@ -204,7 +204,7 @@ describe('team-level dataset training progress locks', () => {
             }
           ]
         }),
-        MongoDatasetData.create([
+        insertDatasetDataDocs([
           {
             teamId: teamA,
             tmbId,

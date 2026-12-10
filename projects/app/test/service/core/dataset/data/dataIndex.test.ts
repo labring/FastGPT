@@ -37,7 +37,11 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  updateOneDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -165,7 +169,7 @@ const createData = async (
   ]
 ) => {
   const { root, dataset, collection } = await createDatasetContext();
-  const data = await MongoDatasetData.create({
+  const data = await insertDatasetDataDoc({
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,
@@ -188,6 +192,8 @@ const createData = async (
       collectionId: String(collection._id),
       q: data.q,
       a: data.a,
+      sourceName: collection.name,
+      isOwner: true,
       chunkIndex: data.chunkIndex,
       updateTime: data.updateTime,
       indexes: data.indexes.map((index) => ({
@@ -1059,7 +1065,7 @@ describe('DatasetDataIndexOperation', () => {
         model: embeddingModel
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(result.index).toEqual({
         type: DatasetDataIndexTypeEnum.custom,
         text: 'new custom',
@@ -1086,7 +1092,7 @@ describe('DatasetDataIndexOperation', () => {
         model: embeddingModel
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(result.index).toEqual({
         type: DatasetDataIndexTypeEnum.custom,
         text: 'updated',
@@ -1107,7 +1113,7 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should use the latest Mongo indexes instead of a stale API snapshot', async () => {
       const { data, dataItem } = await createData();
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: data._id },
         {
           $set: {
@@ -1147,7 +1153,7 @@ describe('DatasetDataIndexOperation', () => {
         }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { q: 'concurrent question', updateTime: new Date(Date.now() + 10_000) } }
         );
@@ -1164,7 +1170,7 @@ describe('DatasetDataIndexOperation', () => {
         })
       ).rejects.toThrow('数据已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: 'concurrent question',
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
@@ -1208,7 +1214,7 @@ describe('DatasetDataIndexOperation', () => {
         })
       ).rejects.toThrow('同义词配置已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
       expect(mockVectorDelete).toHaveBeenCalledWith({
@@ -1241,7 +1247,7 @@ describe('DatasetDataIndexOperation', () => {
           model: embeddingModel
         });
 
-        const updatedData = await MongoDatasetData.findById(data._id).lean();
+        const updatedData = await findDatasetDataDocById(data._id);
         expect(result.index).toEqual({
           type,
           text: 'new',
@@ -1346,7 +1352,7 @@ describe('DatasetDataIndexOperation', () => {
         indexDataId: 'custom_id'
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.indexes).toEqual([
         expect.objectContaining({
           type: DatasetDataIndexTypeEnum.default,
@@ -1416,7 +1422,7 @@ describe('DatasetDataIndexOperation', () => {
           indexDataId: `${type}_id`
         });
 
-        const updatedData = await MongoDatasetData.findById(data._id).lean();
+        const updatedData = await findDatasetDataDocById(data._id);
         expect(updatedData?.indexes).toEqual([]);
       }
     });

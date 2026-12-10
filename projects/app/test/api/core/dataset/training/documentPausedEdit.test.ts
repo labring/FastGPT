@@ -3,7 +3,11 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  getDatasetDataMongoModel,
+  insertDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
@@ -40,7 +44,7 @@ it('saves permitted edits to pending training work while the document is still u
       }
     ]
   });
-  const [chunk, image, rebuild] = await MongoDatasetData.create([
+  const [chunk, image, rebuild] = await insertDatasetDataDocs([
     { ...common, q: 'Original text', indexStatus: DatasetDataIndexStageEnum.index },
     { ...common, imageId: 'example.png', indexStatus: DatasetDataIndexStageEnum.imageParse },
     { ...common, q: 'Indexed text', indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending }
@@ -53,8 +57,9 @@ it('saves permitted edits to pending training work while the document is still u
 
   expect(await retry(String(qa._id), 'Edited QA source')).toMatchObject({ code: 200 });
   expect(await retry(String(chunk._id), 'Edited text')).toMatchObject({ code: 200 });
-  const updateOne = vi.spyOn(MongoDatasetData, 'updateOne');
-  const updateMany = vi.spyOn(MongoDatasetData, 'updateMany');
+  const datasetDataModel = getDatasetDataMongoModel();
+  const updateOne = vi.spyOn(datasetDataModel, 'updateOne');
+  const updateMany = vi.spyOn(datasetDataModel, 'updateMany');
   try {
     expect(await retry(String(image._id), 'Image transcription')).toMatchObject({ code: 200 });
     expect(updateOne).toHaveBeenCalledTimes(1);
@@ -68,19 +73,19 @@ it('saves permitted edits to pending training work while the document is still u
   const updatedQa = await datasetQaTrainingService.findById({ id: qa._id });
   expect(updatedQa).toMatchObject({ q: 'Edited QA source', chunkIndex: 3, status: 'active' });
   expect(updatedQa).not.toHaveProperty('a');
-  expect(await MongoDatasetData.findById(chunk._id).lean()).toMatchObject({
+  expect(await findDatasetDataDocById(chunk._id)).toMatchObject({
     q: 'Edited text',
     a: 'Edited answer',
     chunkIndex: 3,
     indexStatus: DatasetDataIndexStageEnum.index
   });
-  expect(await MongoDatasetData.findById(image._id).lean()).toMatchObject({
+  expect(await findDatasetDataDocById(image._id)).toMatchObject({
     q: 'Image transcription',
     a: 'Edited answer',
     chunkIndex: 3,
     indexStatus: DatasetDataIndexStageEnum.index
   });
-  expect(await MongoDatasetData.findById(rebuild._id).lean()).toMatchObject({ q: 'Indexed text' });
+  expect(await findDatasetDataDocById(rebuild._id)).toMatchObject({ q: 'Indexed text' });
   expect(
     await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
   ).toMatchObject({

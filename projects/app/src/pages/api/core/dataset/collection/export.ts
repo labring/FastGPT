@@ -8,9 +8,9 @@ import {
   assertMemberRateLimit,
   MemberRateLimitPolicy
 } from '@fastgpt/service/common/rateLimit/interface/member';
-import { iterateCursor, readFromSecondary } from '@fastgpt/service/common/mongo/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { type NextApiResponse } from 'next';
@@ -97,30 +97,19 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     memberId: String(tmbId)
   });
 
-  const where = {
-    teamId: userTeamId,
-    datasetId: collection.datasetId,
-    collectionId,
-    ...(chatTime
-      ? {
-          $or: [
-            { updateTime: { $lt: new Date(chatTime) } },
-            { history: { $elemMatch: { updateTime: { $lt: new Date(chatTime) } } } }
-          ]
-        }
-      : {})
-  };
-
   async function* rows(signal: AbortSignal) {
     yield ['q', 'a'];
-    const cursor = MongoDatasetData.find(where, 'q a', {
-      ...readFromSecondary,
-      batchSize: 1000
-    })
-      .sort({ chunkIndex: 1 })
-      .limit(50000)
-      .cursor();
-    for await (const doc of iterateCursor(cursor, signal)) {
+    const iterator = injectRepo(DatasetDataRepoToken).iterateCollectionExportRows({
+      teamId: String(userTeamId),
+      datasetId: String(collection.datasetId),
+      collectionId: String(collectionId),
+      beforeUpdateTime: chatTime ? new Date(chatTime) : undefined,
+      limit: 50000,
+      batchSize: 1000,
+      signal,
+      useReadReplica: true
+    });
+    for await (const doc of iterator) {
       yield await replaceS3KeysToPreviewUrls({
         documentQuoteTexts: [doc.q || '', doc.a || ''],
         expiry: { ttlMs: getStorageFileUrlTtlMs() },

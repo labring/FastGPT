@@ -58,8 +58,8 @@ import {
 } from '@test/utils/appVersionFixture';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
@@ -532,7 +532,7 @@ describe('replace team model references', () => {
           }
         ]
       });
-      const data = await MongoDatasetData.create({
+      const data = await insertDatasetDataDoc({
         ...actor,
         datasetId: dataset._id,
         collectionId: collection._id,
@@ -568,7 +568,7 @@ describe('replace team model references', () => {
       imageIndex: true,
       training: { status: 'active', usageId: expect.any(String) }
     });
-    await expect(MongoDatasetData.findById(ready.data._id).lean()).resolves.toMatchObject({
+    await expect(findDatasetDataDocById(ready.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
     await expect(datasetRepo.findById({ id: busy.dataset._id })).resolves.toMatchObject({
@@ -576,7 +576,7 @@ describe('replace team model references', () => {
       vlmModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId
     });
-    await expect(MongoDatasetData.findById(busy.data._id).lean()).resolves.toMatchObject({
+    await expect(findDatasetDataDocById(busy.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.index
     });
     expect(datasetTrainingMQService.enqueueBatch).toHaveBeenCalledWith([

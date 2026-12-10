@@ -22,7 +22,11 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocs,
+  findOneDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -93,7 +97,7 @@ it('reports a pending link parse without inserting a legacy parse task', async (
       slowestTrainingStatus: CollectionTrainingStatusEnum.running
     }
   });
-  expect(await MongoDatasetData.countDocuments({ collectionId })).toBe(0);
+  expect(await countDatasetDataDocs({ collectionId })).toBe(0);
   expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
 });
 
@@ -143,7 +147,7 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
         },
         { timeout: 10_000 }
       );
-      const indexed = await MongoDatasetData.find({ collectionId }).lean();
+      const indexed = await findDatasetDataDocs({ collectionId });
       expect(indexed).toHaveLength(1);
       expect(indexed[0]).toMatchObject({
         q: rawText,
@@ -236,7 +240,7 @@ it.skipIf(!redisUrl)(
           ).toMatchObject({
             training: { parse: { status: 'error', errorMsg: 'Source cannot be read' } }
           });
-          const [data] = await MongoDatasetData.find({ collectionId }).lean();
+          const [data] = await findDatasetDataDocs({ collectionId });
           expect(data).toMatchObject({
             q: 'Independently appended text',
             indexes: expect.arrayContaining([
@@ -305,7 +309,7 @@ it.skipIf(!redisUrl)(
       await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith(jobId, 1), {
         timeout: 8000
       });
-      expect(await MongoDatasetData.findOne({ collectionId, q: rawText }).lean()).toMatchObject({
+      expect(await findOneDatasetDataDoc({ collectionId, q: rawText })).toMatchObject({
         indexes: [expect.objectContaining({ dataId: expect.any(String) })]
       });
       expect(mockGetVectors).toHaveBeenCalledTimes(2);
@@ -676,12 +680,10 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
 
-      expect(await MongoDatasetData.countDocuments({ collectionId: large.data.collectionId })).toBe(
-        0
-      );
-      expect(await MongoDatasetData.find({ collectionId: small.data.collectionId }).lean()).toEqual(
-        [expect.objectContaining({ q: smallText })]
-      );
+      expect(await countDatasetDataDocs({ collectionId: large.data.collectionId })).toBe(0);
+      expect(await findDatasetDataDocs({ collectionId: small.data.collectionId })).toEqual([
+        expect.objectContaining({ q: smallText })
+      ]);
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
       limitSpy?.mockRestore();

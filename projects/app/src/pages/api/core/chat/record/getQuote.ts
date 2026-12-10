@@ -1,14 +1,13 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { quoteDataFieldSelector } from '@/service/core/chat/constants';
 import { processChatTimeFilter } from '@/service/core/chat/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   GetQuoteBodySchema,
   GetQuoteResponseSchema,
@@ -60,10 +59,10 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const list = await MongoDatasetData.find(
-    { _id: { $in: datasetDataIdList }, collectionId: { $in: collectionIdList } },
-    quoteDataFieldSelector
-  ).lean();
+  const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
+    ids: datasetDataIdList.map(String),
+    collectionIds: collectionIdList.map(String)
+  });
 
   const formatPreviewUrlList = await getFormatDatasetCiteList(list, {
     datasetIds: Array.from(new Set(list.map((item) => String(item.datasetId)).filter(Boolean)))

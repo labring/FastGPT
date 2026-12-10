@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
   checkExportDatasetLimit,
   updateExportDatasetLimit
@@ -21,13 +22,7 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { writeXlsx } from '@fastgpt/global/common/file/xlsx/write-xlsx';
-import { Types } from '@fastgpt/service/common/mongo';
-import { iterateCursor, readFromSecondary } from '@fastgpt/service/common/mongo/utils';
-import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
-import {
-  datasetDataSystemIndexTypes,
-  getDatasetDataExternalIndexes
-} from '@fastgpt/global/core/dataset/data/utils';
+import { getDatasetDataExternalIndexes } from '@fastgpt/global/core/dataset/data/utils';
 import { getMultipartFileSizeLimitBytes } from '@fastgpt/service/common/file/multerCore';
 import { setXlsxDownloadHeaders } from '@fastgpt/service/common/file/xlsx/response';
 import { readRawContentFromSource } from '@fastgpt/service/worker/function';
@@ -36,19 +31,6 @@ import { isDisableSuperAdmin } from '@fastgpt/service/support/permission/dataset
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
-
-type DataItemType = {
-  _id: string;
-  q: string;
-  a: string;
-  indexes: DatasetDataSchemaType['indexes'];
-  metadata?: Record<string, unknown>;
-};
-
-type ExportSchemaType = {
-  maxIndexCount?: number;
-  hasMetadata?: number;
-};
 
 const maxBackupDataRows = 50_000;
 
@@ -90,49 +72,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
         ignoreTeamOwner: isDisableSuperAdmin(dataset.apiDatasetServer)
       });
 
-  const match = {
-    teamId: new Types.ObjectId(datasetTeamId),
-    datasetId: new Types.ObjectId(dataset._id),
-    ...(readableCollectionIds
-      ? { collectionId: { $in: readableCollectionIds.map((id) => new Types.ObjectId(id)) } }
-      : {})
-  };
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+  const collectionIds = readableCollectionIds?.map(String);
+  const exportSchema = await datasetDataRepo.getBackupExportSchema({
+    teamId: datasetTeamId,
+    datasetId: String(dataset._id),
+    collectionIds,
+    maxRows: maxBackupDataRows,
+    useReadReplica: true
+  });
 
-  const [exportSchema] = await MongoDatasetData.aggregate<ExportSchemaType>(
-    [
-      { $match: match },
-      { $sort: { _id: 1 } },
-      { $limit: maxBackupDataRows },
-      {
-        $project: {
-          // 系统索引（default / imageEmbedding）不计入列数：它们由 q/a/图片自动生成，
-          // 计入会让表头恒多出列，且回导时被当成用户索引重新写入。
-          indexCount: {
-            $size: {
-              $filter: {
-                input: { $ifNull: ['$indexes', []] },
-                cond: { $not: { $in: ['$$this.type', datasetDataSystemIndexTypes] } }
-              }
-            }
-          },
-          hasMetadata: {
-            $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, 1, 0]
-          }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          maxIndexCount: { $max: '$indexCount' },
-          hasMetadata: { $max: '$hasMetadata' }
-        }
-      }
-    ],
-    { ...readFromSecondary }
-  );
-
-  const indexCount = exportSchema?.maxIndexCount || 0;
-  const hasMetadata = exportSchema?.hasMetadata === 1;
+  const indexCount = exportSchema.maxIndexCount;
+  const hasMetadata = exportSchema.hasMetadata;
   const headers = [
     'q',
     'a',
@@ -142,15 +93,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
   async function* rows(signal: AbortSignal) {
     yield headers;
-    const cursor = MongoDatasetData.find<DataItemType>(
-      match,
-      'q a indexes metadata',
-      readFromSecondary
-    )
-      .sort({ _id: 1 })
-      .limit(maxBackupDataRows)
-      .cursor();
-    for await (const doc of iterateCursor(cursor, signal)) {
+    const iterator = datasetDataRepo.iterateBackupExportRows({
+      teamId: datasetTeamId,
+      datasetId: String(dataset._id),
+      collectionIds,
+      maxRows: maxBackupDataRows,
+      signal,
+      useReadReplica: true
+    });
+    for await (const doc of iterator) {
       const indexes = getDatasetDataExternalIndexes(doc.indexes);
       const metadata = doc.metadata ? JSON.stringify(doc.metadata) : '';
       // 两次查询之间若新增了表头无法容纳的内容，应终止下载，避免成功导出丢字段。

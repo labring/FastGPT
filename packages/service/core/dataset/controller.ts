@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type {
   DatasetDeleteNodeDTO,
   DatasetDeleteStateDTO,
@@ -13,7 +14,6 @@ import { deleteCollectionPermissions } from '../../support/permission/collection
 import { type ClientSession } from '../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { datasetQaTrainingService } from './training/qaService';
-import { MongoDatasetData } from './data/schema';
 import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -169,6 +169,7 @@ export async function delDatasetRelevantData(
   const normalizedDatasetIds = datasetIds.map(String);
   const tx = bridgeClientSessionToDbSession(session, 'main');
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
 
   // Get _id, teamId, fileId, metadata.relatedImgId for all collections
   const collections = await collectionRepo.listDatasetCleanupTargets({
@@ -186,14 +187,12 @@ export async function delDatasetRelevantData(
     }
 
     // 保留知识库时需在删数据前保存旧独立图片和源文件范围，不能清理整个库目录。
-    const images = await MongoDatasetData.find({
-      teamId,
-      datasetId: { $in: datasetIds },
-      imageId: { $exists: true }
-    })
-      .select('datasetId imageId')
-      .session(session)
-      .lean();
+    const images = await datasetDataRepo.listImageRefsByCollections({
+      teamId: normalizedTeamId,
+      datasetIds: normalizedDatasetIds,
+      requireImageIdExists: true,
+      tx
+    });
     const keys = [
       ...new Set(
         [
@@ -253,13 +252,15 @@ export async function delDatasetRelevantData(
   }
 
   // 与旧资源快照同事务删除，避免重试时数据已被事务外删除而丢失 imageId 清理范围。
-  for (const datasetId of datasetIds) {
-    await MongoDatasetData.deleteMany({
-      teamId,
-      datasetId
-    })
-      .session(session)
-      .maxTimeMS(300000);
+  for (const datasetId of normalizedDatasetIds) {
+    await datasetDataRepo.deleteByScope({
+      scope: {
+        teamId: normalizedTeamId,
+        datasetId
+      },
+      maxTimeMs: 300000,
+      tx
+    });
   }
 
   await delCollectionRelatedSource({ collections, session });

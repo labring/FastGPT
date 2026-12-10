@@ -1,6 +1,8 @@
 import { readXlsxRows } from '@test/utils/xlsx';
 import { StreamCall } from '@test/utils/request';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
@@ -16,11 +18,8 @@ const mocks = vi.hoisted(() => ({
   replaceS3KeysToPreviewUrls: vi.fn(
     async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
   ),
-  query: {
-    sort: vi.fn(),
-    limit: vi.fn(),
-    cursor: vi.fn()
-  }
+  iterateCollectionExportRows: vi.fn(),
+  datasetDataRepoOverrides: {} as Partial<DatasetDataRepository>
 }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: mocks.nextAPI }));
@@ -36,11 +35,17 @@ vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
 vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mocks.getCollectionWithDataset
 }));
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {
-    find: vi.fn(() => mocks.query)
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetDataRepository',
+    overrides: mocks.datasetDataRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/common/rateLimit/interface/member', () => ({
   assertMemberRateLimit: mocks.assertMemberRateLimit,
   MemberRateLimitPolicy: { ExportDataset: 'export-dataset' }
@@ -49,14 +54,6 @@ vi.mock('@fastgpt/service/common/s3/utils/preview', () => ({
   replaceS3KeysToPreviewUrls: mocks.replaceS3KeysToPreviewUrls
 }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: mocks.addAuditLog }));
-
-const cursor = {
-  close: vi.fn(async () => undefined),
-  [Symbol.asyncIterator]: vi.fn(async function* () {
-    yield { q: 'question', a: 'answer' };
-  })
-};
-const query = mocks.query;
 
 import handler from '@/pages/api/core/dataset/collection/export';
 
@@ -80,9 +77,10 @@ const chatBody = {
 describe('POST /core/dataset/collection/export audit scope', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    query.sort.mockReturnValue(query);
-    query.limit.mockReturnValue(query);
-    query.cursor.mockReturnValue(cursor);
+    mocks.iterateCollectionExportRows.mockImplementation(async function* () {
+      yield { q: 'question', a: 'answer' };
+    });
+    mocks.datasetDataRepoOverrides.iterateCollectionExportRows = mocks.iterateCollectionExportRows;
     mocks.authDatasetCollection.mockResolvedValue({
       collection,
       teamId: 'dataset-team',
@@ -101,6 +99,10 @@ describe('POST /core/dataset/collection/export audit scope', () => {
     mocks.getCollectionWithDataset.mockResolvedValue(collection);
     mocks.assertMemberRateLimit.mockResolvedValue(undefined);
     mocks.addAuditLog.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(mocks.datasetDataRepoOverrides);
   });
 
   it('records chunk export from the collection detail page', async () => {
@@ -148,7 +150,7 @@ describe('POST /core/dataset/collection/export audit scope', () => {
         documentQuoteTexts.map((text) => text.replaceAll(key, 'https://preview.test/signed.png'))
     );
 
-    cursor[Symbol.asyncIterator].mockImplementationOnce(async function* () {
+    mocks.iterateCollectionExportRows.mockImplementationOnce(async function* () {
       yield {
         q: `=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`,
         a: 'Answer with "quote"'

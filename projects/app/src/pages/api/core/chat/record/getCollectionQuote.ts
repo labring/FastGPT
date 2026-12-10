@@ -1,24 +1,27 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { type DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { type FilterQuery, Types } from 'mongoose';
-import { quoteDataFieldSelector } from '@/service/core/chat/constants';
 import { processChatTimeFilter } from '@/service/core/chat/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type { DatasetDataQuoteItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import {
   GetCollectionQuoteBodySchema,
   type GetCollectionQuoteResType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
-type BaseMatchType = FilterQuery<DatasetDataSchemaType>;
+type CollectionQuoteScope = {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  beforeChatTime: Date;
+};
 
 async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType> {
   const {
@@ -74,14 +77,11 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
   }
 
   const chatTime = chatItem.time ?? new Date(Number.NaN);
-  const baseMatch: BaseMatchType = {
-    teamId: collection.teamId,
-    datasetId: collection.datasetId,
-    collectionId,
-    $or: [
-      { updateTime: { $lt: new Date(chatTime) } },
-      { history: { $elemMatch: { updateTime: { $lt: new Date(chatTime) } } } }
-    ]
+  const scope: CollectionQuoteScope = {
+    teamId: String(collection.teamId),
+    datasetId: String(collection.datasetId),
+    collectionId: String(collectionId),
+    beforeChatTime: new Date(chatTime)
   };
 
   if (initialId) {
@@ -90,7 +90,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
       initialIndex: initialAnchor,
       pageSize: limitedPageSize,
       chatTime,
-      baseMatch
+      scope
     });
   }
 
@@ -101,7 +101,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
       nextAnchor: initialAnchor,
       pageSize: limitedPageSize,
       chatTime,
-      baseMatch
+      scope
     });
   }
 
@@ -115,31 +115,29 @@ async function handleInitialLoad({
   initialIndex,
   pageSize,
   chatTime,
-  baseMatch
+  scope
 }: {
   initialId: string;
   initialIndex: number;
   pageSize: number;
   chatTime: Date;
-  baseMatch: BaseMatchType;
+  scope: CollectionQuoteScope;
 }): Promise<GetCollectionQuoteResType> {
-  const centerNode = await MongoDatasetData.findOne(
-    {
-      ...baseMatch,
-      _id: new Types.ObjectId(initialId)
-    },
-    quoteDataFieldSelector
-  ).lean();
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+  const centerNode = await datasetDataRepo.findQuoteCenterById({
+    ...scope,
+    id: initialId
+  });
 
   if (!centerNode) {
-    const list = await MongoDatasetData.find(baseMatch, quoteDataFieldSelector)
-      .sort({ chunkIndex: 1, _id: 1 })
-      .limit(pageSize)
-      .lean();
+    const list = await datasetDataRepo.listInitialQuotes({
+      ...scope,
+      limit: pageSize
+    });
 
     const hasMoreNext = list.length === pageSize;
     const citeList = await getFormatDatasetCiteList(list, {
-      datasetIds: [String(baseMatch.datasetId)]
+      datasetIds: [scope.datasetId]
     });
 
     return {
@@ -157,18 +155,18 @@ async function handleInitialLoad({
     initialId,
     initialIndex,
     pageSize,
-    baseMatch
+    scope
   );
   const { list: nextList, hasMore: hasMoreNext } = await getNextNodes(
     initialId,
     initialIndex,
     pageSize,
-    baseMatch
+    scope
   );
 
   const resultList = [...prevList, centerNode, ...nextList];
   const citeList = await getFormatDatasetCiteList(resultList, {
-    datasetIds: [String(baseMatch.datasetId)]
+    datasetIds: [scope.datasetId]
   });
 
   return {
@@ -188,21 +186,21 @@ async function handlePaginatedLoad({
   nextAnchor,
   pageSize,
   chatTime,
-  baseMatch
+  scope
 }: {
   prevId: string | undefined;
   nextId: string | undefined;
   nextAnchor: number;
   pageSize: number;
   chatTime: Date;
-  baseMatch: BaseMatchType;
+  scope: CollectionQuoteScope;
 }): Promise<GetCollectionQuoteResType> {
   const { list, hasMore } = prevId
-    ? await getPrevNodes(prevId, nextAnchor, pageSize, baseMatch)
-    : await getNextNodes(nextId!, nextAnchor, pageSize, baseMatch);
+    ? await getPrevNodes(prevId, nextAnchor, pageSize, scope)
+    : await getNextNodes(nextId!, nextAnchor, pageSize, scope);
 
   const citeList = await getFormatDatasetCiteList(list, {
-    datasetIds: [String(baseMatch.datasetId)]
+    datasetIds: [scope.datasetId]
   });
   const processedList = processChatTimeFilter(citeList, chatTime);
 
@@ -217,27 +215,23 @@ async function getPrevNodes(
   initialId: string,
   initialIndex: number,
   limit: number,
-  baseMatch: BaseMatchType
+  scope: CollectionQuoteScope
 ): Promise<{
-  list: DatasetDataSchemaType[];
+  list: DatasetDataQuoteItemDTO[];
   hasMore: boolean;
 }> {
-  const match: BaseMatchType = {
-    ...baseMatch,
-    $or: [
-      { chunkIndex: { $lt: initialIndex } },
-      // If all chunkIndex are 0, sort by id
-      { chunkIndex: initialIndex, _id: { $lt: new Types.ObjectId(initialId) } }
-    ]
-  };
-
-  const list = await MongoDatasetData.find(match, quoteDataFieldSelector)
-    .sort({ chunkIndex: -1, _id: -1 })
-    .limit(limit)
-    .lean();
+  const list = await injectRepo(DatasetDataRepoToken).listAdjacentQuotes({
+    teamId: scope.teamId,
+    datasetId: scope.datasetId,
+    collectionId: scope.collectionId,
+    direction: 'prev',
+    cursorId: initialId,
+    cursorChunkIndex: initialIndex,
+    limit
+  });
 
   return {
-    list: list.reverse(),
+    list,
     hasMore: list.length === limit
   };
 }
@@ -246,23 +240,20 @@ async function getNextNodes(
   initialId: string,
   initialIndex: number,
   limit: number,
-  baseMatch: BaseMatchType
+  scope: CollectionQuoteScope
 ): Promise<{
-  list: DatasetDataSchemaType[];
+  list: DatasetDataQuoteItemDTO[];
   hasMore: boolean;
 }> {
-  const match: BaseMatchType = {
-    ...baseMatch,
-    $or: [
-      { chunkIndex: { $gt: initialIndex } },
-      { chunkIndex: initialIndex, _id: { $gt: new Types.ObjectId(initialId) } }
-    ]
-  };
-
-  const list = await MongoDatasetData.find(match, quoteDataFieldSelector)
-    .sort({ chunkIndex: 1, _id: 1 })
-    .limit(limit)
-    .lean();
+  const list = await injectRepo(DatasetDataRepoToken).listAdjacentQuotes({
+    teamId: scope.teamId,
+    datasetId: scope.datasetId,
+    collectionId: scope.collectionId,
+    direction: 'next',
+    cursorId: initialId,
+    cursorChunkIndex: initialIndex,
+    limit
+  });
 
   return {
     list,

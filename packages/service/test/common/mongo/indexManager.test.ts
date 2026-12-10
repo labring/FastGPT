@@ -10,7 +10,6 @@ import {
 import type { DeprecatedMongoIndexDefinition } from '@fastgpt/service/common/mongo/schemaIndexes';
 import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
@@ -746,7 +745,11 @@ describe('dataset rebuild status index migration', () => {
       { autoIndex: false }
     );
     defineIndex(schema, { key: { indexStatus: 1, teamId: 1, datasetId: 1 } });
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetData.schema)).toEqual([]);
+    const datasetDataCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_datas'
+    );
+    expect(datasetDataCollection).toBeDefined();
+    expect(getSchemaDeprecatedMongoIndexes(datasetDataCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'DatasetRebuildIndex' });
     await model.collection.createIndex({ rebuilding: 1, teamId: 1, datasetId: 1 });
     await model.collection.createIndex({ rebuilding: 1 }, { name: 'customer_rebuild_status' });

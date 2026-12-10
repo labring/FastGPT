@@ -100,9 +100,9 @@ const { MongoDataset } = await import('../../../../packages/service/core/dataset
 const { injectRepo } = await import('../../../../packages/dal/db/container');
 const { DatasetCollectionRepoToken } =
   await import('../../../../packages/dal/db/repos/datasetCollection/repo');
-const { MongoDatasetData } = await import('../../../../packages/service/core/dataset/data/schema');
-const { datasetDataTrainingStatusMatch } =
-  await import('../../../../packages/service/core/dataset/data/query');
+const { datasetDataTrainingStatuses } =
+  await import('../../../../packages/global/core/dataset/data/utils');
+const { DATASET_DATA_COLLECTION_NAME } = await import('../../../../test/utils/datasetDataFixture');
 const { datasetQaTrainingService } =
   await import('../../../../packages/service/core/dataset/training/qaService');
 const { cheerioToHtml } = await import('../../../../packages/service/common/string/cheerio');
@@ -167,8 +167,18 @@ const trainingQueueStates = [
 ] as const;
 /** 所有业务数据查询仅覆盖本例 teamId 与 datasetId，训练队列按本例 collectionId 过滤。 */
 const snapshot = async (id: string) => {
-  const scope = { teamId: fixture.teamId, datasetId: id };
-  const [collections, data, trainingData, qa, queuedJobs] = await Promise.all([
+  const scopeFilter = {
+    teamId: new mongo.Types.ObjectId(fixture.teamId),
+    datasetId: new mongo.Types.ObjectId(id)
+  };
+  const dataCollection = db.collection(DATASET_DATA_COLLECTION_NAME);
+  const toSnapshotRow = (doc: Record<string, unknown>) => ({
+    _id: String(doc._id),
+    collectionId: String(doc.collectionId),
+    ...(typeof doc.indexStatus === 'string' ? { indexStatus: doc.indexStatus } : {}),
+    ...(typeof doc.indexError === 'boolean' ? { indexError: doc.indexError } : {})
+  });
+  const [collections, dataDocs, trainingDataDocs, qa, queuedJobs] = await Promise.all([
     injectRepo(DatasetCollectionRepoToken)
       .listByDataset({ teamId: fixture.teamId, datasetId: id })
       .then((rows) =>
@@ -182,17 +192,25 @@ const snapshot = async (id: string) => {
           }))
           .sort((a, b) => (a.rawLink ?? '').localeCompare(b.rawLink ?? ''))
       ),
-    MongoDatasetData.find(scope)
-      .select('_id collectionId indexStatus indexError')
+    dataCollection
+      .find(scopeFilter, { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } })
       .sort({ _id: 1 })
-      .lean(),
-    MongoDatasetData.find({ ...scope, ...datasetDataTrainingStatusMatch })
-      .select('_id collectionId indexStatus indexError')
+      .toArray(),
+    dataCollection
+      .find(
+        {
+          ...scopeFilter,
+          indexStatus: { $in: [...datasetDataTrainingStatuses] }
+        },
+        { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } }
+      )
       .sort({ _id: 1 })
-      .lean(),
+      .toArray(),
     datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' }),
     datasetTrainingMQService.getQueue().getJobs([...trainingQueueStates])
   ]);
+  const data = dataDocs.map(toSnapshotRow);
+  const trainingData = trainingDataDocs.map(toSnapshotRow);
   const collectionIds = new Set(collections.map((item) => String(item._id).toLowerCase()));
   const jobs: TrainingJob[] = queuedJobs
     .flatMap((job) => {

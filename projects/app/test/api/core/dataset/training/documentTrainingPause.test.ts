@@ -26,7 +26,11 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { multer } from '@fastgpt/service/common/file/multer';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocs,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
@@ -109,7 +113,7 @@ it.skipIf(!redisUrl)(
           }
         ]
       });
-      await MongoDatasetData.create({ ...scope, tmbId: root.tmbId, q: 'Previously indexed' });
+      await insertDatasetDataDoc({ ...scope, tmbId: root.tmbId, q: 'Previously indexed' });
       return {
         scope,
         usageId,
@@ -141,7 +145,7 @@ it.skipIf(!redisUrl)(
             collectionId: String(doc.scope.collectionId)
           })
         ).toBe(2);
-        expect(await MongoDatasetData.countDocuments(doc.scope)).toBe(1);
+        expect(await countDatasetDataDocs(doc.scope)).toBe(1);
         expect(
           await injectRepo(DatasetCollectionRepoToken).findById({ id: doc.scope.collectionId })
         ).toMatchObject({
@@ -205,7 +209,7 @@ it.skipIf(!redisUrl)(
         (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
           ?.training
       ).toEqual(paused.training);
-      expect(await MongoDatasetData.countDocuments(scope)).toBe(1);
+      expect(await countDatasetDataDocs(scope)).toBe(1);
 
       expect(await appendDatasetIndexTraining(appendInput)).toMatchObject({ insertLen: 1 });
       expect(await cache.get(scope.teamId)).toBeUndefined();
@@ -214,7 +218,7 @@ it.skipIf(!redisUrl)(
       ).toMatchObject({
         training: { status: 'active', usageId: paused.training.usageId }
       });
-      expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
+      expect(await countDatasetDataDocs(scope)).toBe(2);
     } finally {
       await redis.close();
     }
@@ -426,15 +430,15 @@ it.skipIf(!redisUrl).each([
       expect(recordedState).toHaveBeenCalledExactlyOnceWith(round);
       expect(round).toMatchObject({ status: paid ? 'active' : 'paused_unpaid', usageId });
       expect(round?.pausedAt).toEqual(paid ? undefined : pausedAt);
-      expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
+      expect(await countDatasetDataDocs(scope)).toBe(2);
       expect(await queue.getDeduplicationJobId(scope.collectionId)).toEqual(expect.any(String));
 
       if (entry === 'pushData') {
         await initDatasetTrainingWorker();
         await vi.waitFor(
           async () => {
-            const indexed = await MongoDatasetData.find(scope).sort({ _id: 1 }).lean();
-            expect(indexed.map(({ q, indexes }) => ({ q, size: indexes.length }))).toEqual([
+            const indexed = await findDatasetDataDocs(scope, { sort: { _id: 1 } });
+            expect(indexed.map(({ q, indexes }) => ({ q, size: indexes?.length ?? 0 }))).toEqual([
               { q: 'Previously paused chunk', size: 1 },
               { q: 'New chunk after recharge', size: 1 }
             ]);

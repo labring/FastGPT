@@ -22,8 +22,12 @@ import {
 import { normalizeSynonymTerm } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
+import {
+  findDatasetDataDocById,
+  findOneDatasetDataDoc,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -95,7 +99,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
       }
     ]
   });
-  const chunk = await MongoDatasetData.create({
+  const chunk = await insertDatasetDataDoc({
     ...scope,
     q: 'Pending index chunk',
     indexStatus: DatasetDataIndexStageEnum.index
@@ -114,7 +118,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
     true
   );
   expect(await datasetQaTrainingService.exists({ id: qa._id })).toBe(true);
-  expect(await MongoDatasetData.exists({ _id: chunk._id })).toBeTruthy();
+  expect(await findDatasetDataDocById(chunk._id)).toBeTruthy();
 
   await mongoSessionRun((session) => delDatasetRelevantData({ datasets, session }));
 
@@ -122,7 +126,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
     false
   );
   expect(await datasetQaTrainingService.exists({ id: qa._id })).toBe(false);
-  expect(await MongoDatasetData.exists({ _id: chunk._id })).toBeNull();
+  expect(await findDatasetDataDocById(chunk._id)).toBeNull();
 });
 
 describe('delDatasetRelevantData synonym retention', () => {
@@ -213,7 +217,7 @@ describe('delDatasetRelevantData synonym retention', () => {
 describe('delDatasetRelevantData', () => {
   it('rolls back collection and image rows together when clearing fails', async () => {
     const { scope } = await createDatasetCollectionFixture();
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       ...scope,
       q: 'retain on rollback',
       imageId: `dataset/${scope.datasetId}/file/${'2'.repeat(32)}.png`
@@ -230,7 +234,7 @@ describe('delDatasetRelevantData', () => {
     expect(
       await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
     ).toBeTruthy();
-    expect(await MongoDatasetData.findById(data._id)).toBeTruthy();
+    expect(await findDatasetDataDocById(data._id)).toBeTruthy();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
   });
 
@@ -260,12 +264,12 @@ describe('delDatasetRelevantData', () => {
       .mockRejectedValue(new Error('queue offline'));
     global.s3BucketMap = { [S3Buckets.private]: bucket };
     try {
-      await MongoDatasetData.create({ ...scope, q: 'old image', imageId: oldKeys[3] });
+      await insertDatasetDataDoc({ ...scope, q: 'old image', imageId: oldKeys[3] });
       for (const key of oldKeys)
         await bucket.client.uploadObject({ key, body: Buffer.from('old') });
-      expect(
-        (await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean())?.imageId
-      ).toBe(oldKeys[3]);
+      expect((await findOneDatasetDataDoc({ collectionId: scope.collectionId }))?.imageId).toBe(
+        oldKeys[3]
+      );
       await mongoSessionRun((session) =>
         delDatasetRelevantData({
           datasets: [{ _id: scope.datasetId, teamId: scope.teamId }],

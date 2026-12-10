@@ -28,7 +28,13 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  findOneDatasetDataDoc,
+  insertDatasetDataDoc,
+  insertDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -73,7 +79,7 @@ const createRebuildContext = async () => {
     id: scope.datasetId,
     data: { agentModelId: llm.modelId }
   });
-  const indexed = await MongoDatasetData.create({
+  const indexed = await insertDatasetDataDoc({
     ...scope,
     q: 'This document already has a searchable chunk.',
     indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'Saved index', dataId: 'old-vector' }],
@@ -217,7 +223,7 @@ it.skipIf(!redisUrl)(
 
     try {
       const { rebuild, scope } = await createRebuildContext();
-      await MongoDatasetData.create({
+      await insertDatasetDataDoc({
         ...scope,
         q: 'A second indexed chunk',
         indexes: [
@@ -234,13 +240,13 @@ it.skipIf(!redisUrl)(
       expect(jobId).toEqual(expect.any(String));
       const first = await initDatasetTrainingWorker();
       await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(2), { timeout: 5000 });
-      const pending = await MongoDatasetData.findOne({
+      const pending = await findOneDatasetDataDoc({
         ...scope,
         indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
-      }).lean();
+      });
       if (!pending) throw new Error('Expected a rebuild chunk in progress');
       const countCommitted = () =>
-        MongoDatasetData.countDocuments({ ...scope, 'indexes.dataId': 'committed-vector' });
+        countDatasetDataDocs({ ...scope, 'indexes.dataId': 'committed-vector' });
       expect(await countCommitted()).toBe(1);
       const firstRun = (
         await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
@@ -270,7 +276,7 @@ it.skipIf(!redisUrl)(
       releaseRecovery.resolve();
       await vi.waitFor(
         async () => {
-          expect(await MongoDatasetData.findById(pending._id).lean()).toMatchObject({
+          expect(await findDatasetDataDocById(pending._id)).toMatchObject({
             indexes: [{ dataId: 'recovered-vector' }]
           });
         },
@@ -285,7 +291,7 @@ it.skipIf(!redisUrl)(
       );
       expect(mockGetVectors).toHaveBeenCalledTimes(3);
       expect(await countCommitted()).toBe(1);
-      expect(await MongoDatasetData.findById(pending._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(pending._id)).toMatchObject({
         indexes: [{ dataId: 'recovered-vector' }]
       });
     } finally {
@@ -333,7 +339,7 @@ it.skipIf(!redisUrl)(
           idList: ['late-vector']
         })
       );
-      expect(await MongoDatasetData.findById(indexed._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(indexed._id)).toMatchObject({
         indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning,
         indexes: [{ dataId: 'old-vector' }]
       });
@@ -367,7 +373,7 @@ it.skipIf(!redisUrl)(
       const queue = datasetTrainingMQService.getQueue();
       await initDatasetTrainingWorker();
       await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalled(), { timeout: 5000 });
-      expect(await MongoDatasetData.findById(indexed._id).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(indexed._id)).toMatchObject({
         indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
       });
       // 模拟领取权已经转移，旧模型请求仍可能晚到。
@@ -381,9 +387,9 @@ it.skipIf(!redisUrl)(
 
       await vi.waitFor(
         async () => {
-          const data = await MongoDatasetData.findById(indexed._id).lean();
+          const data = await findDatasetDataDocById(indexed._id);
           expect(data).not.toHaveProperty('indexStatus');
-          expect(data?.indexes[0].dataId).toBe('recovered-vector');
+          expect(data?.indexes?.[0].dataId).toBe('recovered-vector');
           expect(mockVectorDelete).toHaveBeenCalledWith({
             teamId: scope.teamId,
             idList: ['stale-vector']
@@ -420,7 +426,7 @@ it.skipIf(!redisUrl)(
 
     try {
       const { indexed, rebuild, nextModel, detail, scope } = await createRebuildContext();
-      await MongoDatasetData.insertMany(
+      await insertDatasetDataDocs(
         ['Second index', 'Third index'].map((text) => ({
           ...scope,
           q: text,
@@ -444,13 +450,13 @@ it.skipIf(!redisUrl)(
       await initDatasetTrainingWorker();
       await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(2), { timeout: 5000 });
       expect(
-        await MongoDatasetData.countDocuments({
+        await countDatasetDataDocs({
           ...scope,
           indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
         })
       ).toBe(2);
       expect(
-        await MongoDatasetData.countDocuments({
+        await countDatasetDataDocs({
           ...scope,
           indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
         })
@@ -484,7 +490,7 @@ it.skipIf(!redisUrl)(
           model: expect.objectContaining({ modelId: nextModel.modelId })
         })
       );
-      const result = await MongoDatasetData.findById(indexed._id).lean();
+      const result = await findDatasetDataDocById(indexed._id);
       expect(result?.indexStatus).toBeUndefined();
       expect(result?.indexes).toMatchObject([
         {
@@ -519,7 +525,7 @@ it.skipIf(!redisUrl)(
     });
     try {
       const { root, scope, indexed, detail, rebuild } = await createRebuildContext();
-      const deleted = await MongoDatasetData.create({
+      const deleted = await insertDatasetDataDoc({
         ...scope,
         q: 'Another stored chunk',
         indexes: [
@@ -583,9 +589,7 @@ it.skipIf(!redisUrl)(
       ).toBe(200);
       await vi.waitFor(
         async () => {
-          expect(
-            (await MongoDatasetData.findById(indexed._id).lean())?.indexStatus
-          ).toBeUndefined();
+          expect((await findDatasetDataDocById(indexed._id))?.indexStatus).toBeUndefined();
           expect((await queue.getDeduplicationJobId(collectionId)) ?? undefined).toBeUndefined();
         },
         { timeout: 10_000 }
@@ -605,7 +609,7 @@ it.skipIf(!redisUrl)(
           })
         ).code
       ).toBe(200);
-      expect(await MongoDatasetData.findById(deleted._id).lean()).toBeNull();
+      expect(await findDatasetDataDocById(deleted._id)).toBeNull();
       expect(mockVectorDelete).toHaveBeenCalledWith(
         expect.objectContaining({ idList: ['removed-vector'] })
       );

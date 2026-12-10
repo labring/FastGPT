@@ -1,18 +1,15 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { datasetDataDocumentWorkStatuses } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import {
   datasetTrainingPausedStatuses,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { datasetDataTrainingStatusMatch } from '../data/query';
-import { MongoDatasetData } from '../data/schema';
 import { datasetQaTrainingService } from './qaService';
 import {
   findCollectionIdsWithRunnableDatasetIndex,
@@ -85,7 +82,6 @@ export const settleDatasetTrainingRoundAfterWrite = async (
       { dialect: 'mongo' }
     );
   }
-  const session = bridgeDbSessionToClientSession(tx);
   if (
     await datasetQaTrainingService.exists({
       teamId: String(teamId),
@@ -93,14 +89,18 @@ export const settleDatasetTrainingRoundAfterWrite = async (
       collectionId: String(collectionId),
       tx
     })
-  )
+  ) {
     return false;
+  }
   // 历史重建失败也属于未处理项，等待重试或删除时保留本轮账单。
   if (
-    await MongoDatasetData.exists({
-      ...scope,
-      ...datasetDataTrainingStatusMatch
-    }).session(session ?? null)
+    await injectRepo(DatasetDataRepoToken).existsTrainingWork({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      collectionId: String(collectionId),
+      mode: 'allTraining',
+      tx
+    })
   ) {
     return false;
   }
@@ -305,10 +305,12 @@ export const resumeUnpaidDatasetTraining = async ({
         collectionId: String(document._id),
         status: 'active'
       })) ||
-      (await MongoDatasetData.exists({
-        ...scope,
-        indexStatus: { $in: datasetDataDocumentWorkStatuses },
-        indexError: { $ne: true }
+      (await injectRepo(DatasetDataRepoToken).existsTrainingWork({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        mode: 'runnable',
+        synonymEnabled: true
       }))
     ) {
       wake.push(String(document._id));

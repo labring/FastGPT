@@ -9,7 +9,11 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mockVectorDelete, resetVectorMocks } from '@test/mocks/common/vector';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  findOneDatasetDataDoc,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import {
@@ -54,7 +58,7 @@ describe('delete training data test', () => {
       { _id: new Types.ObjectId(collection._id) },
       { $set: { training: activeRound() } }
     );
-    const trainingData = await MongoDatasetData.create({
+    const trainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -70,11 +74,11 @@ describe('delete training data test', () => {
       auth: root,
       body: {
         collectionId: collection._id,
-        dataId: trainingData._id
+        dataId: String(trainingData._id)
       }
     });
 
-    const deletedTrainingData = await MongoDatasetData.findOne({
+    const deletedTrainingData = await findOneDatasetDataDoc({
       teamId: root.teamId,
       datasetId: dataset._id,
       _id: trainingData._id
@@ -155,7 +159,7 @@ describe('delete training data test', () => {
         ]
       }
     );
-    const foreignTrainingData = await MongoDatasetData.create({
+    const foreignTrainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: foreignDataset._id,
@@ -176,7 +180,7 @@ describe('delete training data test', () => {
       } as any
     });
 
-    const existingTrainingData = await MongoDatasetData.findById(foreignTrainingData._id);
+    const existingTrainingData = await findDatasetDataDocById(foreignTrainingData._id);
 
     expect(res.code).toBe(200);
     expect(existingTrainingData).toBeTruthy();
@@ -192,7 +196,7 @@ describe('delete training data test', () => {
     async ({ indexStatus, indexError }) => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
       const { root, dataset, collection } = await createDatasetCollectionFixture();
-      const data = await MongoDatasetData.create({
+      const data = await insertDatasetDataDoc({
         teamId: root.teamId,
         tmbId: root.tmbId,
         datasetId: dataset._id,
@@ -214,10 +218,10 @@ describe('delete training data test', () => {
       mockVectorDelete.mockRejectedValue(new Error('vector cleanup failed'));
       const failed = await Call(handler, {
         auth: root,
-        body: { collectionId: collection._id, dataId: data._id }
+        body: { collectionId: collection._id, dataId: String(data._id) }
       });
       expect(failed.code).not.toBe(200);
-      expect(await MongoDatasetData.findById(data._id)).not.toBeNull();
+      expect(await findDatasetDataDocById(data._id)).not.toBeNull();
       expect(mockVectorDelete).toHaveBeenCalled();
       mockVectorDelete.mockResolvedValue(undefined);
       resetVectorMocks();
@@ -228,11 +232,11 @@ describe('delete training data test', () => {
         deleteTrainingDataResponse
       >(handler, {
         auth: root,
-        body: { collectionId: collection._id, dataId: data._id }
+        body: { collectionId: collection._id, dataId: String(data._id) }
       });
 
       expect(res.code).toBe(200);
-      await expect(MongoDatasetData.findById(data._id)).resolves.toBeNull();
+      await expect(findDatasetDataDocById(data._id)).resolves.toBeNull();
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(root.teamId),
         idList: ['old-vector']
@@ -241,7 +245,7 @@ describe('delete training data test', () => {
       // 重复删除同一个任务幂等，不再次清理向量。
       const repeated = await Call(handler, {
         auth: root,
-        body: { collectionId: collection._id, dataId: data._id }
+        body: { collectionId: collection._id, dataId: String(data._id) }
       });
       expect(repeated.code).toBe(200);
       expect(mockVectorDelete).toHaveBeenCalledTimes(1);
@@ -249,7 +253,7 @@ describe('delete training data test', () => {
   );
   it('keeps initial-training data as terminal error, settles the round, and blocks batch retry', async () => {
     const { root, dataset, collection } = await createDatasetCollectionFixture();
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -261,7 +265,7 @@ describe('delete training data test', () => {
       indexErrorMsg: 'temporary failure',
       synonymRebuildingVersion: 2
     });
-    const sibling = await MongoDatasetData.create({
+    const sibling = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -279,7 +283,7 @@ describe('delete training data test', () => {
       Call(handler, { auth: root, body: { collectionId: collection._id, dataId } });
 
     expect(await cancel(String(data._id))).toMatchObject({ code: 200 });
-    const cancelledData = await MongoDatasetData.findById(data._id).lean();
+    const cancelledData = await findDatasetDataDocById(data._id);
     expect(cancelledData).toMatchObject({
       q: 'initial data',
       indexStatus: DatasetDataIndexStatusEnum.error,
@@ -311,7 +315,7 @@ describe('delete training data test', () => {
         collectionId: String(collection._id)
       }
     });
-    expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(data._id)).toMatchObject({
       indexStatus: DatasetDataIndexStatusEnum.error,
       indexErrorMsg: 'Training task deleted'
     });

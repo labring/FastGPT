@@ -8,7 +8,10 @@ import type {
   DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import type { DatasetQaTrainingCounts } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
-import { documentIndexTrainingModes, type DatasetDataTrainingStatusCounts } from '../data/query';
+import {
+  documentIndexTrainingModes,
+  type DatasetDataTrainingStatusCounts
+} from '@fastgpt/dal/db/repos/datasetData/repo.type';
 
 type TrainingStatusCount = {
   activeCount: number;

@@ -20,7 +20,7 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -58,7 +58,7 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
         }
       ]
     });
-    await MongoDatasetData.create({ ...scope, q: '如何退钱', synonymVersion: 2 });
+    await insertDatasetDataDoc({ ...scope, q: '如何退钱', synonymVersion: 2 });
     const [failedQa] = await datasetQaTrainingService.createMany({
       items: [
         {
@@ -122,7 +122,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
       id: scope.datasetId,
       data: { agentModelId: llm.modelId }
     });
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       ...scope,
       q: '如何退钱',
       indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed,
@@ -190,7 +190,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
     expect(mockGetVectors).toHaveBeenCalledWith(
       expect.objectContaining({ inputs: [{ type: 'text', input: '如何退款' }] })
     );
-    const indexed = await MongoDatasetData.findById(data._id).lean();
+    const indexed = await findDatasetDataDocById(data._id);
     expect(indexed).toMatchObject({
       synonymVersion: 1,
       indexes: [
@@ -199,7 +199,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
       ]
     });
     expect(indexed?.indexStatus).toBeUndefined();
-    expect(indexed?.indexes[0].dataId).not.toBe('old-refund-vector');
+    expect(indexed?.indexes?.[0].dataId).not.toBe('old-refund-vector');
     expect(
       await connectionMongo.connection.db
         ?.collection('usages')

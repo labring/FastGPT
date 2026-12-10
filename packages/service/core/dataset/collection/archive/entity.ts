@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionArchiveItemDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetData } from '../../data/schema';
 
 export type DatasetArchiveCollection = {
   collectionId: string;
@@ -91,31 +91,19 @@ export async function* iterateArchiveImageFilesByCollectionIds({
 }): AsyncGenerator<DatasetArchiveImageFile> {
   if (collectionIds.length === 0) return;
 
-  const filter = {
-    teamId,
-    datasetId,
-    collectionId: { $in: collectionIds },
-    imageId: { $type: 'string', $ne: '' }
-  };
-  const fields = '_id collectionId imageId chunkIndex';
-  const sort = { collectionId: 1, chunkIndex: 1, _id: 1 } as const;
-
-  const dataCursor = MongoDatasetData.find(filter, fields)
-    .sort(sort)
-    .lean()
-    .cursor({ batchSize: 500 });
-
-  try {
-    for await (const item of dataCursor) {
-      if (typeof item.imageId !== 'string' || !item.imageId) continue;
-      yield {
-        dataId: String(item._id),
-        collectionId: String(item.collectionId),
-        imageId: item.imageId
-      };
+  for await (const item of injectRepo(DatasetDataRepoToken).iterateArchiveImageFilesByCollectionIds(
+    {
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      collectionIds: collectionIds.map(String),
+      batchSize: 500
     }
-  } finally {
-    await dataCursor.close().catch(() => undefined);
+  )) {
+    yield {
+      dataId: item._id,
+      collectionId: item.collectionId,
+      imageId: item.imageId
+    };
   }
 }
 

@@ -5,7 +5,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocById, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -47,7 +47,7 @@ it('keeps the current round when QA or a failed chunk is removed while indexing 
       }
     });
   const deleteFailed = async (id: string) => {
-    await MongoDatasetData.updateOne({ _id: id }, { $set: { indexError: true } });
+    await updateOneDatasetDataDoc({ _id: id }, { $set: { indexError: true } });
     expect(await Call(deleteDataHandler, { auth: root, query: { id } })).toMatchObject({
       code: 200
     });
@@ -84,8 +84,8 @@ it('keeps the current round when QA or a failed chunk is removed while indexing 
   expect(String((await getRound())?.usageId)).toBe(String(originalUsageId));
 
   await deleteFailed(removedId);
-  expect(await MongoDatasetData.findById(removedId)).toBeNull();
-  expect(await MongoDatasetData.findById(pendingId)).not.toBeNull();
+  expect(await findDatasetDataDocById(removedId)).toBeNull();
+  expect(await findDatasetDataDocById(pendingId)).not.toBeNull();
   expect(String((await getRound())?.usageId)).toBe(String(originalUsageId));
 
   await deleteFailed(pendingId);
