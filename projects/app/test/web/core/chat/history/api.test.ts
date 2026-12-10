@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/web/common/api/request';
-import { getChatHistoryStatus } from '@/web/core/chat/history/api';
+import { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { getChatHistories, getChatHistoryStatus } from '@/web/core/chat/history/api';
 
 vi.mock('@/web/common/api/request', () => ({ POST: vi.fn(), PUT: vi.fn(), DELETE: vi.fn() }));
 
@@ -56,5 +57,43 @@ describe('getChatHistoryStatus', () => {
         chatIds: Array.from({ length: 201 }, (_, index) => `chat-${index}`)
       })
     ).rejects.toBe(error);
+  });
+
+  it('degrades unknown numeric chatGenerateStatus to done and rejects malformed list envelopes', async () => {
+    vi.mocked(POST).mockResolvedValueOnce({
+      total: 3,
+      list: [
+        { appId: 'app-1', chatId: 'c1', title: 'A', updateTime: new Date(), chatGenerateStatus: 0 },
+        {
+          appId: 'app-1',
+          chatId: 'c2',
+          title: 'B',
+          updateTime: new Date(),
+          chatGenerateStatus: 99
+        },
+        { appId: 'app-1', chatId: 'c3', title: 'C', updateTime: new Date() }
+      ]
+    });
+    const histories = await getChatHistories({ appId: 'app-1', offset: 0, pageSize: 20 });
+    expect(histories.list.map((item) => item.chatGenerateStatus)).toEqual([
+      ChatGenerateStatusEnum.generating,
+      ChatGenerateStatusEnum.done,
+      undefined
+    ]);
+
+    vi.mocked(POST).mockResolvedValueOnce({
+      list: [{ chatId: 'c2', updateTime: new Date(), chatGenerateStatus: 2 }]
+    });
+    const status = await getChatHistoryStatus({ appId: 'app-1', chatIds: ['c2'] });
+    expect(status.list[0]?.chatGenerateStatus).toBe(ChatGenerateStatusEnum.done);
+
+    vi.mocked(POST).mockResolvedValueOnce(null);
+    await expect(getChatHistories({ appId: 'app-1', offset: 0, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+    vi.mocked(POST).mockResolvedValueOnce({ list: 'bad' });
+    await expect(getChatHistoryStatus({ appId: 'app-1', chatIds: ['c2'] })).rejects.toThrow(
+      TypeError
+    );
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DELETE, GET, POST } from '@/web/common/api/request';
+import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
   delChatRecordById,
   getChatRecords,
@@ -64,14 +65,44 @@ describe('getChatResData', () => {
 });
 
 describe('getChatRecords', () => {
-  it('keeps outlink auth as an object in the records body', async () => {
+  it('keeps outlink auth as an object in the records body and normalizes unknown human file types', async () => {
+    vi.mocked(POST).mockResolvedValueOnce({
+      total: 2,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null,
+      list: [
+        {
+          dataId: 'q1',
+          obj: ChatRoleEnum.Human,
+          value: [
+            { text: { content: 'hi' } },
+            { file: { type: 'future_file', url: 'https://example.com/a.bin' } }
+          ]
+        },
+        {
+          dataId: 'a1',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'hello' } }]
+        }
+      ]
+    });
     const body = { chatId, outLinkAuthData };
-    await getChatRecords(body);
+    const result = await getChatRecords(body);
 
     expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getRecords_v2', data: body });
     expect(GetRecordsV2BodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success).toBe(
       true
     );
+    const firstItem = result.list[0];
+    expect(firstItem?.obj).toBe(ChatRoleEnum.Human);
+    if (firstItem?.obj === ChatRoleEnum.Human) {
+      expect(firstItem.value[1]?.file?.type).toBe(ChatFileTypeEnum.unknown);
+    }
+
+    vi.mocked(POST).mockResolvedValueOnce(null);
+    await expect(getChatRecords(body)).rejects.toThrow(TypeError);
   });
 });
 

@@ -1,9 +1,12 @@
-import { ChatIdSchema } from '../../../../core/chat/schema';
+import {
+  ChatGenerateStatusReadSchema,
+  ChatIdSchema,
+  ChatSourceWriteSchema
+} from '../../../../core/chat/schema';
 import z from 'zod';
-import { CHAT_GENERATION_STATUS_BATCH_SIZE, ChatSourceEnum } from '../../../../core/chat/constants';
+import { CHAT_GENERATION_STATUS_BATCH_SIZE } from '../../../../core/chat/constants';
 import { PaginationResponseSchema } from '../../../api';
 import {
-  ChatGenerateStatusSchema,
   createChatTargetResponseSchema,
   createChatManagementTargetInputSchema,
   createPaginatedChatTargetInputSchema,
@@ -15,10 +18,9 @@ import {
 
 // Get chat sessions schema
 const GetHistoriesPropsSchema = {
-  source: z
-    .enum(ChatSourceEnum)
-    .optional()
-    .describe('对话来源筛选；应用 API Key 固定查询 API 来源，无需传入'),
+  source: ChatSourceWriteSchema.optional().describe(
+    '对话来源筛选；应用 API Key 固定查询 API 来源，无需传入'
+  ),
   startCreateTime: z.string().optional().describe('创建时间开始'),
   endCreateTime: z.string().optional().describe('创建时间结束'),
   startUpdateTime: z.string().optional().describe('更新时间开始'),
@@ -38,7 +40,7 @@ const GetHistoriesResponseItemSchema = createChatTargetResponseSchema({
   customTitle: z.string().optional(),
   title: z.string(),
   top: z.boolean().optional(),
-  chatGenerateStatus: ChatGenerateStatusSchema.optional(),
+  chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
   hasBeenRead: z.boolean().optional()
 });
 export const GetHistoriesResponseSchema = PaginationResponseSchema(GetHistoriesResponseItemSchema);
@@ -65,7 +67,7 @@ export const GetHistoryStatusResponseSchema = z.object({
     z.object({
       chatId: ChatIdSchema,
       updateTime: z.coerce.date(),
-      chatGenerateStatus: ChatGenerateStatusSchema.optional(),
+      chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
       hasBeenRead: z.boolean().optional()
     })
   )

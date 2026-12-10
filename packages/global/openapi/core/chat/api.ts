@@ -8,15 +8,12 @@ import {
 } from '../../../support/permission/chat';
 import { withChatApiIdentity } from './identity';
 import { ObjectIdSchema } from '../../../common/type/mongo';
-import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '../../../core/chat/constants';
+import { ChatSourceTypeEnum } from '../../../core/chat/constants';
+import { strictEnum } from '../../../common/zod/enum';
 import { isAuxiliaryGenerationSourceType } from '../../../common/chat/source';
 import z from 'zod';
 import type { ZodOpenApiMetadata } from 'zod-openapi';
 import { createPaginationSchema } from '../../api';
-
-export const ChatGenerateStatusSchema = z
-  .enum(ChatGenerateStatusEnum)
-  .describe('由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）');
 
 /** 管理请求不能用空值悄悄取消使用者约束；省略字段才保留原访问范围。 */
 const ChatCustomUidSchema = z.string().min(1).max(1024).optional().meta({
@@ -44,12 +41,16 @@ const ChatTargetInputShape = {
     example: '68ad85a7463006c963799a06',
     description: 'Skill Edit 调试 ID，使用接口允许的请求头凭证鉴权。'
   }),
-  sourceType: z
-    .enum([
+  sourceType: strictEnum(
+    [
       ChatSourceTypeEnum.app,
       ChatSourceTypeEnum.chatAgentHelper,
       ChatSourceTypeEnum.workflowBuilder
-    ])
+    ],
+    {
+      reason: '会话归属资源类型用于跨资源权限隔离，严禁静默降级'
+    }
+  )
     .optional()
     .meta({
       example: ChatSourceTypeEnum.chatAgentHelper,
@@ -598,7 +599,9 @@ export const createChatSourceInputSchema = <T extends z.ZodRawShape>(shape: T) =
           ...shape,
           customUid: ChatCustomUidSchema,
           authProxy: ChatAuthProxySchema.optional(),
-          sourceType: z.enum(ChatSourceTypeEnum).meta({
+          sourceType: strictEnum(ChatSourceTypeEnum, {
+            reason: '旧版会话归属资源类型用于跨资源权限隔离，严禁静默降级'
+          }).meta({
             example: ChatSourceTypeEnum.app,
             description: '旧版会话归属资源类型'
           }),

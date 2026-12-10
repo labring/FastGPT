@@ -1,7 +1,5 @@
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { ChatFileTypeWriteSchema, ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import z from 'zod';
-import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { UserInputFileItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
@@ -21,9 +19,7 @@ const ChatInputDraftFileSchema = z.object({
   key: z.string().min(1),
   url: z.string().min(1),
   name: z.string(),
-  type: strictEnum(ChatFileTypeEnum, {
-    reason: '草稿写入序列化仅保留受支持的聊天文件类型；读取时在数组层按项容错过滤'
-  })
+  type: ChatFileTypeWriteSchema
 });
 export type ChatInputDraftFile = z.infer<typeof ChatInputDraftFileSchema>;
 
