@@ -49,7 +49,8 @@ import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controlle
 import {
   countAppVersionDocs,
   createAppVersionDoc,
-  findOneAppVersionDoc
+  findOneAppVersionDoc,
+  updateOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -1311,6 +1312,44 @@ describe('publish optional model defaults', () => {
       editor.dispose();
     }
   );
+
+  it('preserves valid reference snapshots and drops only corrupted entries on autoSave', async () => {
+    const { root, app } = await createReferenceSnapshotApp();
+    await updateOneAppVersionDoc(
+      { appId: app._id, isAutoSave: true },
+      {
+        $set: {
+          referenceSnapshots: [
+            referenceSnapshots[0],
+            'corrupted-snapshot-entry',
+            { reference: ['missing-output-id'] },
+            loopReferenceSnapshots[0]
+          ]
+        }
+      }
+    );
+
+    const result = await Call<PublishAppBodyType, { appId: string }, PublishAppResponseType>(
+      handler,
+      {
+        auth: root,
+        headers: {},
+        query: { appId: String(app._id) },
+        body: {
+          ...referenceWorkflow,
+          autoSave: true,
+          returnWorkflow: true
+        }
+      }
+    );
+    expect(result.code).toBe(200);
+    const saved = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
+    expect(saved?.referenceSnapshots).toEqual([referenceSnapshots[0], loopReferenceSnapshots[0]]);
+    expect(result.data?.workflow.referenceSnapshots).toEqual([
+      referenceSnapshots[0],
+      loopReferenceSnapshots[0]
+    ]);
+  });
 
   it('compacts supplied snapshots and keeps the last snapshot for each missing source', async () => {
     const updated = { ...referenceSnapshots[0], sourceLabel: 'Updated label' };

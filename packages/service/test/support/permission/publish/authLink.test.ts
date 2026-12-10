@@ -13,6 +13,7 @@ import {
   authOutLinkValid,
   loadOutlinkProviderConfig
 } from '@fastgpt/service/support/permission/publish/authLink';
+import { assertWechatOutLink } from '@fastgpt/service/support/outLink/wechat/utils';
 import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
 import { getUserIdByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -108,17 +109,18 @@ describe('authOutLinkCrud', () => {
     });
   });
 
-  it('rejects unknown historical channel types fail-closed before app permission resolution', async () => {
+  it('allows unknown historical channel types through CRUD auth (for cleanup/delete) while WeChat guard still rejects them', async () => {
     findByIdInTeam.mockResolvedValue({ ...config, type: UNKNOWN_ENUM_VALUE });
 
-    await expect(
-      authOutLinkCrud({
-        req: createNextHttpContext().req,
-        authToken: true,
-        outLinkId: config._id
-      })
-    ).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
-    expect(authAppByTmbId).not.toHaveBeenCalled();
+    const result = await authOutLinkCrud({
+      req: createNextHttpContext().req,
+      authToken: true,
+      outLinkId: config._id
+    });
+
+    expect(result.outLink.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(authAppByTmbId).toHaveBeenCalledTimes(1);
+    await expect(assertWechatOutLink(result.outLink)).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
   });
 
   it('authorizes recognized channels and returns the narrowed PublishChannelEnum', async () => {

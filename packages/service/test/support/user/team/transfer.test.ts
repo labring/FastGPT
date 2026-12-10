@@ -646,4 +646,55 @@ describe('transferTeamMemberResources', () => {
     expect(finalDs?.apiDatasetServer?.permissionSync).toBe(true);
     expect(finalDs?.collectionPermissionVersion).toBeGreaterThanOrEqual(2);
   });
+
+  it('历史缺失 name 的知识库目录在成员离职交接中仍能正常转移所有权', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const folder = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'temporary-folder-name',
+        type: DatasetTypeEnum.folder
+      }
+    });
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'Normal Dataset',
+        type: DatasetTypeEnum.dataset
+      }
+    });
+
+    // 模拟历史库中缺失 name 字段的旧目录文档
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne({ _id: new Types.ObjectId(folder._id) }, { $unset: { name: '' } });
+
+    const result = await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    const rawFolder = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(folder._id) });
+    const rawDataset = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(dataset._id) });
+    expect(String(rawFolder?.tmbId)).toBe(target.tmbId);
+    expect(String(rawDataset?.tmbId)).toBe(target.tmbId);
+    expect(result.transferredResources).toEqual(
+      expect.arrayContaining([
+        { kind: 'datasetFolder', name: '' },
+        { kind: 'dataset', name: 'Normal Dataset' }
+      ])
+    );
+  });
 });

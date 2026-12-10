@@ -198,12 +198,12 @@ const PERMISSION_SYNC_TARGET_PROJECTION = {
 const COLLECTION_PERMISSION_META_PROJECTION = {
   _id: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const TYPE_API_SERVER_PROJECTION = {
   _id: 1,
   type: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
   _id: 1,
@@ -217,7 +217,7 @@ const COLLECTION_PERMISSION_STATE_PROJECTION = {
   type: 1,
   inheritPermission: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const SYNC_SCOPE_PROJECTION = { _id: 1, syncAll: 1 } as const;
 const SEARCH_TARGET_PROJECTION = {
@@ -946,7 +946,8 @@ export class MongoDatasetRepository
     }
 
     const docs = await this.model.find({ teamId: teamOid }, ID_PARENT_PROJECTION, readOpts).lean();
-    return this.parseList(docs, DatasetIdParentReadSchema);
+    // 团队删库根节点枚举必须逐行 Fail-Fast，防止静默丢行遗漏整棵子树清理。
+    return docs.map((doc) => this.parseRow(doc, DatasetIdParentReadSchema));
   }
 
   async findParentLinkById({
@@ -1234,11 +1235,13 @@ export class MongoDatasetRepository
       return [];
     }
 
+    // 权限树级联展开禁止 Warn & Skip 静默丢行，避免遗漏子目录权限同步。
     return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: TREE_NODE_PROJECTION,
       readSchema: DatasetTreeNodeReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -1910,11 +1913,13 @@ export class MongoDatasetRepository
       return [];
     }
 
+    // 跨树集合 ACL 传播按层展开禁止 Warn & Skip，避免静默跳过子节点及其整棵子树。
     return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: COLLECTION_PERMISSION_STATE_PROJECTION,
       readSchema: DatasetCollectionPermissionStateReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -2747,7 +2752,8 @@ export class MongoDatasetRepository
     const docs = await this.model
       .find({ teamId: teamOid, tmbId: tmbOid }, TRANSFER_ITEM_PROJECTION, readOpts)
       .lean();
-    return this.parseList(docs, DatasetTransferItemReadSchema);
+    // 成员离职资产交接必须逐行 Fail-Fast，避免静默漏转归属知识库。
+    return docs.map((doc) => this.parseRow(doc, DatasetTransferItemReadSchema));
   }
 
   async transferOwnerById({

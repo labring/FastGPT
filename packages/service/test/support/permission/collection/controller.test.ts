@@ -2189,6 +2189,92 @@ describe.sequential('syncDatasetToCollections', () => {
       ])
     );
   });
+
+  it('目录上残留非对象 apiDatasetServer 不阻断祖先 ACL 级联传播', async () => {
+    const users = await getFakeUsers(2);
+    const teamId = String(users.owner.teamId);
+    const ownerTmbId = String(users.owner.tmbId);
+    const memberTmbId = String(users.members[0].tmbId);
+
+    const createFolder = (name: string, parentId?: string) =>
+      mongoSessionRun(async (session) => {
+        const folder = await injectRepo(DatasetRepoToken).create({
+          data: {
+            teamId,
+            tmbId: ownerTmbId,
+            type: DatasetTypeEnum.folder,
+            name,
+            ...(parentId ? { parentId } : {})
+          }
+        });
+        await createResourceDefaultCollaborators({
+          resource: { _id: String(folder._id), type: folder.type, teamId },
+          resourceType: PerResourceTypeEnum.dataset,
+          session,
+          tmbId: ownerTmbId
+        });
+        return folder;
+      });
+
+    const root = await createFolder('root-folder-corrupted-server');
+    const middle = await createFolder('middle-folder-corrupted-server', root._id);
+    const dataset = await mongoSessionRun(async (session) => {
+      const child = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          parentId: middle._id,
+          type: DatasetTypeEnum.dataset,
+          name: 'grandchild-dataset-under-dirty-folder'
+        }
+      });
+      await createResourceDefaultCollaborators({
+        resource: { _id: String(child._id), type: child.type, teamId },
+        resourceType: PerResourceTypeEnum.dataset,
+        session,
+        tmbId: ownerTmbId
+      });
+      return child;
+    });
+    await enableDatasetCollectionPermissions({ teamId, datasetId: String(dataset._id) });
+    const file = await createCollection({
+      user: users.owner,
+      datasetId: String(dataset._id),
+      name: 'file-under-dirty-folder'
+    });
+
+    // 模拟历史目录残留非对象 apiDatasetServer：根节点与中间目录均不应导致 ACL 同步回滚
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateMany(
+        { _id: { $in: [new Types.ObjectId(root._id), new Types.ObjectId(middle._id)] } },
+        { $set: { apiDatasetServer: 'legacy-corrupted-string' } }
+      );
+
+    await mongoSessionRun(async (session) => {
+      const oldRootClbs = await getResourceOwnedClbs({
+        teamId,
+        resourceType: PerResourceTypeEnum.dataset,
+        resourceId: String(root._id),
+        session
+      });
+      const newRootClbs = [...oldRootClbs, { tmbId: memberTmbId, permission: ReadRoleVal }];
+      await syncDatasetToCollections({
+        teamId,
+        datasetId: String(root._id),
+        oldEffectiveClbs: oldRootClbs,
+        newEffectiveClbs: newRootClbs,
+        session
+      });
+    });
+
+    await expect(collectionClbs(teamId, String(file._id)).then(toPermissionMap)).resolves.toEqual(
+      new Map([
+        [ownerTmbId, OwnerRoleVal],
+        [memberTmbId, ReadRoleVal]
+      ])
+    );
+  });
 });
 
 describe.sequential('syncRootCollections', () => {
