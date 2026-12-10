@@ -4,7 +4,6 @@ import {
   TeamCollectionName,
   TeamMemberCollectionName
 } from '@fastgpt/global/support/user/team/constant';
-import { OrgCollectionName } from '@fastgpt/global/support/user/team/org/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -39,7 +38,7 @@ const ResourcePermissionMongoSchema = new Schema<ResourcePermissionMongoDoc>(
     },
     orgId: {
       type: Schema.Types.ObjectId,
-      ref: OrgCollectionName
+      ref: DAL_MONGO_COLLECTION_NAMES.orgs
     },
     resourceType: {
       type: String,

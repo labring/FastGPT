@@ -15,7 +15,7 @@ import {
   omitUndefinedFields,
   PersistedDateSchema
 } from '../../../parse';
-import type { MongoReadOpts } from '../../../mongo/session';
+import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -127,19 +127,6 @@ const TEAM_SUBSCRIPTION_FREE_EXPIRE_PROJECTION: ProjectionType<TeamSubscriptionM
 
 const TeamIdAggregateRowSchema = z.object({ _id: EntityIdSchema });
 const FiniteDeltaSchema = z.number().finite();
-
-type MongoLocalReadOpts = MongoReadOpts & {
-  readConcern?: { level: 'local' };
-};
-
-/** 定时任务显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
-const withLocalReplicaReadOpts = (
-  readOpts: MongoReadOpts,
-  useReadReplica?: boolean
-): MongoLocalReadOpts =>
-  useReadReplica === true && readOpts.session === undefined
-    ? { ...readOpts, readConcern: { level: 'local' } }
-    : readOpts;
 
 const normalizeRawSubscriptionDoc = (raw: unknown): unknown =>
   normalizeMongoNumericFields(raw, TEAM_SUBSCRIPTION_NUMERIC_FIELDS);

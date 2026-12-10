@@ -130,6 +130,8 @@
     "./db/repos/opsPerfEvent/repo.type": "./db/repos/opsPerfEvent/repo.type.ts",
     "./db/repos/org/repo": "./db/repos/org/repo.ts",
     "./db/repos/org/repo.type": "./db/repos/org/repo.type.ts",
+    "./db/repos/orgMember/repo": "./db/repos/orgMember/repo.ts",
+    "./db/repos/orgMember/repo.type": "./db/repos/orgMember/repo.type.ts",
     "./db/repos/outLink/repo": "./db/repos/outLink/repo.ts",
     "./db/repos/outLink/repo.type": "./db/repos/outLink/repo.type.ts",
     "./db/repos/resourcePermission/repo": "./db/repos/resourcePermission/repo.ts",

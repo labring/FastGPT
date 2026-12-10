@@ -8,11 +8,11 @@ import {
 
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -78,7 +78,7 @@ describe('createDefaultTeam', () => {
     const [team, defaultGroupId, rootOrg] = await Promise.all([
       MongoTeam.findById(teamId).lean(),
       injectRepo(MemberGroupRepoToken).findIdByTeamAndName({ teamId, name: DefaultGroupName }),
-      MongoOrgModel.findOne({ teamId, path: '' }).lean()
+      injectRepo(OrgRepoToken).findRootByTeam({ teamId })
     ]);
     const group = defaultGroupId
       ? await injectRepo(MemberGroupRepoToken).findDisplayById({ id: defaultGroupId, teamId })
@@ -125,7 +125,7 @@ describe('createDefaultTeam', () => {
           .collection('team_member_groups')
           .findOne({ teamId: { $ne: null } }),
         findOneResourcePermissionDoc({ teamId: { $ne: null } }),
-        MongoOrgModel.findOne({ teamId: { $ne: null } }).lean()
+        connectionMongo.connection.collection('team_orgs').findOne({ teamId: { $ne: null } })
       ])
     ).resolves.toEqual([null, null, null, null, null]);
   });
@@ -195,7 +195,7 @@ describe('createUserLoginTeam', () => {
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
         connectionMongo.connection.collection('team_member_groups').findOne({}),
         findOneResourcePermissionDoc({}),
-        MongoOrgModel.findOne({}).lean(),
+        connectionMongo.connection.collection('team_orgs').findOne({}),
         connectionMongo.connection.collection('team_subscriptions').findOne({})
       ])
     ).resolves.toEqual([null, null, null, null, null, null]);

@@ -22,6 +22,7 @@ import {
 } from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { withLocalReplicaReadOpts } from '@fastgpt/dal/db/mongo/session';
 import {
   dedupeNonEmptyStrings,
   PersistedDateSchema,
@@ -1600,6 +1601,39 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     expect(repo.exposeReadOpts({ forcePrimary: true })).toEqual({ readPreference: 'primary' });
     expect(repo.exposeReadOpts({ useReadReplica: true, forcePrimary: true })).toEqual({
       readPreference: 'secondaryPreferred'
+    });
+
+    // 5. withLocalReplicaReadOpts 仅在显式启用副本读且无会话时附加 local readConcern
+    expect(withLocalReplicaReadOpts(repo.exposeReadOpts({ useReadReplica: true }), true)).toEqual({
+      readPreference: 'secondaryPreferred',
+      readConcern: { level: 'local' }
+    });
+    expect(withLocalReplicaReadOpts(repo.exposeReadOpts({ useReadReplica: false }), false)).toEqual(
+      {}
+    );
+    expect(
+      withLocalReplicaReadOpts(repo.exposeReadOpts({ forcePrimary: true }), undefined)
+    ).toEqual({
+      readPreference: 'primary'
+    });
+    const plainSession = await harness.client.startSession();
+    try {
+      expect(
+        withLocalReplicaReadOpts(
+          { session: plainSession, readPreference: 'secondaryPreferred' },
+          true
+        )
+      ).toEqual({
+        session: plainSession,
+        readPreference: 'secondaryPreferred'
+      });
+    } finally {
+      await plainSession.endSession();
+    }
+    await runInTransaction(async (tx) => {
+      const txReadOpts = repo.exposeReadOpts({ useReadReplica: true, tx });
+      expect(withLocalReplicaReadOpts(txReadOpts, true)).toBe(txReadOpts);
+      expect(txReadOpts.readConcern).toBeUndefined();
     });
   });
 

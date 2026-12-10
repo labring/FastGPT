@@ -40,6 +40,11 @@ import type {
   DbTransactionRunner
 } from '../db/types';
 
+export type MongoTestHarnessConnectOptions = {
+  readConcern?: { level: 'local' | 'majority' };
+  monitorCommands?: boolean;
+};
+
 export type MongoTestHarness = {
   client: Mongoose;
   logClient?: Mongoose;
@@ -124,12 +129,14 @@ const createMongoBackedTestHarness = async ({
   logCollections = [],
   logMode = 'shared',
   uri,
+  connectOptions,
   registerRuntime
 }: {
   collections: readonly MongoCollectionDefinition<any>[];
   logCollections?: readonly MongoCollectionDefinition<any>[];
   logMode?: DbLogMode;
   uri?: string;
+  connectOptions?: MongoTestHarnessConnectOptions;
   registerRuntime: (params: {
     baseUri: string;
     hasSeparateLog: boolean;
@@ -178,13 +185,13 @@ const createMongoBackedTestHarness = async ({
     mainClient = new Mongoose();
     mainClient.set('strictQuery', 'throw');
     mainClient.set('autoIndex', false);
-    await mainClient.connect(baseUri, { dbName: mainDbName });
+    await mainClient.connect(baseUri, { ...connectOptions, dbName: mainDbName });
 
     if (logDbName !== undefined) {
       logClient = new Mongoose();
       logClient.set('strictQuery', 'throw');
       logClient.set('autoIndex', false);
-      await logClient.connect(baseUri, { dbName: logDbName });
+      await logClient.connect(baseUri, { ...connectOptions, dbName: logDbName });
     }
 
     const activeMainClient = mainClient;
@@ -269,18 +276,21 @@ export const createMongoTestHarness = async ({
   collections,
   logCollections = [],
   logMode = 'shared',
-  uri
+  uri,
+  connectOptions
 }: {
   collections: readonly MongoCollectionDefinition<any>[];
   logCollections?: readonly MongoCollectionDefinition<any>[];
   logMode?: DbLogMode;
   uri?: string;
+  connectOptions?: MongoTestHarnessConnectOptions;
 }): Promise<MongoTestHarness> =>
   createMongoBackedTestHarness({
     collections,
     logCollections,
     logMode,
     uri,
+    connectOptions,
     registerRuntime: ({ baseUri, hasSeparateLog, mongoDeps }) => {
       const primaryRuntime = configureDbRuntime({
         dialect: 'mongo',

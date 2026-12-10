@@ -18,7 +18,7 @@ import type {
 import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
 import { MongoUser } from '../../support/user/schema';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from './org/orgSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 
 /**
@@ -225,7 +225,10 @@ export const getClbsInfo = async ({
       ? MongoTeamMember.find({ _id: { $in: tmbIds }, teamId }, '_id name avatar userId').lean()
       : [],
     orgIds.length > 0
-      ? MongoOrgModel.find({ _id: { $in: orgIds }, teamId }, '_id name avatar').lean()
+      ? injectRepo(OrgRepoToken).listDisplaysByIds({
+          teamId: String(teamId),
+          ids: orgIds.map(String)
+        })
       : [],
     groupIds.length > 0
       ? injectRepo(MemberGroupRepoToken).listDisplaysByIds({ teamId: String(teamId), groupIds })
