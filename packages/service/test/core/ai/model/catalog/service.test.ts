@@ -1,7 +1,8 @@
+import { systemVersionCache } from '@fastgpt/dal/redis/caches';
+import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
-import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import type { AIModelCatalogRepository } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -10,6 +11,7 @@ import {
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
 import * as modelEntity from '@fastgpt/service/core/ai/model/catalog/entity';
+import * as modelVersion from '@fastgpt/service/core/ai/model/catalog/version';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { preloadModelProviders } from '@fastgpt/service/core/ai/model/provider/controller';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -17,7 +19,6 @@ import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import {
   clearAIModelCollections,
   createAIModel,
-  getAIModelCatalogCollection,
   getAIModelCollection,
   insertAIModelCatalogRawDoc,
   insertAIModelRawDoc
@@ -305,6 +306,7 @@ describe('loadSystemModels', () => {
 describe('refreshModelHandle', () => {
   beforeEach(async () => {
     await clearAIModelCollections();
+    modelVersion.clearCatalogVersionState(ModelScopeEnum.system);
     publishSystemModelHandle(undefined);
   });
 
@@ -313,30 +315,36 @@ describe('refreshModelHandle', () => {
     vi.restoreAllMocks();
   });
 
-  it('loads the committed revision and its model configuration before resolving', async () => {
+  it('reloads when the Redis catalog version changes after a pinned test snapshot', async () => {
     await createAIModel(pluginLlmDocument);
     await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 2 });
     setModelTestSnapshot({ revision: 1 });
 
+    await refreshModelHandle();
+    expect(getCachedSystemModelHandle()?.revision).toBe(1);
+
+    await systemVersionCache.refresh({ key: SystemCacheKeyEnum.aiModelCatalog });
     await refreshModelHandle();
 
     expect(getCachedSystemModelHandle()?.revision).toBe(2);
     expect(getCachedSystemModelHandle()?.getAllModels()).toMatchObject([{ model: 'plugin-llm' }]);
   });
 
-  it('keeps the current snapshot when its revision is already current', async () => {
+  it('keeps the current snapshot without querying DB when Redis version is unchanged', async () => {
     await createAIModel(pluginLlmDocument);
     await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 2 });
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
+    const snapshotReader = vi.spyOn(modelEntity, 'readModelCatalogSnapshot');
 
     await refreshModelHandle();
 
+    expect(snapshotReader).not.toHaveBeenCalled();
     expect(getCachedSystemModelHandle()?.getAllModels()).toBe(snapshot);
     expect(getCachedSystemModelHandle()?.revision).toBe(2);
   });
 
-  it('reloads again when an in-flight snapshot predates the revision required by the read barrier', async () => {
+  it('reloads again when an in-flight snapshot predates the Redis version required by the read barrier', async () => {
     const createdModel = await createAIModel(pluginLlmDocument);
     await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 1 });
     const oldSnapshot = await modelEntity.readModelCatalogSnapshot({
@@ -363,19 +371,16 @@ describe('refreshModelHandle', () => {
       });
     });
 
-    const realReadRevision = injectRepo(AIModelCatalogRepoToken).readRevision;
-    const revisionReader = vi.fn<AIModelCatalogRepository['readRevision']>((params) =>
-      realReadRevision(params)
-    );
-    catalogRepoOverrides.readRevision = revisionReader;
+    const versionReader = vi.spyOn(modelVersion, 'tryReadModelCatalogVersion');
     let barrierFinished = false;
     const barrier = refreshModelHandle().then(() => {
       barrierFinished = true;
     });
 
     try {
-      // 读屏障先于测试 await 注册 continuation；权威读取完成后它已加入旧的在途加载。
-      await expect(revisionReader.mock.results[0].value).resolves.toBe(2);
+      // 读屏障先于测试 await 注册 continuation；版本读取完成后它已加入旧的在途加载。
+      const latestVersion = await versionReader.mock.results[0].value;
+      expect(typeof latestVersion).toBe('string');
       expect(snapshotReader).toHaveBeenCalledOnce();
       expect(barrierFinished).toBe(false);
     } finally {
@@ -390,15 +395,12 @@ describe('refreshModelHandle', () => {
     ]);
   });
 
-  it('uses the local snapshot after a reload failure without publishing a new revision', async () => {
+  it('uses the local snapshot after a reload failure without advancing the cached snapshot', async () => {
     await createAIModel(pluginLlmDocument);
     await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 1 });
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
-    await getAIModelCatalogCollection().updateOne(
-      { scope: 'system' },
-      { $inc: { catalogRevision: 1 } }
-    );
+    await systemVersionCache.refresh({ key: SystemCacheKeyEnum.aiModelCatalog });
     // 持久化的不合法类型使真实目录解析失败，而不是伪造加载器的行为。
     await getAIModelCollection().updateOne({ model: 'plugin-llm' }, { $set: { type: 'invalid' } });
 
@@ -436,25 +438,38 @@ describe('refreshModelHandle', () => {
     expect(getCachedSystemModelHandle()).toBeUndefined();
   });
 
-  it('immediately falls back on revision read failure, including a valid empty catalog', async () => {
+  it('immediately falls back on Redis version read failure, including a valid empty catalog', async () => {
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
-    catalogRepoOverrides.readRevision = vi.fn().mockRejectedValue(new Error('DB unavailable'));
+    const snapshotReader = vi.spyOn(modelEntity, 'readModelCatalogSnapshot');
+    vi.spyOn(systemVersionCache, 'getOrInitialize').mockRejectedValue(
+      new Error('Redis unavailable')
+    );
 
     await expect(refreshModelHandle()).resolves.toBeUndefined();
+    expect(snapshotReader).not.toHaveBeenCalled();
     expect(getCachedSystemModelHandle()?.getAllModels()).toBe(snapshot);
     expect(snapshot).toEqual([]);
     expect(getCachedSystemModelHandle()?.revision).toBe(0);
   });
 
-  it('still rejects a failed initial read without a previously published snapshot', async () => {
-    const error = new Error('DB unavailable');
-    catalogRepoOverrides.readRevision = vi.fn().mockRejectedValue(error);
-    await expect(refreshModelHandle()).rejects.toBe(error);
+  it('still loads from DB on cold start when Redis is unavailable, and rejects if snapshot load fails', async () => {
+    await createAIModel(pluginLlmDocument);
+    vi.spyOn(systemVersionCache, 'getOrInitialize').mockRejectedValue(
+      new Error('Redis unavailable')
+    );
+
+    await expect(refreshModelHandle()).resolves.toBeUndefined();
+    expect(getCachedSystemModelHandle()?.getAllModels()).toMatchObject([{ model: 'plugin-llm' }]);
+
+    publishSystemModelHandle(undefined);
+    const dbError = new Error('DB unavailable');
+    vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockRejectedValueOnce(dbError);
+    await expect(refreshModelHandle()).rejects.toBe(dbError);
     expect(getCachedSystemModelHandle()?.revision).toBeUndefined();
   });
 
-  it('bounds the combined revision read and shared reload wait to five seconds', async () => {
+  it('bounds the combined Redis version read and shared reload wait to five seconds', async () => {
     await loadInstalledModels();
     const localSnapshot = getCachedSystemModelHandle()?.getAllModels();
     const nextSnapshot = { models: [], defaultModelIds: {}, revision: 1 };
@@ -462,10 +477,16 @@ describe('refreshModelHandle', () => {
     const gate = new Promise<typeof nextSnapshot>((resolve) => {
       completeReload = () => resolve(nextSnapshot);
     });
+    await systemVersionCache.refresh({ key: SystemCacheKeyEnum.aiModelCatalog });
+    const nextVersion = await systemVersionCache.getOrInitialize({
+      key: SystemCacheKeyEnum.aiModelCatalog
+    });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    catalogRepoOverrides.readRevision = vi.fn(
-      () => new Promise<number>((resolve) => setTimeout(() => resolve(1), 3000))
-    );
+    const getOrInitSpy = vi
+      .spyOn(systemVersionCache, 'getOrInitialize')
+      .mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve(nextVersion), 3000))
+      );
     const reader = vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockReturnValue(gate);
     let done = false;
     const requests = Promise.all([refreshModelHandle(), refreshModelHandle()]).then(() => {
@@ -480,7 +501,9 @@ describe('refreshModelHandle', () => {
       expect(getCachedSystemModelHandle()?.getAllModels()).toBe(localSnapshot);
       expect(getCachedSystemModelHandle()?.revision).toBe(0);
     } finally {
-      // race 不取消共享加载；释放后正常发布完整的新版本，避免测试遗留挂起的 single-flight。
+      // race 不取消共享加载；先恢复真实计时器再释放异步加载，避免 Mongo 驱动定时器阻塞。
+      vi.useRealTimers();
+      getOrInitSpy.mockRestore();
       completeReload();
       await loadInstalledModels();
     }
@@ -488,24 +511,33 @@ describe('refreshModelHandle', () => {
     expect(reader).toHaveBeenCalledOnce();
   });
 
-  it('times out a hung revision read without manufacturing an initial snapshot', async () => {
-    let releaseRevision = () => {};
-    const gate = new Promise<number>((resolve) => {
-      releaseRevision = () => resolve(0);
+  it('times out a hung Redis version read without manufacturing an initial snapshot', async () => {
+    let releaseVersion = () => {};
+    const gate = new Promise<string>((resolve) => {
+      releaseVersion = () => resolve('delayed-version');
     });
-    catalogRepoOverrides.readRevision = vi.fn().mockReturnValue(gate);
-    vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockResolvedValue({
+    const getOrInitSpy = vi.spyOn(systemVersionCache, 'getOrInitialize').mockReturnValue(gate);
+    const snapshotReader = vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockResolvedValue({
       models: [],
       defaultModelIds: {},
       revision: 0
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const request = expect(refreshModelHandle()).rejects.toThrow('Model catalog refresh timed out');
-    await vi.advanceTimersByTimeAsync(5000);
-    await request;
-    expect(getCachedSystemModelHandle()?.revision).toBeUndefined();
-    releaseRevision();
-    await loadInstalledModels();
+    try {
+      const request = expect(refreshModelHandle()).rejects.toThrow(
+        'Model catalog refresh timed out'
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      await request;
+      expect(getCachedSystemModelHandle()?.revision).toBeUndefined();
+      expect(snapshotReader).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      getOrInitSpy.mockRestore();
+      releaseVersion();
+      await Promise.resolve();
+      await loadInstalledModels();
+    }
   });
 
   it('does not fail an already committed write and retries at the next read barrier', async () => {
@@ -523,5 +555,40 @@ describe('refreshModelHandle', () => {
 
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     expect(getCachedSystemModelHandle()?.getAllModels()).toMatchObject([{ model: 'plugin-llm' }]);
+  });
+
+  it('deduplicates concurrent pending Redis version recovery flushes without blocking cold reads', async () => {
+    const refreshSpy = vi
+      .spyOn(systemVersionCache, 'refresh')
+      .mockRejectedValueOnce(new Error('Redis briefly unavailable'));
+
+    await modelVersion.refreshModelCatalogVersion({ scope: ModelScopeEnum.system });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    let resolveRecovery = () => {};
+    refreshSpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRecovery = resolve;
+        })
+    );
+
+    const [v1, v2] = await Promise.all([
+      modelVersion.tryReadModelCatalogVersion({ scope: ModelScopeEnum.system }),
+      modelVersion.tryReadModelCatalogVersion({ scope: ModelScopeEnum.system })
+    ]);
+    expect(v1).toBeUndefined();
+    expect(v2).toBeUndefined();
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    resolveRecovery();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const recoveredVersion = await modelVersion.tryReadModelCatalogVersion({
+      scope: ModelScopeEnum.system
+    });
+    expect(recoveredVersion).toBeTruthy();
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
   });
 });

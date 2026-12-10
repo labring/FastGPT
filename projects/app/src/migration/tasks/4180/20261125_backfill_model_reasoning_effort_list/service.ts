@@ -1,4 +1,3 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -11,6 +10,7 @@ import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/sche
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { invalidateTeamModelCatalog } from '@fastgpt/service/core/ai/model/catalog/cache';
+import { incrementModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import type { ModelCatalogScope } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { updatedReloadSystemModel } from '@fastgpt/service/core/ai/model/catalog/service';
 import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
@@ -385,7 +385,7 @@ export const processBackfillModelBatch = async ({
           ordered: true
         });
         if (result.modifiedCount > 0) {
-          await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: group.scope, tx });
+          await incrementModelCatalogRevision({ scope: group.scope, tx });
         }
         return result.modifiedCount;
       },

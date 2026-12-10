@@ -4,6 +4,19 @@ import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/re
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelCatalogScope } from './entity';
+import { refreshModelCatalogVersion } from './version';
+
+/** 在调用方提供的事务中递增目录修订号，并在事务提交后刷新对应作用域的 Redis 缓存版本。 */
+export const incrementModelCatalogRevision = async ({
+  scope,
+  tx
+}: {
+  scope: ModelCatalogScope;
+  tx: DbSession;
+}) => {
+  await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope, tx });
+  tx.afterCommit(() => refreshModelCatalogVersion(scope));
+};
 
 /**
  * 模型写入和目录修订号原子提交；同一目录的写入通过版本记录串行化。
@@ -15,7 +28,7 @@ export const runModelTransaction = <T>(
 ) =>
   runInTransaction(
     async (tx) => {
-      await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: context, tx });
+      await incrementModelCatalogRevision({ scope: context, tx });
       return write(tx);
     },
     {
