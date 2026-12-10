@@ -162,6 +162,8 @@
     "./db/repos/teamMember/repo.type": "./db/repos/teamMember/repo.type.ts",
     "./db/repos/teamSubCoupon/repo": "./db/repos/teamSubCoupon/repo.ts",
     "./db/repos/teamSubCoupon/repo.type": "./db/repos/teamSubCoupon/repo.type.ts",
+    "./db/repos/teamSubscription/repo": "./db/repos/teamSubscription/repo.ts",
+    "./db/repos/teamSubscription/repo.type": "./db/repos/teamSubscription/repo.type.ts",
     "./db/repos/timerLock/repo": "./db/repos/timerLock/repo.ts",
     "./db/repos/timerLock/repo.type": "./db/repos/timerLock/repo.type.ts",
     "./db/repos/tmpData/repo": "./db/repos/tmpData/repo.ts",

@@ -37,7 +37,6 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -197,7 +196,7 @@ describe('createUserLoginTeam', () => {
         connectionMongo.connection.collection('team_member_groups').findOne({}),
         findOneResourcePermissionDoc({}),
         MongoOrgModel.findOne({}).lean(),
-        MongoTeamSub.findOne({}).lean()
+        connectionMongo.connection.collection('team_subscriptions').findOne({})
       ])
     ).resolves.toEqual([null, null, null, null, null, null]);
   });

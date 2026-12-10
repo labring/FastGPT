@@ -17,12 +17,12 @@ import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
-import { MongoTeamSub } from '../../../../support/wallet/sub/schema';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { withTeamLock } from '../../lock';
 
@@ -81,9 +81,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除优惠券
       await injectRepo(TeamDiscountCouponRepoToken).deleteByTeam({ teamId: String(teamId) });
 
-      await MongoTeamSub.deleteMany({
-        teamId
-      });
+      await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({ teamId: String(teamId) });
       // 删除使用记录（不删除，等待自动过期）
       // 充值记录不删除
 

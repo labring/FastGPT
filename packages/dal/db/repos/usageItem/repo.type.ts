@@ -7,7 +7,7 @@ import {
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 export const UsageItemTypeSchema = z.enum(UsageItemTypeEnum);
@@ -54,20 +54,6 @@ const OptionalUsedCacheTokensReadSchema = z
   .finite()
   .nullish()
   .transform((val) => (val === null || val === undefined ? undefined : getUsedCacheTokens(val)));
-
-type DefinedFields<T extends Record<string, unknown>> = {
-  [K in keyof T]?: Exclude<T[K], undefined>;
-};
-
-const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): DefinedFields<T> => {
-  const result: DefinedFields<T> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      Reflect.set(result, key, value);
-    }
-  }
-  return result;
-};
 
 const UsageItemDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,

@@ -6,11 +6,16 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { teamQpmCache } from '@fastgpt/dal/redis/caches/teamQpm';
 
-// 全局 setup 会预加载钱包模块；保持真实消费者，同时让其依赖重新绑定到本文件的内存 Model。
+import type {
+  TeamSubscriptionDTO,
+  TeamSubscriptionRepository
+} from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+
+// 全局 setup 会预加载钱包模块；保持真实消费者，同时让其依赖重新绑定到本文件的内存仓储。
 vi.hoisted(() => vi.resetModules());
 
 const fixture = vi.hoisted(() => ({
-  plans: new Map<string, Record<string, any>[]>(),
+  plans: new Map<string, TeamSubscriptionDTO[]>(),
   created: vi.fn(),
   reads: vi.fn()
 }));
@@ -19,24 +24,61 @@ vi.mock('@fastgpt/dal/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/redis/caches')>();
   return { ...actual, rateLimitCache: new actual.RateLimitCache({ now: () => Date.now() }) };
 });
-vi.mock('@fastgpt/service/support/wallet/sub/schema', () => ({
-  MongoTeamSub: {
-    find: ({ teamId }: { teamId: string }) => ({
-      lean: async () => {
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [
+    { createDalRepoContainerMock },
+    { TeamSubscriptionStandardLevelSchema, TeamSubscriptionTypeSchema },
+    { optionalFallbackEnum },
+    { SubModeEnum },
+    { createEntityId: genEntityId },
+    actual
+  ] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    import('@fastgpt/dal/db/repos/teamSubscription/repo.type'),
+    import('@fastgpt/global/common/zod/enum'),
+    import('@fastgpt/global/support/wallet/sub/constants'),
+    import('@fastgpt/global/common/string/entityId'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const optionalSubModeSchema = optionalFallbackEnum(SubModeEnum);
+  return createDalRepoContainerMock<Partial<TeamSubscriptionRepository>>({
+    actual,
+    tokenName: 'TeamSubscriptionRepository',
+    overrides: {
+      listByTeam: async ({ teamId }) => {
         fixture.reads(teamId);
         return fixture.plans.get(teamId) ?? [];
+      },
+      findByTeamAndStandardLevel: async () => null,
+      create: async ({ data }) => {
+        const currentMode = optionalSubModeSchema.parse(data.currentMode);
+        const nextMode = optionalSubModeSchema.parse(data.nextMode);
+        const currentSubLevel = TeamSubscriptionStandardLevelSchema.optional().parse(
+          data.currentSubLevel
+        );
+        const nextSubLevel = TeamSubscriptionStandardLevelSchema.optional().parse(
+          data.nextSubLevel
+        );
+        const created: TeamSubscriptionDTO = {
+          _id: data._id ?? genEntityId(),
+          teamId: data.teamId,
+          type: TeamSubscriptionTypeSchema.parse(data.type),
+          startTime: data.startTime ?? new Date(),
+          expiredTime: data.expiredTime,
+          ...(currentMode !== undefined ? { currentMode } : {}),
+          ...(nextMode !== undefined ? { nextMode } : {}),
+          ...(currentSubLevel !== undefined ? { currentSubLevel } : {}),
+          ...(nextSubLevel !== undefined ? { nextSubLevel } : {}),
+          ...(data.totalPoints !== undefined ? { totalPoints: data.totalPoints } : {}),
+          ...(data.surplusPoints !== undefined ? { surplusPoints: data.surplusPoints } : {})
+        };
+        fixture.plans.set(data.teamId, [...(fixture.plans.get(data.teamId) ?? []), created]);
+        fixture.created(data.teamId);
+        return created;
       }
-    }),
-    findOne: async () => null,
-    create: async (plans: Record<string, any>[]) => {
-      for (const plan of plans) {
-        fixture.plans.set(plan.teamId, [...(fixture.plans.get(plan.teamId) ?? []), plan]);
-        fixture.created(plan.teamId);
-      }
-      return plans;
     }
-  }
-}));
+  });
+});
 vi.mock('@fastgpt/service/common/mongo/utils', () => ({
   readFromSecondary: { readPreference: 'secondaryPreferred' }
 }));

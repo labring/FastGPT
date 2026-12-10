@@ -30,6 +30,27 @@ export const PersistedBinarySchema = z
     return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
   });
 
+/** 去除对象类型中值为 `undefined` 的可选属性形态（保留显式 `null` 与普通值）。 */
+export type DefinedFields<T extends Record<string, unknown>> = {
+  [K in keyof T]?: Exclude<T[K], undefined>;
+};
+
+/**
+ * 剔除对象中值为 `undefined` 的键（保留 `null`、`0`、`false`、`''`），
+ * 使读模型 DTO 属性形态与 MongoDB `.lean()`（缺省字段不出现键、显式 `null` 保留键）保持 1:1 一致。
+ */
+export const omitUndefinedFields = <T extends Record<string, unknown>>(
+  obj: T
+): DefinedFields<T> => {
+  const result: DefinedFields<T> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      Reflect.set(result, key, value);
+    }
+  }
+  return result;
+};
+
 /**
  * 数据库读契约空值归约工具：将 SQL `NULL` 或 Mongo 缺失字段（`undefined`）统一归约为默认值。
  *

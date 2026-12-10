@@ -9,7 +9,7 @@ import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enu
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 团队用量明细列表默认每页条数。 */
@@ -116,20 +116,6 @@ const OptionalUsageModelIdReadSchema = z.preprocess((val) => {
 const OptionalUsedCacheTokensReadSchema = FiniteNumericReadSchema.nullish().transform((val) =>
   val === null || val === undefined ? undefined : getUsedCacheTokens(val)
 );
-
-type DefinedFields<T extends Record<string, unknown>> = {
-  [K in keyof T]?: Exclude<T[K], undefined>;
-};
-
-const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): DefinedFields<T> => {
-  const result: DefinedFields<T> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      Reflect.set(result, key, value);
-    }
-  }
-  return result;
-};
 
 /** 历史内嵌 `usages.list[]` 单条只读兼容契约（新写统一落 `usage_items`）。 */
 const LegacyUsageListItemReadSchema = z
