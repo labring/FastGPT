@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fallbackEnum, strictEnum } from '../../../../../common/zod/enum';
+import { strictEnum } from '../../../../../common/zod/enum';
 import { SessionLifecycleSchema } from '../../../../../support/user/session/type';
 
 /* ============================================================================
@@ -9,10 +9,12 @@ import { SessionLifecycleSchema } from '../../../../../support/user/session/type
  * Description: 浏览器以 HttpOnly Cookie 刷新；原生 Header 客户端通过 token 与 x-fastgpt-refresh-token 请求头刷新，且与 Cookie 通道严格隔离。不会创建新设备会话。
  * Tags: ['用户登录']
  * ============================================================================ */
-const RefreshSessionStatusReadSchema = fallbackEnum(['fresh', 'rotated', 'replayed'] as const);
+const RefreshSessionStatusSchema = strictEnum(['fresh', 'rotated', 'replayed'], {
+  reason: '会话刷新状态协议强校验，拒绝未知刷新结果避免 CLI 误覆写本地凭据'
+});
 
 export const RefreshSessionResponseSchema = z.object({
-  status: RefreshSessionStatusReadSchema.meta({
+  status: RefreshSessionStatusSchema.meta({
     description: '无需续约、已轮换或复用了同一轮换结果'
   }),
   session: SessionLifecycleSchema,

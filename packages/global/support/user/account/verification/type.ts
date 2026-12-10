@@ -265,7 +265,6 @@ export type RecognizedAccountKind = z.infer<typeof RecognizedAccountKindSchema>;
 
 export const AccountKindSchema = z.union([RecognizedAccountKindSchema, z.literal('invalid')]);
 export type AccountKind = z.infer<typeof AccountKindSchema>;
-export const AccountKindReadSchema = fallbackEnum([...recognizedAccountKinds, 'invalid'] as const);
 
 /**
  * 可接收验证码的账号联系方式渠道，取值来自账号类型中的邮箱和手机号。
@@ -277,7 +276,7 @@ export const AccountContactChannelSchema = RecognizedAccountKindSchema.extract([
   'phone'
 ]).meta({ description: '验证码投递渠道', example: 'email' });
 export type AccountContactChannel = z.infer<typeof AccountContactChannelSchema>;
-export const AccountContactChannelReadSchema = fallbackEnum(['email', 'phone'] as const).meta({
+export const AccountContactChannelReadSchema = fallbackEnum(AccountContactChannelSchema.enum).meta({
   description: '验证码投递渠道',
   example: 'email'
 });
@@ -285,16 +284,12 @@ export const AccountContactChannelReadSchema = fallbackEnum(['email', 'phone'] a
 export const AccountVerificationUnsupportedReasonSchema = strictEnum(
   ['empty_username', 'no_available_verification_method'],
   {
-    reason: '内部账号验证能力解析枚举写侧强校验，对外响应读取由 ReadSchema 归一化'
+    reason: '账号验证能力解析与登录二次验证内部协议强校验，拒绝未知原因避免绕过二次验证防线'
   }
 );
 export type AccountVerificationUnsupportedReason = z.infer<
   typeof AccountVerificationUnsupportedReasonSchema
 >;
-export const AccountVerificationUnsupportedReasonReadSchema = fallbackEnum([
-  'empty_username',
-  'no_available_verification_method'
-] as const);
 
 export const AccountVerificationResolutionSchema = z.discriminatedUnion('status', [
   z.object({

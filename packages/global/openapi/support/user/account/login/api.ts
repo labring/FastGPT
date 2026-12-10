@@ -10,9 +10,9 @@ import {
   AccountContactChannelReadSchema,
   AccountContactChannelSchema,
   AccountContactUsernameSchema,
-  AccountKindReadSchema,
+  AccountKindSchema,
   AccountPasswordSchema,
-  AccountVerificationUnsupportedReasonReadSchema,
+  AccountVerificationUnsupportedReasonSchema,
   ExternalAuthStringSchema,
   ShortAuthStringSchema
 } from '../../../../../support/user/account/verification/type';
@@ -137,11 +137,11 @@ export const LoginVerificationResolveResponseSchema = z.discriminatedUnion('stat
       status: z.literal('unsupported').meta({
         description: '账号当前不具备登录二次验证能力，主服务回退密码登录'
       }),
-      accountKind: AccountKindReadSchema.meta({
+      accountKind: AccountKindSchema.meta({
         description: '账号类型识别结果',
         example: 'email'
       }),
-      unsupportedReason: AccountVerificationUnsupportedReasonReadSchema.meta({
+      unsupportedReason: AccountVerificationUnsupportedReasonSchema.meta({
         description: '不支持二次验证的原因',
         example: 'no_available_verification_method'
       })

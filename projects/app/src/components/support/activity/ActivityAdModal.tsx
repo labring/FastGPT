@@ -17,7 +17,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useLocalStorageState } from 'ahooks';
 import { useRouter } from 'next/router';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
 import { z } from 'zod';
 
 const ClosedAdSchema = z.object({
@@ -42,13 +42,8 @@ const ActivityAdModal = ({
   const { userInfo } = useUserStore();
   const isCancellationRestricted =
     !!userInfo &&
-    (accountCancellationActiveStatuses.includes(
-      userInfo.accountCancellation?.status as (typeof accountCancellationActiveStatuses)[number]
-    ) ||
-      accountCancellationActiveStatuses.includes(
-        userInfo.team?.accountCancellation
-          ?.status as (typeof accountCancellationActiveStatuses)[number]
-      ));
+    (isActiveAccountCancellationStatus(userInfo.accountCancellation?.status) ||
+      isActiveAccountCancellationStatus(userInfo.team?.accountCancellation?.status));
 
   // Check if ad was recently closed
   const [closedData, setClosedData] = useLocalStorageState<string>(CLOSED_AD_KEY, {

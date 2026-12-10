@@ -9,7 +9,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useQuery } from '@tanstack/react-query';
 import { getEnterpriseAuthStatus } from '@/web/support/user/team/enterpriseAuth/api';
 import { TeamEnterpriseAuthStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
 import {
   canManageEnterpriseAuth,
   isEnterpriseAuthUnknownStatus
@@ -66,9 +66,8 @@ const EnterpriseAuthNoticeModal = ({
   const [isClosed, setIsClosed] = useState(false);
 
   const teamId = userInfo?.team?.teamId;
-  const isAccountCancellationPending = accountCancellationActiveStatuses.includes(
-    userInfo?.team?.accountCancellation
-      ?.status as (typeof accountCancellationActiveStatuses)[number]
+  const isAccountCancellationPending = isActiveAccountCancellationStatus(
+    userInfo?.team?.accountCancellation?.status
   );
   const canCheckEnterpriseAuthNotice = canManageEnterpriseAuth({
     isTeamOwner: userInfo?.team?.permission?.isOwner,

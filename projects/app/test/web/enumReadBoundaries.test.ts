@@ -49,6 +49,7 @@ import {
 import { getUsers } from '@/web/admin/user/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { getTeamList } from '@/web/support/user/team/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 describe('frontend HTTP read boundary enum normalization', () => {
@@ -560,5 +561,15 @@ describe('frontend HTTP read boundary enum normalization', () => {
     expect(adminUsers.list[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
     mocks.adminPost.mockResolvedValueOnce(null);
     await expect(getUsers({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce([
+      {
+        teamId: 't-1',
+        teamName: 'Team A',
+        accountCancellation: { status: 'future_cancel_phase' }
+      }
+    ]);
+    const teams = await getTeamList('active');
+    expect(teams[0]?.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

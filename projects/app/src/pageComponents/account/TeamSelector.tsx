@@ -18,7 +18,7 @@ import MyTag from '@fastgpt/web/components/common/Tag';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useRouter } from 'next/router';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
 
 const TeamNameText = ({ name }: { name: string }) => (
   <MyTooltip label={name} showOnlyWhenOverflow>
@@ -116,11 +116,7 @@ const TeamSelector = ({
       resetChatCache();
       onChange?.();
       const isAccountCancellationPending =
-        !isRoot &&
-        accountCancellationActiveStatuses.includes(
-          targetTeam?.accountCancellation
-            ?.status as (typeof accountCancellationActiveStatuses)[number]
-        );
+        !isRoot && isActiveAccountCancellationStatus(targetTeam?.accountCancellation?.status);
       // 路由跳转可能导致当前组件卸载，不能依赖 onFinally 清理全局 loading。
       setLoading(false);
       if (isAccountCancellationPending) {

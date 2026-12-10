@@ -427,6 +427,9 @@ describe('user account OpenAPI contracts', () => {
         avatar: '/icon/avatar.svg',
         tmbId: objectIdLike,
         status: 'active',
+        accountCancellation: {
+          status: 'future_cancel_phase'
+        },
         permission: {}
       },
       permission: {}
@@ -436,6 +439,7 @@ describe('user account OpenAPI contracts', () => {
     expect(parsedUser.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(parsedUser.tags).toEqual(['wecom']);
     expect(parsedUser.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedUser.team.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     expect(
       LoginVerificationRequiredResponseSchema.parse({
@@ -448,17 +452,14 @@ describe('user account OpenAPI contracts', () => {
       }).channel
     ).toBe(UNKNOWN_ENUM_VALUE);
 
+    // 内部登录二次验证协议保持严格校验：未知 unsupported 载荷必须抛错，不能静默回退密码登录。
     expect(
-      LoginVerificationResolveResponseSchema.parse({
+      LoginVerificationResolveResponseSchema.safeParse({
         status: 'unsupported',
         accountKind: 'passkey',
         unsupportedReason: 'future_reason'
-      })
-    ).toEqual({
-      status: 'unsupported',
-      accountKind: UNKNOWN_ENUM_VALUE,
-      unsupportedReason: UNKNOWN_ENUM_VALUE
-    });
+      }).success
+    ).toBe(false);
     expect(
       LoginVerificationResolveResponseSchema.safeParse({
         status: 'supported',
@@ -477,19 +478,21 @@ describe('user account OpenAPI contracts', () => {
       }).success
     ).toBe(false);
 
-    const parsedRefresh = RefreshSessionResponseSchema.parse({
-      status: 'future_refresh_status',
-      session: {
-        sessionId: 's1',
-        serverTime: 1000,
-        createdAt: 1000,
-        accessExpiresAt: 2000,
-        refreshExpiresAt: 3000,
-        absoluteExpiresAt: 4000,
-        generation: 1,
-        contextVersion: 1
-      }
-    });
-    expect(parsedRefresh.status).toBe(UNKNOWN_ENUM_VALUE);
+    // 会话刷新状态保持严格校验，避免 CLI 接受未知刷新状态并覆写凭据。
+    expect(
+      RefreshSessionResponseSchema.safeParse({
+        status: 'future_refresh_status',
+        session: {
+          sessionId: 's1',
+          serverTime: 1000,
+          createdAt: 1000,
+          accessExpiresAt: 2000,
+          refreshExpiresAt: 3000,
+          absoluteExpiresAt: 4000,
+          generation: 1,
+          contextVersion: 1
+        }
+      }).success
+    ).toBe(false);
   });
 });

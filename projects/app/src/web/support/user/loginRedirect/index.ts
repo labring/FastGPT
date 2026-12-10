@@ -1,7 +1,6 @@
 import { useCallback } from 'react';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { UserType } from '@fastgpt/global/support/user/type';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
 import {
   type WorkflowLocalDraftRestoreResult,
   useWorkflowLocalDraftRestore
@@ -83,12 +82,7 @@ export const resolveLoginRedirectAfterLogin = async ({
   const cancellationStatus =
     user.accountCancellation?.status ?? user.team?.accountCancellation?.status;
   // 未知注销状态按 fail-closed 处理，仍引导至注销页避免跨版本新增状态绕过冻结流程。
-  if (
-    cancellationStatus === UNKNOWN_ENUM_VALUE ||
-    accountCancellationActiveStatuses.includes(
-      cancellationStatus as (typeof accountCancellationActiveStatuses)[number]
-    )
-  ) {
+  if (isActiveAccountCancellationStatus(cancellationStatus)) {
     return '/account/cancel';
   }
 

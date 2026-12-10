@@ -6,6 +6,7 @@ import {
   AccountCancellationSummarySchema,
   AccountCancellationUnavailableReasonReadSchema,
   AccountCancellationUnavailableReasonSchema,
+  isActiveAccountCancellationStatus,
   TeamAccountCancellationStatusReadSchema,
   TeamAccountCancellationStatusSchema
 } from '@fastgpt/global/support/user/account/cancellation/type';
@@ -37,6 +38,11 @@ describe('account cancellation schemas', () => {
     expect(AccountCancellationSummarySchema.parse({ status: 'future_phase' }).status).toBe(
       UNKNOWN_ENUM_VALUE
     );
+    expect(isActiveAccountCancellationStatus(AccountCancellationStatus.pending)).toBe(true);
+    expect(isActiveAccountCancellationStatus(AccountCancellationStatus.finalizing)).toBe(true);
+    expect(isActiveAccountCancellationStatus(UNKNOWN_ENUM_VALUE)).toBe(true);
+    expect(isActiveAccountCancellationStatus(undefined)).toBe(false);
+    expect(isActiveAccountCancellationStatus(null)).toBe(false);
   });
 
   it('covers reminders, unavailable reasons, allowed methods, and session device fallback', () => {
