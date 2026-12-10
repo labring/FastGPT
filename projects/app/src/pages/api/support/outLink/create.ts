@@ -9,6 +9,10 @@ import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { assertCanEnableOutLinkMcpAuthProxy } from '@/service/support/mcp/auth';
+import { McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -26,12 +30,26 @@ export async function handler(
     bodySchema: OutLinkCreateBodySchema
   }).body;
 
-  const { teamId, tmbId, app } = await authApp({
+  const { teamId, tmbId, app, permission } = await authApp({
     req,
     authToken: true,
     appId,
     per: ManagePermissionVal
   });
+
+  if (props.type === PublishChannelEnum.mcp) {
+    // MCP 的发布身份、执行和清理都以应用所属团队为边界。
+    if (String(app.teamId) !== teamId || !McpPublishAppTypes.includes(app.type)) {
+      throw CommonErrEnum.invalidResource;
+    }
+    if (props.app.authProxy) {
+      await assertCanEnableOutLinkMcpAuthProxy({
+        tmbId,
+        teamId,
+        isAppOwner: permission.isOwner
+      });
+    }
+  }
 
   const shareId = getNanoid(24);
   const brandConfig = await getOutLinkBrandCreate({
@@ -59,7 +77,8 @@ export async function handler(
       params: {
         appName: app.name,
         channelName: props.name,
-        appType: getI18nAppType(app.type)
+        appType: getI18nAppType(app.type),
+        ...(props.type === PublishChannelEnum.mcp && { authProxy: props.app.authProxy ?? false })
       }
     });
   })();

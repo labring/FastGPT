@@ -14,6 +14,7 @@ export enum UsageSourceEnum {
   official_account = 'official_account',
   pdfParse = 'pdfParse',
   mcp = 'mcp',
+  mcpPublish = 'mcp_publish',
   plugin = 'plugin',
   evaluation = 'evaluation',
   optimize_prompt = 'optimize_prompt',
@@ -60,6 +61,9 @@ export const UsageSourceMap = {
   },
   [UsageSourceEnum.mcp]: {
     label: i18nT('account_usage:mcp')
+  },
+  [UsageSourceEnum.mcpPublish]: {
+    label: i18nT('account_usage:mcp_publish')
   },
   [UsageSourceEnum.plugin]: {
     label: i18nT('account_usage:plugin')

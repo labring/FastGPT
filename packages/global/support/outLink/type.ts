@@ -140,6 +140,24 @@ export const OffiAccountAppSchema = z.object({
 
 export type OffiAccountAppType = z.infer<typeof OffiAccountAppSchema>;
 
+/** 单应用 MCP 发布渠道的工具与调用身份配置。 */
+export const McpOutLinkAppSchema = z.object({
+  toolName: z.string().trim().min(1).max(100).meta({
+    example: 'customer_support',
+    description: 'MCP 工具名称'
+  }),
+  description: z.string().trim().min(1).max(2000).meta({
+    example: '回答客户售后问题',
+    description: 'MCP 工具描述'
+  }),
+  authProxy: z.boolean().optional().meta({
+    example: false,
+    description: '是否允许调用方代理团队成员执行此应用，默认关闭。仅应用所有者或团队 Owner 可开启。'
+  })
+});
+
+export type McpOutLinkAppType = z.infer<typeof McpOutLinkAppSchema>;
+
 export type OutlinkAppType =
   | FeishuAppType
   | WecomAppType
@@ -147,6 +165,7 @@ export type OutlinkAppType =
   | OffiAccountAppType
   | DingtalkAppType
   | WechatAppType
+  | McpOutLinkAppType
   | undefined;
 
 export type OutLinkSchemaType<T extends OutlinkAppType = undefined> = OutLinkBrandConfigType & {

@@ -8,27 +8,20 @@ import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { assertCanEnableOutLinkMcpAuthProxy } from '@/service/support/mcp/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
+  OutLinkEditSchema,
   OutLinkUpdateBodySchema,
   OutLinkUpdateResponseSchema,
   type OutLinkUpdateBodyType,
   type OutLinkUpdateResponseType
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-
-// {
-// _id?: string; // Outlink 的 ID
-// name: string; // Outlink 的名称
-// responseDetail?: boolean; // 是否开启详细回复
-// immediateResponse?: string; // 立即回复的内容
-// defaultResponse?: string; // 默认回复的内容
-// limit?: OutLinkSchemaType<T>['limit']; // 限制
-// app?: T; // 平台的配置
-// }
+import { McpOutLinkAppSchema } from '@fastgpt/global/support/outLink/type';
 
 export async function handler(
   req: ApiRequestProps<OutLinkUpdateBodyType>
@@ -67,47 +60,72 @@ export async function handler(
   });
 
   const isShareLink = outLink.type === PublishChannelEnum.share;
+  const isMcpLink = outLink.type === PublishChannelEnum.mcp;
 
-  const brandUpdate = await getOutLinkBrandUpdate({
-    outLink,
-    isShowBrand,
-    getTeamCanHideShareBrand
-  });
-  const updateData: UpdateOutLinkWriteInput = {
-    ...brandUpdate,
-    ...(name !== undefined ? { name } : {}),
-    ...(showCite !== undefined ? { showCite } : {}),
-    ...(canDownloadSource !== undefined ? { canDownloadSource } : {}),
-    ...(isShareLink && allowAnonymous !== undefined ? { allowAnonymous } : {}),
-    ...(showRunningStatus !== undefined ? { showRunningStatus } : {}),
-    ...(showSkillReferences !== undefined ? { showSkillReferences } : {}),
-    ...(showFullText !== undefined ? { showFullText } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    // 微信连接由扫码和轮询维护。旧客户端可能回传整个 app，编辑时不能覆盖连接状态。
-    ...(outLink.type !== PublishChannelEnum.wechat && app !== undefined ? { app } : {})
-  };
-  const updated =
-    Object.keys(updateData).length > 0
-      ? await injectRepo(OutLinkRepoToken).updateById({
-          id: _id,
-          teamId,
-          data: updateData
-        })
-      : { shareId: outLink.shareId };
-
-  (async () => {
-    addAuditLog({
+  let mcpToolPatch;
+  if (isMcpLink && app !== undefined) {
+    const parsedApp = McpOutLinkAppSchema.partial().safeParse(app);
+    if (!parsedApp.success) {
+      return Promise.reject(CommonErrEnum.invalidParams);
+    }
+    mcpToolPatch = parsedApp.data;
+  }
+  const authProxy = mcpToolPatch?.authProxy;
+  if (authProxy) {
+    await assertCanEnableOutLinkMcpAuthProxy({
       tmbId,
       teamId,
-      event: AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL,
-      resources: [buildAppAuditResource(logApp)],
-      params: {
-        appName: logApp.name,
-        channelName: outLink.name,
-        appType: getI18nAppType(logApp.type)
-      }
+      isAppOwner: logApp.permission.isOwner
     });
+  }
+
+  const repo = injectRepo(OutLinkRepoToken);
+  const updated = await (async () => {
+    if (isMcpLink) {
+      const { hookUrl: _ignoredHookUrl, ...mcpLimit } = limit ?? {};
+      return repo.updateMcpById({
+        id: _id,
+        teamId,
+        data: { name, app: mcpToolPatch, limit: mcpLimit }
+      });
+    }
+
+    const brandUpdate = await getOutLinkBrandUpdate({
+      outLink,
+      isShowBrand,
+      getTeamCanHideShareBrand
+    });
+    const updateData: UpdateOutLinkWriteInput = {
+      ...brandUpdate,
+      ...(name !== undefined ? { name } : {}),
+      ...(showCite !== undefined ? { showCite } : {}),
+      ...(canDownloadSource !== undefined ? { canDownloadSource } : {}),
+      ...(isShareLink && allowAnonymous !== undefined ? { allowAnonymous } : {}),
+      ...(showRunningStatus !== undefined ? { showRunningStatus } : {}),
+      ...(showSkillReferences !== undefined ? { showSkillReferences } : {}),
+      ...(showFullText !== undefined ? { showFullText } : {}),
+      ...(limit !== undefined ? { limit: OutLinkEditSchema.shape.limit.parse(limit) } : {}),
+      // 微信连接由扫码和轮询维护，旧客户端回传 app 时保留原连接。
+      ...(outLink.type !== PublishChannelEnum.wechat && app !== undefined ? { app } : {})
+    };
+    return Object.keys(updateData).length > 0
+      ? repo.updateById({ id: _id, teamId, data: updateData })
+      : { shareId: outLink.shareId };
   })();
-  return OutLinkUpdateResponseSchema.parse(updated?.shareId);
+  const shareId = OutLinkUpdateResponseSchema.parse(updated?.shareId);
+
+  await addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL,
+    resources: [buildAppAuditResource(logApp)],
+    params: {
+      appName: logApp.name,
+      channelName: outLink.name,
+      appType: getI18nAppType(logApp.type),
+      ...(authProxy !== undefined && { authProxy })
+    }
+  });
+  return shareId;
 }
 export default NextAPI(handler);

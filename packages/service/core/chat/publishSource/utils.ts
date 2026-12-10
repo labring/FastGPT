@@ -33,7 +33,12 @@ export const assertChatPublishSource = ({
   previous?: Partial<ChatPublishSourceType> | null;
   current: ChatPublishSourceType;
 }): void => {
-  if (current.type !== ChatSourceEnum.share && current.type !== ChatSourceEnum.mcp) return;
+  if (
+    current.type !== ChatSourceEnum.share &&
+    current.type !== ChatSourceEnum.mcp &&
+    current.type !== ChatSourceEnum.mcpPublish
+  )
+    return;
   if (!current.id) throw ChatErrEnum.unAuthChat;
   if (!previous?.type || !previous.id) return;
   if (previous.type !== current.type || String(previous.id) !== String(current.id)) {

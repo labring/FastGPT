@@ -39,6 +39,12 @@ export const ToolTypeList = [
 ];
 export const AppTypeList = [AppTypeEnum.simple, AppTypeEnum.chatAgent, AppTypeEnum.workflow];
 
+/** 支持发布为全局 MCP 和单应用 MCP 工具的应用类型。 */
+export const McpPublishAppTypes: readonly AppTypeEnum[] = [
+  ...AppTypeList,
+  AppTypeEnum.workflowTool
+];
+
 export const ENTRY_POINT_VARIABLE_KEY = 'system_entryPoint';
 
 export const APP_LIST_SORT_VALUES = ['updateTimeDesc', 'createTimeDesc', 'createTimeAsc'] as const;

@@ -444,6 +444,7 @@
   "core.chat.logs.feishu": "Lark",
   "core.chat.logs.free_login": "免登入連結",
   "core.chat.logs.mcp": "MCP 調用",
+  "core.chat.logs.mcp_publish": "MCP 發布",
   "core.chat.logs.official_account": "官方帳號",
   "core.chat.logs.online": "線上使用",
   "core.chat.logs.share": "分享連結",

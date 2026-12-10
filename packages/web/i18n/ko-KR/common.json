@@ -442,6 +442,7 @@
   "core.chat.logs.feishu": "Lark",
   "core.chat.logs.free_login": "무로그인 링크",
   "core.chat.logs.mcp": "MCP 호출",
+  "core.chat.logs.mcp_publish": "MCP 게시",
   "core.chat.logs.official_account": "공식 계정",
   "core.chat.logs.online": "온라인 사용",
   "core.chat.logs.share": "공유 링크",

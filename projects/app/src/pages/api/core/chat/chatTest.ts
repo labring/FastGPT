@@ -191,7 +191,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
     const entryVariables = variables;
     if (isPlugin) {
-      runtimeNodes = updateWorkflowToolInputByVariables(runtimeNodes, variables);
+      runtimeNodes = updateWorkflowToolInputByVariables({
+        nodes: runtimeNodes,
+        variables,
+        inputFormat: 'legacyForm'
+      });
       variables = {};
     }
 

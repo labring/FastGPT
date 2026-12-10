@@ -291,7 +291,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const entryVariables = variables;
     if (isPlugin) {
       // Assign values to runtimeNodes using variables
-      runtimeNodes = updateWorkflowToolInputByVariables(runtimeNodes, variables);
+      runtimeNodes = updateWorkflowToolInputByVariables({
+        nodes: runtimeNodes,
+        variables,
+        inputFormat: 'legacyForm'
+      });
       // Plugin runtime does not need global variables(It has been injected into the pluginInputNode)
       variables = {};
     }

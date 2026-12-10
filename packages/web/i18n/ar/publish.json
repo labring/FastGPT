@@ -76,5 +76,17 @@
   "wecom.create_modal_title": "إنشاء بوت WeCom",
   "wecom.edit_modal_title": "تعديل بوت WeCom",
   "wecom.title": "النشر على بوت WeCom",
-  "ip_whitelist": "القائمة البيضاء لعناوين IP"
+  "ip_whitelist": "القائمة البيضاء لعناوين IP",
+  "mcp_publish": "نشر MCP",
+  "mcp_publish_desc": "انشر هذا التطبيق كنقطة اتصال MCP لتطبيق واحد يمكن استدعاؤها عبر رابطها",
+  "mcp_publish_empty": "لا توجد روابط نشر MCP بعد",
+  "create_mcp_publish": "إنشاء رابط MCP",
+  "edit_mcp_publish": "تعديل رابط MCP",
+  "mcp_tool_config": "إعدادات الأداة",
+  "mcp_auth_proxy_tip": "السماح للمستدعين بتشغيل الأدوات كأعضاء في الفريق عبر ترويسات الطلب. لا يمكن تفعيله إلا من قِبل مالكي التطبيق أو مالكي الفريق.",
+  "mcp_tool_name": "اسم الأداة",
+  "mcp_tool_name_placeholder": "يُفضّل استخدام اسم بالإنجليزية",
+  "mcp_tool_description": "وصف الأداة",
+  "mcp_tool_description_placeholder": "صِف وظيفة الأداة ومتى تُستخدم",
+  "mcp_usage_way": "طريقة استخدام MCP"
 }

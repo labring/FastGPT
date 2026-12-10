@@ -5,17 +5,20 @@ import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import {
   callMcpServerTool,
-  pluginNodes2InputSchema,
+  nodeInputs2McpInputSchema,
   workflow2InputSchema
 } from '@/service/support/mcp/utils';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { findCredentialPublisherUserId } from '@fastgpt/service/support/user/team/controller';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
@@ -54,16 +57,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    exists: vi.fn()
-  }
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: {
-    findOne: vi.fn()
-  }
+vi.mock('@fastgpt/service/support/user/team/controller', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/team/controller')>()),
+  findCredentialPublisherUserId: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
@@ -128,10 +124,7 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
-  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-    lean: vi.fn().mockResolvedValue({ userId: 'user-id' })
-  } as any);
+  vi.mocked(findCredentialPublisherUserId).mockResolvedValue('user-id');
   mockMongoAppFindLean.mockResolvedValue([]);
   vi.mocked(assertCancellation).mockResolvedValue(undefined);
   vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
@@ -140,31 +133,25 @@ beforeEach(() => {
 });
 
 describe('toolList', () => {
-  describe('pluginNodes2InputSchema', () => {
-    it('should generate input schema for plugin nodes', () => {
-      const nodes = [
+  describe('nodeInputs2McpInputSchema', () => {
+    it('generates the input schema for a plugin parameter', () => {
+      const schema = nodeInputs2McpInputSchema([
         {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [
-            {
-              key: 'test',
-              label: 'test',
-              renderTypeList: [],
-              valueType: WorkflowIOValueTypeEnum.string,
-              description: 'test desc',
-              required: true
-            }
-          ]
+          key: 'test',
+          label: 'test',
+          renderTypeList: [],
+          valueType: WorkflowIOValueTypeEnum.string,
+          description: 'test desc',
+          required: true
         }
-      ];
-
-      const schema = pluginNodes2InputSchema(nodes);
+      ]);
 
       expect(schema).toEqual({
         type: 'object',
         properties: {
           test: {
             type: 'string',
+            title: 'test',
             description: 'test desc'
           }
         },
@@ -231,6 +218,7 @@ describe('toolList', () => {
           },
           var1: {
             type: 'string',
+            title: 'var1',
             description: 'test var'
           }
         },
@@ -284,7 +272,14 @@ describe('callMcpServerTool', () => {
           nodeId: 'plugin-input-node',
           name: 'Plugin Input',
           flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [],
+          inputs: [
+            {
+              key: 'payload',
+              label: 'Payload',
+              renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+              valueType: WorkflowIOValueTypeEnum.any
+            }
+          ],
           outputs: []
         }
       ],
@@ -347,17 +342,12 @@ describe('callMcpServerTool', () => {
       authProxy: false,
       apps: []
     });
-    vi.mocked(assertCancellation).mockRejectedValue(
-      new Error('MCP team member is no longer active')
-    );
+    vi.mocked(findCredentialPublisherUserId).mockResolvedValueOnce(undefined);
 
     await expect(
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
-    ).rejects.toThrow('MCP team member is no longer active');
-    expect(assertCancellation).toHaveBeenCalledWith({
-      teamId: 'team-id',
-      userId: 'user-id'
-    });
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(assertCancellation).not.toHaveBeenCalled();
   });
 
   it('checks account usability with the resolved MCP auth context', async () => {
@@ -495,7 +485,7 @@ describe('callMcpServerTool', () => {
       callMcpServerTool({
         key: 'mcp-key',
         toolName: 'plugin_tool',
-        inputs: {}
+        inputs: { payload: 'false' }
       })
     ).resolves.toBe(JSON.stringify({ result: 'plugin output value' }));
 
@@ -517,7 +507,12 @@ describe('callMcpServerTool', () => {
       expect.objectContaining({
         chatId: 'prepared-mcp-chat-id',
         responseChatItemId: 'prepared-mcp-response-id',
-        uid: 'publisher-tmb-id'
+        uid: 'publisher-tmb-id',
+        runtimeNodes: [
+          expect.objectContaining({
+            inputs: [expect.objectContaining({ key: 'payload', value: 'false' })]
+          })
+        ]
       })
     );
     expect(finalizeChatRound).toHaveBeenCalledWith(

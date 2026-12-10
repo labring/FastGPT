@@ -17,6 +17,10 @@ type AppListQuery = {
   limit?: number;
 };
 
+/** 读取指定团队下可用的单个应用。 */
+export const findActiveTeamApp = ({ appId, teamId }: { appId: string; teamId: string }) =>
+  MongoApp.findOne({ _id: appId, teamId, deleteTime: null }).lean();
+
 // SXF 特有功能
 const getPinnedListStages = ({
   fields,

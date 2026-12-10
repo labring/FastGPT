@@ -76,5 +76,17 @@
   "wecom.create_modal_title": "WeCom botu oluştur",
   "wecom.edit_modal_title": "WeCom botunu düzenle",
   "wecom.title": "WeCom botunda yayınla",
-  "ip_whitelist": "IP izin listesi"
+  "ip_whitelist": "IP izin listesi",
+  "mcp_publish": "MCP yayını",
+  "mcp_publish_desc": "Bu uygulamayı URL ile doğrudan erişilebilen tek uygulamalı MCP uç noktası olarak yayınlayın",
+  "mcp_publish_empty": "Henüz MCP yayın bağlantısı yok",
+  "create_mcp_publish": "MCP yayını oluştur",
+  "edit_mcp_publish": "MCP yayınını düzenle",
+  "mcp_tool_config": "Araç yapılandırması",
+  "mcp_auth_proxy_tip": "Çağıranın istek başlığı üzerinden ekip üyesi kimliğiyle araçları çalıştırmasına izin verir. Yalnızca uygulama sahibi veya ekip sahibi açabilir.",
+  "mcp_tool_name": "Araç adı",
+  "mcp_tool_name_placeholder": "İngilizce ad önerilir",
+  "mcp_tool_description": "Araç açıklaması",
+  "mcp_tool_description_placeholder": "Bu aracın ne yaptığını ve ne zaman kullanılacağını açıklayın",
+  "mcp_usage_way": "MCP kullanımı"
 }

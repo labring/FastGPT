@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -91,34 +93,61 @@ describe('validateSystemToolWorkflowAssociation', () => {
 });
 
 describe('workflow tool internal inputs', () => {
-  it('keeps internal defaults and excludes them from external variables and query content', () => {
-    const nodes = [
+  it('decodes legacy form values and keeps internal inputs out of the query', () => {
+    const nodes: RuntimeNodeItemType[] = [
       {
+        nodeId: 'tool-input',
+        name: 'Tool inputs',
         flowNodeType: FlowNodeTypeEnum.pluginInput,
         inputs: [
           {
             key: 'internal',
+            label: 'Internal',
             defaultValue: 'internal default',
             renderTypeList: [FlowNodeInputTypeEnum.hidden]
           },
           {
             key: 'query',
+            label: 'Query',
             value: 'old query',
             renderTypeList: [FlowNodeInputTypeEnum.input]
+          },
+          {
+            key: 'legacyJson',
+            label: 'Legacy JSON',
+            valueType: WorkflowIOValueTypeEnum.any,
+            renderTypeList: [FlowNodeInputTypeEnum.JSONEditor]
+          },
+          {
+            key: 'legacyNull',
+            label: 'Legacy null',
+            valueType: WorkflowIOValueTypeEnum.any,
+            renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+            value: null,
+            defaultValue: 'configured default'
           }
-        ]
+        ],
+        outputs: []
       }
-    ] as any;
+    ];
 
-    const runtimeNodes = updateWorkflowToolInputByVariables(nodes, {
-      internal: 'external value',
-      query: 'new query'
+    const runtimeNodes = updateWorkflowToolInputByVariables({
+      nodes,
+      variables: {
+        internal: 'external value',
+        query: 'new query',
+        legacyJson: 'false',
+        legacyNull: 'null'
+      },
+      inputFormat: 'legacyForm'
     });
     const runtimeInput = runtimeNodes[0].inputs;
 
     expect(runtimeInput).toEqual([
       expect.objectContaining({ key: 'internal', value: 'internal default' }),
-      expect.objectContaining({ key: 'query', value: 'new query' })
+      expect.objectContaining({ key: 'query', value: 'new query' }),
+      expect.objectContaining({ key: 'legacyJson', value: false }),
+      expect.objectContaining({ key: 'legacyNull', value: 'configured default' })
     ]);
 
     const query = serverGetWorkflowToolRunUserQuery({

@@ -4,6 +4,7 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
+  McpOutLinkAppSchema,
   PublishChannelReadSchema,
   PublishChannelWriteSchema,
   type WechatConnectionErrorType
@@ -239,6 +240,16 @@ export const UpdateOutLinkWriteSchema = z
   );
 export type UpdateOutLinkWriteInput = z.input<typeof UpdateOutLinkWriteSchema>;
 
+/** 单应用 MCP 按字段编辑工具和限额，显式 null 清除过期时间。 */
+export const UpdateMcpOutLinkWriteSchema = z.object({
+  name: UpdateOutLinkWriteSchema.shape.name,
+  app: McpOutLinkAppSchema.partial().optional(),
+  limit: OutLinkLimitWriteSchema.omit({ hookUrl: true })
+    .extend({ expiredTime: PersistedDateSchema.nullable().optional() })
+    .optional()
+});
+export type UpdateMcpOutLinkWriteInput = z.input<typeof UpdateMcpOutLinkWriteSchema>;
+
 /** Playground 展示配置 upsert 写契约。 */
 export const UpsertPlaygroundOutLinkWriteSchema = z.object({
   teamId: EntityIdStringSchema,
@@ -293,6 +304,9 @@ export type OutLinkRepository = {
       teamId: string;
       data: UpdateOutLinkWriteInput;
     } & DbWriteOptions
+  ) => Promise<OutLinkShareIdDTO | null>;
+  updateMcpById: (
+    params: { id: string; teamId: string; data: UpdateMcpOutLinkWriteInput } & DbWriteOptions
   ) => Promise<OutLinkShareIdDTO | null>;
   upsertPlaygroundConfig: (
     params: { data: UpsertPlaygroundOutLinkWriteInput } & DbWriteOptions

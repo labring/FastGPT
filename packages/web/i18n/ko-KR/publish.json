@@ -76,5 +76,17 @@
   "wecom.create_modal_title": "WeCom 봇 생성",
   "wecom.edit_modal_title": "WeCom 봇 편집",
   "wecom.title": "WeCom 봇에 게시",
-  "ip_whitelist": "IP 허용 목록"
+  "ip_whitelist": "IP 허용 목록",
+  "mcp_publish": "MCP 게시",
+  "mcp_publish_desc": "현재 앱을 단일 앱 MCP 엔드포인트로 게시하며 URL로 바로 호출할 수 있습니다",
+  "mcp_publish_empty": "게시된 MCP 링크가 없습니다",
+  "create_mcp_publish": "MCP 게시 생성",
+  "edit_mcp_publish": "MCP 게시 편집",
+  "mcp_tool_config": "도구 설정",
+  "mcp_auth_proxy_tip": "호출자가 요청 헤더를 통해 팀 멤버의 신원으로 도구를 실행하도록 허용합니다. 앱 소유자 또는 팀 소유자만 활성화할 수 있습니다.",
+  "mcp_tool_name": "도구 이름",
+  "mcp_tool_name_placeholder": "영문 이름을 권장합니다",
+  "mcp_tool_description": "도구 설명",
+  "mcp_tool_description_placeholder": "이 도구의 기능과 사용 시점을 설명하세요",
+  "mcp_usage_way": "MCP 사용 방법"
 }

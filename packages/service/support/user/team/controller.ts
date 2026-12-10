@@ -130,6 +130,24 @@ export const buildActiveOrPendingLeaveMemberFilter = () => ({
   ]
 });
 
+/** 查询允许继续使用发布凭据的成员，供注销检查使用。 */
+export const findCredentialPublisherUserId = async ({
+  teamId,
+  tmbId
+}: {
+  teamId: string;
+  tmbId: string;
+}) => {
+  const [team, publisher] = await Promise.all([
+    MongoTeam.exists({ _id: teamId, deleteTime: null }),
+    MongoTeamMember.findOne(
+      { _id: tmbId, teamId, ...buildActiveOrPendingLeaveMemberFilter() },
+      { userId: 1 }
+    ).lean()
+  ]);
+  return team && publisher ? String(publisher.userId) : undefined;
+};
+
 export async function getTmbInfoByTmbId({
   tmbId,
   session,

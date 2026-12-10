@@ -76,5 +76,17 @@
   "wecom.create_modal_title": "创建企微机器人",
   "wecom.edit_modal_title": "编辑企微机器人",
   "wecom.title": "发布到企业微信机器人",
-  "ip_whitelist": "IP 白名单"
+  "ip_whitelist": "IP 白名单",
+  "mcp_publish": "MCP 发布",
+  "mcp_publish_desc": "将当前应用以单应用 MCP 协议对外发布，持有接入地址即可调用",
+  "mcp_publish_empty": "暂无 MCP 发布渠道",
+  "create_mcp_publish": "创建 MCP 发布",
+  "edit_mcp_publish": "编辑 MCP 发布",
+  "mcp_tool_config": "工具配置",
+  "mcp_auth_proxy_tip": "允许调用方通过请求头代理团队成员身份执行工具。仅应用所有者或团队owner可开启。",
+  "mcp_tool_name": "工具名",
+  "mcp_tool_name_placeholder": "建议使用英文名",
+  "mcp_tool_description": "工具描述",
+  "mcp_tool_description_placeholder": "描述该工具的功能与适用场景",
+  "mcp_usage_way": "MCP 使用方式"
 }
