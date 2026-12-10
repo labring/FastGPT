@@ -193,13 +193,21 @@ describe('InvoiceManageTable', () => {
     expect(container.querySelector('[data-testid="invoice-modal"]')).toBeNull();
   });
 
-  it('renders unknown invoice status neutrally without exposing finish or details actions', async () => {
+  it('renders localized known invoice statuses and renders unknown status neutrally without actions', async () => {
+    mocks.invoices = [
+      { ...invoice, _id: 'invoice-submitted', status: 1 },
+      { ...invoice, _id: 'invoice-completed', status: 2 }
+    ];
+    await render();
+    expect(container.textContent).toContain('admin:invoice_status_submitted');
+    expect(container.textContent).toContain('admin:invoice_status_completed');
+
     mocks.invoices = [{ ...invoice, status: undefined }];
     await render();
 
     expect(container.textContent).toContain('common:UnKnow');
-    expect(container.textContent).not.toContain('等待开票');
-    expect(container.textContent).not.toContain('已完成');
+    expect(container.textContent).not.toContain('admin:invoice_status_submitted');
+    expect(container.textContent).not.toContain('admin:invoice_status_completed');
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
 });

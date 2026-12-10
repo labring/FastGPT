@@ -127,9 +127,9 @@ const InvoiceManageTable = () => {
                   }
                 >
                   {item.status === InvoiceStatusEnum.submitted
-                    ? '等待开票'
+                    ? t('admin:invoice_status_submitted')
                     : item.status === InvoiceStatusEnum.completed
-                      ? '已完成'
+                      ? t('admin:invoice_status_completed')
                       : t('common:UnKnow')}
                 </Td>
                 <Td>
