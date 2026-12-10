@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import {
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
@@ -8,18 +9,34 @@ import {
   OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE
 } from './constants';
 
-export const OAuthGrantTypeEnum = z.enum([
-  OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE,
-  OAUTH_GRANT_TYPE_REFRESH_TOKEN
-]);
+export const OAuthGrantTypeEnum = strictEnum(
+  [
+    OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+    OAUTH_GRANT_TYPE_DEVICE_CODE,
+    OAUTH_GRANT_TYPE_REFRESH_TOKEN
+  ],
+  {
+    reason: 'OAuth 2.0 协议 grant_type 强校验，拒绝不支持的授权类型'
+  }
+);
 export type OAuthGrantType = z.infer<typeof OAuthGrantTypeEnum>;
 
-export const OAuthResponseTypeEnum = z.enum([OAUTH_RESPONSE_TYPE_CODE]);
-export const OAuthTokenEndpointAuthMethodEnum = z.enum([OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE]);
-export const OAuthCodeChallengeMethodEnum = z.enum([OAUTH_CODE_CHALLENGE_METHOD_S256]);
+export const OAuthResponseTypeEnum = strictEnum([OAUTH_RESPONSE_TYPE_CODE], {
+  reason: 'OAuth 2.0 协议 response_type 强校验，仅允许 code'
+});
+export const OAuthTokenEndpointAuthMethodEnum = strictEnum(
+  [OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE],
+  {
+    reason: 'RFC 8414 换票端点认证方式强校验，公共客户端仅允许 none'
+  }
+);
+export const OAuthCodeChallengeMethodEnum = strictEnum([OAUTH_CODE_CHALLENGE_METHOD_S256], {
+  reason: 'RFC 7636 PKCE 摘要算法强校验，仅允许 S256'
+});
 
-const OAuthClientTrustLevelEnum = z.enum(['first_party', 'third_party']);
+const OAuthClientTrustLevelEnum = strictEnum(['first_party', 'third_party'], {
+  reason: 'OAuth 客户端信任级别安全边界强校验，不可静默降级为官方客户端'
+});
 export type OAuthClientTrustLevel = z.infer<typeof OAuthClientTrustLevelEnum>;
 
 /** RFC 6749 state（可打印非空白 ASCII，不做 trim 避免破坏客户端回比）。 */
