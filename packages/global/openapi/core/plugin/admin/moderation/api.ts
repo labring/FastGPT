@@ -1,11 +1,13 @@
 import z from 'zod';
 import { ModerationCheckInputSchema, type ModerationResultType } from '@fastgpt-plugin/sdk-client';
 import { BoolSchema, IntSchema } from '../../../../../common/zod';
+import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import { ModerationStageEnum } from '../../../../../core/plugin/moderation/constants';
 import {
   AdminModerationPluginItemSchema,
   type AdminModerationPluginItemType,
   ModerationRecordSchema,
+  ModerationVerdictValues,
   type SystemModerationPolicyType
 } from '../../../../../core/plugin/moderation/type';
 
@@ -130,11 +132,8 @@ export type UpdateModerationPolicyResponseType = SystemModerationPolicyType;
  * ============================================================================ */
 
 export const GetModerationRecordsBodySchema = z.object({
-  stage: z.nativeEnum(ModerationStageEnum).optional().meta({ description: '审核环节' }),
-  verdict: z
-    .enum(['pass', 'suspected', 'block', 'error'])
-    .optional()
-    .meta({ description: '裁决结果' }),
+  stage: optionalFallbackEnum(ModerationStageEnum).meta({ description: '审核环节' }),
+  verdict: optionalFallbackEnum(ModerationVerdictValues).meta({ description: '裁决结果' }),
   offset: IntSchema.default(0).meta({ description: '分页 offset' }),
   limit: IntSchema.min(1).max(100).default(20).meta({ description: '分页 limit' })
 });

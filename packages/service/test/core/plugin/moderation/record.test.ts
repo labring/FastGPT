@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  DefaultSystemModerationPolicy,
+  NodeModerationRecordSchema,
+  SystemModerationPolicySchema
+} from '@fastgpt/global/core/plugin/moderation/type';
+import { GetModerationRecordsBodySchema } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
 import {
   ModerationRecordService,
   moderationRecordService
@@ -241,6 +248,50 @@ describe('moderationRecordService (MongoDB integration)', () => {
         });
         expect(inTxRes.total).toBe(1);
       });
+    });
+  });
+
+  describe('moderation enum fallback & strict write contracts', () => {
+    it('degrades unknown list filters to unfiltered while rejecting invalid policy actions', () => {
+      expect(
+        GetModerationRecordsBodySchema.parse({
+          stage: 'legacy_stage',
+          verdict: 'legacy_verdict',
+          offset: 0,
+          limit: 20
+        })
+      ).toEqual({ stage: undefined, verdict: undefined, offset: 0, limit: 20 });
+
+      expect(
+        GetModerationRecordsBodySchema.parse({ stage: ModerationStageEnum.entry, verdict: 'block' })
+      ).toMatchObject({ stage: ModerationStageEnum.entry, verdict: 'block' });
+
+      expect(
+        NodeModerationRecordSchema.parse({
+          stage: 'legacy_stage',
+          verdict: 'legacy_verdict',
+          actionTaken: 'legacy_action',
+          content: 'preserved content'
+        })
+      ).toEqual({
+        stage: UNKNOWN_ENUM_VALUE,
+        verdict: UNKNOWN_ENUM_VALUE,
+        actionTaken: UNKNOWN_ENUM_VALUE,
+        content: 'preserved content'
+      });
+
+      expect(
+        SystemModerationPolicySchema.safeParse({
+          ...DefaultSystemModerationPolicy,
+          strategy: { ...DefaultSystemModerationPolicy.strategy, suspectedRiskAction: 'invalid' }
+        }).success
+      ).toBe(false);
+      expect(
+        SystemModerationPolicySchema.safeParse({
+          ...DefaultSystemModerationPolicy,
+          strategy: { ...DefaultSystemModerationPolicy.strategy, serviceExceptionAction: 'invalid' }
+        }).success
+      ).toBe(false);
     });
   });
 });

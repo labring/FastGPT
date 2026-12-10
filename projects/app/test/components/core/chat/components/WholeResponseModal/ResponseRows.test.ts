@@ -3,9 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { AiChatRows } from '@/components/core/chat/components/WholeResponseModal/ResponseRows';
+import {
+  AiChatRows,
+  CommonInfoRows
+} from '@/components/core/chat/components/WholeResponseModal/ResponseRows';
 
 const translations: Record<string, string> = {
   'chat:response.llm_tokens': 'Tokens 消耗',
@@ -31,6 +35,7 @@ vi.mock('@/components/core/chat/components/FormInputResult', () => ({ default: (
 
 const renderAiChatRows = (moduleOverride: Partial<ChatHistoryItemResType>) => {
   const activeModule: ChatHistoryItemResType = {
+    id: 'res-1',
     nodeId: 'node-1',
     moduleName: 'AI',
     moduleType: FlowNodeTypeEnum.chatNode,
@@ -161,5 +166,34 @@ describe('AiChatRows token usage display', () => {
       { label: '问题优化模型积分消耗', value: '0.5' },
       { label: '问题优化模型 Tokens 消耗', value: '输入 1,500 · 输出 60 · 缓存读取 120' }
     ]);
+  });
+
+  it('renders unknown moderation stage and verdict with common:UnKnow instead of faking output or block', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ChakraProvider,
+        null,
+        React.createElement(CommonInfoRows, {
+          activeModule: {
+            id: 'res-mod',
+            nodeId: 'node-mod',
+            moduleName: 'AI',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moderationRecords: [
+              {
+                stage: UNKNOWN_ENUM_VALUE,
+                verdict: UNKNOWN_ENUM_VALUE,
+                actionTaken: UNKNOWN_ENUM_VALUE,
+                content: 'flagged snippet'
+              }
+            ]
+          }
+        })
+      )
+    );
+    expect(html).toContain('common:UnKnow');
+    expect(html).toContain('flagged snippet');
+    expect(html).not.toContain('chat:response.moderation_stage_output');
+    expect(html).not.toContain('chat:response.moderation_result_block');
   });
 });
