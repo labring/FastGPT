@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
@@ -20,8 +21,8 @@ import {
   ChatRoleEnum
 } from '@fastgpt/global/core/chat/constants';
 import { preChatRound } from '../../../../core/chat/utils/prepare';
-import { MongoChat } from '../../../../core/chat/chatSchema';
 
+const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -29,8 +30,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withChat = createDalRepoContainerMock({
     actual,
+    tokenName: 'ChatRepository',
+    overrides: chatRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withChat,
     tokenName: 'ChatItemRepository',
     overrides: chatItemRepoOverrides
   });
@@ -39,6 +45,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 describe('dispatchWorkFlow Entry Guard integration', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetDalRepoOverrides(chatRepoOverrides);
     resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
@@ -128,7 +135,10 @@ describe('dispatchWorkFlow Entry Guard integration', () => {
       text: '甲基苯丙胺'
     });
 
-    const chatCreateSpy = vi.spyOn(MongoChat, 'findOneAndUpdate');
+    const chatCreateSpy = vi.fn();
+    chatRepoOverrides.findPublishSourceGuardBySourceChatId = chatCreateSpy;
+    chatRepoOverrides.createPublishSourceChat = chatCreateSpy;
+    chatRepoOverrides.compareAndSetPublishSource = chatCreateSpy;
     const chatItemCreateSpy = vi.fn();
     chatItemRepoOverrides.createMany = chatItemCreateSpy;
 

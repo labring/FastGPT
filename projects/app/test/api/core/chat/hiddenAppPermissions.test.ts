@@ -16,7 +16,7 @@ import {
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamManageRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { findOneChatItemDoc, insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
@@ -53,7 +53,7 @@ describe('hidden application chat permissions', () => {
       chatConfig: {}
     });
     appId = String(app._id);
-    await MongoChat.create({
+    await insertChatDoc({
       appId,
       chatId,
       teamId: owner.teamId,
@@ -62,7 +62,6 @@ describe('hidden application chat permissions', () => {
       source: ChatSourceEnum.online,
       title: 'Private owner title',
       variables: { secret: 'private owner value' },
-      chatGenerateStatus: ChatGenerateStatusEnum.done,
       hasBeenRead: false
     });
     await insertChatItemDoc({
@@ -98,7 +97,7 @@ describe('hidden application chat permissions', () => {
         error: scope === 'same-team' ? ChatErrEnum.unAuthChat : AppErrEnum.unAuthApp
       });
       expect(res.data).toBeUndefined();
-      expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(false);
+      expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(false);
     }
   );
 
@@ -131,7 +130,7 @@ describe('hidden application chat permissions', () => {
   });
 
   it('preserves ordinary member access to their own chat and messages', async () => {
-    await MongoChat.updateOne({ appId, chatId }, { $set: { tmbId: member.tmbId } });
+    await updateOneChatDoc({ appId, chatId }, { $set: { tmbId: member.tmbId } });
     const initRes = await Call(initHandler, { auth: member, query: { appId, chatId } });
     expect(initRes).toMatchObject({
       code: 200,
@@ -154,12 +153,12 @@ describe('hidden application chat permissions', () => {
     'allows %s to mark their own chat as read',
     async (role) => {
       const auth = role === 'owner' ? owner : member;
-      await MongoChat.updateOne({ appId, chatId }, { $set: { tmbId: auth.tmbId } });
+      await updateOneChatDoc({ appId, chatId }, { $set: { tmbId: auth.tmbId } });
 
       const res = await Call(markReadHandler, { auth, body: { appId, chatId } });
 
       expect(res).toMatchObject({ code: 200 });
-      expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(true);
+      expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(true);
     }
   );
 
@@ -167,7 +166,7 @@ describe('hidden application chat permissions', () => {
     const res = await Call(markReadHandler, { auth: member, body: { appId, chatId } });
 
     expect(res.code).toBe(500);
-    expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(false);
+    expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(false);
   });
 
   it.each(['owner', 'manager'] as const)(

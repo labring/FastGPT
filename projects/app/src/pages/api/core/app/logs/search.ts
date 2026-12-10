@@ -30,7 +30,7 @@ async function handler(req: ApiRequestProps): Promise<SearchAppChatLogsResponse>
     body
   });
 
-  if (empty) {
+  if (empty || !where) {
     return SearchAppChatLogsResponseSchema.parse({ list: [] });
   }
 

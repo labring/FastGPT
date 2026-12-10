@@ -22,7 +22,7 @@ import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
 import {
   clearChatItemCollection,
   countChatItemDocs,
@@ -706,17 +706,14 @@ describe('App Delete Data Cleanup Verification', () => {
     const timestamp = Date.now();
 
     // 1. 创建聊天记录
-    await MongoChat.create({
+    await insertChatDoc({
       appId: appId,
       teamId: teamId,
       tmbId: rootUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
       chatId: `test-chat-${timestamp}`,
       title: 'Test Chat',
-      source: ChatSourceEnum.test,
-      customTitle: false,
-      variables: [],
-      status: 'finish'
+      source: ChatSourceEnum.test
     });
 
     // 2. 创建聊天项
@@ -820,7 +817,7 @@ describe('App Delete Data Cleanup Verification', () => {
 
   // 辅助函数：验证测试数据存在
   async function verifyTestDataExists(appId: string, teamId: string) {
-    expect(await MongoChat.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countChatDocs({ appId })).toBeGreaterThan(0);
     expect(await countChatItemDocs({ appId })).toBeGreaterThan(0);
     expect(await countChatItemResponseDocs({ appId })).toBeGreaterThan(0);
     expect(await countOutLinksByAppId(appId)).toBeGreaterThan(0);
@@ -855,7 +852,7 @@ describe('App Delete Data Cleanup Verification', () => {
   // 辅助函数：验证所有数据被删除
   async function verifyAllDataDeleted(appId: string, teamId: string) {
     // 验证聊天相关数据被删除
-    expect(await MongoChat.countDocuments({ appId })).toBe(0);
+    expect(await countChatDocs({ appId })).toBe(0);
     expect(await countChatItemDocs({ appId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId })).toBe(0);
 
@@ -897,7 +894,7 @@ describe('App Delete Data Cleanup Verification', () => {
   // 辅助函数：清理测试数据
   async function cleanupTestData(appId: string, teamId: string) {
     await mongoSessionRun(async (session) => {
-      await MongoChat.deleteMany({ appId }, { session });
+      await clearChatCollection({ appId }, { session });
       await clearChatItemCollection({ appId }, { session });
       await clearChatItemResponseCollection({ appId }, { session });
       await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({

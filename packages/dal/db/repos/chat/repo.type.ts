@@ -1,0 +1,801 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatIdSchema,
+  ChatSourceReadSchema,
+  ChatSourceWriteSchema
+} from '@fastgpt/global/core/chat/schema';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
+
+/** 批量删除或按 chatId 分片更新的最大批次大小。 */
+export const CHAT_CHUNK_SIZE = 500;
+/** 历史分页默认与上限。 */
+export const DEFAULT_CHAT_HISTORY_LIMIT = 20;
+export const MAX_CHAT_HISTORY_LIMIT = 500;
+/** 应用日志默认与导出游标上限（保留 50,000 基线行为）。 */
+export const DEFAULT_APP_LOG_PAGE_LIMIT = 20;
+export const MAX_APP_LOG_PAGE_LIMIT = 500;
+export const DEFAULT_APP_LOG_EXPORT_LIMIT = 50_000;
+export const DEFAULT_APP_LOG_EXPORT_BATCH_SIZE = 1000;
+/** 团队过期会话清理单批最大扫描条数。 */
+export const DEFAULT_EXPIRED_CHAT_CLEANUP_LIMIT = 100_000;
+export const MAX_EXPIRED_CHAT_CLEANUP_LIMIT = 100_000;
+
+/** 会话来源类型严格枚举（决定物理隔离域与唯一索引前缀，不可静默降级）。 */
+export const ChatSourceTypeSchema = strictEnum(ChatSourceTypeEnum, {
+  reason: '会话来源类型决定资源隔离域与索引前缀，读写边界不可静默降级'
+});
+
+/** 应用日志搜索类型严格枚举。 */
+export const ChatAppLogSearchTypeSchema = strictEnum(['title', 'chatId'] as const, {
+  reason: '应用日志搜索类型控制精确/模糊查询语义，不可静默降级'
+});
+export type ChatAppLogSearchType = z.infer<typeof ChatAppLogSearchTypeSchema>;
+
+/** 应用日志反馈筛选类型严格枚举。 */
+export const ChatAppLogFeedbackTypeSchema = strictEnum(
+  ['all', 'has_feedback', 'good', 'bad'] as const,
+  {
+    reason: '应用日志反馈筛选枚举控制查询条件，不可静默降级'
+  }
+);
+export type ChatAppLogFeedbackType = z.infer<typeof ChatAppLogFeedbackTypeSchema>;
+
+/** 应用日志错误筛选类型严格枚举。 */
+export const ChatAppLogErrorFilterSchema = strictEnum(['all', 'has_error'] as const, {
+  reason: '应用日志报错筛选枚举控制查询条件，不可静默降级'
+});
+export type ChatAppLogErrorFilter = z.infer<typeof ChatAppLogErrorFilterSchema>;
+
+const PlainRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord, {
+  message: 'Expected a plain object'
+});
+
+const LooseVariableListSchema = z.custom<VariableItemType[]>((val) => Array.isArray(val), {
+  message: 'Expected VariableItemType array'
+});
+
+const LoosePluginInputsSchema = z.custom<FlowNodeInputItemType[]>((val) => Array.isArray(val), {
+  message: 'Expected FlowNodeInputItemType array'
+});
+
+const TolerantEntityIdStringSchema = z.unknown().transform((value) => String(value));
+
+const NullableEntityIdStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    return String(value);
+  });
+
+const OptionalStringifiedIdSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => {
+    if (value === undefined || value === null) return undefined;
+    return String(value);
+  });
+
+/** 兼容 BSON Date 与有效非空日期字符串，避免空串/数值被 `z.coerce.date()` 转为 1970-01-01。 */
+const parseTolerantDate = (value: unknown): Date | undefined => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return undefined;
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+  }
+  return undefined;
+};
+
+const TolerantRequiredDateSchema = z
+  .custom<Date>((value) => parseTolerantDate(value) !== undefined, {
+    message: 'Expected valid Date or non-empty date string'
+  })
+  .transform((value) => parseTolerantDate(value)!);
+
+const TolerantOptionalDateSchema = z
+  .unknown()
+  .optional()
+  .transform((value): Date | undefined => parseTolerantDate(value));
+
+const ChatPublishSourceReadSchema = z
+  .object({
+    type: optionalNullToUndefined(ChatSourceReadSchema),
+    id: OptionalStringifiedIdSchema
+  })
+  .transform(omitUndefinedFields);
+
+const ChatRawPublishSourceReadSchema = z
+  .object({
+    type: optionalNullToUndefined(z.string()),
+    id: OptionalStringifiedIdSchema
+  })
+  .transform(omitUndefinedFields);
+
+// ---------------------------------------------------------------------------
+// 窄投影 Read Schemas & DTOs（严防宽 DTO 引发历史脏数据阻断或误判）
+// ---------------------------------------------------------------------------
+
+/**
+ * 会话鉴权与初始化窄读模型（供 `authChatTargetCrud` 与 `init` / `outLink/init` 共用）：
+ * - 显式保留 `hasBeenRead` 三态（缺失/`null` 为 `undefined`，不虚构 `false` 避免误触发已读写库）；
+ * - `variableList` / `pluginInputs` / `variables` 保持宽容原样透传，不因旧字段形态变化阻断会话打开。
+ */
+export const ChatInitDetailReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    chatId: z.string(),
+    teamId: EntityIdSchema,
+    tmbId: OptionalStringifiedIdSchema,
+    sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
+    sourceId: EntityIdSchema,
+    outLinkUid: optionalNullToUndefined(z.string()),
+    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema),
+    source: optionalNullToUndefined(z.string()),
+    title: optionalNullToUndefined(z.string()),
+    customTitle: optionalNullToUndefined(z.string()),
+    hasBeenRead: optionalNullToUndefined(z.boolean()),
+    variableList: optionalNullToUndefined(LooseVariableListSchema),
+    welcomeText: optionalNullToUndefined(z.string()),
+    variables: optionalNullToUndefined(PlainRecordSchema),
+    pluginInputs: optionalNullToUndefined(LoosePluginInputsSchema),
+    metadata: optionalNullToUndefined(PlainRecordSchema)
+  })
+  .transform(({ _id, chatId, teamId, sourceType, sourceId, ...rest }) => ({
+    _id,
+    chatId,
+    teamId,
+    sourceType,
+    sourceId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatInitDetailDTO = z.infer<typeof ChatInitDetailReadSchema>;
+
+/** 极窄鉴权校验读模型（仅投影 `_id`/`teamId`/`tmbId`/`outLinkUid`/`publishSource`）。 */
+export const ChatAuthCheckReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    teamId: EntityIdSchema,
+    tmbId: OptionalStringifiedIdSchema,
+    outLinkUid: optionalNullToUndefined(z.string()),
+    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema)
+  })
+  .transform(({ _id, teamId, ...rest }) => ({
+    _id,
+    teamId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatAuthCheckDTO = z.infer<typeof ChatAuthCheckReadSchema>;
+
+/**
+ * 发布来源 CAS 更新前置快照读模型：
+ * `publishSource` 原样保留底层 `type` 与 `id`（不经 `unknown` 回退），确保条件更新与库内存储精确匹配。
+ */
+export const ChatPublishSourceGuardReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    teamId: EntityIdSchema,
+    publishSource: optionalNullToUndefined(ChatRawPublishSourceReadSchema),
+    outLinkUid: optionalNullToUndefined(z.string())
+  })
+  .transform(({ _id, teamId, ...rest }) => ({
+    _id,
+    teamId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatPublishSourceGuardDTO = z.infer<typeof ChatPublishSourceGuardReadSchema>;
+
+/** 仅含全局变量字典的极窄读模型（用于对话运行期加载 `chatDetail?.variables`）。 */
+export const ChatVariablesReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    variables: optionalNullToUndefined(PlainRecordSchema)
+  })
+  .transform(({ _id, ...rest }) => ({
+    _id,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatVariablesDTO = z.infer<typeof ChatVariablesReadSchema>;
+
+/** 仅含 `metadata` 的极窄读模型（用于 `saveChat` 合并元数据及 `workflowBuilderTasks` 读取）。 */
+export const ChatMetadataReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    metadata: optionalNullToUndefined(PlainRecordSchema)
+  })
+  .transform(({ _id, ...rest }) => ({
+    _id,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatMetadataDTO = z.infer<typeof ChatMetadataReadSchema>;
+
+/** 仅含标题字段的极窄读模型（用于标题生成前置判定与占位轮次校验）。 */
+export const ChatTitleStateReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    title: optionalNullToUndefined(z.string()),
+    customTitle: optionalNullToUndefined(z.string())
+  })
+  .transform(({ _id, ...rest }) => ({
+    _id,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatTitleStateDTO = z.infer<typeof ChatTitleStateReadSchema>;
+
+/** 外部聊天日志推送窄读模型（仅消费推送所需最小字段）。 */
+export const ChatLogPushReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    chatId: z.string(),
+    title: optionalNullToUndefined(z.string()),
+    tmbId: OptionalStringifiedIdSchema,
+    outLinkUid: optionalNullToUndefined(z.string()),
+    source: optionalNullToUndefined(z.string()),
+    publishSource: optionalNullToUndefined(ChatRawPublishSourceReadSchema)
+  })
+  .transform(({ _id, chatId, ...rest }) => ({
+    _id,
+    chatId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatLogPushDTO = z.infer<typeof ChatLogPushReadSchema>;
+
+/** 会话批量硬删前归属校验窄读模型。 */
+export const ChatAccessRecordReadSchema = z
+  .object({
+    chatId: z.string(),
+    teamId: EntityIdSchema,
+    tmbId: OptionalStringifiedIdSchema,
+    outLinkUid: optionalNullToUndefined(z.string())
+  })
+  .transform(({ chatId, teamId, ...rest }) => ({
+    chatId,
+    teamId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatAccessRecordDTO = z.infer<typeof ChatAccessRecordReadSchema>;
+
+/** 历史侧边栏列表项窄读模型（保持 `hasBeenRead` 三态与缺失标题兜底）。 */
+export const ChatHistoryListItemReadSchema = z
+  .object({
+    chatId: z.string(),
+    sourceId: EntityIdSchema,
+    title: nullishToDefault(z.string(), ''),
+    customTitle: optionalNullToUndefined(z.string()),
+    top: optionalNullToUndefined(z.boolean()),
+    updateTime: PersistedDateSchema,
+    hasBeenRead: optionalNullToUndefined(z.boolean())
+  })
+  .transform(({ chatId, sourceId, title, updateTime, ...rest }) => ({
+    chatId,
+    sourceId,
+    title,
+    updateTime,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatHistoryListItemDTO = z.infer<typeof ChatHistoryListItemReadSchema>;
+
+/** 历史运行状态轮询窄读模型（仅投影 `chatId`/`updateTime`/`hasBeenRead`）。 */
+export const ChatHistoryStatusItemReadSchema = z
+  .object({
+    chatId: z.string(),
+    updateTime: PersistedDateSchema,
+    hasBeenRead: optionalNullToUndefined(z.boolean())
+  })
+  .transform(({ chatId, updateTime, ...rest }) => ({
+    chatId,
+    updateTime,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatHistoryStatusItemDTO = z.infer<typeof ChatHistoryStatusItemReadSchema>;
+
+/** 应用日志分页行窄读模型（对旧类型宽容兼容，防 `parseList` 丢弃历史合法行）。 */
+export const ChatAppLogRowReadSchema = z
+  .object({
+    _id: TolerantEntityIdStringSchema,
+    chatId: nullishToDefault(z.string(), ''),
+    title: z.string().nullish(),
+    customTitle: z.string().nullish(),
+    source: nullishToDefault(ChatSourceReadSchema, ChatSourceEnum.unknown),
+    sourceName: z.string().nullish(),
+    publishSource: ChatPublishSourceReadSchema.nullish(),
+    updateTime: TolerantRequiredDateSchema,
+    createTime: TolerantOptionalDateSchema,
+    errorCount: z.number().finite().nullish().catch(undefined),
+    outLinkUid: z.string().nullish(),
+    tmbId: NullableEntityIdStringSchema,
+    appVersionId: OptionalStringifiedIdSchema,
+    originIp: z.unknown().optional()
+  })
+  .transform(({ _id, chatId, source, updateTime, ...rest }) => ({
+    _id,
+    chatId,
+    source,
+    updateTime,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatAppLogRowDTO = z.infer<typeof ChatAppLogRowReadSchema>;
+
+/** 应用日志流式导出行窄读模型（`updateTime`/`createTime` 均宽容可空，确保历史行零丢失）。 */
+export const ChatAppLogExportRowReadSchema = z
+  .object({
+    _id: TolerantEntityIdStringSchema,
+    chatId: nullishToDefault(z.string(), ''),
+    title: z.string().nullish(),
+    customTitle: z.string().nullish(),
+    source: nullishToDefault(ChatSourceReadSchema, ChatSourceEnum.unknown),
+    sourceName: z.string().nullish(),
+    publishSource: ChatPublishSourceReadSchema.nullish(),
+    updateTime: TolerantOptionalDateSchema,
+    createTime: TolerantOptionalDateSchema,
+    errorCount: z.number().finite().nullish().catch(undefined),
+    outLinkUid: z.string().nullish(),
+    tmbId: NullableEntityIdStringSchema,
+    appVersionId: OptionalStringifiedIdSchema,
+    variables: PlainRecordSchema.nullish().catch(undefined),
+    metadata: z
+      .object({
+        originIp: z.unknown().optional()
+      })
+      .nullish()
+      .catch(undefined)
+  })
+  .transform(({ _id, chatId, source, ...rest }) => ({
+    _id,
+    chatId,
+    source,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatAppLogExportRowDTO = z.infer<typeof ChatAppLogExportRowReadSchema>;
+
+/** Pro Workflow Builder 任务槽与目标哈希任务窄投影读模型。 */
+export const ChatWorkflowBuilderTaskSlotReadSchema = z
+  .object({
+    currentTask: z.unknown().optional(),
+    taskByKey: z.unknown().optional()
+  })
+  .transform(omitUndefinedFields);
+export type ChatWorkflowBuilderTaskSlotDTO = z.infer<typeof ChatWorkflowBuilderTaskSlotReadSchema>;
+
+/** Pro 团队过期会话清理扫描窄读模型（仅读取源与用户删除所需的 5 个标量字段）。 */
+export const ChatExpiredCleanupItemReadSchema = z
+  .object({
+    sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
+    sourceId: EntityIdSchema,
+    chatId: z.string(),
+    tmbId: OptionalStringifiedIdSchema,
+    outLinkUid: optionalNullToUndefined(z.string())
+  })
+  .transform(({ sourceType, sourceId, chatId, ...rest }) => ({
+    sourceType,
+    sourceId,
+    chatId,
+    ...omitUndefinedFields(rest)
+  }));
+export type ChatExpiredCleanupItemDTO = z.infer<typeof ChatExpiredCleanupItemReadSchema>;
+
+// ---------------------------------------------------------------------------
+// 领域入参 & 写契约（DB 无关，写边界严格校验）
+// ---------------------------------------------------------------------------
+
+export type ChatSourceScope = {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+};
+
+export type ChatRecordScope = ChatSourceScope & {
+  chatId: string;
+};
+
+export type ChatOwnerAccessScope = {
+  teamId: string;
+  tmbId?: string;
+  outLinkUid?: string;
+};
+
+export type ChatHistoryScope = {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  teamId?: string;
+  tmbId?: string;
+  outLinkUid?: string;
+  publishSourceType?: ChatSourceEnum;
+  publishSourceId?: string;
+  minUpdateTime?: Date;
+  sources?: readonly ChatSourceEnum[];
+};
+
+export type ChatAppLogFilter = {
+  appId: string;
+  dateStart: Date;
+  dateEnd: Date;
+  sources?: readonly string[];
+  tmbIds?: readonly string[];
+  outLinkUids?: readonly string[];
+  chatSearch?: string;
+  searchType?: ChatAppLogSearchType;
+  feedbackType?: ChatAppLogFeedbackType;
+  unreadOnly?: boolean;
+  errorFilter?: ChatAppLogErrorFilter;
+  cursor?: {
+    timestamp: number;
+    id: string;
+  };
+};
+
+export type ChatAppLogSort = {
+  updateTime?: 1 | -1;
+  _id?: 1 | -1;
+};
+
+export type ChatAppLogExportStream = AsyncIterable<ChatAppLogExportRowDTO> & {
+  close: () => Promise<void>;
+};
+
+const PublishSourceWriteSchema = z.object({
+  type: ChatSourceWriteSchema,
+  id: EntityIdStringSchema.optional()
+});
+
+export const CreatePublishSourceChatWriteSchema = z.object({
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  publishSource: PublishSourceWriteSchema,
+  source: ChatSourceWriteSchema,
+  sourceName: z.string().optional(),
+  outLinkUid: z.string().optional(),
+  appSandboxEnabled: z.boolean().optional(),
+  now: PersistedDateSchema
+});
+export type CreatePublishSourceChatWriteInput = z.input<typeof CreatePublishSourceChatWriteSchema>;
+
+export const CompareAndSetPublishSourceWriteSchema = z.object({
+  id: EntityIdStringSchema,
+  teamId: EntityIdStringSchema,
+  guardMode: strictEnum(['publishSourceAndUser', 'userOnly', 'none'] as const, {
+    reason: 'publishSource CAS 守卫模式决定条件更新字段，不可静默降级'
+  }),
+  expectedPublishSource: z
+    .object({
+      type: z.string().optional(),
+      id: z.string().optional()
+    })
+    .optional(),
+  expectedOutLinkUid: z.string().optional(),
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  tmbId: EntityIdStringSchema,
+  publishSource: PublishSourceWriteSchema,
+  source: ChatSourceWriteSchema,
+  sourceName: z.string().optional(),
+  outLinkUid: z.string().optional(),
+  appSandboxEnabled: z.boolean().optional(),
+  now: PersistedDateSchema
+});
+export type CompareAndSetPublishSourceWriteInput = z.input<
+  typeof CompareAndSetPublishSourceWriteSchema
+>;
+
+export const FinalizeChatRoundWriteSchema = z.object({
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  appVersionId: EntityIdStringSchema.optional(),
+  variableList: LooseVariableListSchema.optional(),
+  welcomeText: z.string().optional(),
+  variables: PlainRecordSchema,
+  pluginInputs: LoosePluginInputsSchema.optional(),
+  outLinkUid: z.string().optional(),
+  metadata: PlainRecordSchema,
+  updateTime: PersistedDateSchema,
+  llmInputTokensDelta: z.number(),
+  llmOutputTokensDelta: z.number(),
+  errorCountDelta: z.number().int().nonnegative()
+});
+export type FinalizeChatRoundWriteInput = z.input<typeof FinalizeChatRoundWriteSchema>;
+
+export const UpsertPushChatRoundWriteSchema = z.object({
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  appVersionId: EntityIdStringSchema.optional(),
+  variableList: LooseVariableListSchema.optional(),
+  welcomeText: z.string().optional(),
+  variables: PlainRecordSchema,
+  pluginInputs: LoosePluginInputsSchema.optional(),
+  outLinkUid: z.string().optional(),
+  metadata: PlainRecordSchema,
+  now: PersistedDateSchema,
+  llmInputTokensDelta: z.number(),
+  llmOutputTokensDelta: z.number(),
+  errorCountDelta: z.number().int().nonnegative()
+});
+export type UpsertPushChatRoundWriteInput = z.input<typeof UpsertPushChatRoundWriteSchema>;
+
+export const UpdateInteractiveChatRoundWriteSchema = z.object({
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  variables: PlainRecordSchema.optional(),
+  updateTime: PersistedDateSchema,
+  appSandboxEnabled: z.boolean().optional(),
+  llmInputTokensDelta: z.number(),
+  llmOutputTokensDelta: z.number(),
+  errorCountDelta: z.number().int().nonnegative()
+});
+export type UpdateInteractiveChatRoundWriteInput = z.input<
+  typeof UpdateInteractiveChatRoundWriteSchema
+>;
+
+export const UpdateHistoryFieldsWriteSchema = z.object({
+  title: z.string().optional(),
+  customTitle: z.string().optional(),
+  top: z.boolean().optional(),
+  updateTime: PersistedDateSchema
+});
+export type UpdateHistoryFieldsWriteInput = z.input<typeof UpdateHistoryFieldsWriteSchema>;
+
+export const SyncFeedbackFlagsWriteSchema = z.object({
+  hasGoodFeedback: z.boolean(),
+  hasBadFeedback: z.boolean(),
+  hasUnreadGoodFeedback: z.boolean(),
+  hasUnreadBadFeedback: z.boolean()
+});
+export type SyncFeedbackFlagsWriteInput = z.input<typeof SyncFeedbackFlagsWriteSchema>;
+
+export type ChatRepository = {
+  // ---- 窄投影只读查询 ----
+  findInitDetailBySourceChatId: (
+    params: ChatRecordScope & {
+      scope?: ChatOwnerAccessScope;
+    } & DbReadOptions
+  ) => Promise<ChatInitDetailDTO | null>;
+
+  findAuthCheckBySourceChatId: (
+    params: ChatRecordScope & DbReadOptions
+  ) => Promise<ChatAuthCheckDTO | null>;
+
+  findPublishSourceGuardBySourceChatId: (
+    params: ChatRecordScope & DbReadOptions
+  ) => Promise<ChatPublishSourceGuardDTO | null>;
+
+  findVariablesBySourceChatId: (
+    params: ChatSourceScope & { chatId?: string } & DbReadOptions
+  ) => Promise<ChatVariablesDTO | null>;
+
+  findMetadataBySourceChatId: (
+    params: ChatRecordScope & {
+      teamId?: string;
+      tmbId?: string;
+      activeOnly?: boolean;
+    } & DbReadOptions
+  ) => Promise<ChatMetadataDTO | null>;
+
+  findTitleStateBySourceChatId: (
+    params: ChatRecordScope & DbReadOptions
+  ) => Promise<ChatTitleStateDTO | null>;
+
+  findLogPushBySourceChatId: (
+    params: ChatRecordScope & DbReadOptions
+  ) => Promise<ChatLogPushDTO | null>;
+
+  existsByScope: (
+    params: ChatRecordScope & {
+      teamId?: string;
+      tmbId?: string;
+      activeOnly?: boolean;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  listAccessRecordsBySource: (
+    params: ChatSourceScope & {
+      chatIds?: readonly string[];
+    } & DbReadOptions
+  ) => Promise<ChatAccessRecordDTO[]>;
+
+  // ---- 历史会话管理 ----
+  listHistoryPage: (
+    params: {
+      scope: ChatHistoryScope;
+      startCreateTime?: Date;
+      endCreateTime?: Date;
+      startUpdateTime?: Date;
+      endUpdateTime?: Date;
+      offset?: number;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{ list: ChatHistoryListItemDTO[]; total: number }>;
+
+  listHistoryStatuses: (
+    params: {
+      scope: ChatHistoryScope;
+      chatIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<ChatHistoryStatusItemDTO[]>;
+
+  listActiveChatIdsByHistoryScope: (
+    params: {
+      scope: ChatHistoryScope;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+
+  softDeleteByHistoryScope: (
+    params: {
+      scope: ChatHistoryScope;
+      chatId?: string;
+      chatIds?: readonly string[];
+      deleteTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  updateHistoryFields: (
+    params: {
+      scope: ChatHistoryScope;
+      chatId: string;
+      data: UpdateHistoryFieldsWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  // ---- 对话生命周期写入 ----
+  createPublishSourceChat: (
+    params: {
+      data: CreatePublishSourceChatWriteInput;
+    } & DbWriteOptions
+  ) => Promise<void>;
+
+  compareAndSetPublishSource: (
+    params: {
+      data: CompareAndSetPublishSourceWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  finalizeRound: (
+    params: {
+      data: FinalizeChatRoundWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  upsertPushRound: (
+    params: {
+      data: UpsertPushChatRoundWriteInput;
+    } & DbWriteOptions
+  ) => Promise<void>;
+
+  updateInteractiveRound: (
+    params: {
+      data: UpdateInteractiveChatRoundWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  markRoundFailed: (
+    params: ChatRecordScope & {
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  markAsRead: (
+    params: ChatRecordScope & {
+      scope?: ChatOwnerAccessScope;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  updateGeneratedTitle: (
+    params: ChatRecordScope & {
+      title: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  syncFeedbackFlags: (
+    params: ChatRecordScope & {
+      flags: SyncFeedbackFlagsWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  reassignChatId: (
+    params: ChatSourceScope & {
+      fromChatId: string;
+      toChatId: string;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  deleteBySource: (
+    params: ChatSourceScope & {
+      chatIds?: readonly string[];
+      scope?: ChatOwnerAccessScope;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  // ---- 应用日志分页、统计与流式导出 ----
+  listAppLogsPage: (
+    params: {
+      filter: ChatAppLogFilter;
+      sort?: ChatAppLogSort;
+      skip?: number;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<ChatAppLogRowDTO[]>;
+
+  countAppLogs: (
+    params: {
+      filter: ChatAppLogFilter;
+    } & DbReadOptions
+  ) => Promise<number>;
+
+  openAppLogExportStream: (
+    params: {
+      filter: ChatAppLogFilter;
+      needVersionName: boolean;
+      needVariables: boolean;
+      limit?: number;
+      batchSize?: number;
+    } & DbReadOptions
+  ) => ChatAppLogExportStream;
+
+  // ---- Pro Workflow Builder 与过期清理 ----
+  findWorkflowBuilderTaskSlot: (
+    params: {
+      sourceId: string;
+      teamId: string;
+      tmbId: string;
+      chatId: string;
+      taskHashKey?: string;
+    } & DbReadOptions
+  ) => Promise<ChatWorkflowBuilderTaskSlotDTO | null>;
+
+  compareAndSetWorkflowBuilderTask: (
+    params: {
+      sourceId: string;
+      teamId: string;
+      tmbId: string;
+      chatId: string;
+      taskHashKey: string;
+      task: Record<string, unknown>;
+      expectedTask?: Record<string, unknown>;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  clearWorkflowBuilderCurrentTask: (
+    params: {
+      sourceId: string;
+      teamId: string;
+      tmbId: string;
+      chatId: string;
+      expectedTask: Record<string, unknown>;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  listTeamIdsUpdatedBefore: (
+    params: {
+      before: Date;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+
+  listExpiredForCleanup: (
+    params: {
+      teamId: string;
+      before: Date;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<ChatExpiredCleanupItemDTO[]>;
+};

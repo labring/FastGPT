@@ -1,7 +1,8 @@
 import type { NextApiResponse } from 'next';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { DelChatHistorySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { NextAPI } from '@/service/middleware/entry';
@@ -30,36 +31,26 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
   });
   if (!match) return Promise.reject(ChatErrEnum.unAuthChat);
 
-  const resolvedSourceType =
-    'sourceType' in match && match.sourceType ? match.sourceType : ChatSourceTypeEnum.app;
-  const resolvedSourceId = match.appId;
+  const chatRepo = injectRepo(ChatRepoToken);
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
-      const result = await MongoChat.updateOne(
-        {
-          ...match,
-          chatId
-        },
-        {
-          $set: {
-            deleteTime: new Date()
-          }
-        },
-        { session }
-      );
+      const matchedCount = await chatRepo.softDeleteByHistoryScope({
+        scope: match,
+        chatId,
+        tx
+      });
       // 仅对实际命中的会话清理断点，防止越权或不存在的 chatId 误删其他记录的断点。
-      if (result.matchedCount > 0) {
+      if (matchedCount > 0) {
         await workflowCheckpointService.deleteByChat({
-          sourceType: resolvedSourceType,
-          sourceId: resolvedSourceId,
+          sourceType: match.sourceType,
+          sourceId: match.sourceId,
           chatId,
           tx
         });
       }
     },
-    { dialect: 'mongo' }
+    { repos: [ChatRepoToken, WorkflowCheckpointRepoToken] }
   );
 
   return;

@@ -8,7 +8,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   countChatItemDocs,
   findChatItemDocById,
@@ -69,7 +69,7 @@ describe('delete chat record api', () => {
     appId = String(app._id);
     chatId = getNanoid();
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -93,7 +93,7 @@ describe('delete chat record api', () => {
         allowAnonymous: true
       }
     });
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { appId, chatId },
       { $set: { publishSource: { type: 'share', id: link._id }, outLinkUid } }
     );
@@ -307,7 +307,7 @@ describe('delete chat record api', () => {
     const contentId = getNanoid();
 
     const [, , legacyItem] = await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -399,7 +399,7 @@ describe('delete chat record api', () => {
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,

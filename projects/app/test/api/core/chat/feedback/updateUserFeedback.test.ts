@@ -14,7 +14,7 @@ import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   findOneChatItemDoc,
   insertChatItemDoc,
@@ -70,7 +70,7 @@ describe('updateUserFeedback api test', () => {
     dataId = getNanoid();
 
     // Create chat
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -229,7 +229,7 @@ describe('updateUserFeedback api test', () => {
 
   describe('workflow Builder feedback', () => {
     beforeEach(async () => {
-      await MongoChat.create({
+      await insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.workflowBuilder,
@@ -266,7 +266,7 @@ describe('updateUserFeedback api test', () => {
         if (item?.obj !== ChatRoleEnum.AI) throw new Error('Expected a Builder AI record');
         expect(item.userGoodFeedback).toBe(feedback.userGoodFeedback);
         expect(item.userBadFeedback).toBe(feedback.userBadFeedback);
-        const chat = await MongoChat.findOne(query);
+        const chat = await findOneChatDoc(query);
         expect(!!chat?.hasGoodFeedback).toBe(!!feedback.userGoodFeedback);
         expect(!!chat?.hasBadFeedback).toBe(!!feedback.userBadFeedback);
 
@@ -286,7 +286,7 @@ describe('updateUserFeedback api test', () => {
 
     it('rejects feedback for another member’s Builder conversation', async () => {
       const otherUser = await getUser(`other-feedback-owner-${Math.random()}`);
-      await MongoChat.updateOne(
+      await updateOneChatDoc(
         { sourceType: ChatSourceTypeEnum.workflowBuilder, appId, chatId },
         { $set: { tmbId: otherUser.tmbId } }
       );

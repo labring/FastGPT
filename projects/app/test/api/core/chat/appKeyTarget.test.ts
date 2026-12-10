@@ -3,7 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDocs } from '@test/utils/chatFixture';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -54,7 +54,7 @@ beforeEach(async () => {
       apiKey: 'personal-target-fixture-key'
     }
   });
-  await MongoChat.create(
+  await insertChatDocs(
     [
       {
         appId,
@@ -96,9 +96,7 @@ describe('app API key implicit targets through real request handlers', () => {
       body: { chatId: 'bound-api', customTitle: 'renamed' }
     });
     expect(update.error).toBeUndefined();
-    expect((await MongoChat.findOne({ appId, chatId: 'bound-api' }).lean())?.customTitle).toBe(
-      'renamed'
-    );
+    expect((await findOneChatDoc({ appId, chatId: 'bound-api' }))?.customTitle).toBe('renamed');
     const dates = {
       dateStart: new Date(Date.now() - 3600000).toISOString(),
       dateEnd: new Date(Date.now() + 3600000).toISOString()
@@ -160,7 +158,7 @@ describe('app API key implicit targets through real request handlers', () => {
     });
     expect(change.error).toBeUndefined();
     expect(
-      (await MongoChat.findOne({ appId: otherAppId, chatId: 'other-api' }).lean())?.customTitle
+      (await findOneChatDoc({ appId: otherAppId, chatId: 'other-api' }))?.customTitle
     ).toBeUndefined();
   });
 
@@ -179,7 +177,7 @@ describe('app API key implicit targets through real request handlers', () => {
       body: { chatId: 'bound-online', customTitle: 'managed by app key' }
     });
     expect(update.error).toBeUndefined();
-    expect((await MongoChat.findOne({ appId, chatId: 'bound-online' }).lean())?.customTitle).toBe(
+    expect((await findOneChatDoc({ appId, chatId: 'bound-online' }))?.customTitle).toBe(
       'managed by app key'
     );
   });
@@ -188,18 +186,19 @@ describe('app API key implicit targets through real request handlers', () => {
     const result = await Call(clearHistories, { headers, query: {} });
     expect(result.error).toBeUndefined();
     expect(
-      (await MongoChat.findOne({ appId, chatId: 'bound-api' }).select('+deleteTime').lean())
+      (await findOneChatDoc({ appId, chatId: 'bound-api' }, { projection: { deleteTime: 1 } }))
         ?.deleteTime
     ).toBeTruthy();
     expect(
-      (await MongoChat.findOne({ appId, chatId: 'bound-online' }).select('+deleteTime').lean())
+      (await findOneChatDoc({ appId, chatId: 'bound-online' }, { projection: { deleteTime: 1 } }))
         ?.deleteTime
     ).toBeFalsy();
     expect(
       (
-        await MongoChat.findOne({ appId: otherAppId, chatId: 'other-api' })
-          .select('+deleteTime')
-          .lean()
+        await findOneChatDoc(
+          { appId: otherAppId, chatId: 'other-api' },
+          { projection: { deleteTime: 1 } }
+        )
       )?.deleteTime
     ).toBeFalsy();
   });

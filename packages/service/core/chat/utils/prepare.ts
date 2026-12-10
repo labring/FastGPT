@@ -12,6 +12,7 @@ import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
@@ -27,10 +28,9 @@ import {
   mongoSessionRun,
   resolveBridgedDbSession
 } from '../../../common/mongo/sessionRun';
-import { MongoChat } from '../chatSchema';
 import { validateChatRoundDataIds } from './dataIdValidation';
 import { canWriteGeneratedTitle, syncGeneratedChatTitleFromUserContent } from '../title';
-import { buildChatSourceQuery, type ChatSourceParams } from '../source';
+import type { ChatSourceParams } from '../source';
 import { tryStartChatGenerationLease } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
@@ -194,12 +194,15 @@ export const prepareChatRound = async (
   let shouldGenerateTitle = false;
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
+  const chatRepo = injectRepo(ChatRepoToken);
+
   await mongoSessionRun(async (session) => {
     const tx = bridgeClientSessionToDbSession(session, 'main');
-    const previousChat = await MongoChat.findOne({ ...buildChatSourceQuery(chatSource), chatId })
-      .select('title customTitle')
-      .session(session)
-      .lean();
+    const previousChat = await chatRepo.findTitleStateBySourceChatId({
+      ...chatSource,
+      chatId,
+      tx
+    });
     if (!previousChat) throw new Error(`Chat was not initialized by preChatRound: ${chatId}`);
 
     shouldGenerateTitle = canWriteGeneratedTitle(previousChat);

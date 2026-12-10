@@ -1,4 +1,5 @@
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { MarkChatReadBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { NextAPI } from '@/service/middleware/entry';
@@ -6,7 +7,6 @@ import { type ApiRequestProps, type ApiResponseType } from '@fastgpt/next/type';
 import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 
 /** 将已授权的对话标为已读；App 要求读取权限，其他来源保留写权限及各自的会话范围。 */
 export async function handler(req: ApiRequestProps, _res: ApiResponseType): Promise<void> {
@@ -28,10 +28,12 @@ export async function handler(req: ApiRequestProps, _res: ApiResponseType): Prom
   });
   const resolvedSourceId = authRes.sourceId;
 
-  await MongoChat.updateOne(
-    { ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }), chatId },
-    { $set: { hasBeenRead: true, updateTime: new Date() } }
-  );
+  await injectRepo(ChatRepoToken).markAsRead({
+    sourceType,
+    sourceId: resolvedSourceId,
+    chatId,
+    updateTime: new Date()
+  });
 }
 
 export default NextAPI(handler);

@@ -8,7 +8,7 @@ import { timingSafeEqual } from 'crypto';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { EDIT_DEBUG_SANDBOX_CHAT_ID } from '@fastgpt/service/core/ai/skill/edit/config';
-import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';
+import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 
 export type AuthSandboxSessionParams = {
   req: ApiRequestProps;
@@ -26,7 +26,7 @@ export type SandboxSessionAuthResult = {
   teamId: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
-  chat?: ChatSchemaType;
+  chat?: ChatInitDetailDTO;
 };
 
 /**

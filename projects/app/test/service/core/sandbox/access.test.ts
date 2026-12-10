@@ -8,7 +8,7 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { WorkflowResponseItemType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ensureWorkflowSandboxReadyForUse } from '@fastgpt/service/core/workflow/dispatch/ai/sandbox';
 import {
@@ -205,7 +205,7 @@ describe('authSandboxRuntimeSession', () => {
     chatId: 'streaming-chat'
   };
   const createChat = (appSandboxEnabled: boolean) =>
-    MongoChat.create({
+    insertChatDoc({
       appId: source.sourceId,
       sourceType: source.sourceType,
       teamId: source.teamId,
@@ -251,7 +251,7 @@ describe('authSandboxRuntimeSession', () => {
     mocks.authSandboxSession.mockImplementation(async () => ({
       ...source,
       uid: source.userId,
-      chat: await MongoChat.findOne({ chatId: source.chatId }).lean()
+      chat: await findOneChatDoc({ chatId: source.chatId })
     }));
     mocks.resolveAppSandboxAvailability.mockImplementation(async ({ appEnabled }) =>
       appEnabled
@@ -293,7 +293,7 @@ describe('authSandboxRuntimeSession', () => {
       }
     });
 
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { chatId: source.chatId },
       {
         $set: { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: false }
@@ -307,7 +307,7 @@ describe('authSandboxRuntimeSession', () => {
     mocks.authSandboxSession.mockImplementation(async () => ({
       ...source,
       uid: source.userId,
-      chat: await MongoChat.findOne({ chatId: source.chatId }).lean()
+      chat: await findOneChatDoc({ chatId: source.chatId })
     }));
     mocks.resolveAppSandboxAvailability.mockImplementation(async ({ appEnabled }) =>
       appEnabled

@@ -27,8 +27,9 @@ import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/int
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -55,7 +56,6 @@ import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
@@ -164,16 +164,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         limit,
         field: `obj value memories`
       }),
-      MongoChat.findOne(
-        {
-          ...buildChatSourceQuery({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: String(app._id)
-          }),
-          chatId
-        },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
       // auth balance
     ]);
 

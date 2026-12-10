@@ -12,6 +12,7 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
+import { chatMongoCollection } from './chat/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
@@ -81,6 +82,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appTemplateMongoCollection,
   appTemplateTypeMongoCollection,
   appVersionMongoCollection,
+  chatMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
   chatItemMongoCollection,

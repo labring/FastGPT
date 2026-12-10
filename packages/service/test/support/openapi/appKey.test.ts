@@ -11,7 +11,7 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { transferAppApiKeys } from '@fastgpt/service/support/openapi/service';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
@@ -274,7 +274,7 @@ describe('application API key boundaries', () => {
       authAppApiKey: true
     });
     vi.mocked(mocked).mockResolvedValueOnce(cert);
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       appId,

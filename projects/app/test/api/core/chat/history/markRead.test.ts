@@ -7,7 +7,7 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   insertResourcePermissionDoc,
   updateOneResourcePermissionDoc
@@ -28,7 +28,7 @@ describe('markRead api test', () => {
 
   const createUnreadChat = async (tmbId: string) => {
     const chatId = getNanoid();
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: owner.teamId,
       tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -72,7 +72,7 @@ describe('markRead api test', () => {
     });
 
     expect(res).toMatchObject({ code: 200 });
-    expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(true);
+    expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(true);
   });
 
   it('should reject a read-only app member marking another member chat as read', async () => {
@@ -84,7 +84,7 @@ describe('markRead api test', () => {
     });
 
     expect(res.code).not.toBe(200);
-    expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(false);
+    expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(false);
   });
 });
 
@@ -114,7 +114,7 @@ describe('markRead skill permissions', () => {
       tmbId: member.tmbId,
       permission: ReadPermissionVal
     });
-    await MongoChat.create({
+    await insertChatDoc({
       appId: skillId,
       sourceType: ChatSourceTypeEnum.skillEdit,
       teamId: owner.teamId,
@@ -131,7 +131,7 @@ describe('markRead skill permissions', () => {
     'rejects a read-only skill member marking %s chat without changing it',
     async (target) => {
       if (target === 'their own') {
-        await MongoChat.updateOne({ appId: skillId, chatId }, { $set: { tmbId: member.tmbId } });
+        await updateOneChatDoc({ appId: skillId, chatId }, { $set: { tmbId: member.tmbId } });
       }
 
       const res = await Call<MarkChatReadBodyType>(handler, {
@@ -140,7 +140,7 @@ describe('markRead skill permissions', () => {
       });
 
       expect(res).toMatchObject({ code: 500, error: SkillErrEnum.unAuthSkill });
-      expect(await MongoChat.findOne({ appId: skillId, chatId }).lean()).toMatchObject({
+      expect(await findOneChatDoc({ appId: skillId, chatId })).toMatchObject({
         hasBeenRead: false,
         updateTime
       });
@@ -163,7 +163,7 @@ describe('markRead skill permissions', () => {
     });
 
     expect(res.code).toBe(200);
-    const chat = await MongoChat.findOne({ appId: skillId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId: skillId, chatId });
     expect(chat?.hasBeenRead).toBe(true);
     expect(chat?.updateTime.getTime()).toBeGreaterThan(updateTime.getTime());
     expect(String(chat?.tmbId)).toBe(owner.tmbId);

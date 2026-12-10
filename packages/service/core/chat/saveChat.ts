@@ -11,12 +11,7 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { MongoChat } from './chatSchema';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession,
-  mongoSessionRun
-} from '../../common/mongo/sessionRun';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
@@ -29,6 +24,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
@@ -40,7 +36,6 @@ import {
   hasAIChatSemanticValue,
   hideInternalOnlyAIChatValue
 } from '@fastgpt/global/core/chat/adapt';
-import { writePrimary } from '../../common/mongo/utils';
 import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
@@ -53,7 +48,7 @@ import {
   updateChatItemInteractiveCardStatus
 } from './utils/prepare';
 import { persistChatFiles } from './utils/persistChatFiles';
-import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
+import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
@@ -149,13 +144,14 @@ const syncWorkflowCheckpointInTx = async ({
     return;
   }
 
-  const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
-  // 同一事务内校验会话仍未删除（与上方 MongoChat.updateOne 串行化）；软删/硬删优先于迟到的断点写入。
-  const activeChatExists = await MongoChat.exists({
-    ...buildChatSourceQuery({ sourceType, sourceId }),
+  // 同一事务内校验会话仍未删除（与上方 ChatRepository 写操作串行化）；软删/硬删优先于迟到的断点写入。
+  const activeChatExists = await injectRepo(ChatRepoToken).existsByScope({
+    sourceType,
+    sourceId,
     chatId,
-    deleteTime: null
-  }).session(mongoSession ?? null);
+    activeOnly: true,
+    tx
+  });
   if (!activeChatExists) {
     await workflowCheckpointService.deleteByChat({ sourceType, sourceId, chatId, tx });
     return;
@@ -430,8 +426,8 @@ export const finalizeChatRound = async (props: Props) => {
     sourceType: props.sourceType,
     sourceId: String(props.sourceId)
   };
-  const sourceWriteFields = buildChatSourceWriteFields(chatSource);
   const appSourceId = chatSource.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   if (isSkipSaveChatId(chatId)) return;
@@ -462,15 +458,11 @@ export const finalizeChatRound = async (props: Props) => {
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      const chat = await MongoChat.findOne(
-        {
-          ...buildChatSourceQuery(chatSource),
-          chatId
-        },
-        '_id metadata'
-      )
-        .session(session ?? null)
-        .lean();
+      const chat = await chatRepo.findMetadataBySourceChatId({
+        ...chatSource,
+        chatId,
+        tx
+      });
 
       if (!chat) {
         throw new Error(`Pending chat round chat not found: ${chatId}`);
@@ -524,37 +516,26 @@ export const finalizeChatRound = async (props: Props) => {
       }
 
       // chat 记录在 prepare 阶段已经存在，这里补齐运行结果相关的会话级字段并释放 generating 状态。
-      await MongoChat.updateOne(
-        {
-          ...buildChatSourceQuery(chatSource),
-          chatId
+      await chatRepo.finalizeRound({
+        data: {
+          ...chatSource,
+          chatId,
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
+          ...(variableList !== undefined ? { variableList } : {}),
+          ...(welcomeText !== undefined ? { welcomeText } : {}),
+          variables: variables || {},
+          ...(pluginInputs !== undefined ? { pluginInputs } : {}),
+          ...(outLinkUid !== undefined ? { outLinkUid } : {}),
+          metadata: metadataUpdate,
+          updateTime: now,
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount
         },
-        {
-          $set: {
-            teamId,
-            tmbId,
-            ...sourceWriteFields,
-            appVersionId: versionId,
-            chatId,
-            variableList,
-            welcomeText,
-            variables: variables || {},
-            pluginInputs,
-            outLinkUid,
-            metadata: metadataUpdate,
-            updateTime: now,
-            hasBeenRead: false
-          },
-          $inc: {
-            'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-            'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-            ...(errorCount > 0 ? { errorCount } : {})
-          }
-        },
-        {
-          session
-        }
-      );
+        tx
+      });
 
       await persistChatFiles({
         contents: processedContent,
@@ -621,33 +602,30 @@ export const failChatRound = async (params: FailChatRoundParams) => {
   try {
     const now = new Date();
     const errorMsg = getErrText(error);
+    const chatRepo = injectRepo(ChatRepoToken);
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      await MongoChat.updateOne(
-        { ...buildChatSourceQuery(chatSource), chatId },
-        {
-          $set: {
-            updateTime: now,
-            hasBeenRead: false
-          }
-        },
-        {
-          session
-        }
-      );
-
-      if (responseChatItemId) {
-        await chatItemRepo.setAiErrorMsg({
+    await runInTransaction(
+      async (tx) => {
+        await chatRepo.markRoundFailed({
           ...chatSource,
           chatId,
-          dataId: responseChatItemId,
-          errorMsg,
+          updateTime: now,
           tx
         });
-      }
-    });
+
+        if (responseChatItemId) {
+          await chatItemRepo.setAiErrorMsg({
+            ...chatSource,
+            chatId,
+            dataId: responseChatItemId,
+            errorMsg,
+            tx
+          });
+        }
+      },
+      { repos: [ChatRepoToken, ChatItemRepoToken] }
+    );
   } catch (saveError) {
     logger.error('Failed to mark chat round as error', { chatId, error: saveError });
   }
@@ -680,19 +658,16 @@ export const pushChatRecords = async (props: Props) => {
     sourceType: props.sourceType,
     sourceId: String(props.sourceId)
   };
-  const sourceWriteFields = buildChatSourceWriteFields(chatSource);
   const appSourceId = chatSource.sourceId;
 
   if (!chatId || isSkipSaveChatId(chatId)) return;
 
   try {
-    const chat = await MongoChat.findOne(
-      {
-        ...buildChatSourceQuery(chatSource),
-        chatId
-      },
-      '_id metadata'
-    );
+    const chatRepo = injectRepo(ChatRepoToken);
+    const chat = await chatRepo.findMetadataBySourceChatId({
+      ...chatSource,
+      chatId
+    });
 
     const metadataUpdate = mergeChatMetadata({
       existingMetadata: chat?.metadata,
@@ -764,41 +739,27 @@ export const pushChatRecords = async (props: Props) => {
           tx
         });
 
-        await MongoChat.updateOne(
-          {
-            ...buildChatSourceQuery(chatSource),
-            chatId
+        const now = new Date();
+        await chatRepo.upsertPushRound({
+          data: {
+            ...chatSource,
+            chatId,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
+            ...(variableList !== undefined ? { variableList } : {}),
+            ...(welcomeText !== undefined ? { welcomeText } : {}),
+            variables: variables || {},
+            ...(pluginInputs !== undefined ? { pluginInputs } : {}),
+            ...(outLinkUid !== undefined ? { outLinkUid } : {}),
+            metadata: metadataUpdate,
+            now,
+            llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+            llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+            errorCountDelta: errorCount
           },
-          {
-            $set: {
-              teamId,
-              tmbId,
-              ...sourceWriteFields,
-              appVersionId: versionId,
-              chatId,
-              variableList,
-              welcomeText,
-              variables: variables || {},
-              pluginInputs,
-              outLinkUid,
-              metadata: metadataUpdate,
-              updateTime: new Date()
-            },
-            $setOnInsert: {
-              createTime: new Date()
-            },
-            $inc: {
-              'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-              'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-              ...(errorCount > 0 ? { errorCount } : {})
-            }
-          },
-          {
-            session,
-            upsert: true,
-            ...writePrimary
-          }
-        );
+          tx
+        });
 
         await persistChatFiles({
           contents: processedContent,
@@ -1127,33 +1088,25 @@ export const updateInteractiveChat = async ({
           `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
         );
       }
-      await MongoChat.updateOne(
-        {
-          ...buildChatSourceQuery(chatSource),
-          chatId
+      // 更新交互式工作流节点后的 chat 会话变量与沙箱元数据。
+      await injectRepo(ChatRepoToken).updateInteractiveRound({
+        data: {
+          ...chatSource,
+          chatId,
+          ...(variables !== undefined ? { variables } : {}),
+          ...(props.source === ChatSourceEnum.test &&
+          typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
+            ? {
+                appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
+              }
+            : {}),
+          updateTime: new Date(),
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount
         },
-        {
-          $set: {
-            variables,
-            updateTime: new Date(),
-            ...(props.source === ChatSourceEnum.test &&
-            typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
-              ? {
-                  [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]:
-                    props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
-                }
-              : {})
-          },
-          $inc: {
-            'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-            'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-            ...(errorCount > 0 ? { errorCount } : {})
-          }
-        },
-        {
-          session
-        }
-      );
+        tx
+      });
 
       await persistChatFiles({
         contents: [userContent, aiContent],

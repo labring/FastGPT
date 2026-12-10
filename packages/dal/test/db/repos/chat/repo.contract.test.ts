@@ -1,0 +1,1102 @@
+import { Mongoose, Schema, Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import type { MongoCollectionIndexDef } from '@fastgpt/dal/db/mongo/collection';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  getCurrentMongoServerTime,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import {
+  CHAT_CHUNK_SIZE,
+  ChatAccessRecordReadSchema,
+  ChatAppLogExportRowReadSchema,
+  ChatAppLogRowReadSchema,
+  ChatAuthCheckReadSchema,
+  ChatInitDetailReadSchema,
+  ChatPublishSourceGuardReadSchema,
+  CreatePublishSourceChatWriteSchema
+} from '@fastgpt/dal/db/repos/chat/repo.type';
+import {
+  ChatCollectionName,
+  chatMongoCollection,
+  type ChatMongoDoc
+} from '../../../../db/repos/chat/mongo/schema';
+
+const HOUR_MS = 60 * 60 * 1000;
+
+const buildLegacyChatSchema = () => {
+  const publishSourceSchema = new Schema(
+    {
+      type: { type: String, enum: Object.values(ChatSourceEnum), required: true },
+      id: Schema.Types.ObjectId
+    },
+    { _id: false }
+  );
+
+  return new Schema({
+    chatId: { type: String, require: true },
+    teamId: { type: Schema.Types.ObjectId, required: true },
+    tmbId: { type: Schema.Types.ObjectId, required: true },
+    sourceType: { type: String, enum: Object.values(ChatSourceTypeEnum), required: true },
+    appId: { type: Schema.Types.ObjectId, required: true },
+    appVersionId: { type: Schema.Types.ObjectId },
+    createTime: { type: Date, default: () => new Date() },
+    updateTime: { type: Date, default: () => new Date() },
+    title: {
+      type: String,
+      trim: true,
+      maxlength: [100, 'Title cannot exceed 100 characters'],
+      default: ''
+    },
+    customTitle: { type: String },
+    top: { type: Boolean, default: false },
+    publishSource: { type: publishSourceSchema },
+    source: { type: String, required: true, enum: Object.values(ChatSourceEnum) },
+    sourceName: String,
+    shareId: String,
+    outLinkUid: { type: String },
+    variableList: { type: Array },
+    welcomeText: { type: String },
+    variables: { type: Object, default: {} },
+    pluginInputs: Array,
+    metadata: { type: Object, default: {} },
+    hasGoodFeedback: Boolean,
+    hasBadFeedback: Boolean,
+    hasUnreadGoodFeedback: Boolean,
+    hasUnreadBadFeedback: Boolean,
+    errorCount: { type: Number, default: 0 },
+    summary: {
+      type: {
+        llmInputTokens: { type: Number, default: 0 },
+        llmOutputTokens: { type: Number, default: 0 }
+      },
+      _id: false,
+      default: () => ({ llmInputTokens: 0, llmOutputTokens: 0 })
+    },
+    searchKey: String,
+    deleteTime: { type: Date, default: null, select: false },
+    hasBeenRead: { type: Boolean, default: false },
+    userId: Schema.Types.ObjectId
+  });
+};
+
+const LEGACY_CHAT_INDEXES: readonly MongoCollectionIndexDef[] = [
+  { key: { chatId: 1 as const } },
+  {
+    key: { sourceType: 1 as const, appId: 1 as const, chatId: 1 as const },
+    options: { unique: true }
+  },
+  { key: { updateTime: -1 as const, teamId: 1 as const } },
+  { key: { teamId: 1 as const, updateTime: -1 as const } },
+  {
+    key: {
+      tmbId: 1 as const,
+      appId: 1 as const,
+      deleteTime: 1 as const,
+      top: -1 as const,
+      updateTime: -1 as const
+    }
+  },
+  {
+    key: { appId: 1 as const, outLinkUid: 1 as const, tmbId: 1 as const },
+    options: { partialFilterExpression: { outLinkUid: { $exists: true } } }
+  },
+  {
+    key: { shareId: 1 as const, outLinkUid: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { shareId: { $exists: true } } }
+  },
+  {
+    key: {
+      'publishSource.type': 1 as const,
+      'publishSource.id': 1 as const,
+      outLinkUid: 1 as const,
+      updateTime: -1 as const
+    },
+    options: { partialFilterExpression: { 'publishSource.id': { $exists: true } } }
+  },
+  { key: { appId: 1 as const, updateTime: -1 as const, _id: -1 as const } },
+  { key: { appId: 1 as const, tmbId: 1 as const, updateTime: -1 as const } },
+  { key: { appId: 1 as const, source: 1 as const, tmbId: 1 as const, updateTime: -1 as const } },
+  {
+    key: { appId: 1 as const, hasGoodFeedback: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { hasGoodFeedback: true } }
+  },
+  {
+    key: { appId: 1 as const, hasBadFeedback: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { hasBadFeedback: true } }
+  },
+  {
+    key: { appId: 1 as const, hasUnreadGoodFeedback: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { hasUnreadGoodFeedback: true } }
+  },
+  {
+    key: { appId: 1 as const, hasUnreadBadFeedback: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { hasUnreadBadFeedback: true } }
+  },
+  {
+    key: { appId: 1 as const, errorCount: 1 as const, updateTime: -1 as const },
+    options: { partialFilterExpression: { errorCount: { $gt: 0 } } }
+  }
+];
+
+describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('preserves collection name chats, main datasource, required sourceType without default, legacy validation parity, and exact 16 legacy indexes', async () => {
+    expect(ChatCollectionName).toBe('chats');
+    expect(chatMongoCollection.datasource).toBe('main');
+    expect(chatMongoCollection.schema.get('timestamps')).toBe(false);
+    expect(chatMongoCollection.schema.get('versionKey')).toBe(false);
+
+    const sourceTypePath = chatMongoCollection.schema.path('sourceType');
+    expect(sourceTypePath?.options.required).toBe(true);
+    expect(sourceTypePath?.options.default).toBeUndefined();
+
+    const probeMongoose = new Mongoose();
+    const LegacyProbeModel = probeMongoose.model('legacy_chat_probe', buildLegacyChatSchema());
+    const DalProbeModel = probeMongoose.model('dal_chat_probe', chatMongoCollection.schema);
+    const payload = {
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      appId: new Types.ObjectId(),
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online,
+      chatId: ''
+    };
+    await expect(new LegacyProbeModel(payload).validate()).resolves.toBeUndefined();
+    await expect(new DalProbeModel(payload).validate()).resolves.toBeUndefined();
+
+    expect(
+      chatMongoCollection.indexes.map(({ key, options }) => ({
+        key,
+        unique: options?.unique,
+        partialFilterExpression: options?.partialFilterExpression
+      }))
+    ).toEqual(
+      LEGACY_CHAT_INDEXES.map(({ key, options }) => ({
+        key,
+        unique: options?.unique,
+        partialFilterExpression: options?.partialFilterExpression
+      }))
+    );
+  });
+
+  it('normalizes legacy rows cleanly without falsifying hasBeenRead, mutating CAS publishSource, or dropping dirty export rows', () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sourceId = createEntityId();
+
+    const initMissingRead = ChatInitDetailReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'chat-legacy',
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(tmbId),
+      sourceType: null,
+      sourceId: new Types.ObjectId(sourceId),
+      hasBeenRead: null
+    });
+    expect(initMissingRead.sourceType).toBe(ChatSourceTypeEnum.app);
+    expect(Object.hasOwn(initMissingRead, 'hasBeenRead')).toBe(false);
+
+    const missingTmbId = ChatInitDetailReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'chat-no-tmb',
+      teamId: new Types.ObjectId(teamId),
+      sourceId: new Types.ObjectId(sourceId)
+    });
+    expect(Object.hasOwn(missingTmbId, 'tmbId')).toBe(false);
+    const authMissingTmbId = ChatAuthCheckReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      teamId: new Types.ObjectId(teamId)
+    });
+    expect(Object.hasOwn(authMissingTmbId, 'tmbId')).toBe(false);
+    const accessMissingTmbId = ChatAccessRecordReadSchema.parse({
+      chatId: 'chat-no-tmb',
+      teamId: new Types.ObjectId(teamId)
+    });
+    expect(Object.hasOwn(accessMissingTmbId, 'tmbId')).toBe(false);
+
+    const casGuard = ChatPublishSourceGuardReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      teamId: new Types.ObjectId(teamId),
+      publishSource: { type: 'future-channel', id: new Types.ObjectId(sourceId) }
+    });
+    expect(casGuard.publishSource).toEqual({ type: 'future-channel', id: sourceId });
+
+    const logRow = ChatAppLogRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c1',
+      source: '历史渠道',
+      publishSource: { type: 'future-channel', id: null },
+      updateTime: '2026-11-01T10:00:00.000Z',
+      createTime: '',
+      errorCount: Number.NaN,
+      tmbId: null
+    });
+    expect(logRow.source).toBe(ChatSourceEnum.unknown);
+    expect(logRow.publishSource).toEqual({ type: ChatSourceEnum.unknown });
+    expect(logRow.updateTime).toBeInstanceOf(Date);
+    expect(Object.hasOwn(logRow, 'createTime')).toBe(false);
+    expect(Object.hasOwn(logRow, 'errorCount')).toBe(false);
+    expect(logRow.tmbId).toBeNull();
+
+    const exportRow = ChatAppLogExportRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c-export',
+      source: 'legacy',
+      updateTime: '',
+      createTime: null,
+      variables: 'invalid-non-record'
+    });
+    expect(exportRow._id).toBe(id);
+    expect(Object.hasOwn(exportRow, 'updateTime')).toBe(false);
+    expect(Object.hasOwn(exportRow, 'createTime')).toBe(false);
+    expect(Object.hasOwn(exportRow, 'variables')).toBe(false);
+
+    expect(
+      CreatePublishSourceChatWriteSchema.safeParse({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: '',
+        teamId,
+        tmbId,
+        publishSource: { type: ChatSourceEnum.online },
+        source: ChatSourceEnum.online,
+        now: new Date()
+      }).success
+    ).toBe(false);
+  });
+
+  it('fails closed under pure oceanbase dialect without fallbackMongo across all methods', async () => {
+    const repo = injectRepo(ChatRepoToken);
+    const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: 'invalid' };
+    const chatScope = { ...scope, chatId: '' };
+    const historyScope = { sourceType: ChatSourceTypeEnum.app, sourceId: 'invalid' };
+    const now = new Date('2026-12-01T00:00:00.000Z');
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.findInitDetailBySourceChatId(chatScope),
+        () => repo.findAuthCheckBySourceChatId(chatScope),
+        () => repo.findPublishSourceGuardBySourceChatId(chatScope),
+        () => repo.findVariablesBySourceChatId(chatScope),
+        () => repo.findMetadataBySourceChatId(chatScope),
+        () => repo.findTitleStateBySourceChatId(chatScope),
+        () => repo.findLogPushBySourceChatId(chatScope),
+        () => repo.existsByScope(chatScope),
+        () => repo.listAccessRecordsBySource({ ...scope, chatIds: [] }),
+        () => repo.listHistoryPage({ scope: historyScope }),
+        () => repo.listHistoryStatuses({ scope: historyScope, chatIds: [] }),
+        () => repo.listActiveChatIdsByHistoryScope({ scope: historyScope }),
+        () => repo.softDeleteByHistoryScope({ scope: historyScope, chatIds: [] }),
+        () =>
+          repo.updateHistoryFields({
+            scope: historyScope,
+            chatId: '',
+            data: { updateTime: now }
+          }),
+        () =>
+          repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              teamId: createEntityId(),
+              tmbId: createEntityId(),
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          }),
+        () =>
+          repo.compareAndSetPublishSource({
+            data: {
+              id: createEntityId(),
+              teamId: createEntityId(),
+              guardMode: 'none',
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              tmbId: createEntityId(),
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          }),
+        () =>
+          repo.finalizeRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              teamId: createEntityId(),
+              tmbId: createEntityId(),
+              variables: {},
+              metadata: {},
+              updateTime: now,
+              llmInputTokensDelta: 0,
+              llmOutputTokensDelta: 0,
+              errorCountDelta: 0
+            }
+          }),
+        () =>
+          repo.upsertPushRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              teamId: createEntityId(),
+              tmbId: createEntityId(),
+              variables: {},
+              metadata: {},
+              now,
+              llmInputTokensDelta: 0,
+              llmOutputTokensDelta: 0,
+              errorCountDelta: 0
+            }
+          }),
+        () =>
+          repo.updateInteractiveRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              updateTime: now,
+              llmInputTokensDelta: 0,
+              llmOutputTokensDelta: 0,
+              errorCountDelta: 0
+            }
+          }),
+        () => repo.markRoundFailed(chatScope),
+        () => repo.markAsRead(chatScope),
+        () => repo.updateGeneratedTitle({ ...chatScope, title: 'T' }),
+        () =>
+          repo.syncFeedbackFlags({
+            ...chatScope,
+            flags: {
+              hasGoodFeedback: false,
+              hasBadFeedback: false,
+              hasUnreadGoodFeedback: false,
+              hasUnreadBadFeedback: false
+            }
+          }),
+        () => repo.reassignChatId({ ...scope, fromChatId: '', toChatId: '' }),
+        () => repo.deleteBySource({ ...scope, chatIds: [] }),
+        () => repo.listAppLogsPage({ filter: { appId: 'invalid', dateStart: now, dateEnd: now } }),
+        () => repo.countAppLogs({ filter: { appId: 'invalid', dateStart: now, dateEnd: now } }),
+        () =>
+          repo.openAppLogExportStream({
+            filter: { appId: 'invalid', dateStart: now, dateEnd: now },
+            needVersionName: false,
+            needVariables: false
+          }),
+        () =>
+          repo.findWorkflowBuilderTaskSlot({
+            sourceId: 'invalid',
+            teamId: 'invalid',
+            tmbId: 'invalid',
+            chatId: ''
+          }),
+        () =>
+          repo.compareAndSetWorkflowBuilderTask({
+            sourceId: 'invalid',
+            teamId: 'invalid',
+            tmbId: 'invalid',
+            chatId: '',
+            taskHashKey: 'abc',
+            task: { taskId: 't1' }
+          }),
+        () =>
+          repo.clearWorkflowBuilderCurrentTask({
+            sourceId: 'invalid',
+            teamId: 'invalid',
+            tmbId: 'invalid',
+            chatId: '',
+            expectedTask: { taskId: 't1' }
+          }),
+        () => repo.listTeamIdsUpdatedBefore({ before: now }),
+        () => repo.listExpiredForCleanup({ teamId: 'invalid', before: now })
+      ],
+      expectedMessagePattern: /ChatRepository/
+    });
+  });
+
+  it('upgrades all 16 legacy indexes in place with zero drift warnings', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const legacyProbe = new Mongoose();
+      const legacyModel = legacyProbe.model('chats', buildLegacyChatSchema());
+      expect(legacyModel.collection.name).toBe(ChatCollectionName);
+
+      const { report, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: chatMongoCollection,
+        legacyIndexes: LEGACY_CHAT_INDEXES
+      });
+      expect(report.created).toEqual([]);
+      expect(liveIndexes).toHaveLength(17);
+
+      const inspect = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [chatMongoCollection],
+        datasource: 'main'
+      });
+      expect(inspect.missingIndexes).toEqual([]);
+      expect(inspect.optionMismatches).toEqual([]);
+      expect(inspect.extraManagedIndexes).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [chatMongoCollection]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(ChatRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('enforces source-aware isolation and unique constraint mapping to DbUniqueConflictError', async () => {
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const sourceId = createEntityId();
+
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'shared-chat-id',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now
+          }
+        });
+
+        await expect(
+          repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'shared-chat-id',
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        // 同物理 appId、不同 sourceType 允许相同 chatId 且相互隔离
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId,
+            chatId: 'shared-chat-id',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.test },
+            source: ChatSourceEnum.test,
+            now
+          }
+        });
+
+        // 历史缺失 sourceType 归入 app 域，显式 null 不匹配任何源
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(sourceId),
+            chatId: 'legacy-app-chat',
+            source: ChatSourceEnum.online,
+            updateTime: now
+          }
+        });
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(sourceId),
+            sourceType: null,
+            chatId: 'null-source-chat',
+            source: ChatSourceEnum.online,
+            updateTime: now
+          }
+        });
+
+        expect(
+          (
+            await repo.findInitDetailBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'legacy-app-chat'
+            })
+          )?.sourceType
+        ).toBe(ChatSourceTypeEnum.app);
+        expect(
+          await repo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'null-source-chat'
+          })
+        ).toBeNull();
+        expect(
+          await repo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId,
+            chatId: 'legacy-app-chat'
+          })
+        ).toBeNull();
+
+        // 存量缺失 tmbId 记录单查与全源权限核对均放行，但缺失 teamId 时两种读路径都必须 fail-closed 拒绝
+        const noTmbSourceId = createEntityId();
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            appId: new Types.ObjectId(noTmbSourceId),
+            chatId: 'missing-tmb-chat',
+            source: ChatSourceEnum.online,
+            updateTime: now
+          }
+        });
+        const initNoTmb = await repo.findInitDetailBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: noTmbSourceId,
+          chatId: 'missing-tmb-chat'
+        });
+        expect(initNoTmb?.tmbId).toBeUndefined();
+        const authNoTmb = await repo.findAuthCheckBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: noTmbSourceId,
+          chatId: 'missing-tmb-chat'
+        });
+        expect(authNoTmb?.tmbId).toBeUndefined();
+        expect(
+          await repo.listAccessRecordsBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: noTmbSourceId
+          })
+        ).toEqual([{ chatId: 'missing-tmb-chat', teamId }]);
+
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            appId: new Types.ObjectId(noTmbSourceId),
+            chatId: 'corrupt-team-chat',
+            source: ChatSourceEnum.online,
+            updateTime: now
+          }
+        });
+        await expect(
+          repo.listAccessRecordsBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: noTmbSourceId
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+      });
+
+      it('executes publishSource CAS, round lifecycle writes, feedback partial-index flags, and markAsRead updateTime semantics', async () => {
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const sourceId = createEntityId();
+        const linkId = createEntityId();
+
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'cas-chat',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.share, id: linkId },
+            source: ChatSourceEnum.share,
+            sourceName: '官网渠道',
+            outLinkUid: 'u1',
+            now
+          }
+        });
+
+        const guard = await repo.findPublishSourceGuardBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat'
+        });
+        expect(guard).not.toBeNull();
+
+        // 错误快照不命中 CAS
+        expect(
+          await repo.compareAndSetPublishSource({
+            data: {
+              id: guard!._id,
+              teamId,
+              guardMode: 'publishSourceAndUser',
+              expectedPublishSource: { type: ChatSourceEnum.share, id: linkId },
+              expectedOutLinkUid: 'wrong-user',
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'cas-chat',
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          })
+        ).toBe(false);
+
+        // 正确快照切回 online 时清除 sourceName 与 outLinkUid
+        expect(
+          await repo.compareAndSetPublishSource({
+            data: {
+              id: guard!._id,
+              teamId,
+              guardMode: 'publishSourceAndUser',
+              expectedPublishSource: guard!.publishSource,
+              expectedOutLinkUid: guard!.outLinkUid,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'cas-chat',
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          })
+        ).toBe(true);
+
+        const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+          chatMongoCollection
+        );
+        const rawAfterCas = await model.collection.findOne({ _id: new Types.ObjectId(guard!._id) });
+        expect(rawAfterCas?.sourceName).toBeUndefined();
+        expect(rawAfterCas?.outLinkUid).toBeUndefined();
+
+        // markAsRead 不传 updateTime 时保持原时间戳；传入 updateTime 时同步更新
+        const tRead = new Date(now.getTime() + 60_000);
+        await repo.markAsRead({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat'
+        });
+        expect(
+          (await model.collection.findOne({ _id: new Types.ObjectId(guard!._id) }))?.updateTime
+        ).toEqual(now);
+
+        await repo.markRoundFailed({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat',
+          updateTime: tRead
+        });
+        await repo.markAsRead({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat',
+          updateTime: new Date(tRead.getTime() + 1000)
+        });
+        expect(
+          (await model.collection.findOne({ _id: new Types.ObjectId(guard!._id) }))?.hasBeenRead
+        ).toBe(true);
+
+        // syncFeedbackFlags 仅写入 true 标记并 $unset false 标记，保护部分索引稀疏度
+        await repo.syncFeedbackFlags({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat',
+          flags: {
+            hasGoodFeedback: true,
+            hasBadFeedback: false,
+            hasUnreadGoodFeedback: true,
+            hasUnreadBadFeedback: false
+          }
+        });
+        const flagged = await model.collection.findOne({ _id: new Types.ObjectId(guard!._id) });
+        expect(flagged?.hasGoodFeedback).toBe(true);
+        expect(flagged).not.toHaveProperty('hasBadFeedback');
+        expect(flagged?.hasUnreadGoodFeedback).toBe(true);
+        expect(flagged).not.toHaveProperty('hasUnreadBadFeedback');
+
+        await repo.syncFeedbackFlags({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'cas-chat',
+          flags: {
+            hasGoodFeedback: false,
+            hasBadFeedback: false,
+            hasUnreadGoodFeedback: false,
+            hasUnreadBadFeedback: false
+          }
+        });
+        const clearedFlags = await model.collection.findOne({
+          _id: new Types.ObjectId(guard!._id)
+        });
+        expect(clearedFlags).not.toHaveProperty('hasGoodFeedback');
+        expect(clearedFlags).not.toHaveProperty('hasUnreadGoodFeedback');
+      });
+
+      it('handles chunked soft-deletes and hard-deletes over CHAT_CHUNK_SIZE + 1, history paging, and workflowBuilder CAS', async () => {
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+
+        const totalDocs = CHAT_CHUNK_SIZE + 1;
+        const chatIds: string[] = [];
+        for (let i = 0; i < totalDocs; i++) {
+          const cid = `bulk-chat-${i}`;
+          chatIds.push(cid);
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: new Types.ObjectId(appId),
+              sourceType: ChatSourceTypeEnum.app,
+              chatId: cid,
+              source: ChatSourceEnum.online,
+              title: `T-${i}`,
+              top: i === totalDocs - 1,
+              createTime: new Date(now.getTime() + i * 10),
+              updateTime: new Date(now.getTime() + i * 10),
+              deleteTime: null
+            }
+          });
+        }
+
+        // 无上限列举所有活跃 chatId（> 500）
+        const activeIds = await repo.listActiveChatIdsByHistoryScope({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId }
+        });
+        expect(activeIds).toHaveLength(totalDocs);
+
+        // 分页置顶优先
+        const page1 = await repo.listHistoryPage({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+          offset: 0,
+          limit: 5
+        });
+        expect(page1.total).toBe(totalDocs);
+        expect(page1.list[0].chatId).toBe(`bulk-chat-${totalDocs - 1}`);
+
+        // 分片软删 CHAT_CHUNK_SIZE + 1 条
+        const softDeleted = await repo.softDeleteByHistoryScope({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+          chatIds
+        });
+        expect(softDeleted).toBe(totalDocs);
+
+        // 分片硬删 CHAT_CHUNK_SIZE + 1 条
+        const deleted = await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds
+        });
+        expect(deleted).toBe(totalDocs);
+
+        // Workflow Builder CAS & 清理
+        const wbChatId = 'wb-cas-chat';
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.workflowBuilder,
+            sourceId: appId,
+            chatId: wbChatId,
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.test },
+            source: ChatSourceEnum.test,
+            now
+          }
+        });
+        const taskA = { taskId: 'task-a', state: 'running' };
+        expect(
+          await repo.compareAndSetWorkflowBuilderTask({
+            sourceId: appId,
+            teamId,
+            tmbId,
+            chatId: wbChatId,
+            taskHashKey: 'hash_a',
+            task: taskA
+          })
+        ).toBe(true);
+        expect(
+          await repo.compareAndSetWorkflowBuilderTask({
+            sourceId: appId,
+            teamId,
+            tmbId,
+            chatId: wbChatId,
+            taskHashKey: 'hash_a',
+            task: { taskId: 'task-a', state: 'done' },
+            expectedTask: { taskId: 'task-a', state: 'stale' }
+          })
+        ).toBe(false);
+        expect(
+          await repo.compareAndSetWorkflowBuilderTask({
+            sourceId: appId,
+            teamId,
+            tmbId,
+            chatId: wbChatId,
+            taskHashKey: 'hash_a',
+            task: { taskId: 'task-a', state: 'done' },
+            expectedTask: taskA
+          })
+        ).toBe(true);
+        const slot = await repo.findWorkflowBuilderTaskSlot({
+          sourceId: appId,
+          teamId,
+          tmbId,
+          chatId: wbChatId,
+          taskHashKey: 'hash_a'
+        });
+        expect(slot?.currentTask).toEqual({ taskId: 'task-a', state: 'done' });
+        expect(slot?.taskByKey).toEqual({ taskId: 'task-a', state: 'done' });
+        expect(
+          await repo.clearWorkflowBuilderCurrentTask({
+            sourceId: appId,
+            teamId,
+            tmbId,
+            chatId: wbChatId,
+            expectedTask: { taskId: 'task-a', state: 'done' }
+          })
+        ).toBe(true);
+        const slotAfterClear = await repo.findWorkflowBuilderTaskSlot({
+          sourceId: appId,
+          teamId,
+          tmbId,
+          chatId: wbChatId,
+          taskHashKey: 'hash_a'
+        });
+        expect(slotAfterClear?.currentTask).toBeUndefined();
+        expect(slotAfterClear?.taskByKey).toEqual({ taskId: 'task-a', state: 'done' });
+        const staleTeams = await repo.listTeamIdsUpdatedBefore({
+          before: new Date(now.getTime() + 1000)
+        });
+        expect(staleTeams).toContain(teamId);
+        const expired = await repo.listExpiredForCleanup({
+          teamId,
+          before: new Date(now.getTime() + 1000)
+        });
+        expect(expired.some((item) => item.chatId === wbChatId)).toBe(true);
+      });
+
+      it('streams app logs with readReplica local readConcern and verifies index explain plans with zero COLLSCAN', async () => {
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+
+        for (let i = 0; i < 6; i++) {
+          await repo.upsertPushRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: `log-chat-${i}`,
+              teamId,
+              tmbId,
+              variables: { k: `v-${i}` },
+              metadata: { originIp: '10.0.0.1' },
+              now: new Date(now.getTime() - i * HOUR_MS),
+              llmInputTokensDelta: 10,
+              llmOutputTokensDelta: 20,
+              errorCountDelta: i % 2 === 0 ? 1 : 0
+            }
+          });
+        }
+
+        const filter = {
+          appId,
+          dateStart: new Date(now.getTime() - 24 * HOUR_MS),
+          dateEnd: new Date(now.getTime() + HOUR_MS)
+        };
+
+        const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+          chatMongoCollection
+        );
+        const findSpy = vi.spyOn(model, 'find');
+        const getFindOptions = (spy: { mock: { calls: unknown[][] } }) =>
+          spy.mock.calls[0]?.[2] as { readPreference?: unknown; readConcern?: unknown } | undefined;
+        try {
+          const page = await repo.listAppLogsPage({
+            filter,
+            sort: { updateTime: -1, _id: -1 },
+            limit: 3
+          });
+          expect(page).toHaveLength(3);
+          expect(page[0].originIp).toBe('10.0.0.1');
+          expect(getFindOptions(findSpy)).toMatchObject({
+            readPreference: 'secondaryPreferred',
+            readConcern: { level: 'local' }
+          });
+
+          const total = await repo.countAppLogs({ filter });
+          expect(total).toBe(6);
+
+          const stream = repo.openAppLogExportStream({
+            filter,
+            needVersionName: true,
+            needVariables: true,
+            batchSize: 2
+          });
+          const exported: string[] = [];
+          try {
+            for await (const row of stream) {
+              exported.push(row.chatId);
+            }
+          } finally {
+            await stream.close();
+          }
+          expect(exported).toHaveLength(6);
+        } finally {
+          findSpy.mockRestore();
+        }
+
+        const logPlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 3 })
+        });
+        expect(logPlan.explain.hasCollscan).toBe(false);
+        expect(logPlan.explain.hasSort).toBe(false);
+        expect(logPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
+
+        const historyPlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () =>
+            repo.listHistoryPage({
+              scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+              limit: 5
+            })
+        });
+        expect(historyPlan.explain.hasCollscan).toBe(false);
+        expect(historyPlan.explain.hasSort).toBe(false);
+        expect(
+          historyPlan.explain.usesIndex('tmbId_1_appId_1_deleteTime_1_top_-1_updateTime_-1')
+        ).toBe(true);
+
+        const pointLookupPlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'findOne',
+          run: () =>
+            repo.findInitDetailBySourceChatId({
+              sourceType: ChatSourceTypeEnum.workflowBuilder,
+              sourceId: appId,
+              chatId: 'missing'
+            })
+        });
+        expect(pointLookupPlan.explain.hasCollscan).toBe(false);
+        expect(pointLookupPlan.explain.usesIndex('sourceType_1_appId_1_chatId_1')).toBe(true);
+
+        const expiredPlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listExpiredForCleanup({ teamId, before: now })
+        });
+        expect(expiredPlan.explain.hasCollscan).toBe(false);
+        expect(expiredPlan.explain.usesIndex('teamId_1_updateTime_-1')).toBe(true);
+      });
+    });
+  }
+});
+
+describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () => {
+  it('routes Mongo-only transactions cleanly and rejects OceanBase DbSession', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sourceId = createEntityId();
+
+    await runPhase1AHybridVerification({
+      collections: [chatMongoCollection],
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(ChatRepoToken);
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.createPublishSourceChat({
+              data: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId,
+                chatId: 'hybrid-chat',
+                teamId,
+                tmbId,
+                publishSource: { type: ChatSourceEnum.online },
+                source: ChatSourceEnum.online,
+                now
+              },
+              tx
+            });
+            const found = await repo.findInitDetailBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'hybrid-chat',
+              tx
+            });
+            expect(found?.chatId).toBe('hybrid-chat');
+          },
+          { repos: [ChatRepoToken] }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'hybrid-chat',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.markAsRead({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'hybrid-chat',
+            tx: obTx
+          })
+        );
+      }
+    });
+  });
+});

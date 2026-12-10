@@ -21,12 +21,12 @@ import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3
 import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
+import { clearChatCollection, insertChatDoc } from '@test/utils/chatFixture';
 import {
   clearChatItemCollection,
   countChatItemDocs,
   findOneChatItemDoc
 } from '@test/utils/chatItemFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { prepareChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 
@@ -731,7 +731,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       // Human/AI 条目整体回滚；Redis 恢复后 Cron 物理删除该临时对象，不留失效附件引用。
       const claimedChatId = 'chat-two-phase-claimed';
       const claimedKey = `chat/app/${appId}/${tmbId}/${claimedChatId}/file/expired.txt`;
-      await MongoChat.create({
+      await insertChatDoc({
         teamId,
         tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -797,7 +797,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       // 即使后续工作流耗时或异常走 failChatRound，Cron 也不会删除该附件，对象与消息引用保持一致。
       const failChatId = 'chat-two-phase-fail';
       const promotedKey = `chat/app/${appId}/${tmbId}/${failChatId}/file/promoted.txt`;
-      await MongoChat.create({
+      await insertChatDoc({
         teamId,
         tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -868,7 +868,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       // 场景 C：原本就没有 TTL 的永久附件经 prepareChatRound -> finalizeChatRound 全链路保持幂等复用。
       const permChatId = 'chat-two-phase-perm';
       const permanentKey = `chat/app/${appId}/${tmbId}/${permChatId}/file/perm.txt`;
-      await MongoChat.create({
+      await insertChatDoc({
         teamId,
         tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -939,7 +939,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
         vi.mocked(mongoSessionRun).mockReset();
       }
       await clearChatItemCollection({ appId });
-      await MongoChat.deleteMany({ appId });
+      await clearChatCollection({ appId });
     }
   });
 });

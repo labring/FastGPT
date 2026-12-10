@@ -3,7 +3,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -68,7 +68,7 @@ describe('delHistory api test', () => {
     });
 
     chatId = getNanoid();
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -81,7 +81,7 @@ describe('delHistory api test', () => {
   it('should soft delete chat history and its active checkpoint without affecting sibling chats', async () => {
     const siblingChatId = getNanoid();
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -105,13 +105,13 @@ describe('delHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     const [deletedChat, deletedCkpt, siblingChat, siblingCkpt] = await Promise.all([
-      MongoChat.findOne({ appId, chatId }, { deleteTime: 1 }).lean(),
+      findOneChatDoc({ appId, chatId }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId
       }),
-      MongoChat.findOne({ appId, chatId: siblingChatId }, { deleteTime: 1 }).lean(),
+      findOneChatDoc({ appId, chatId: siblingChatId }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
@@ -176,7 +176,7 @@ describe('delHistory api test', () => {
     const legacyChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -184,7 +184,7 @@ describe('delHistory api test', () => {
         chatId: skillChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -198,7 +198,7 @@ describe('delHistory api test', () => {
         chatId: skillChatId
       })
     ]);
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: legacyChatId },
       { $unset: { sourceType: '' } }
     );
@@ -211,11 +211,11 @@ describe('delHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     const [deletedSkillChat, legacyChat, deletedSkillCkpt] = await Promise.all([
-      MongoChat.findOne(
+      findOneChatDoc(
         { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: skillChatId },
-        { deleteTime: 1 }
-      ).lean(),
-      MongoChat.findOne({ appId: skillId, chatId: legacyChatId }, { deleteTime: 1 }).lean(),
+        { projection: { deleteTime: 1 } }
+      ),
+      findOneChatDoc({ appId: skillId, chatId: legacyChatId }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.skillEdit,
         sourceId: skillId,
@@ -246,7 +246,7 @@ describe('delHistory api test', () => {
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -262,10 +262,10 @@ describe('delHistory api test', () => {
     });
     expect(res.code).not.toBe(200);
 
-    const chat = await MongoChat.findOne(
+    const chat = await findOneChatDoc(
       { sourceType: ChatSourceTypeEnum.skillEdit, appId: skillId, chatId: skillChatId },
-      { deleteTime: 1 }
-    ).lean();
+      { projection: { deleteTime: 1 } }
+    );
     expect(chat?.deleteTime).toBeNull();
   });
 });

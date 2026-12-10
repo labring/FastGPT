@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { parseHeaderCert } from '../../support/permission/auth/common';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { assertChatPublishSource } from './publishSource/utils';
@@ -17,8 +20,6 @@ import type { AuthModeType } from '../../support/permission/type';
 import { authApp, authAppByTmbId } from '../../support/permission/app/auth';
 import { resolveChatProxyMember } from './identity';
 import { authSkill } from '../../support/permission/skill/auth';
-import { MongoChat } from './chatSchema';
-import { buildChatSourceQuery } from './source';
 import { authOutLink } from '../../support/permission/publish/authChat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
@@ -51,7 +52,7 @@ type AuthChatTargetCrudResult = {
   teamId: string;
   tmbId: string;
   uid: string;
-  chat?: ChatSchemaType;
+  chat?: ChatInitDetailDTO;
   /** 登录成员的访问范围；外链按已验证的 uid 和发布配置限制访问。 */
   scope?: ChatAccessScope;
   publishSource?: ChatPublishSourceType;
@@ -67,12 +68,12 @@ export const assertChatAccess = ({
   chat,
   scope
 }: {
-  chat: Pick<ChatSchemaType, 'teamId' | 'tmbId' | 'outLinkUid'>;
+  chat: Pick<ChatSchemaType, 'teamId' | 'outLinkUid'> & { tmbId?: string };
   scope: ChatAccessScope;
 }): void => {
   if (
     String(chat.teamId) !== String(scope.teamId) ||
-    (scope.tmbId !== undefined && String(chat.tmbId) !== String(scope.tmbId)) ||
+    (scope.tmbId !== undefined && (!chat.tmbId || String(chat.tmbId) !== String(scope.tmbId))) ||
     (scope.outLinkUid !== undefined && chat.outLinkUid !== scope.outLinkUid)
   ) {
     throw ChatErrEnum.unAuthChat;
@@ -100,10 +101,11 @@ export const authChatTargetCrud = async ({
   /** 资源 ID 已由权限或外链配置确认后再读取会话，空结果保留新会话语义。 */
   const loadChat = async (resolvedSourceId: string) =>
     chatId
-      ? ((await MongoChat.findOne({
-          ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }),
+      ? ((await injectRepo(ChatRepoToken).findInitDetailBySourceChatId({
+          sourceType,
+          sourceId: resolvedSourceId,
           chatId
-        }).lean()) ?? undefined)
+        })) ?? undefined)
       : undefined;
 
   // 使用者范围仅用于 API Key 的普通 App；不能在外链或辅助来源中被静默忽略。
@@ -223,7 +225,8 @@ export const authChatTargetCrud = async ({
 
   const uid = (() => {
     if (customUid !== undefined) return customUid;
-    if (sourceType === ChatSourceTypeEnum.app && chat) return chat.outLinkUid ?? chat.tmbId;
+    if (sourceType === ChatSourceTypeEnum.app && chat)
+      return chat.outLinkUid ?? chat.tmbId ?? resource.tmbId;
     if (sourceType === ChatSourceTypeEnum.chatAgentHelper && chat?.tmbId) return String(chat.tmbId);
     return resource.tmbId;
   })();

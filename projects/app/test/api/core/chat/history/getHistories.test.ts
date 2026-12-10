@@ -12,7 +12,12 @@ import {
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import {
+  insertChatDoc,
+  insertChatDocs,
+  insertRawChatDocs,
+  updateOneChatDoc
+} from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -55,7 +60,7 @@ describe('getHistories api test', () => {
     chatIds = [getNanoid(), getNanoid(), getNanoid()];
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -65,7 +70,7 @@ describe('getHistories api test', () => {
         title: 'Chat 1',
         top: true
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -75,7 +80,7 @@ describe('getHistories api test', () => {
         title: 'Chat 2',
         customTitle: 'Custom Chat 2'
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -113,10 +118,7 @@ describe('getHistories api test', () => {
     const cache = new ChatGenerationLeaseCache();
     const params = { sourceType: ChatSourceTypeEnum.app, sourceId: appId, chatId: chatIds[0] };
     // 模拟旧版本遗留字段，新版本必须只按 lease 判断。
-    await MongoChat.collection.updateOne(
-      { chatId: chatIds[1] },
-      { $set: { chatGenerateStatus: 0 } }
-    );
+    await updateOneChatDoc({ chatId: chatIds[1] }, { $set: { chatGenerateStatus: 0 } });
     await cache.tryAcquire({ params, token: 'list-request', ttlMs: 90_000 });
     try {
       const res = await Call<GetHistoriesBodyType, any, GetHistoriesResponseType>(handler, {
@@ -184,7 +186,7 @@ describe('getHistories api test', () => {
       source: ChatSourceEnum.test,
       appId
     };
-    await MongoChat.create([
+    await insertChatDocs([
       { ...builderChat, chatId: 'old-builder', updateTime: new Date('2026-10-28T00:00:00Z') },
       { ...builderChat, chatId: 'latest-builder', updateTime: new Date('2026-10-29T00:00:00Z') },
       {
@@ -228,7 +230,7 @@ describe('getHistories api test', () => {
   it('should filter by source', async () => {
     // Create API source chat
     const apiChatId = getNanoid();
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -301,7 +303,7 @@ describe('getHistories api test', () => {
 
   it('should exclude soft-deleted chats', async () => {
     // Soft delete one chat
-    await MongoChat.updateOne({ appId, chatId: chatIds[0] }, { deleteTime: new Date() });
+    await updateOneChatDoc({ appId, chatId: chatIds[0] }, { $set: { deleteTime: new Date() } });
 
     const res = await Call<GetHistoriesBodyType, any, GetHistoriesResponseType>(handler, {
       auth: testUser,
@@ -334,7 +336,7 @@ describe('getHistories api test', () => {
       modules: []
     });
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: otherUser.teamId,
       tmbId: otherUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -387,7 +389,7 @@ describe('getHistories api test', () => {
     });
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -398,7 +400,7 @@ describe('getHistories api test', () => {
         outLinkUid,
         title: 'Current Share Chat'
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -412,7 +414,7 @@ describe('getHistories api test', () => {
     ]);
 
     // 同访客的其他渠道与缺来源记录均不可被当前分享列表查询到。
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -423,16 +425,18 @@ describe('getHistories api test', () => {
       outLinkUid,
       title: 'Other Channel Chat'
     });
-    await MongoChat.collection.insertOne({
-      teamId: new Types.ObjectId(link.teamId),
-      tmbId: new Types.ObjectId(link.tmbId),
-      appId: new Types.ObjectId(link.appId),
-      sourceType: ChatSourceTypeEnum.app,
-      chatId: getNanoid(),
-      shareId,
-      outLinkUid,
-      updateTime: new Date()
-    });
+    await insertRawChatDocs([
+      {
+        teamId: new Types.ObjectId(link.teamId),
+        tmbId: new Types.ObjectId(link.tmbId),
+        appId: new Types.ObjectId(link.appId),
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: getNanoid(),
+        shareId,
+        outLinkUid,
+        updateTime: new Date()
+      }
+    ]);
 
     const res = await Call<unknown, unknown, GetHistoriesResponseType>(handler, {
       body: {
@@ -518,7 +522,7 @@ describe('getHistories api test', () => {
   it('should order by top and updateTime', async () => {
     // Update one chat to be newer
     await new Promise((resolve) => setTimeout(resolve, 10));
-    await MongoChat.updateOne({ appId, chatId: chatIds[2] }, { updateTime: new Date() });
+    await updateOneChatDoc({ appId, chatId: chatIds[2] }, { $set: { updateTime: new Date() } });
 
     const res = await Call<GetHistoriesBodyType, any, GetHistoriesResponseType>(handler, {
       auth: testUser,
@@ -587,7 +591,7 @@ describe('getHistories api test', () => {
     const legacyChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -596,7 +600,7 @@ describe('getHistories api test', () => {
         source: ChatSourceEnum.test,
         title: 'Skill Debug Session'
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -605,7 +609,7 @@ describe('getHistories api test', () => {
         source: ChatSourceEnum.online,
         title: 'Skill Online Session'
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -615,7 +619,7 @@ describe('getHistories api test', () => {
         title: 'Legacy Skill Debug Session'
       })
     ]);
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { appId: skillId, chatId: legacyChatId },
       { $unset: { sourceType: '' } }
     );

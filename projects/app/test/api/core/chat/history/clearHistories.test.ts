@@ -3,7 +3,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findChatDocs, findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -63,7 +63,7 @@ describe('clearHistories api test', () => {
     chatIds = [getNanoid(), getNanoid(), getNanoid()];
     await Promise.all(
       chatIds.map((chatId) =>
-        MongoChat.create({
+        insertChatDoc({
           teamId: testUser.teamId,
           tmbId: testUser.tmbId,
           sourceType: ChatSourceTypeEnum.app,
@@ -80,7 +80,7 @@ describe('clearHistories api test', () => {
     const otherChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: otherUser.teamId,
         tmbId: otherUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -97,8 +97,8 @@ describe('clearHistories api test', () => {
     expect(res.error).toBeUndefined();
 
     const [userChats, otherChat, clearedCkpt, otherCkpt] = await Promise.all([
-      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
-      MongoChat.findOne({ appId, chatId: otherChatId }, { deleteTime: 1 }).lean(),
+      findChatDocs({ appId, chatId: { $in: chatIds } }, { projection: { deleteTime: 1 } }),
+      findOneChatDoc({ appId, chatId: otherChatId }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
@@ -121,7 +121,7 @@ describe('clearHistories api test', () => {
   it('should filter by source when clearing API chats and only clean matched checkpoints', async () => {
     const apiChatId = getNanoid();
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -140,8 +140,8 @@ describe('clearHistories api test', () => {
     expect(res.code).toBe(200);
 
     const [apiChat, onlineChats, apiCkpt, onlineCkpt] = await Promise.all([
-      MongoChat.findOne({ appId, chatId: apiChatId }, { deleteTime: 1 }).lean(),
-      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
+      findOneChatDoc({ appId, chatId: apiChatId }, { projection: { deleteTime: 1 } }),
+      findChatDocs({ appId, chatId: { $in: chatIds } }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,

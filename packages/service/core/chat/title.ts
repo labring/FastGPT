@@ -13,14 +13,15 @@ import { getLogger, LogCategories } from '../../common/logger';
 import { createLLMResponse } from '../ai/llm/request';
 import { getSystemModelHandle } from '../ai/model/catalog/service';
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import {
   AUTO_EXECUTE_QUERY_SENTINEL,
   CHAT_FIXED_TITLE_I18N,
   ChatSourceTypeEnum,
   type ChatFixedTitleKey
 } from '@fastgpt/global/core/chat/constants';
-import { MongoChat } from './chatSchema';
-import { buildChatSourceQuery, type ChatSourceParams } from './source';
+import type { ChatSourceParams } from './source';
 
 const logger = getLogger(LogCategories.MODULE.CHAT);
 const titleGenerationLease = new LeaseCache();
@@ -276,12 +277,12 @@ export const syncGeneratedChatTitleFromUserContent = async ({
       // TTL 是异常退出后的回收期限，长任务由 LeaseCache 自动续租。
       ttlMs: CHAT_TITLE_GENERATION_TIMEOUT_MS,
       fn: async ({ signal, assertValid }) => {
-        const chat = await MongoChat.findOne({
-          ...buildChatSourceQuery({ sourceType, sourceId }),
+        const chatRepo = injectRepo(ChatRepoToken);
+        const chat = await chatRepo.findTitleStateBySourceChatId({
+          sourceType,
+          sourceId: String(sourceId),
           chatId
-        })
-          .select('title customTitle')
-          .lean();
+        });
         if (!chat || !canWriteGeneratedTitle(chat)) return;
 
         const questionText = chatValue2RuntimePrompt(userContent.value).text.trim();
@@ -307,20 +308,15 @@ export const syncGeneratedChatTitleFromUserContent = async ({
 
         // 续租失败后旧任务可能仍返回结果，写库前必须确认 lease 仍有效。
         assertValid();
-        const result = await MongoChat.updateOne(
-          {
-            ...buildChatSourceQuery({ sourceType, sourceId }),
-            chatId
-          },
-          {
-            $set: {
-              title: nextTitle
-            }
-          }
-        );
+        const updated = await chatRepo.updateGeneratedTitle({
+          sourceType,
+          sourceId: String(sourceId),
+          chatId,
+          title: nextTitle
+        });
 
         // 记录已删除或标题未变化时，不重复下发 chatTitle 事件。
-        if (result.matchedCount === 0 || result.modifiedCount === 0) return;
+        if (!updated) return;
 
         return nextTitle;
       }

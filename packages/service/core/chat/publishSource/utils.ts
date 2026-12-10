@@ -30,7 +30,7 @@ export const assertChatPublishSource = ({
   previous,
   current
 }: {
-  previous?: Partial<ChatPublishSourceType> | null;
+  previous?: { type?: string; id?: string } | null;
   current: ChatPublishSourceType;
 }): void => {
   if (current.type !== ChatSourceEnum.share && current.type !== ChatSourceEnum.mcp) return;

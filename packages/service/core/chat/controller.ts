@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {
   CHAT_ITEM_SELECTABLE_FIELDS,
@@ -15,7 +16,6 @@ import {
   type HistoricalChatItemWithResponsesType
 } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
-import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ClientSession } from '../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
@@ -26,7 +26,6 @@ import {
   normalizeChatItemResponsePreviewData
 } from './nodeResponseStorage';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
 import { normalizeChatItemsInteractive, parseHistoricalCompleteChatItem } from './interactiveCard';
 
@@ -664,7 +663,6 @@ export async function updateChatFeedbackCount({
   session?: ClientSession;
 }): Promise<void> {
   const chatSource = { sourceType, sourceId };
-  const sourceQuery = buildChatSourceQuery(chatSource);
   try {
     const tx = bridgeClientSessionToDbSession(session, 'main');
     const feedbackStats = await injectRepo(ChatItemRepoToken).aggregateFeedbackStats({
@@ -680,54 +678,18 @@ export async function updateChatFeedbackCount({
     const hasUnreadGoodFeedback = feedbackStats.unreadGoodFeedbackCount > 0;
     const hasUnreadBadFeedback = feedbackStats.unreadBadFeedbackCount > 0;
 
-    // Build update object - only set fields that are true, unset fields that are false
-    const updateObj: Record<string, any> = {};
-    const unsetObj: Record<string, any> = {};
-
-    if (hasGoodFeedback) {
-      updateObj.hasGoodFeedback = true;
-    } else {
-      unsetObj.hasGoodFeedback = '';
-    }
-
-    if (hasBadFeedback) {
-      updateObj.hasBadFeedback = true;
-    } else {
-      unsetObj.hasBadFeedback = '';
-    }
-
-    if (hasUnreadGoodFeedback) {
-      updateObj.hasUnreadGoodFeedback = true;
-    } else {
-      unsetObj.hasUnreadGoodFeedback = '';
-    }
-
-    if (hasUnreadBadFeedback) {
-      updateObj.hasUnreadBadFeedback = true;
-    } else {
-      unsetObj.hasUnreadBadFeedback = '';
-    }
-
-    // Build the final update query
-    const updateQuery: Record<string, any> = {};
-    if (Object.keys(updateObj).length > 0) {
-      updateQuery.$set = updateObj;
-    }
-    if (Object.keys(unsetObj).length > 0) {
-      updateQuery.$unset = unsetObj;
-    }
-
-    // Update Chat table with aggregated statistics and boolean flags
-    await MongoChat.updateOne(
-      {
-        ...sourceQuery,
-        chatId
+    await injectRepo(ChatRepoToken).syncFeedbackFlags({
+      sourceType,
+      sourceId,
+      chatId,
+      flags: {
+        hasGoodFeedback,
+        hasBadFeedback,
+        hasUnreadGoodFeedback,
+        hasUnreadBadFeedback
       },
-      updateQuery,
-      {
-        session
-      }
-    );
+      tx
+    });
 
     logger.debug('Chat feedback count updated', {
       sourceType: chatSource.sourceType,

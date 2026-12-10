@@ -9,7 +9,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -171,7 +171,7 @@ describe('read collection source S3 binding', () => {
     });
     const chatId = 'source-read-chat';
     const chatItemDataId = 'source-read-message';
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       sourceType: ChatSourceTypeEnum.app,

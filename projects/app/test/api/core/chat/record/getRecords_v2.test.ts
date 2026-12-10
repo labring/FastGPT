@@ -16,7 +16,7 @@ import type {
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc, updateOneChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
@@ -71,7 +71,7 @@ describe('getRecords_v2 skill edit target', () => {
     skillId = String(skill._id);
     chatId = getNanoid();
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -223,10 +223,9 @@ describe('getRecords_v2 skill edit target', () => {
     });
     const helperChatId = getNanoid();
     const [, humanItem, aiItem] = await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
-        userId: testUser.userId,
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
         appId: String(app._id),
         chatId: helperChatId,
@@ -322,7 +321,7 @@ describe('getRecords_v2 skill edit target', () => {
       chatId: shareChatId
     };
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         ...base,
         tmbId: testUser.tmbId,
         source: ChatSourceEnum.share,
@@ -411,7 +410,7 @@ describe('getRecords_v2 skill edit target', () => {
       chatId: legacyChatId
     };
 
-    await MongoChat.create({
+    await insertChatDoc({
       ...base,
       tmbId: testUser.tmbId,
       source: ChatSourceEnum.online
@@ -538,7 +537,7 @@ describe('getRecords_v2 skill edit target', () => {
     };
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         ...base,
         tmbId: testUser.tmbId,
         source: ChatSourceEnum.online
@@ -611,7 +610,7 @@ describe('getRecords_v2 skill edit target', () => {
     });
     const appId = String(app._id);
     const reconcileChatId = getNanoid();
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -700,7 +699,7 @@ describe('getRecords_v2 skill edit target', () => {
     const legacyChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -753,7 +752,7 @@ describe('getRecords_v2 skill edit target', () => {
     const fbChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -801,7 +800,7 @@ describe('getRecords_v2 skill edit target', () => {
     const fileChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,

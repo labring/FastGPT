@@ -8,7 +8,7 @@ import {
   updateOneChatItemDoc,
   type ChatItemStoredDoc
 } from '@test/utils/chatItemFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc, findOneChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import {
   ChatFileTypeEnum,
@@ -1778,7 +1778,7 @@ describe('updateChatFeedbackCount', () => {
     chatId = getNanoid();
 
     // Create chat record
-    await MongoChat.create({
+    await insertChatDoc({
       chatId,
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
@@ -1818,7 +1818,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBeUndefined();
     expect(chat?.hasBadFeedback).toBeUndefined();
     expect(chat?.hasUnreadGoodFeedback).toBeUndefined();
@@ -1832,7 +1832,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasBadFeedback).toBeUndefined();
   });
@@ -1844,7 +1844,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBeUndefined();
     expect(chat?.hasBadFeedback).toBe(true);
   });
@@ -1859,7 +1859,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasBadFeedback).toBe(true);
   });
@@ -1872,7 +1872,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasUnreadGoodFeedback).toBe(true);
   });
@@ -1885,7 +1885,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasUnreadGoodFeedback).toBeUndefined();
   });
@@ -1898,7 +1898,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasBadFeedback).toBe(true);
     expect(chat?.hasUnreadBadFeedback).toBe(true);
   });
@@ -1911,7 +1911,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasBadFeedback).toBe(true);
     expect(chat?.hasUnreadBadFeedback).toBeUndefined();
   });
@@ -1940,7 +1940,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasBadFeedback).toBe(true);
     expect(chat?.hasUnreadGoodFeedback).toBe(true);
@@ -1961,7 +1961,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBeUndefined();
     expect(chat?.hasBadFeedback).toBeUndefined();
   });
@@ -1980,7 +1980,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasBadFeedback).toBeUndefined();
   });
@@ -1993,7 +1993,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    let chat = await MongoChat.findOne({ appId, chatId }).lean();
+    let chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
 
     // Remove feedback
@@ -2001,7 +2001,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    chat = await MongoChat.findOne({ appId, chatId }).lean();
+    chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBeUndefined();
   });
 
@@ -2011,7 +2011,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBeUndefined();
     expect(chat?.hasBadFeedback).toBeUndefined();
     expect(chat?.hasUnreadGoodFeedback).toBeUndefined();
@@ -2027,7 +2027,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasUnreadGoodFeedback).toBe(true);
   });
@@ -2051,7 +2051,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
     expect(chat?.hasBadFeedback).toBe(true);
     expect(chat?.hasUnreadGoodFeedback).toBe(true);
@@ -2066,7 +2066,7 @@ describe('updateChatFeedbackCount', () => {
     // Test that it works with session parameter (session will be undefined in this test)
     await updateChatFeedbackCount({ ...chatSource(), chatId, session: undefined });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);
   });
 
@@ -2078,7 +2078,7 @@ describe('updateChatFeedbackCount', () => {
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 
-    const chat = await MongoChat.findOne({ appId, chatId }).lean();
+    const chat = await findOneChatDoc({ appId, chatId });
     // Empty string is still truthy in MongoDB's $ifNull check, so it counts as feedback
     expect(chat?.hasGoodFeedback).toBe(true);
   });

@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -7,7 +9,6 @@ import {
   type StreamNoNeedToBeResumeType
 } from '@fastgpt/global/openapi/core/ai/api';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -44,7 +45,6 @@ import {
 } from '@fastgpt/global/core/chat/utils';
 import { getChatItemValueType } from '@/service/core/chat/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 
@@ -146,11 +146,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
 
   const assertChatExists = async () => {
-    const chat = await MongoChat.findOne(
-      { chatId, ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }) },
-      { _id: 1 }
-    ).lean();
-    if (!chat) {
+    const exists = await injectRepo(ChatRepoToken).existsByScope({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId
+    });
+    if (!exists) {
       return Promise.reject(new Error('Chat not found'));
     }
   };
@@ -228,10 +229,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   const makeSureTheCompletedChatHasBeenRead = async () => {
-    await MongoChat.updateOne(
-      { ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }), chatId },
-      { $set: { hasBeenRead: true } }
-    );
+    await injectRepo(ChatRepoToken).markAsRead({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId
+    });
   };
 
   const writeCompletedChatAndDone = async (completedChat?: StreamNoNeedToBeResumeType) => {
