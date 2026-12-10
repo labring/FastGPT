@@ -1,4 +1,4 @@
-import type { ZodType } from 'zod';
+import z, { type ZodType } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
@@ -249,73 +249,95 @@ const resolvePersistedPolicyAction = <T extends string>({
   return fallback;
 };
 
+const ModerationPolicyLifecyclePatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  activePluginId: z.string().min(1).nullable().optional()
+});
+type ModerationPolicyLifecyclePatch = z.infer<typeof ModerationPolicyLifecyclePatchSchema>;
+
+type SyncPolicyContentionParams =
+  | {
+      tx?: DbSession;
+      rawOverrides?: Record<string, unknown>;
+      policy: SystemModerationPolicyUpdateType;
+      patch?: never;
+    }
+  | {
+      tx?: DbSession;
+      rawOverrides?: Record<string, unknown>;
+      patch: ModerationPolicyLifecyclePatch;
+      policy?: never;
+    };
+
 /**
- * 权威策略记录竞争点：所有启用操作均争用同一条 moderationPolicy 记录，
+ * 权威策略记录竞争点：所有启用、卸载与策略更新均争用同一条 moderationPolicy 记录，
  * domain 唯一索引保证所有操作竞争同一条记录；同一事务内递增 revision 产生写冲突，
  * 使并发事务重读前态后重试，避免并发双启用。
+ *
+ * - `policy`：完整策略保存，校验后更新策略字段并保留未编辑的持久化原始动作与未知扩展键；
+ * - `patch`：插件生命周期局部变更，以原始 overrides 为底只应用本次负责的字段，不写回读取默认值。
  */
 const syncPolicyContentionRecord = async ({
   tx,
   rawOverrides,
-  activePluginId,
-  policy
-}: {
-  tx?: DbSession;
-  rawOverrides?: Record<string, unknown>;
-  activePluginId?: string;
-  policy?: SystemModerationPolicyUpdateType;
-}): Promise<Record<string, unknown>> => {
+  policy,
+  patch
+}: SyncPolicyContentionParams): Promise<Record<string, unknown>> => {
   const instanceConfigRepo = getInstanceConfigRepo();
   const existingOverrides =
     rawOverrides ??
     toPlainRecord(
       (await instanceConfigRepo.findByDomain({ domain: 'moderationPolicy', tx }))?.overrides
     );
-  const existingHooks = toPlainRecord(existingOverrides.hooks);
-  const existingStrategy = toPlainRecord(existingOverrides.strategy);
-  const normalizedExisting = parseModerationPolicyForRead(existingOverrides);
 
-  const nextHooks = policy
-    ? { ...existingHooks, ...policy.hooks }
-    : { ...existingHooks, ...normalizedExisting.hooks };
-  const nextStrategy = {
-    ...existingStrategy,
-    streamInterval: policy
-      ? policy.strategy.streamInterval
-      : normalizedExisting.strategy.streamInterval,
-    suspectedRiskAction: resolvePersistedPolicyAction({
-      incoming: policy?.strategy.suspectedRiskAction,
-      existingStrategy,
-      field: 'suspectedRiskAction',
-      fallback: DefaultSystemModerationPolicy.strategy.suspectedRiskAction
-    }),
-    serviceExceptionAction: resolvePersistedPolicyAction({
-      incoming: policy?.strategy.serviceExceptionAction,
-      existingStrategy,
-      field: 'serviceExceptionAction',
-      fallback: DefaultSystemModerationPolicy.strategy.serviceExceptionAction
-    })
-  };
+  const resolvedValue: Record<string, unknown> = (() => {
+    if (policy) {
+      const existingHooks = toPlainRecord(existingOverrides.hooks);
+      const existingStrategy = toPlainRecord(existingOverrides.strategy);
+      // BSON 会将对象自有的 undefined 属性序列化为 null，进而导致读取时 z.string().optional() 校验失败；无生效插件时直接省略该键。
+      const { activePluginId: _prevActivePluginId, ...restExisting } = existingOverrides;
+      const nextOverrides: Record<string, unknown> = {
+        ...restExisting,
+        enabled: policy.enabled,
+        hooks: { ...existingHooks, ...policy.hooks },
+        strategy: {
+          ...existingStrategy,
+          streamInterval: policy.strategy.streamInterval,
+          suspectedRiskAction: resolvePersistedPolicyAction({
+            incoming: policy.strategy.suspectedRiskAction,
+            existingStrategy,
+            field: 'suspectedRiskAction',
+            fallback: DefaultSystemModerationPolicy.strategy.suspectedRiskAction
+          }),
+          serviceExceptionAction: resolvePersistedPolicyAction({
+            incoming: policy.strategy.serviceExceptionAction,
+            existingStrategy,
+            field: 'serviceExceptionAction',
+            fallback: DefaultSystemModerationPolicy.strategy.serviceExceptionAction
+          })
+        },
+        ...(policy.activePluginId ? { activePluginId: policy.activePluginId } : {})
+      };
 
-  const nextEnabled = policy ? policy.enabled : normalizedExisting.enabled;
-  const resolvedActivePluginId = policy
-    ? policy.activePluginId
-    : (activePluginId ?? normalizedExisting.activePluginId);
+      validateSystemInstanceConfigOverrides({
+        domain: 'moderationPolicy',
+        overrides: nextOverrides
+      });
+      return nextOverrides;
+    }
 
-  // BSON 会将对象自有的 undefined 属性序列化为 null，进而导致读取时 z.string().optional() 校验失败；无生效插件时直接省略该键。
-  const { activePluginId: _prevActivePluginId, ...restExisting } = existingOverrides;
-  const resolvedValue: Record<string, unknown> = {
-    ...restExisting,
-    enabled: nextEnabled,
-    hooks: nextHooks,
-    strategy: nextStrategy,
-    ...(resolvedActivePluginId ? { activePluginId: resolvedActivePluginId } : {})
-  };
-
-  validateSystemInstanceConfigOverrides({
-    domain: 'moderationPolicy',
-    overrides: resolvedValue
-  });
+    const validatedPatch = ModerationPolicyLifecyclePatchSchema.parse(patch);
+    const nextOverrides: Record<string, unknown> = { ...existingOverrides };
+    if (validatedPatch.enabled !== undefined) {
+      nextOverrides.enabled = validatedPatch.enabled;
+    }
+    if (validatedPatch.activePluginId === null) {
+      delete nextOverrides.activePluginId;
+    } else if (validatedPatch.activePluginId !== undefined) {
+      nextOverrides.activePluginId = validatedPatch.activePluginId;
+    }
+    return nextOverrides;
+  })();
 
   await instanceConfigRepo.upsertDomainOverrides({
     data: {
@@ -445,7 +467,7 @@ export const saveModerationConfig = async ({
         await syncPolicyContentionRecord({
           tx,
           rawOverrides: policyState.rawOverrides,
-          activePluginId: pluginId
+          patch: { activePluginId: pluginId }
         });
       }
 
@@ -550,13 +572,9 @@ export const deleteModerationPlugin = async ({
         await syncPolicyContentionRecord({
           tx,
           rawOverrides: policyState.rawOverrides,
-          policy: {
+          patch: {
             enabled: false,
-            activePluginId: undefined,
-            hooks: policyState.policy.hooks,
-            strategy: {
-              streamInterval: policyState.policy.strategy.streamInterval
-            }
+            activePluginId: null
           }
         });
         if (isLastModerationPlugin) {

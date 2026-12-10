@@ -337,6 +337,157 @@ describe('moderation policy service', () => {
       ).toBe(false);
     });
 
+    it('preserves untouched raw historical fields (invalid streamInterval, invalid hook, unknown actions, extra keys) across plugin activation, switch, and last-plugin uninstall', async () => {
+      const pluginADetail = {
+        pluginId: 'keyword-historical-a',
+        source: 'system',
+        version: '1.0.0',
+        type: 'moderation' as const,
+        etag: 'etag-historical-a',
+        icon: 'icon-historical-a',
+        isLatestVersion: true,
+        name: { en: 'Keyword Historical A', 'zh-CN': 'Keyword Historical A' },
+        description: { en: 'Desc A', 'zh-CN': 'Desc A' },
+        meta: { provider: 'keyword' },
+        secretSchema: {}
+      };
+      const pluginBDetail = {
+        ...pluginADetail,
+        pluginId: 'keyword-historical-b',
+        etag: 'etag-historical-b',
+        icon: 'icon-historical-b',
+        name: { en: 'Keyword Historical B', 'zh-CN': 'Keyword Historical B' },
+        description: { en: 'Desc B', 'zh-CN': 'Desc B' }
+      };
+      vi.spyOn(remote, 'getModerationPluginDetail').mockImplementation(async ({ pluginId }) =>
+        pluginId === pluginBDetail.pluginId ? pluginBDetail : pluginADetail
+      );
+      vi.spyOn(remote, 'checkModerationContent').mockResolvedValue({
+        verdict: 'pass',
+        provider: 'keyword',
+        hits: [],
+        keywords: []
+      });
+      vi.spyOn(lifecycle, 'disableSystemPlugin').mockResolvedValue(undefined);
+
+      const untouchedHooks = {
+        userInput: true,
+        modelInput: { invalid: true },
+        finalOutput: false,
+        futureHook: true
+      };
+      const untouchedStrategy = {
+        streamInterval: 'invalid-interval',
+        suspectedRiskAction: 'future_risk_action',
+        serviceExceptionAction: 'future_exception_action',
+        futureStrategyOption: 'keep'
+      };
+
+      await seedSystemInstanceConfigDocs({
+        domain: 'moderationPolicy',
+        revision: 1,
+        overrides: {
+          enabled: true,
+          hooks: untouchedHooks,
+          strategy: untouchedStrategy,
+          legacyField: 'retained'
+        }
+      });
+
+      // 1. 启用首个插件：仅写入 activePluginId 并递增 revision，不覆写无关持久化字段
+      await saveModerationConfig({
+        pluginId: pluginADetail.pluginId,
+        enabled: true
+      });
+      const rawAfterEnable = await findOneSystemInstanceConfigDoc({
+        domain: 'moderationPolicy'
+      });
+      expect(rawAfterEnable).toMatchObject({
+        revision: 2,
+        overrides: {
+          enabled: true,
+          activePluginId: pluginADetail.pluginId,
+          hooks: untouchedHooks,
+          strategy: untouchedStrategy,
+          legacyField: 'retained'
+        }
+      });
+      expect(await getModerationPolicy()).toEqual({
+        enabled: true,
+        activePluginId: pluginADetail.pluginId,
+        hooks: { userInput: true, modelInput: true, finalOutput: false },
+        strategy: {
+          streamInterval: DEFAULT_MODERATION_STREAM_INTERVAL,
+          suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+          serviceExceptionAction: UNKNOWN_ENUM_VALUE
+        }
+      });
+
+      // 2. 切换启用到另一插件：同样只更新 activePluginId 并递增 revision
+      await saveModerationConfig({
+        pluginId: pluginBDetail.pluginId,
+        enabled: true
+      });
+      const rawAfterSwitch = await findOneSystemInstanceConfigDoc({
+        domain: 'moderationPolicy'
+      });
+      expect(rawAfterSwitch).toMatchObject({
+        revision: 3,
+        overrides: {
+          enabled: true,
+          activePluginId: pluginBDetail.pluginId,
+          hooks: untouchedHooks,
+          strategy: untouchedStrategy,
+          legacyField: 'retained'
+        }
+      });
+
+      // 3. 卸载最后一个插件：仅关闭 enabled 并清除 activePluginId，继续保留所有历史字段原值
+      vi.spyOn(remote, 'listModerationPlugins').mockResolvedValue([pluginBDetail]);
+      await deleteModerationPlugin({ pluginId: pluginBDetail.pluginId, source: 'system' });
+      const rawAfterUninstall = await findOneSystemInstanceConfigDoc({
+        domain: 'moderationPolicy'
+      });
+      expect(rawAfterUninstall).toMatchObject({
+        revision: 4,
+        overrides: {
+          enabled: false,
+          hooks: untouchedHooks,
+          strategy: untouchedStrategy,
+          legacyField: 'retained'
+        }
+      });
+      expect(
+        Object.hasOwn(
+          (rawAfterUninstall?.overrides ?? {}) as Record<string, unknown>,
+          'activePluginId'
+        )
+      ).toBe(false);
+      expect(await getModerationPolicy()).toEqual({
+        enabled: false,
+        activePluginId: undefined,
+        hooks: { userInput: true, modelInput: true, finalOutput: false },
+        strategy: {
+          streamInterval: DEFAULT_MODERATION_STREAM_INTERVAL,
+          suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+          serviceExceptionAction: UNKNOWN_ENUM_VALUE
+        }
+      });
+
+      // 4. 显式策略更新仍严格校验输入（拒绝非法 streamInterval）
+      await expect(
+        updateModerationPolicy(
+          JSON.parse(
+            JSON.stringify({
+              enabled: false,
+              hooks: { userInput: true, modelInput: true, finalOutput: false },
+              strategy: { streamInterval: 'invalid-interval' }
+            })
+          )
+        )
+      ).rejects.toThrow();
+    });
+
     it.each([
       {
         label: 'invalid strategy.streamInterval',
