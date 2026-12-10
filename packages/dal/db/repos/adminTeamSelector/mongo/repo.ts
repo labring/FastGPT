@@ -1,5 +1,6 @@
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
@@ -13,8 +14,6 @@ import {
   type AdminTeamSelectorSwitchedTeamDTO
 } from '../repo.type';
 import { adminTeamSelectorMongoCollection, type AdminTeamSelectorMemberMongoDoc } from './schema';
-
-const MAX_ADMIN_TEAM_SELECTOR_LIMIT = 200;
 
 const isSwitchedTeamFacetDoc = (
   value: unknown
@@ -79,7 +78,7 @@ export class MongoAdminTeamSelectorRepository
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: 20,
-      maxLimit: MAX_ADMIN_TEAM_SELECTOR_LIMIT
+      maxLimit: PaginationPageSizeLimit
     });
 
     const baseTeamFilter: Record<string, unknown> = {

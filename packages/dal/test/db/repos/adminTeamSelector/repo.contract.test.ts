@@ -194,6 +194,69 @@ describe.each(backends)(
       expect(searchedPage.total).toBe(2);
       expect(searchedPage.list.map((t) => t._id)).toEqual([teamB, teamA]);
     });
+
+    it('paginates across >200 switched teams without skipping items at pageSize=201', async () => {
+      if (ctx.dialect !== 'mongo') {
+        return;
+      }
+
+      const userId = createEntityId();
+      const otherOwnerId = createEntityId();
+      const totalSwitched = 205;
+      const baseTimeMs = Date.parse('2026-01-01T00:00:00.000Z');
+      const teamIds = Array.from({ length: totalSwitched }, () => createEntityId());
+
+      await Promise.all(
+        teamIds.map((teamId, index) =>
+          Promise.all([
+            ctx.insertRawRow({
+              table: DAL_MONGO_COLLECTION_NAMES.teams,
+              row: {
+                _id: new Types.ObjectId(teamId),
+                name: `Switched Team ${String(index).padStart(3, '0')}`,
+                ownerId: new Types.ObjectId(otherOwnerId),
+                createTime: new Date(baseTimeMs + index * 1000)
+              }
+            }),
+            ctx.insertRawRow({
+              table: DAL_MONGO_COLLECTION_NAMES.teamMembers,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                userId: new Types.ObjectId(userId),
+                name: 'root',
+                status: TeamMemberStatusEnum.active,
+                lastSwitchTime: new Date(baseTimeMs + (index + 1) * 60_000)
+              }
+            })
+          ])
+        )
+      );
+
+      const expectedOrder = [...teamIds].reverse();
+
+      const firstPage = await repo.findSwitchedNonOwnedTeamsPage({
+        userId,
+        offset: 0,
+        limit: 201
+      });
+      expect(firstPage.total).toBe(totalSwitched);
+      expect(firstPage.list).toHaveLength(201);
+      expect(firstPage.list.map((t) => t._id)).toEqual(expectedOrder.slice(0, 201));
+
+      const secondPage = await repo.findSwitchedNonOwnedTeamsPage({
+        userId,
+        offset: 201,
+        limit: 201
+      });
+      expect(secondPage.total).toBe(totalSwitched);
+      expect(secondPage.list).toHaveLength(4);
+      expect(secondPage.list.map((t) => t._id)).toEqual(expectedOrder.slice(201));
+
+      const allCollectedIds = [...firstPage.list, ...secondPage.list].map((t) => t._id);
+      expect(allCollectedIds).toEqual(expectedOrder);
+      expect(new Set(allCollectedIds).size).toBe(totalSwitched);
+    });
   }
 );
 

@@ -410,6 +410,90 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         role: undefined,
         name: undefined
       });
+
+      // listAdminMembershipsByTeam 保留原始 status/role 字符串与 null（隔离脏 name/avatar），且不改变 listByTeam 枚举折叠行为
+      const adminInspectTeamId = createEntityId();
+      const adminNormalTmbId = createEntityId();
+      const adminNormalUserId = createEntityId();
+      const adminWaitingTmbId = createEntityId();
+      const adminWaitingUserId = createEntityId();
+      const adminUnknownTmbId = createEntityId();
+      const adminUnknownUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminNormalTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminNormalUserId),
+          name: 'Admin Owner',
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminWaitingTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminWaitingUserId),
+          name: 'Legacy Waiting',
+          role: 'member',
+          status: LEGACY_TEAM_MEMBER_WAITING_STATUS
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminUnknownTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminUnknownUserId),
+          name: { corrupted: true },
+          avatar: 12345,
+          role: null,
+          status: 'legacy_unknown_status'
+        }
+      });
+
+      expect(await repo.listAdminMembershipsByTeam({ teamId: 'invalid' })).toEqual([]);
+      const adminMemberships = await repo.listAdminMembershipsByTeam({
+        teamId: adminInspectTeamId,
+        useReadReplica: true
+      });
+      expect(adminMemberships).toHaveLength(3);
+      expect(adminMemberships).toEqual(
+        expect.arrayContaining([
+          {
+            _id: adminNormalTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminNormalUserId,
+            role: TeamMemberRoleEnum.owner,
+            status: TeamMemberStatusEnum.active
+          },
+          {
+            _id: adminWaitingTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminWaitingUserId,
+            role: 'member',
+            status: LEGACY_TEAM_MEMBER_WAITING_STATUS
+          },
+          {
+            _id: adminUnknownTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminUnknownUserId,
+            role: null,
+            status: 'legacy_unknown_status'
+          }
+        ])
+      );
+
+      // 确认业务枚举读模型 listByTeam 仍保持将未知 status / 非 enum role 折叠为 undefined
+      const standardList = await repo.listByTeam({ teamId: adminInspectTeamId });
+      const unknownInStandard = standardList.find((m) => m._id === adminUnknownTmbId);
+      const waitingInStandard = standardList.find((m) => m._id === adminWaitingTmbId);
+      expect(unknownInStandard?.status).toBeUndefined();
+      expect(unknownInStandard?.role).toBeUndefined();
+      expect(waitingInStandard?.role).toBeUndefined();
+      expect(waitingInStandard?.status).toBe(LEGACY_TEAM_MEMBER_WAITING_STATUS);
     }
   });
 
@@ -823,6 +907,17 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
       expect(pageExplain.explain.usesIndex('fg_team_member_status_sort')).toBe(true);
       expect(pageExplain.explain.hasCollscan).toBe(false);
 
+      const adminListExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listAdminMembershipsByTeam({ teamId })
+      });
+      expect(
+        adminListExplain.explain.usesIndex('teamId_1') ||
+          adminListExplain.explain.usesIndex('fg_team_member_status_sort')
+      ).toBe(true);
+      expect(adminListExplain.explain.hasCollscan).toBe(false);
+
       await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: teamMemberMongoCollection,
@@ -861,6 +956,7 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
         () => injectRepo(TeamMemberRepoToken).findIdentityById({ id: createEntityId() }),
         () => injectRepo(TeamMemberRepoToken).findByTeamAndId({ teamId, id: createEntityId() }),
         () => injectRepo(TeamMemberRepoToken).listIdsByTeam({ teamId }),
+        () => injectRepo(TeamMemberRepoToken).listAdminMembershipsByTeam({ teamId }),
         () =>
           injectRepo(TeamMemberRepoToken).create({
             data: { teamId, userId, status: TeamMemberStatusEnum.active }
@@ -907,6 +1003,9 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
         );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.listIdsByTeam({ teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.listAdminMembershipsByTeam({ teamId: 'invalid', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.markPendingLeaveIfNotLeft({

@@ -286,6 +286,71 @@ describe('GET /api/admin/team/list', () => {
     );
   });
 
+  it('paginates across >200 switched teams without skipping record 201 at pageSize=201', async () => {
+    const totalSwitched = 205;
+    const baseTimeMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const switchedTeams = await MongoTeam.create(
+      Array.from({ length: totalSwitched }, (_, index) => ({
+        name: `BulkSwitched ${String(index).padStart(3, '0')}`,
+        ownerId: normalUser._id,
+        createTime: new Date(baseTimeMs + index * 1000)
+      }))
+    );
+    const unvisitedTeam = await MongoTeam.create({
+      name: 'BulkSwitched Unvisited',
+      ownerId: normalUser._id,
+      createTime: new Date(baseTimeMs - 1000)
+    });
+
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: switchedTeams.map((team, index) => ({
+        teamId: String(team._id),
+        userId: String(rootUser._id),
+        name: 'root',
+        nameSortKey: buildTeamMemberNameSortKey('root'),
+        status: TeamMemberStatusEnum.active,
+        lastSwitchTime: new Date(baseTimeMs + (index + 1) * 60_000)
+      }))
+    });
+
+    const rootAuth = {
+      userId: String(rootUser._id),
+      teamId: String(rootTeam._id),
+      tmbId: String(normalTmb._id),
+      isRoot: true,
+      sessionId: 'root-session'
+    } as any;
+
+    // search='BulkSwitched' 过滤自有 rootTeam，使 visitedLimit 精确等于 pageSize=201
+    const page1 = await Call(listTeamsApi.default, {
+      method: 'GET',
+      query: { offset: '0', pageSize: '201', search: 'BulkSwitched' },
+      auth: rootAuth
+    });
+    expect(page1.code).toBe(200);
+    expect(page1.data.total).toBe(totalSwitched + 1);
+    expect(page1.data.list).toHaveLength(201);
+
+    const page2 = await Call(listTeamsApi.default, {
+      method: 'GET',
+      query: { offset: '201', pageSize: '201', search: 'BulkSwitched' },
+      auth: rootAuth
+    });
+    expect(page2.code).toBe(200);
+    expect(page2.data.total).toBe(totalSwitched + 1);
+    expect(page2.data.list).toHaveLength(5);
+
+    const expectedOrderIds = [
+      ...switchedTeams.map((t) => String(t._id)).reverse(),
+      String(unvisitedTeam._id)
+    ];
+    const collectedIds = [...page1.data.list, ...page2.data.list].map((item: any) =>
+      String(item.teamId)
+    );
+    expect(collectedIds).toEqual(expectedOrderIds);
+    expect(new Set(collectedIds).size).toBe(totalSwitched + 1);
+  });
+
   it('rejects non-root callers and non-GET methods', async () => {
     const forbidden = await Call(listTeamsApi.default, {
       method: 'GET',

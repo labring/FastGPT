@@ -20,6 +20,7 @@ import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateTeamMemberWriteSchema,
   ORDERED_TEAM_MEMBER_STATUSES,
+  TeamMemberAdminMembershipReadSchema,
   TeamMemberAuditDisplayReadSchema,
   TeamMemberAvatarReadSchema,
   TeamMemberDisplayReadSchema,
@@ -43,6 +44,7 @@ import {
   type CreateTeamMemberWriteInput,
   type FindTeamMemberPageParams,
   type FindTeamMemberPageResult,
+  type TeamMemberAdminMembershipDTO,
   type TeamMemberAuditDisplayDTO,
   type TeamMemberAvatarDTO,
   type TeamMemberDTO,
@@ -1353,6 +1355,20 @@ export class MongoTeamMemberRepository
       readSchema: TeamMemberMembershipReadSchema,
       readOpts
     });
+  }
+
+  async listAdminMembershipsByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: { teamId: string } & DbReadOptions): Promise<TeamMemberAdminMembershipDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) return [];
+    const docs = await this.model
+      .find({ teamId: teamOid }, TEAM_MEMBER_MEMBERSHIP_PROJECTION, readOpts)
+      .lean();
+    return this.parseList(docs, TeamMemberAdminMembershipReadSchema);
   }
 
   async listNonActiveUserIdsByTeam({

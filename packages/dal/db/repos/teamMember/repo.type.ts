@@ -46,6 +46,13 @@ const optionalAuditDisplayStringSchema = z
   .preprocess((value) => (typeof value === 'string' ? value : undefined), z.string().optional())
   .optional();
 
+const optionalRawRoleStringSchema = z
+  .preprocess(
+    (value) => (typeof value === 'string' || value === null ? value : undefined),
+    z.string().nullish()
+  )
+  .optional();
+
 const tolerantMemberNameSchema = z
   .unknown()
   .optional()
@@ -181,6 +188,20 @@ export const TeamMemberMembershipReadSchema = TeamMemberBaseReadSchema.pick({
   status: true
 });
 export type TeamMemberMembershipDTO = z.infer<typeof TeamMemberMembershipReadSchema>;
+
+/**
+ * 后台团队成员巡检窄 Read Schema（仅投影 `_id`/`teamId`/`userId`/`role`/`status`）：
+ * 保留旧管理接口可接受的原始 `status`/`role` 字符串（含历史未知状态与 `'member'` 角色及 `null`），
+ * 避免未知状态折叠为 `undefined` 导致 `GetTeamMembersResponseSchema` 整页校验失败，同时不改动其他业务枚举读模型。
+ */
+export const TeamMemberAdminMembershipReadSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  userId: EntityIdSchema,
+  role: optionalRawRoleStringSchema,
+  status: optionalAuditDisplayStringSchema
+});
+export type TeamMemberAdminMembershipDTO = z.infer<typeof TeamMemberAdminMembershipReadSchema>;
 
 /**
  * 成员名称容错窄 Read Schema：
@@ -571,6 +592,11 @@ export type TeamMemberRepository = {
   listMembershipsByTeamIds: (
     params: { teamIds: readonly string[] } & DbReadOptions
   ) => Promise<TeamMemberMembershipDTO[]>;
+
+  /** 按团队列举后台巡检原始成员关系摘要（保留原始 `status`/`role` 字符串，仅投影 `_id`/`teamId`/`userId`/`role`/`status`）。 */
+  listAdminMembershipsByTeam: (
+    params: { teamId: string } & DbReadOptions
+  ) => Promise<TeamMemberAdminMembershipDTO[]>;
 
   /** 按团队列举非活跃状态成员用户 ID（仅投影 `_id`/`userId`）。 */
   listNonActiveUserIdsByTeam: (params: { teamId: string } & DbReadOptions) => Promise<string[]>;
