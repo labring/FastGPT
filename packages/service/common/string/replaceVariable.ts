@@ -1,6 +1,5 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../system/migrationCoverageLog';
 import { SYSTEM_STRING_LENGTH_UNIT } from '../../env.const';
 import { getLogger, LogCategories } from '../logger';
 
@@ -10,10 +9,6 @@ const logger = getLogger(LogCategories.SYSTEM);
 
 export const getSystemMaxStringLength = () => {
   const value = getSystemInstanceConfig().resource.systemMaxStringLengthM;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.replaceVariable.getSystemMaxStringLength',
-    fields: [{ path: 'resource.systemMaxStringLengthM', value }]
-  });
   return value * SYSTEM_STRING_LENGTH_UNIT;
 };
 

@@ -23,10 +23,6 @@ export type SystemInstanceConfigUpdatedByDTO = z.infer<
   typeof SystemInstanceConfigUpdatedByReadSchema
 >;
 
-/** 兼容标准 24-hex 实体主键以及开发期极早期以域名字符串充当 `_id` 的遗留文档。 */
-const SystemInstanceConfigIdSchema = z.union([EntityIdSchema, z.string().min(1)]);
-/** WriteSchema 专用主键入参校验：保持 `z.input` 为 `string`（24-hex 自动转小写，兼容历史非 24-hex 字符串主键）。 */
-const SystemInstanceConfigWriteIdSchema = z.union([EntityIdStringSchema, z.string().min(1)]);
 const OverridesRecordSchema = z.record(z.string(), z.unknown());
 
 const RESERVED_OVERRIDE_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -70,7 +66,7 @@ const PersistedExplicitDefaultPathsReadSchema = z
 
 /** SystemInstanceConfig 完整域文档读路径归一化 Schema。 */
 export const SystemInstanceConfigDomainReadSchema = z.object({
-  _id: SystemInstanceConfigIdSchema,
+  _id: EntityIdSchema,
   domain: SystemInstanceConfigScopeKeySchema,
   schemaVersion: nullishToDefault(z.number().int(), SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION),
   revision: nullishToDefault(z.number().int().min(0), 0),
@@ -84,7 +80,7 @@ export type SystemInstanceConfigDomainDTO = z.infer<typeof SystemInstanceConfigD
 
 /** 轮询版本元数据轻量投影 DTO。 */
 export const SystemInstanceConfigScopeVersionReadSchema = z.object({
-  _id: SystemInstanceConfigIdSchema,
+  _id: EntityIdSchema,
   domain: SystemInstanceConfigScopeKeySchema,
   revision: nullishToDefault(z.number().int().min(0), 0)
 });
@@ -94,7 +90,7 @@ export type SystemInstanceConfigScopeVersionDTO = z.infer<
 
 /** 仅读取 overrides 与版本的轻量投影 DTO（用于轮询授权快照等热路径）。 */
 export const SystemInstanceConfigOverridesReadSchema = z.object({
-  _id: SystemInstanceConfigIdSchema,
+  _id: EntityIdSchema,
   domain: SystemInstanceConfigScopeKeySchema,
   revision: nullishToDefault(z.number().int().min(0), 0),
   overrides: PersistedOverridesReadSchema
@@ -102,23 +98,6 @@ export const SystemInstanceConfigOverridesReadSchema = z.object({
 export type SystemInstanceConfigOverridesDTO = z.infer<
   typeof SystemInstanceConfigOverridesReadSchema
 >;
-
-/**
- * 历史/迁移原始文档读取 Schema：保留缺失 `revision`（`undefined`）、旧 scope 名、
- * 以及待迁移诊断/校验的原始 `overrides` 与 `explicitDefaultPaths` 形态。
- */
-export const SystemInstanceConfigRawDocReadSchema = z.object({
-  _id: SystemInstanceConfigIdSchema,
-  domain: optionalNullToUndefined(z.string()),
-  schemaVersion: optionalNullToUndefined(z.number()),
-  revision: optionalNullToUndefined(z.number()),
-  overrides: z.unknown().optional(),
-  explicitDefaultPaths: z.unknown().optional(),
-  updatedBy: z.unknown().optional(),
-  createdAt: optionalNullToUndefined(PersistedDateSchema),
-  updatedAt: optionalNullToUndefined(PersistedDateSchema)
-});
-export type SystemInstanceConfigRawDocDTO = z.infer<typeof SystemInstanceConfigRawDocReadSchema>;
 
 export const CreateSystemInstanceConfigWriteSchema = z.object({
   domain: SystemInstanceConfigScopeKeySchema,
@@ -135,7 +114,7 @@ export type CreateSystemInstanceConfigWriteInput = z.input<
 >;
 
 export const UpdateDomainByRevisionCasWriteSchema = z.object({
-  id: SystemInstanceConfigWriteIdSchema.optional(),
+  id: EntityIdStringSchema.optional(),
   domain: SystemInstanceConfigScopeKeySchema,
   expectedRevision: z.number().int().min(0),
   overrides: OverridesRecordSchema,
@@ -148,7 +127,7 @@ export type UpdateDomainByRevisionCasWriteInput = z.input<
 >;
 
 export const UpsertDomainOverridesWriteSchema = z.object({
-  fixedId: SystemInstanceConfigWriteIdSchema.optional(),
+  fixedId: EntityIdStringSchema.optional(),
   domain: SystemInstanceConfigScopeKeySchema,
   mode: strictEnum(['replace', 'patch'], {
     reason: 'DAL 写路径更新模式，replace 与 patch 语义互斥，严禁静默降级'
@@ -162,7 +141,7 @@ export const UpsertDomainOverridesWriteSchema = z.object({
 export type UpsertDomainOverridesWriteInput = z.input<typeof UpsertDomainOverridesWriteSchema>;
 
 export const EnsureFixedFieldIfMissingWriteSchema = z.object({
-  id: SystemInstanceConfigWriteIdSchema,
+  id: EntityIdStringSchema,
   domain: SystemInstanceConfigScopeKeySchema,
   overrideKey: OverrideDotPathKeySchema,
   value: z.string()
@@ -172,48 +151,16 @@ export type EnsureFixedFieldIfMissingWriteInput = z.input<
 >;
 
 export const CompareAndSetOverridesByRevisionWriteSchema = z.object({
-  id: SystemInstanceConfigWriteIdSchema.optional(),
-  fixedInsertId: SystemInstanceConfigWriteIdSchema.optional(),
+  id: EntityIdStringSchema.optional(),
+  fixedInsertId: EntityIdStringSchema.optional(),
   domain: SystemInstanceConfigScopeKeySchema,
   expectedRevision: z.number().int().min(0).optional(),
-  matchMissingRevision: z.boolean().default(false),
   setEntries: PatchOverridesRecordSchema.optional(),
   unsetOverrideKeys: z.array(OverrideDotPathKeySchema).optional(),
   upsertOnInsert: z.boolean().default(false)
 });
 export type CompareAndSetOverridesByRevisionWriteInput = z.input<
   typeof CompareAndSetOverridesByRevisionWriteSchema
->;
-
-export const UpdateRawSystemInstanceConfigCasWriteSchema = z.object({
-  id: SystemInstanceConfigWriteIdSchema,
-  domain: z.string().min(1).optional(),
-  expectedRevision: z.number().optional(),
-  matchMissingRevision: z.boolean().default(false),
-  /** 迁移专用 CAS 写入承接旧集合已诊断的非对象历史根值，日常保存走严格 OverridesRecordSchema。 */
-  setOverrides: z.unknown().optional(),
-  setPatchEntries: PatchOverridesRecordSchema.optional(),
-  explicitDefaultPaths: z.array(z.string()).optional(),
-  updatedBy: SystemInstanceConfigUpdatedBySchema.optional(),
-  updatedAt: PersistedDateSchema.optional()
-});
-export type UpdateRawSystemInstanceConfigCasWriteInput = z.input<
-  typeof UpdateRawSystemInstanceConfigCasWriteSchema
->;
-
-export const UpsertRawDomainIfMissingWriteSchema = z.object({
-  domain: z.string().min(1),
-  schemaVersion: z.number().int().default(SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION),
-  revision: z.number().int().min(0).default(1),
-  /** 迁移专用首建写入承接旧 `systemConfigs` Mixed 根值（含非对象历史损坏值）以保留告警与管理员修复路径。 */
-  overrides: z.unknown(),
-  explicitDefaultPaths: z.array(z.string()).optional(),
-  updatedBy: SystemInstanceConfigUpdatedBySchema.optional(),
-  createdAt: PersistedDateSchema.optional(),
-  updatedAt: PersistedDateSchema.optional()
-});
-export type UpsertRawDomainIfMissingWriteInput = z.input<
-  typeof UpsertRawDomainIfMissingWriteSchema
 >;
 
 export type SystemInstanceConfigRepository = {
@@ -281,48 +228,7 @@ export type SystemInstanceConfigRepository = {
     tx?: DbSession;
   }) => Promise<{ matchedCount: number; upsertedCount: number }>;
 
-  /** 迁移专用的主库原始文档列表读取（兼容字符串 `_id`、旧 scope 及未规整字段）。 */
-  listRawDocuments: (params?: {
-    domains?: readonly string[];
-    limit?: number;
-    tx?: DbSession;
-  }) => Promise<SystemInstanceConfigRawDocDTO[]>;
-
-  /** 迁移专用的主库单域原始文档读取（可选兼容字符串 `_id === domain`）。 */
-  findRawByDomain: (params: {
-    domain: string;
-    includeStringIdFallback?: boolean;
-    tx?: DbSession;
-  }) => Promise<SystemInstanceConfigRawDocDTO | null>;
-
-  /** 迁移重试专用的按原始 `_id` 主库读取（兼容字符串 `_id`）。 */
-  findRawById: (params: {
-    id: string;
-    tx?: DbSession;
-  }) => Promise<SystemInstanceConfigRawDocDTO | null>;
-
-  /** 迁移专用的 `{ _id, revision }` 原始文档 CAS 更新（兼容字符串 `_id` 与缺失 `revision`）。 */
-  updateRawByCas: (params: {
-    data: UpdateRawSystemInstanceConfigCasWriteInput;
-    tx?: DbSession;
-  }) => Promise<{ matchedCount: number; modifiedCount: number }>;
-
-  /** 迁移专用的幂等首建作用域文档（仅 `$setOnInsert` 写入）。 */
-  upsertRawDomainIfMissing: (params: {
-    data: UpsertRawDomainIfMissingWriteInput;
-    tx?: DbSession;
-  }) => Promise<{ upserted: boolean }>;
-
-  /** 迁移专用的 `{ _id, domain, revision }` 条件清理旧文档。 */
-  deleteRawByCas: (params: {
-    id: string;
-    domain: string;
-    expectedRevision?: number;
-    matchMissingRevision?: boolean;
-    tx?: DbSession;
-  }) => Promise<number>;
-
-  /** 确保 `domain` 唯一索引就绪（供迁移事务外幂等预建）。 */
+  /** 确保 `domain` 唯一索引就绪。 */
   ensureDomainUniqueIndex: () => Promise<void>;
 
   /** 校验非稀疏、无部分过滤条件的 `domain_1` 唯一索引是否存在。 */

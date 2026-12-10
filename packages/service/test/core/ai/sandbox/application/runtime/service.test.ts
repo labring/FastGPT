@@ -9,11 +9,8 @@ import {
   findSandboxInstanceBySandboxId,
   getSandboxInstanceCollection
 } from '@test/utils/sandboxInstanceFixture';
-import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
-import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
-import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
 import {
@@ -216,8 +213,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await getSandboxInstanceCollection().deleteMany({ teamId });
-  await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
 });
 
 beforeEach(async () => {
@@ -239,8 +234,6 @@ beforeEach(async () => {
     return originalFetch(input, init);
   });
   await getSandboxInstanceCollection().deleteMany({ teamId });
-  await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
   lease.assertValid.mockReset();
   remoteRunning = false;
   events.length = 0;
@@ -391,56 +384,6 @@ describe('ensureSandboxRuntime', () => {
       expect(events).toEqual([]);
       expect((await read())?.status).toBe('running');
     }
-  });
-
-  it('throws 409 migration in progress error when v2 holds a pending legacy record and unblocks once migration succeeds or v2 is deleting', async () => {
-    const legacyCollection = getLegacySandboxInstanceCollection();
-    await legacyCollection.insertOne({
-      ...query,
-      teamId,
-      provider: 'sealosdevbox',
-      status: 'running',
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-
-    await expect(ensureSandboxRuntime({ query })).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-    expect(mocks.lease).not.toHaveBeenCalled();
-
-    await legacyCollection.deleteMany({ teamId });
-    await legacyCollection.insertOne({
-      ...query,
-      teamId,
-      provider: 'opensandbox',
-      status: 'archived',
-      storage: { archive: { ...defaultArchive, format: 'zip' } },
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    await expect(ensureSandboxRuntime({ query })).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-    expect(mocks.lease).not.toHaveBeenCalled();
-
-    // migration 完成后（即使 v2 尚未被 Step 8 清理），v3 重建应放行且 v3 PVC 不再传 allowLegacyUnlabeled
-    await getSystemMigrationStateCollection().insertOne({
-      _id: sandboxMigrationId,
-      status: SystemMigrationStatusEnum.succeeded
-    });
-    const recreated = await ensureSandboxRuntime({ query });
-    expect(recreated.resource.status).toBe('running');
-    expect(mocks.ensureVolume).toHaveBeenCalledWith(expect.any(String), {
-      storageSize: '1Gi'
-    });
-
-    // 若 v2 记录处于 deleting 且无 migration succeeded 状态，同样不阻断新建
-    await getSandboxInstanceCollection().deleteMany({ teamId });
-    await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
-    await legacyCollection.updateOne({ teamId }, { $set: { status: 'deleting' } });
-    const afterDeleting = await ensureSandboxRuntime({ query });
-    expect(afterDeleting.resource.status).toBe('running');
   });
 
   it('silently upgrades image on the same PVC when running image differs and triggers onUpgrade and onUpgradeComplete', async () => {
@@ -605,25 +548,6 @@ describe('ensureSandboxRuntime', () => {
     });
     expect(events).toContain('create:opensandbox');
     expect(mocks.lease).toHaveBeenCalledTimes(1);
-  });
-
-  it('rechecks pending legacy v2 record inside the lease before provisioning a v3 record', async () => {
-    mocks.lease.mockImplementationOnce(async ({ fn }) => {
-      await getLegacySandboxInstanceCollection().insertOne({
-        ...query,
-        teamId,
-        provider: 'sealosdevbox',
-        status: 'stopped',
-        createdAt: new Date(),
-        lastActiveAt: new Date()
-      });
-      return fn(lease);
-    });
-    await expect(ensureSandboxRuntime({ query })).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-    expect(events).not.toContain('create:opensandbox');
-    expect(await read()).toBeNull();
   });
 
   it('does not execute restore writes when the lease is lost during archive download', async () => {

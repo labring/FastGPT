@@ -1,5 +1,4 @@
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
 
 /**
  * 工作流最大运行次数。
@@ -7,29 +6,17 @@ import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog'
  */
 export const getWorkflowMaxRunTimes = (): number => {
   const value = getSystemInstanceConfig().performance.workflow.maxRunTimes;
-  logInstanceConfigRead({
-    callsite: 'runtime.workflow.constants.getWorkflowMaxRunTimes',
-    fields: [{ path: 'performance.workflow.maxRunTimes', value }]
-  });
   return value;
 };
 
 /** 循环/并行节点单轮最大执行次数，来源 performance.workflow.maxLoopTimes。 */
 export const getWorkflowMaxLoopTimes = (): number => {
   const value = getSystemInstanceConfig().performance.workflow.maxLoopTimes;
-  logInstanceConfigRead({
-    callsite: 'runtime.workflow.constants.getWorkflowMaxLoopTimes',
-    fields: [{ path: 'performance.workflow.maxLoopTimes', value }]
-  });
   return value;
 };
 
 /** 并行分支最大并发数，来源 performance.workflow.parallelMaxConcurrency。 */
 export const getWorkflowParallelMaxConcurrency = (): number => {
   const value = getSystemInstanceConfig().performance.workflow.parallelMaxConcurrency;
-  logInstanceConfigRead({
-    callsite: 'runtime.workflow.constants.getWorkflowParallelMaxConcurrency',
-    fields: [{ path: 'performance.workflow.parallelMaxConcurrency', value }]
-  });
   return value;
 };

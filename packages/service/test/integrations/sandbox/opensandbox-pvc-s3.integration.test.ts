@@ -19,11 +19,7 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import {
-  LEGACY_SANDBOX_ARCHIVE_PREFIX,
-  S3SandboxSource
-} from '@fastgpt/service/common/s3/sources/sandbox';
-import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
 import { ORPHAN_VOLUME_GRACE_PERIOD_MS } from '@fastgpt/service/core/ai/sandbox/constants';
@@ -44,9 +40,7 @@ import {
   initSkillEditRuntimeSandbox,
   streamSkillEditWorkspaceZip
 } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/runtime';
-import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
-import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import {
   createRuntimeOpenSandboxClient,
   disconnectSandbox
@@ -530,20 +524,10 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       body: JSON.stringify({ Name: unlabeledVol })
     });
 
-    await expect(
-      assertSessionVolumeExists(foreignVol, { allowLegacyUnlabeled: true })
-    ).rejects.toThrow(/Refusing to inspect/);
-    await expect(deleteSessionVolume(foreignVol, { allowLegacyUnlabeled: true })).rejects.toThrow(
-      /Refusing to delete/
-    );
+    await expect(assertSessionVolumeExists(foreignVol)).rejects.toThrow(/Refusing to inspect/);
+    await expect(deleteSessionVolume(foreignVol)).rejects.toThrow(/Refusing to delete/);
     await expect(ensureSessionVolume(unlabeledVol)).rejects.toThrow(/Refusing to inspect/);
-    await expect(
-      assertSessionVolumeExists(unlabeledVol, { allowLegacyUnlabeled: true })
-    ).resolves.toBe(unlabeledVol);
     await expect(deleteSessionVolume(unlabeledVol)).rejects.toThrow(/Refusing to delete/);
-    await expect(
-      deleteSessionVolume(unlabeledVol, { allowLegacyUnlabeled: true })
-    ).resolves.toBeUndefined();
 
     // 3. 两阶段孤儿卷 GC：第一轮写 Redis 观察标记，宽限期内不删，过 30m 宽限期后删除
     // 显式限定 claimNames，避免共享环境中的其他会话卷被随机测试库误判回收。
@@ -588,119 +572,6 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
 
     await reconcileOrphanSandboxResources(new Date(Date.now() + 15 * 60_000), containerScope);
     expect((await orphanClient.getInfo())?.status.state ?? 'UnExist').toBe('UnExist');
-  });
-
-  it('gates pending v2 legacy records (409), protects v2 PVCs and sandbox/archive/ S3 objects during runtime, and unblocks after migration succeeds', async () => {
-    const devboxCase = await createAppQuery('legacy-devbox-gate');
-    const legacyZipCase = await createAppQuery('legacy-zip-gate');
-    const v2ProtectedPvcCase = await createAppQuery('legacy-v2-pvc-protect');
-    const vmConfig = getVolumeManagerEnvConfig();
-    const v2ProtectedClaim = `${vmConfig.volumeNamePrefix.toLowerCase()}-${v2ProtectedPvcCase.query.sandboxId}-0`;
-    const legacyArchiveKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(v2ProtectedPvcCase.query.sandboxId)}/package.zip`;
-    const legacyCollection = getLegacySandboxInstanceCollection();
-    const migrationStateCollection = getSystemMigrationStateCollection();
-
-    cleanupTasks.push(
-      () => cleanupAppSandbox(devboxCase.query, s3Sandbox),
-      () => cleanupAppSandbox(legacyZipCase.query, s3Sandbox),
-      () => cleanupAppSandbox(v2ProtectedPvcCase.query, s3Sandbox),
-      async () => {
-        await legacyCollection.deleteMany({
-          sandboxId: {
-            $in: [
-              devboxCase.query.sandboxId,
-              legacyZipCase.query.sandboxId,
-              v2ProtectedPvcCase.query.sandboxId
-            ]
-          }
-        });
-        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId });
-        await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(v2ProtectedClaim)).catch(() => {});
-        await deleteSessionVolume(v2ProtectedClaim, { allowLegacyUnlabeled: true }).catch(() => {});
-        await s3Sandbox.removeObject(legacyArchiveKey).catch(() => {});
-      }
-    );
-
-    // 1. v2 中存在未迁移的 sealosdevbox 与 opensandbox 记录时，在 sandboxMigrationId 未 succeeded 前应返回 409
-    await legacyCollection.insertOne({
-      provider: 'sealosdevbox',
-      sandboxId: devboxCase.query.sandboxId,
-      sourceType: devboxCase.query.sourceType,
-      sourceId: devboxCase.query.sourceId,
-      userId: devboxCase.query.userId,
-      teamId: devboxCase.teamId,
-      status: SandboxInstanceStatusEnum.stopped,
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    await expect(getSandboxClient(devboxCase.query)).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-
-    await legacyCollection.insertOne({
-      provider: 'opensandbox',
-      sandboxId: legacyZipCase.query.sandboxId,
-      sourceType: legacyZipCase.query.sourceType,
-      sourceId: legacyZipCase.query.sourceId,
-      userId: legacyZipCase.query.userId,
-      teamId: legacyZipCase.teamId,
-      status: SandboxInstanceStatusEnum.archived,
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    await expect(getSandboxClient(legacyZipCase.query)).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-
-    // 2. 孤儿卷 GC 必须同时检查 v2 引用：即使 v3 无记录且超过 30m 宽限期，也不得删除 v2 仍引用的 PVC
-    await ensureSessionVolume(v2ProtectedClaim);
-    await legacyCollection.insertOne({
-      provider: 'opensandbox',
-      sandboxId: v2ProtectedPvcCase.query.sandboxId,
-      sourceType: v2ProtectedPvcCase.query.sourceType,
-      sourceId: v2ProtectedPvcCase.query.sourceId,
-      userId: v2ProtectedPvcCase.query.userId,
-      teamId: v2ProtectedPvcCase.teamId,
-      status: SandboxInstanceStatusEnum.stopped,
-      storage: {
-        volumes: [{ name: 'workspace', claimName: v2ProtectedClaim, mountPath: '/workspace' }]
-      },
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    const t0 = new Date();
-    const protectScope = { claimNames: new Set([v2ProtectedClaim]) };
-    await reconcileOrphanSandboxVolumes({ now: t0, scope: protectScope });
-    await reconcileOrphanSandboxVolumes({
-      now: new Date(t0.getTime() + ORPHAN_VOLUME_GRACE_PERIOD_MS + 1000),
-      scope: protectScope
-    });
-    expect(await listSessionVolumes()).toContain(v2ProtectedClaim);
-
-    // 3. 迁移任务 succeeded 后放行重建 v3，且运行期物理删除 v3 不得篡改 v2 也不得删除 sandbox/archive/ 旧归档
-    await migrationStateCollection.insertOne({
-      _id: sandboxMigrationId,
-      status: SystemMigrationStatusEnum.succeeded
-    });
-    await s3Sandbox.client.uploadObject({
-      key: legacyArchiveKey,
-      body: Buffer.from('legacy-zip-bytes')
-    });
-
-    const client = await getSandboxClient(v2ProtectedPvcCase.query);
-    await client.exec('printf v3-isolated > data.txt');
-    await client.opensandbox.close();
-
-    const v3Doc = await findSandboxInstanceBySandboxId(v2ProtectedPvcCase.query.sandboxId);
-    expect(v3Doc).toBeTruthy();
-    await deleteSandboxResource(v3Doc!);
-
-    expect(await findSandboxInstanceBySandboxId(v2ProtectedPvcCase.query.sandboxId)).toBeNull();
-    expect(
-      await legacyCollection.findOne({ sandboxId: v2ProtectedPvcCase.query.sandboxId })
-    ).toBeTruthy();
-    expect(await s3Sandbox.isObjectExists(legacyArchiveKey)).toBe(true);
-    expect(await listSessionVolumes()).toContain(v2ProtectedClaim);
   });
 
   it('runs real RustFS S3 Skill import (.zip -> .tar.zst), edit sandbox init, .gitignore pack deploy, symlink reject, and export', async () => {

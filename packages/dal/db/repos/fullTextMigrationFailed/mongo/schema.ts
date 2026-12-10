@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 
-// 旧版 getMongoModel('full_text_migration_failed', ...) 未传第 3 参数，Mongoose 默认复数化落库为 full_text_migration_faileds。
+/** @deprecated v4.18.0 全文索引迁入迁移失败表，仅保留历史记录（旧版 getMongoModel 未传第 3 参数，Mongoose 默认复数化落库为 full_text_migration_faileds）。 */
 export const FullTextMigrationFailedCollectionName = 'full_text_migration_faileds';
 
 export type FullTextMigrationFailedMongoDoc = {

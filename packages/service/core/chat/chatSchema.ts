@@ -60,11 +60,13 @@ const ChatSchema = new Schema({
     default: false
   },
   publishSource: { type: chatPublishSourceMongoSchema },
+  /** @deprecated 仅兼容历史未迁移会话与 Schema 约束，业务优先读取 `publishSource.type`。 */
   source: {
     type: String,
     required: true,
     enum: Object.values(ChatSourceEnum)
   },
+  /** @deprecated 仅兼容历史未迁移会话，业务优先由 `publishSource` 解析展示名称。 */
   sourceName: String,
   /** @deprecated 仅保留历史值，当前业务不再读写。 */
   shareId: String,

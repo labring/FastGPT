@@ -51,7 +51,6 @@ const mocks = vi.hoisted(() => ({
   findSandboxInstanceBySandboxIdAndSource:
     vi.fn<SandboxInstanceRepository['findBySandboxIdAndSource']>(),
   findSandboxInstanceBySource: vi.fn<SandboxInstanceRepository['findBySource']>(),
-  hasPendingLegacySandboxInstance: vi.fn<() => Promise<boolean>>(),
   updateSandboxInstanceRecordBySandboxId:
     vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
   assertSandboxAvailable: vi.fn(),
@@ -139,10 +138,6 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
   getSandboxClient: mocks.getSandboxClient
-}));
-
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy', () => ({
-  hasPendingLegacySandboxInstance: mocks.hasPendingLegacySandboxInstance
 }));
 
 vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
@@ -640,7 +635,6 @@ describe('skill edit runtime context and read-only query', () => {
       .fn<AgentSkillsVersionRepository['findByIdAndSkillId']>()
       .mockResolvedValue(createMockVersion());
     mocks.findSandboxInstanceBySource.mockResolvedValue(null);
-    mocks.hasPendingLegacySandboxInstance.mockResolvedValue(false);
   });
 
   it('checks permission before reading skill runtime context', async () => {
@@ -652,29 +646,7 @@ describe('skill edit runtime context and read-only query', () => {
     expect(mocks.findActiveSkillById).not.toHaveBeenCalled();
   });
 
-  it('throws 409 migration in progress error when v3 is empty and v2 has a pending legacy edit instance', async () => {
-    mocks.findSandboxInstanceBySource.mockResolvedValueOnce(null);
-    mocks.hasPendingLegacySandboxInstance.mockResolvedValueOnce(true);
-
-    await expect(
-      getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
-    ).rejects.toThrow(SandboxErrEnum.agentSandboxMigrationInProgress);
-    expect(mocks.hasPendingLegacySandboxInstance).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.skillEdit,
-      sourceId: 'skill-1'
-    });
-
-    mocks.findSandboxInstanceBySource.mockResolvedValueOnce(null);
-    mocks.hasPendingLegacySandboxInstance.mockResolvedValueOnce(false);
-    await expect(
-      getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
-    ).resolves.toMatchObject({
-      skillId: 'skill-1',
-      existingInstance: null
-    });
-  });
-
-  it('returns only a running v3 instance owned by the requested team and checks v2 gate when missing', async () => {
+  it('returns only a running v3 instance owned by the requested team', async () => {
     mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
       createResource('running', { teamId: 'team-1' })
     );
@@ -682,7 +654,6 @@ describe('skill edit runtime context and read-only query', () => {
     await expect(
       getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
     ).resolves.toMatchObject({ sandboxId: 'edit-debug-skill-1' });
-    expect(mocks.hasPendingLegacySandboxInstance).not.toHaveBeenCalled();
 
     const queryArg = mocks.findSandboxInstanceBySandboxIdAndSource.mock.calls[0][0];
     expect(queryArg).not.toHaveProperty('provider');
@@ -693,20 +664,8 @@ describe('skill edit runtime context and read-only query', () => {
     await expect(
       getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
     ).resolves.toBeUndefined();
-    expect(mocks.hasPendingLegacySandboxInstance).not.toHaveBeenCalled();
 
     mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(null);
-    mocks.hasPendingLegacySandboxInstance.mockResolvedValueOnce(true);
-    await expect(
-      getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
-    ).rejects.toThrow(SandboxErrEnum.agentSandboxMigrationInProgress);
-    expect(mocks.hasPendingLegacySandboxInstance).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.skillEdit,
-      sourceId: 'skill-1'
-    });
-
-    mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(null);
-    mocks.hasPendingLegacySandboxInstance.mockResolvedValueOnce(false);
     await expect(
       getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
     ).resolves.toBeUndefined();

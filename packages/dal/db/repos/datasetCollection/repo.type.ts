@@ -20,19 +20,8 @@ export const DatasetCollectionTreeNodeReadSchema = z.object({
 /** 集合权限树遍历所需的窄 DTO。 */
 export type DatasetCollectionTreeNodeDTO = z.infer<typeof DatasetCollectionTreeNodeReadSchema>;
 
-/** 历史 SYSTEM_ROOT 哨兵集合清理所需的窄 Read Schema。 */
-export const DatasetCollectionLegacySentinelReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  inheritPermission: optionalNullToUndefined(z.boolean())
-});
-/** 历史 SYSTEM_ROOT 哨兵集合清理所需的窄 DTO。 */
-export type DatasetCollectionLegacySentinelDTO = z.infer<
-  typeof DatasetCollectionLegacySentinelReadSchema
->;
-
 /**
- * API 知识库同步范围、权限物化与历史哨兵清理涉及的 DatasetCollection 持久化公开契约。
+ * API 知识库同步范围与权限物化涉及的 DatasetCollection 持久化公开契约。
  * 统一使用字符串实体 ID 与不透明 `DbSession`，不暴露底层驱动类型。
  */
 export type DatasetCollectionApiSyncRepository = {
@@ -64,24 +53,7 @@ export type DatasetCollectionApiSyncRepository = {
     datasetId: string;
     tx?: DbSession;
   }) => Promise<void>;
-  findLegacySystemRootSentinels: (params: {
-    datasetId: string;
-    apiFileId: string;
-    tx?: DbSession;
-  }) => Promise<DatasetCollectionLegacySentinelDTO[]>;
-  reparentLegacySystemRootChildren: (params: {
-    datasetId: string;
-    sentinelIds: string[];
-    independentSentinelIds: string[];
-    preserveIndependentSnapshot: boolean;
-    tx?: DbSession;
-  }) => Promise<number>;
   deleteByIds: (params: { collectionIds: string[]; tx?: DbSession }) => Promise<void>;
-  unsetLegacySystemRootParentRef: (params: {
-    datasetId: string;
-    apiFileParentId: string;
-    tx?: DbSession;
-  }) => Promise<void>;
 };
 
 /** 集合 ID 列表查询窄 Read Schema。 */

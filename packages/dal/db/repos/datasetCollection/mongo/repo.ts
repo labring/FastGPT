@@ -6,10 +6,8 @@ import type { DbSession } from '../../../types';
 import {
   DatasetCollectionDatasetIdReadSchema,
   DatasetCollectionIdReadSchema,
-  DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionTreeNodeReadSchema,
   type DatasetCollectionApiSyncRepository,
-  type DatasetCollectionLegacySentinelDTO,
   type DatasetCollectionSearchRepository,
   type DatasetCollectionTreeNodeDTO
 } from '../repo.type';
@@ -20,10 +18,9 @@ import {
 
 const DATASET_ID_PROJECTION = { _id: 0, datasetId: 1 } as const;
 const TREE_NODE_PROJECTION = { _id: 1, parentId: 1, inheritPermission: 1 } as const;
-const LEGACY_SENTINEL_PROJECTION = { _id: 1, teamId: 1, inheritPermission: 1 } as const;
 
 /**
- * dataset_collections 的 MongoDB 仓储实现（API 同步范围、权限物化与历史哨兵清理）。
+ * dataset_collections 的 MongoDB 仓储实现（API 同步范围与权限物化）。
  * 统一收口裸 Model 访问、`ObjectId` 转换与 `DbSession` 解包，出口经窄 Read Schema 归一化为 DTO。
  */
 export class MongoDatasetCollectionApiSyncRepository
@@ -178,84 +175,6 @@ export class MongoDatasetCollectionApiSyncRepository
     );
   }
 
-  /** 查询知识库下的历史 SYSTEM_ROOT 哨兵集合。 */
-  async findLegacySystemRootSentinels({
-    datasetId,
-    apiFileId,
-    tx
-  }: {
-    datasetId: string;
-    apiFileId: string;
-    tx?: DbSession;
-  }): Promise<DatasetCollectionLegacySentinelDTO[]> {
-    const readOpts = this.readOpts({ tx });
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) return [];
-
-    const rows = await this.model
-      .find(
-        {
-          datasetId: datasetOid,
-          apiFileId
-        },
-        LEGACY_SENTINEL_PROJECTION,
-        readOpts
-      )
-      .lean();
-
-    return this.parseList(rows, DatasetCollectionLegacySentinelReadSchema);
-  }
-
-  /** 将历史哨兵下的直接子节点重挂到知识库根，并按需固化原独立哨兵下的继承态快照。 */
-  async reparentLegacySystemRootChildren({
-    datasetId,
-    sentinelIds,
-    independentSentinelIds,
-    preserveIndependentSnapshot,
-    tx
-  }: {
-    datasetId: string;
-    sentinelIds: string[];
-    independentSentinelIds: string[];
-    preserveIndependentSnapshot: boolean;
-    tx?: DbSession;
-  }): Promise<number> {
-    const writeOpts = this.txOpts(tx);
-    const datasetObjectId = this.tryOid(datasetId);
-    const sentinelObjectIds = this.validUniqueOids(sentinelIds);
-    if (datasetObjectId === null || sentinelObjectIds.length === 0) return 0;
-
-    let reparented = 0;
-
-    if (preserveIndependentSnapshot && independentSentinelIds.length > 0) {
-      const independentObjectIds = this.validUniqueOids(independentSentinelIds);
-      if (independentObjectIds.length > 0) {
-        const res = await this.model.updateMany(
-          {
-            datasetId: datasetObjectId,
-            parentId: { $in: independentObjectIds },
-            inheritPermission: { $ne: false }
-          },
-          { $set: { parentId: null, inheritPermission: false } },
-          writeOpts
-        );
-        reparented += res.modifiedCount;
-      }
-    }
-
-    const restRes = await this.model.updateMany(
-      {
-        datasetId: datasetObjectId,
-        parentId: { $in: sentinelObjectIds }
-      },
-      { $set: { parentId: null } },
-      writeOpts
-    );
-    reparented += restRes.modifiedCount;
-
-    return reparented;
-  }
-
   /** 按 ID 批量删除集合记录。 */
   async deleteByIds({
     collectionIds,
@@ -269,30 +188,6 @@ export class MongoDatasetCollectionApiSyncRepository
     if (collectionOids.length === 0) return;
 
     await this.model.deleteMany({ _id: { $in: collectionOids } }, txOpts);
-  }
-
-  /** 清除集合上残留的历史 SYSTEM_ROOT apiFileParentId 引用。 */
-  async unsetLegacySystemRootParentRef({
-    datasetId,
-    apiFileParentId,
-    tx
-  }: {
-    datasetId: string;
-    apiFileParentId: string;
-    tx?: DbSession;
-  }): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) return;
-
-    await this.model.updateMany(
-      {
-        datasetId: datasetOid,
-        apiFileParentId
-      },
-      { $unset: { apiFileParentId: '' } },
-      txOpts
-    );
   }
 }
 

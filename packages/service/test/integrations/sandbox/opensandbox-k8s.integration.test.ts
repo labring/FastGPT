@@ -517,25 +517,19 @@ describe
       applyPvcManifest(foreignPvc, { 'helm.sh/chart': 'external-stack' });
       applyPvcManifest(unlabeledPvc);
 
-      await expect(
-        assertSessionVolumeExists(foreignPvc, { allowLegacyUnlabeled: true })
-      ).rejects.toThrow(/missing fastgpt-volume-manager ownership labels|volume-manager/);
-      await expect(deleteSessionVolume(foreignPvc, { allowLegacyUnlabeled: true })).rejects.toThrow(
+      await expect(assertSessionVolumeExists(foreignPvc)).rejects.toThrow(
+        /missing fastgpt-volume-manager ownership labels|volume-manager/
+      );
+      await expect(deleteSessionVolume(foreignPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
 
       await expect(ensureSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
-      await expect(
-        assertSessionVolumeExists(unlabeledPvc, { allowLegacyUnlabeled: true })
-      ).resolves.toBe(unlabeledPvc);
       await expect(deleteSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
-      await expect(
-        deleteSessionVolume(unlabeledPvc, { allowLegacyUnlabeled: true })
-      ).resolves.toBeUndefined();
 
       // 3. Terminating PVC 代次等待与删除前置 UID 校验
       await ensureSessionVolume(terminatingPvc);

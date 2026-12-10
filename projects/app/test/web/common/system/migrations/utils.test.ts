@@ -15,18 +15,32 @@ import {
 } from '@/web/common/system/migrations/utils';
 
 describe('getSystemMigrationErrorText', () => {
+  const withTestMigrationKey = (
+    migration: Record<string, string>,
+    name: string
+  ): Record<string, string> => ({
+    ...migration,
+    'migrations.test_prereq.name': name
+  });
   const resources = {
-    'zh-CN': { system_migration: zhMigration },
-    en: { system_migration: enMigration },
-    'zh-Hant': { system_migration: zhHantMigration },
-    'ko-KR': { system_migration: koMigration }
+    'zh-CN': {
+      system_migration: withTestMigrationKey(zhMigration, '初始化知识库向量索引')
+    },
+    en: {
+      system_migration: withTestMigrationKey(enMigration, 'Initialize dataset vector indexes')
+    },
+    'zh-Hant': {
+      system_migration: withTestMigrationKey(zhHantMigration, '初始化知識庫向量索引')
+    },
+    'ko-KR': {
+      system_migration: withTestMigrationKey(koMigration, '데이터셋 벡터 인덱스 초기화')
+    }
   };
   const error = {
     code: 409,
     message: 'system_migration:prerequisite_not_succeeded',
     data: {
-      prerequisiteNameKey:
-        'system_migration:migrations.20261022_initialize_dataset_vector_indexes.name'
+      prerequisiteNameKey: 'system_migration:migrations.test_prereq.name'
     }
   };
 
@@ -47,7 +61,7 @@ describe('getSystemMigrationErrorText', () => {
     const t = i18n.t.bind(i18n) as (key: string, options?: { name: string }) => string;
 
     expect(getSystemMigrationErrorText(error, t)).toBe(expected);
-    expect(getSystemMigrationErrorText(error, t)).not.toContain('20261022');
+    expect(getSystemMigrationErrorText(error, t)).not.toContain('test_prereq');
     expect(getSystemMigrationErrorText(new Error('Network failure'), t)).toBe('Network failure');
   });
 });

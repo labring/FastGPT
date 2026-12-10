@@ -4,15 +4,10 @@ import {
 } from '@fastgpt/global/common/system/network';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getSystemInstanceConfig } from './systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from './migrationCoverageLog';
 
 const { isInternalAddress, isInternalResolvedIP } = createInternalAddressChecker({
   checkInternalIp: () => {
     const value = getSystemInstanceConfig().security.checkInternalIp;
-    logInstanceConfigRead({
-      callsite: 'runtime.common.system.utils.isInternalAddress',
-      fields: [{ path: 'security.checkInternalIp', value }]
-    });
     return value;
   }
 });

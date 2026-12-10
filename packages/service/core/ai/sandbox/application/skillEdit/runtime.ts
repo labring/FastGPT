@@ -42,7 +42,6 @@ import {
 } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxClient } from '../runtime/client';
 import { getSandboxClient } from '../runtime/client';
-import { hasPendingLegacySandboxInstance } from '../../infrastructure/instance/legacy';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getSkillPackageMaxBytes } from '../../config';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
@@ -58,7 +57,6 @@ import { deploySkillPackage } from '../runtime/skill/prepare';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { createAgentSandboxMigrationInProgressError } from '../../error';
 
 const addLog = getLogger(LogCategories.MODULE.AI.AGENT);
 const EDIT_DEBUG_SANDBOX_SCENARIO = 'edit-debug';
@@ -135,16 +133,6 @@ export async function getSkillEditRuntimeContext(params: {
     sourceId: skillId,
     userId: ChatSourceTypeEnum.skillEdit
   });
-
-  if (
-    !existingInstance &&
-    (await hasPendingLegacySandboxInstance({
-      sourceType: ChatSourceTypeEnum.skillEdit,
-      sourceId: skillId
-    }))
-  ) {
-    throw createAgentSandboxMigrationInProgressError();
-  }
 
   return {
     skillId,
@@ -555,14 +543,6 @@ export async function getRunningSkillEditSandbox(params: { skillId: string; team
   });
 
   if (!sandboxInfo) {
-    if (
-      await hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: params.skillId
-      })
-    ) {
-      throw createAgentSandboxMigrationInProgressError();
-    }
     return;
   }
 

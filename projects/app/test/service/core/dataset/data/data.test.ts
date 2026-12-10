@@ -37,10 +37,8 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 };
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { jiebaSplit } from '@fastgpt/service/common/string/jieba/index';
+import { Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -185,32 +183,9 @@ const createMongoData = async ({
       }
     ]
   });
-  await injectRepo(DatasetDataTextRepoToken).upsertMany({
-    items: [
-      {
-        teamId: String(root.teamId),
-        datasetId: String(dataset._id),
-        collectionId: String(collection._id),
-        dataId: String(data._id),
-        fullTextToken: 'old token'
-      }
-    ]
-  });
 
   return { root, dataset, collection, data };
 };
-
-const getDatasetDataTextCollection = () =>
-  connectionMongo.connection.collection<{
-    teamId: Types.ObjectId;
-    datasetId: Types.ObjectId;
-    collectionId: Types.ObjectId;
-    dataId: Types.ObjectId;
-    fullTextToken?: string;
-  }>('dataset_data_texts');
-
-const findDatasetDataTextByDataId = (dataId: unknown) =>
-  getDatasetDataTextCollection().findOne({ dataId: new Types.ObjectId(String(dataId)) });
 
 const toDataItem = (
   data: Awaited<ReturnType<typeof MongoDatasetData.create>>
@@ -235,10 +210,7 @@ const toDataItem = (
   }) as DatasetDataItemType;
 
 describe('Dataset data service', () => {
-  const originalFullTextMigrationMode = serviceEnv.TMP_MIGRATE_FULL_TEXT;
-
   beforeEach(() => {
-    serviceEnv.TMP_MIGRATE_FULL_TEXT = true;
     serviceEnv.DATASET_SYNONYM_ENABLED = true;
     resetVectorMocks();
     mockGetVectors.mockClear();
@@ -255,7 +227,6 @@ describe('Dataset data service', () => {
   });
 
   afterAll(() => {
-    serviceEnv.TMP_MIGRATE_FULL_TEXT = originalFullTextMigrationMode;
     serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
   });
 
@@ -378,9 +349,6 @@ describe('Dataset data service', () => {
       expect(await MongoDatasetCollection.findById(collection._id).lean()).not.toHaveProperty(
         'training'
       );
-      expect(await findDatasetDataTextByDataId(data._id)).toMatchObject({
-        fullTextToken: await jiebaSplit({ text: 'old question' })
-      });
       // 已清理的失败任务不会再恢复旧答案或重新进入训练。
       await retry(data);
       const completed = await MongoDatasetData.findById(data._id).lean();
@@ -634,7 +602,7 @@ describe('Dataset data service', () => {
       });
     });
 
-    it('should create data, full-text tokens, indexes and remove dataset image ttl', async () => {
+    it('should create data, indexes and remove dataset image ttl', async () => {
       const { root, dataset, collection } = await createDatasetContext();
       const imageId = `dataset/${dataset._id}/image.png`;
       await injectRepo(S3TtlRepoToken).create({
@@ -668,7 +636,6 @@ describe('Dataset data service', () => {
       );
 
       const data = await MongoDatasetData.findById(result.insertId).lean();
-      const dataText = await findDatasetDataTextByDataId(result.insertId);
       const pendingKeys = await injectRepo(S3TtlRepoToken).findPendingKeys({
         bucketName: S3Buckets.private,
         keys: [imageId]
@@ -701,8 +668,6 @@ describe('Dataset data service', () => {
           })
         ])
       );
-      expect(dataText?.fullTextToken).toContain('question');
-      expect(dataText?.fullTextToken).toContain('answer');
       expect(pendingKeys).toEqual([]);
     });
 
@@ -870,8 +835,6 @@ describe('Dataset data service', () => {
       });
 
       const updatedData = await MongoDatasetData.findById(data._id).lean();
-      const updatedText = await findDatasetDataTextByDataId(data._id);
-      const expectedFullTextToken = await jiebaSplit({ text: 'new question\nnew answer' });
 
       expect(result.tokens).toBeGreaterThan(0);
       expect(updatedData?.q).toBe('new question');
@@ -901,8 +864,6 @@ describe('Dataset data service', () => {
         ])
       );
       expect(updatedData?.indexes).toHaveLength(3);
-      expect(updatedText?.dataId.toString()).toBe(String(data._id));
-      expect(updatedText?.fullTextToken).toBe(expectedFullTextToken);
       const deleteCall = mockVectorDelete.mock.calls[0]?.[0];
       expect(String(deleteCall?.teamId)).toBe(String(data.teamId));
       expect(deleteCall?.idList).toEqual(
@@ -1069,17 +1030,6 @@ describe('Dataset data service', () => {
             type: DatasetDataIndexTypeEnum.imageEmbedding,
             text: oldMarkdownImage,
             dataId: 'old_markdown_image'
-          }
-        ]
-      });
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            teamId: String(root.teamId),
-            datasetId: String(dataset._id),
-            collectionId: String(collection._id),
-            dataId: String(data._id),
-            fullTextToken: 'old token'
           }
         ]
       });
@@ -1250,11 +1200,6 @@ describe('Dataset data service', () => {
         data.indexes.map(({ text }) => text)
       );
       expect(updated?.indexes[2].dataId).toBe('old_image');
-      expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe(
-        await jiebaSplit({
-          text: `${options.enabled === false ? '退钱' : (options.currentTerm ?? '退款')}\n稳定文本`
-        })
-      );
       if (expected.length === 0) {
         expect(result.tokens).toBe(0);
         expect(updated?.indexes.map(({ dataId }) => dataId)).toEqual([
@@ -1379,60 +1324,6 @@ describe('Dataset data service', () => {
       }
     );
 
-    it.each([
-      { name: 'existing legacy body tokens', storedText: 'old question\nold answer' },
-      { name: 'missing record', storedText: undefined }
-    ])('upserts full-text storage during synonym rebuild: $name', async ({ storedText }) => {
-      const { data } = await createSynonymRebuildData({ previousVersion: 1 });
-      if (storedText !== undefined) {
-        await getDatasetDataTextCollection().updateOne(
-          { dataId: new Types.ObjectId(String(data._id)) },
-          {
-            $set: { fullTextToken: await jiebaSplit({ text: storedText }) }
-          }
-        );
-      } else {
-        await injectRepo(DatasetDataTextRepoToken).deleteByDataId({ dataId: String(data._id) });
-      }
-      await rebuildDatasetDataIndexes({
-        dataId: String(data._id),
-        model: visionEmbeddingModel,
-        diffSynonym: true
-      });
-      expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe(
-        await jiebaSplit({ text: '退款\n稳定文本' })
-      );
-      expect(mockVectorInsert).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ texts: ['退款'] })
-      );
-      expect((await MongoDatasetData.findById(data._id).lean())?.synonymVersion).toBe(2);
-    });
-
-    it('rolls back full-text changes together with the synonym version', async () => {
-      const { data } = await createSynonymRebuildData({ previousVersion: 1 });
-      const oldTokens = await jiebaSplit({ text: 'legacy body' });
-      await getDatasetDataTextCollection().updateOne(
-        { dataId: new Types.ObjectId(String(data._id)) },
-        {
-          $set: { fullTextToken: oldTokens }
-        }
-      );
-      await expect(
-        rebuildDatasetDataIndexes({
-          dataId: String(data._id),
-          model: visionEmbeddingModel,
-          diffSynonym: true,
-          commit: (write) =>
-            mongoSessionRun(async (session) => {
-              await write(session);
-              throw new Error('abort after full-text write');
-            })
-        })
-      ).rejects.toThrow('abort after full-text write');
-      expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe(oldTokens);
-      expect((await MongoDatasetData.findById(data._id).lean())?.synonymVersion).toBe(1);
-    });
-
     it.each([true, false])(
       'fully rebuilds without diff when switching models or synonyms are disabled (enabled=%s)',
       async (enabled) => {
@@ -1496,7 +1387,6 @@ describe('Dataset data service', () => {
         'old_stable',
         'old_image'
       ]);
-      expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe('old token');
     });
 
     it.each([true, false])('uses only the stored image index with vision=%s', async (vision) => {
@@ -1529,7 +1419,6 @@ describe('Dataset data service', () => {
           expect(updated?.indexes).toEqual([]);
           expect(mockGetVectors).not.toHaveBeenCalled();
         }
-        expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe('');
       } finally {
         Object.assign(getTestInstanceConfig().feature, { multipleDataToBase64: previousBase64 });
       }
@@ -1561,8 +1450,6 @@ describe('Dataset data service', () => {
         mockGetVectors.mock.calls.flatMap(([props]) => props.inputs.map((input) => input.input))
       ).toEqual(storedIndexes.map((index) => index.text));
       expect(mockCountPromptTokens).not.toHaveBeenCalled();
-      const fullText = await findDatasetDataTextByDataId(data._id);
-      expect(fullText?.fullTextToken).toBe(await jiebaSplit({ text: 'saved text\nsaved custom' }));
     });
 
     it('does not generate indexes from a body when the stored indexes are empty', async () => {
@@ -1653,9 +1540,6 @@ describe('Dataset data service', () => {
       });
       expect(await MongoDatasetData.findById(data._id).lean()).not.toHaveProperty(
         'synonymRebuildingVersion'
-      );
-      expect((await findDatasetDataTextByDataId(data._id))?.fullTextToken).toBe(
-        await jiebaSplit({ text: '退款' })
       );
     });
 
@@ -2031,7 +1915,7 @@ describe('Dataset data service', () => {
     const findPendingPrivateTtlKeys = (key: string) =>
       injectRepo(S3TtlRepoToken).findPendingKeys({ bucketName: S3Buckets.private, keys: [key] });
 
-    it('should delete data, full-text data, vectors, and schedule 60s S3 TTL in the same transaction', async () => {
+    it('should delete data, vectors, and schedule 60s S3 TTL in the same transaction', async () => {
       const { data } = await createMongoData({
         indexes: [
           {
@@ -2053,7 +1937,6 @@ describe('Dataset data service', () => {
       await deleteDatasetData(dataItem);
 
       expect(await MongoDatasetData.findById(data._id).lean()).toBeNull();
-      expect(await findDatasetDataTextByDataId(data._id)).toBeNull();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),

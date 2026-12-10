@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 
+/** @deprecated 历史集合标签集合名（v1），新业务已统一使用 `dataset_collection_tags_v2`。 */
 export const DatasetCollectionTagCollectionName = 'dataset_collection_tags';
 
 export type DatasetCollectionTagMongoDoc = {

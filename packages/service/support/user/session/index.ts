@@ -1,7 +1,6 @@
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../../common/system/migrationCoverageLog';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import type { SessionData } from '@fastgpt/dal/redis/session/account/schema';
 import { UserSessionTokenService } from './tokenService';
@@ -42,10 +41,6 @@ export const getUserSessionCount = async (userId: string) => {
 const delRedundantSession = async (userId: string) => {
   // 只读实例配置，至少为 1
   let maxSession = getSystemInstanceConfig().security.maxLoginSession;
-  logInstanceConfigRead({
-    callsite: 'runtime.support.user.session.delRedundantSession',
-    fields: [{ path: 'security.maxLoginSession', value: maxSession }]
-  });
   if (maxSession < 1) {
     maxSession = 1;
   }

@@ -29,8 +29,10 @@ export class SystemInstanceConfigManager {
     return getSystemInstanceConfig();
   }
 
-  /** 初始化与普通刷新遵循同一默认值合成规则，不检查迁移状态。 */
-  initialize() {
+  /** 初始化时若全部业务域为空则原子导入可选 defaultConfig.json，随后刷新发布配置快照。 */
+  async initialize() {
+    const { initializeInstanceConfigFromDefaultFile } = await import('./defaultConfig');
+    await initializeInstanceConfigFromDefaultFile();
     return this.refresh();
   }
 

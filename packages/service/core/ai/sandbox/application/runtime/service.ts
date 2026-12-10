@@ -6,7 +6,6 @@ import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/ca
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { isSandboxRuntimeImageMatched } from '@fastgpt/global/core/ai/sandbox/image';
-import { hasPendingLegacySandboxInstance } from '../../infrastructure/instance/legacy';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
   getOpenSandboxRuntimeConfig,
@@ -41,10 +40,7 @@ import { runSandboxLifecycleOperation } from '../lifecycle/runner';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from '../lifecycle/error';
 import { restoreArchivedSandboxWithinLease } from '../archive';
 import { stopSandboxResourceWithinLease } from '../resource';
-import {
-  createAgentSandboxInitializingError,
-  createAgentSandboxMigrationInProgressError
-} from '../../error';
+import { createAgentSandboxInitializingError } from '../../error';
 import type {
   SandboxClientQuery,
   SandboxRuntimeOptions,
@@ -171,9 +167,6 @@ async function prepareSandboxRuntime(params: {
   const owned = params.connection
     ? { teamId: params.connection.resource.teamId, resource: params.connection.resource }
     : await ensureSandboxTeamOwnership(query);
-  if (!owned.resource && (await hasPendingLegacySandboxInstance(query))) {
-    throw createAgentSandboxMigrationInProgressError();
-  }
 
   const matchesConfiguration = (resource: SandboxInstanceDTO) =>
     isSandboxRuntimeImageMatched(image, resource.image);
@@ -268,9 +261,6 @@ async function prepareSandboxRuntime(params: {
 
       let alreadyClaimed = false;
       if (!current) {
-        if (await hasPendingLegacySandboxInstance(query)) {
-          throw createAgentSandboxMigrationInProgressError();
-        }
         await checkSandboxQuota({ teamId: owned.teamId, current: null });
         const claimName = createSessionVolumeClaimName({
           sandboxId: query.sandboxId,

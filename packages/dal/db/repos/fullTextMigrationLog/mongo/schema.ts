@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 
+/** @deprecated v4.18.0 全文索引迁入迁移日志表，仅保留历史记录。 */
 export const FullTextMigrationLogCollectionName = 'full_text_migration_logs';
 
 export type FullTextMigrationLogMongoDoc = {

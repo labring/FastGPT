@@ -5,10 +5,7 @@ import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/per
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
-import {
-  createApiFileSourceResolver,
-  LEGACY_SYSTEM_ROOT_API_FILE_ID
-} from '@fastgpt/service/core/dataset/apiDataset/utils';
+import { createApiFileSourceResolver } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import {
   canShortCircuitCollectionPermission,
   getReadableCollectionIds
@@ -89,33 +86,20 @@ async function handler(
     '_id name apiFileId apiFileParentId parentId type syncChildren metadata'
   ).lean();
 
-  const legacySentinelIdSet = new Set(
-    collections
-      .filter((col) => col.apiFileId === LEGACY_SYSTEM_ROOT_API_FILE_ID)
-      .map((col) => String(col._id))
-  );
-  const hasLegacySystemRoot = legacySentinelIdSet.size > 0;
-  const effectiveCollections = collections.filter(
-    (col) => col.apiFileId !== LEGACY_SYSTEM_ROOT_API_FILE_ID
-  );
-  const { getSourceId } = createApiFileSourceResolver(effectiveCollections);
+  const { getSourceId } = createApiFileSourceResolver(collections);
 
   return GetApiDatasetSyncStateResponseSchema.parse({
-    syncAll: Boolean(dataset.syncAll) || hasLegacySystemRoot,
-    collections: effectiveCollections.flatMap((col) => {
+    syncAll: Boolean(dataset.syncAll),
+    collections: collections.flatMap((col) => {
       const idStr = String(col._id);
       if (readableIdSet && !readableIdSet.has(idStr)) return [];
       if (!col.apiFileId) return [];
       const sourceId = getSourceId(col);
       if (!sourceId) return [];
       const rawParentId = col.parentId ? String(col.parentId) : null;
-      // 不可读父目录或历史 SYSTEM_ROOT 哨兵的本地 ID 不向外暴露，归一化为根级 null。
+      // 不可读父目录的本地 ID 不向外暴露，归一化为根级 null。
       const parentId =
-        rawParentId &&
-        !legacySentinelIdSet.has(rawParentId) &&
-        (!readableIdSet || readableIdSet.has(rawParentId))
-          ? rawParentId
-          : null;
+        rawParentId && (!readableIdSet || readableIdSet.has(rawParentId)) ? rawParentId : null;
       return [
         {
           collectionId: idStr,

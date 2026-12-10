@@ -17,10 +17,20 @@ const mocks = vi.hoisted(() => ({
   getInitConfig: vi.fn(),
   initSystemUser: vi.fn(),
   runCoreOceanBaseDdlMigrations: vi.fn(),
-  actualGetInitConfig: undefined as undefined | ((options?: any) => Promise<void>)
+  actualGetInitConfig: undefined as undefined | ((options?: any) => Promise<void>),
+  systemMigrations: [] as any[]
 }));
 
 // 隔离外部依赖和消费者；启动编排、迁移 runner 与 MongoDB 事务使用实际实现。
+vi.mock('@/migration/registry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/migration/registry')>();
+  return {
+    ...actual,
+    get systemMigrations() {
+      return mocks.systemMigrations;
+    }
+  };
+});
 vi.mock('process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('process')>()),
   exit: mocks.exit
@@ -139,6 +149,7 @@ afterEach(async () => {
   runner?.stop();
   await runner?.tick();
   global.systemMigrationRunner = undefined;
+  mocks.systemMigrations = [];
   mocks.getInitConfig.mockReset();
   mocks.initSystemUser.mockReset();
   mocks.runCoreOceanBaseDdlMigrations.mockReset();
@@ -147,12 +158,70 @@ afterEach(async () => {
 });
 
 describe('registerNodeInstrumentation', () => {
+  const buildTestMigrations = (ids: {
+    blockingId?: string;
+    onBlocking?: () => Promise<void>;
+    backgroundId?: string;
+  }) => [
+    ...(ids.blockingId
+      ? [
+          {
+            id: ids.blockingId,
+            version: '4.18.0',
+            nameKey: 'test',
+            descriptionKey: 'test',
+            resultKey: 'test',
+            blockStartup: true,
+            progressSteps: [{ key: 'apply', labelKey: 'step' }],
+            run: async ({ reportProgress }: any) => {
+              await ids.onBlocking?.();
+              await reportProgress({
+                key: 'apply',
+                status: SystemMigrationStatusEnum.succeeded
+              });
+            }
+          }
+        ]
+      : []),
+    ...(ids.backgroundId
+      ? [
+          {
+            id: ids.backgroundId,
+            version: '4.18.0',
+            nameKey: 'test',
+            descriptionKey: 'test',
+            resultKey: 'test',
+            independent: true,
+            progressSteps: [{ key: 'backfill', labelKey: 'step' }],
+            run: async ({ reportProgress }: any) => {
+              await MongoChat.collection.bulkWrite([
+                {
+                  updateMany: {
+                    filter: { publishSource: { $exists: false } },
+                    update: { $set: { publishSource: { type: 'api' } } }
+                  }
+                }
+              ]);
+              await reportProgress({
+                key: 'backfill',
+                status: SystemMigrationStatusEnum.succeeded
+              });
+            }
+          }
+        ]
+      : [])
+  ];
+
   it('ignores retired migration failures and starts business while current background work runs', async () => {
     vi.clearAllMocks();
     mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
     setTestLicenseActive(true);
     const migrationId = '20261104_backfill_chat_publish_source';
     const legacyMigrationId = '20260903_migrate_legacy_system_models';
+    mocks.systemMigrations = buildTestMigrations({
+      blockingId: '20261116_migrate_system_configs',
+      backgroundId: migrationId
+    });
     await getMigrationStateCollection().insertMany([
       {
         _id: legacyMigrationId,
@@ -271,6 +340,10 @@ describe('registerNodeInstrumentation', () => {
       setTestLicenseActive(true);
       const migrationId = '20261104_backfill_chat_publish_source';
       const legacyMigrationId = '20260903_migrate_legacy_system_models';
+      mocks.systemMigrations = buildTestMigrations({
+        blockingId: '20261116_migrate_system_configs',
+        backgroundId: migrationId
+      });
       await getMigrationStateCollection().insertMany([
         {
           _id: legacyMigrationId,
@@ -363,6 +436,24 @@ describe('registerNodeInstrumentation', () => {
     vi.clearAllMocks();
     mocks.loadModels.mockReset();
     mocks.reloadModels.mockReset();
+    mocks.systemMigrations = buildTestMigrations({
+      blockingId: '20261116_migrate_system_configs',
+      onBlocking: async () => {
+        await getSystemInstanceConfigCollection().updateOne(
+          { domain: 'subservice' },
+          {
+            $set: {
+              'overrides.agentSandbox.proxy': {
+                wsUrl: process.env.AGENT_SANDBOX_PROXY_URL,
+                previewUrl: process.env.AGENT_SANDBOX_PREVIEW_PROXY_URL,
+                secret: process.env.AGENT_SANDBOX_PROXY_SECRET
+              }
+            },
+            $inc: { revision: 1 }
+          }
+        );
+      }
+    });
     const previousSnapshot = global.systemInstanceConfig;
     mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
     setTestLicenseActive(true);

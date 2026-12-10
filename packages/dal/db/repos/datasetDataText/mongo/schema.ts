@@ -1,6 +1,7 @@
 import { Schema, type Types } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 
+/** @deprecated 4.18.0 迁移前旧版 MongoDB 全文索引集合（保留历史表定义，不再执行运行期双写或回退读）。 */
 export const DatasetDataTextCollectionName = 'dataset_data_texts';
 
 export type DatasetDataTextMongoDoc = {

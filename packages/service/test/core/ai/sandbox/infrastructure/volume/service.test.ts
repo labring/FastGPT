@@ -285,33 +285,6 @@ describe('sandbox volume service', () => {
     ).toBeUndefined();
   });
 
-  it('forwards allowLegacyUnlabeled on deleteSessionVolume only for claimNames under the configured prefix', async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      status: 204,
-      text: async () => ''
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await deleteSessionVolume('fastgpt-session-legacy-1', { allowLegacyUnlabeled: true });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://volume-manager.local/v1/volumes/fastgpt-session-legacy-1?allowLegacyUnlabeled=true',
-      expect.objectContaining({
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer volume-token' }
-      })
-    );
-
-    await deleteSessionVolume('foreign-claim-1', { allowLegacyUnlabeled: true });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://volume-manager.local/v1/volumes/foreign-claim-1',
-      expect.objectContaining({
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer volume-token' }
-      })
-    );
-  });
-
   it('assertSessionVolumeExists calls read-only GET endpoint and throws on 404 or mismatched claimName', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
@@ -321,28 +294,11 @@ describe('sandbox volume service', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(
-      assertSessionVolumeExists('fastgpt-session-legacy-1', { allowLegacyUnlabeled: true })
-    ).resolves.toBe('fastgpt-session-legacy-1');
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://volume-manager.local/v1/volumes/fastgpt-session-legacy-1?allowLegacyUnlabeled=true',
-      expect.objectContaining({
-        method: 'GET',
-        headers: { Authorization: 'Bearer volume-token' }
-      })
+    await expect(assertSessionVolumeExists('fastgpt-session-legacy-1')).resolves.toBe(
+      'fastgpt-session-legacy-1'
     );
-
-    fetchMock.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ claimName: 'foreign-claim-1' }),
-      text: async () => ''
-    });
-    await expect(
-      assertSessionVolumeExists('foreign-claim-1', { allowLegacyUnlabeled: true })
-    ).resolves.toBe('foreign-claim-1');
     expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://volume-manager.local/v1/volumes/foreign-claim-1',
+      'http://volume-manager.local/v1/volumes/fastgpt-session-legacy-1',
       expect.objectContaining({
         method: 'GET',
         headers: { Authorization: 'Bearer volume-token' }

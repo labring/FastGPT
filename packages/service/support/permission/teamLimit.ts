@@ -18,7 +18,6 @@ import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
 
 /** 将应用类型映射为配额锁对应的资源域，确保普通应用、工具与文件夹互不阻塞。 */
 export const getAppQuotaResource = (type: AppTypeEnum): 'app' | 'tool' | 'appFolder' => {
@@ -101,10 +100,6 @@ export const checkTeamDatasetFolderLimit = async ({
     type: DatasetTypeEnum.folder
   });
   const maxDatasetFolderAmount = getSystemInstanceConfig().resource.datasetFolderMaxAmount;
-  logInstanceConfigRead({
-    callsite: 'runtime.support.permission.teamLimit.checkTeamDatasetFolderLimit',
-    fields: [{ path: 'resource.datasetFolderMaxAmount', value: maxDatasetFolderAmount }]
-  });
   if (folderCount + amount > maxDatasetFolderAmount) {
     return Promise.reject(TeamErrEnum.datasetFolderAmountNotEnough);
   }
@@ -166,10 +161,6 @@ export const checkTeamAppTypeLimit = async ({
       }
     });
     const maxAppFolderAmount = getSystemInstanceConfig().resource.appFolderMaxAmount;
-    logInstanceConfigRead({
-      callsite: 'runtime.support.permission.teamLimit.checkTeamAppTypeLimit',
-      fields: [{ path: 'resource.appFolderMaxAmount', value: maxAppFolderAmount }]
-    });
     if (folderCount + amount > maxAppFolderAmount) {
       return Promise.reject(TeamErrEnum.appFolderAmountNotEnough);
     }

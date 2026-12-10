@@ -22,7 +22,6 @@ import { datasetCollectionSelectField, datasetDataSelectField } from './constant
 import { buildSearchResultItem, concatRecallLists } from './result';
 import { getDatasetVectorSearchData } from '../../vectorData/service';
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../../../common/system/migrationCoverageLog';
 import {
   recordDatasetVectorRoutePerf,
   trackDatasetSearchStage
@@ -224,10 +223,6 @@ export const embeddingRecall = async ({
     HNSW_EF_SEARCH_MAX,
     Math.max(HNSW_EF_SEARCH_MIN, configuredHnswEfSearch)
   );
-  logInstanceConfigRead({
-    callsite: 'runtime.core.dataset.search.embeddingRecall',
-    fields: [{ path: 'vector.hnswEfSearch', value: configuredHnswEfSearch }]
-  });
 
   // 多个文本/图片 query 共用路由快照，避免每个向量都重复查询计数及索引状态。
   const datasetVectorData = await trackDatasetSearchStage('vectorRoute', () =>

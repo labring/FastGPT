@@ -2,7 +2,6 @@ import {
   getSystemInstanceConfig,
   getSystemConfigRuntimeState
 } from './systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from './migrationCoverageLog';
 import { serviceEnv } from '../../env';
 import { isLicenseActive } from '@fastgpt/global/common/system/license/utils';
 
@@ -22,10 +21,6 @@ export const isProVersion = () =>
  */
 export const getServiceRequestMaxContentLength = () => {
   const value = getSystemInstanceConfig().resource.serviceRequestMaxContentLength;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.system.constants.getServiceRequestMaxContentLength',
-    fields: [{ path: 'resource.serviceRequestMaxContentLength', value }]
-  });
   return value * 1024 * 1024;
 };
 
@@ -35,10 +30,6 @@ export const getServiceRequestMaxContentLength = () => {
  */
 export const getMultipleDataToBase64 = () => {
   const value = getSystemInstanceConfig().feature.multipleDataToBase64;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.system.constants.getMultipleDataToBase64',
-    fields: [{ path: 'feature.multipleDataToBase64', value }]
-  });
   return value;
 };
 
@@ -48,10 +39,6 @@ export const getMultipleDataToBase64 = () => {
  */
 export const getPasswordLoginMinuteLimitCount = () => {
   const value = getSystemInstanceConfig().security.passwordLoginMinuteLimitCount;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.system.constants.getPasswordLoginMinuteLimitCount',
-    fields: [{ path: 'security.passwordLoginMinuteLimitCount', value }]
-  });
   return value;
 };
 

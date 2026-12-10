@@ -13,7 +13,6 @@ import { parseFromSangfor, useSangforParse } from '../../../thirdProvider/sangfo
 import { requestMultipartDocumentParse } from './customPdf';
 import { readRawContentFromBuffer, readRawContentFromSource } from '../../../worker/function';
 import { getLogger, LogCategories } from '../../logger';
-import { logInstanceConfigRead } from '../../system/migrationCoverageLog';
 import { getImageBuffer } from '../image/utils';
 import { uploadParsedPdfImage } from './image';
 import { getPdfEnhancedParseTimeoutMs } from '../parseTimeout';
@@ -408,46 +407,6 @@ const readFileContent = async ({
     // 运行期只使用实例配置中的 provider 和凭据，不读取历史 ENV。
     const documentParse = getSystemInstanceConfig().providers.documentParse;
     const provider = documentParse.provider;
-
-    logInstanceConfigRead({
-      callsite: 'runtime.common.file.read.pdfParseFn',
-      source: 'instance-config',
-      fields: [
-        { path: 'providers.documentParse.provider', value: provider },
-        {
-          path: 'providers.documentParse.customPdf.url',
-          value: documentParse.customPdf.url
-        },
-        {
-          path: 'providers.documentParse.customPdf.key',
-          value: documentParse.customPdf.key
-        },
-        {
-          path: 'providers.documentParse.customPdf.somarkBaseUrl',
-          value: documentParse.customPdf.somarkBaseUrl
-        },
-        {
-          path: 'providers.documentParse.customPdf.somarkApiKey',
-          value: documentParse.customPdf.somarkApiKey
-        },
-        {
-          path: 'providers.documentParse.customPdf.textinAppId',
-          value: documentParse.customPdf.textinAppId
-        },
-        {
-          path: 'providers.documentParse.customPdf.textinSecretCode',
-          value: documentParse.customPdf.textinSecretCode
-        },
-        {
-          path: 'providers.documentParse.customPdf.timeoutSeconds',
-          value: documentParse.customPdf.timeoutSeconds
-        },
-        {
-          path: 'providers.documentParse.customPdf.doc2xKey',
-          value: documentParse.customPdf.doc2xKey
-        }
-      ]
-    });
 
     switch (provider) {
       case 'customPdf':

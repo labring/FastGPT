@@ -3,13 +3,11 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { parseRepoRow, parseRepoRows } from '@fastgpt/dal/db/parse';
 import {
-  DatasetLegacySystemRootMetaReadSchema,
   DatasetPermissionLockReadSchema,
   DatasetPermissionSyncContextReadSchema
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import {
   DatasetCollectionDatasetIdReadSchema,
-  DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionTreeNodeReadSchema
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { UserLookupReadSchema } from '@fastgpt/dal/db/repos/user/repo.type';
@@ -76,21 +74,6 @@ describe('API dataset DAL narrow read schemas', () => {
         permissionSync: true
       }
     });
-
-    expect(
-      parseRepoRow({
-        table: 'datasets',
-        schema: DatasetLegacySystemRootMetaReadSchema,
-        row: {
-          _id: { toString: () => datasetId },
-          teamId: { toString: () => teamId }
-        }
-      })
-    ).toEqual({
-      _id: datasetId,
-      teamId,
-      collectionPermissionEnabled: undefined
-    });
   });
 
   it('fails fast with DbRecordCorruptedError on corrupted dataset lock record', () => {
@@ -108,11 +91,10 @@ describe('API dataset DAL narrow read schemas', () => {
     expect(logger.error).toHaveBeenCalledTimes(1);
   });
 
-  it('normalizes collection tree, sentinel, and datasetId read projections', () => {
+  it('normalizes collection tree and datasetId read projections', () => {
     const id1 = createEntityId();
     const id2 = createEntityId();
     const parentId = createEntityId();
-    const teamId = createEntityId();
     const datasetId = createEntityId();
 
     expect(
@@ -140,20 +122,6 @@ describe('API dataset DAL narrow read schemas', () => {
       { _id: id1, parentId, inheritPermission: false },
       { _id: id2, parentId: null, inheritPermission: undefined }
     ]);
-
-    expect(
-      parseRepoRows({
-        table: 'dataset_collections',
-        schema: DatasetCollectionLegacySentinelReadSchema,
-        rows: [
-          {
-            _id: { toString: () => id1 },
-            teamId: { toString: () => teamId },
-            inheritPermission: null
-          }
-        ]
-      })
-    ).toEqual([{ _id: id1, teamId, inheritPermission: undefined }]);
   });
 
   it('normalizes subject lookup rows and skips corrupted list entries', () => {

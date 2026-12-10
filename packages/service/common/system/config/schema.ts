@@ -3,11 +3,9 @@ import { defineIndex, connectionMongo, getMongoModel } from '../../../common/mon
 import { SystemConfigsTypeMap } from '@fastgpt/global/common/system/config/constants';
 
 /**
- * Mongo-legacy 历史配置集合（`systemConfigs`）。
+ * @deprecated Mongo-legacy 历史配置集合（`systemConfigs`）。自 v4.18.0 起已迁移至 `system_instance_configs`，不再作为运行时存储。
  *
- * 仅用于兼容历史 Mongo 版本向 `system_instance_configs` 升级迁移与迁移前只读审计；
- * 不再作为运行时业务存储，不迁入业务 DAL 仓储，也不在 OceanBase 中建表。
- * 在无伴生历史 Mongo 源的纯 OceanBase 模式下，迁移与巡检路径必须跳过本集合查询；伴生 Mongo 混合模式按 `hasLegacyMongoSource` 继续读取迁移。
+ * 仅保留集合定义以维持兼容，不迁入业务 DAL 仓储，也不在 OceanBase 中建表。
  */
 const { Schema } = connectionMongo;
 

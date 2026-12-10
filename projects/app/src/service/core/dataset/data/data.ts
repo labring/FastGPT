@@ -14,7 +14,6 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
@@ -113,7 +112,6 @@ type RebuildDatasetDataIndexesProps = {
  *
  * 这个类负责协调一条 dataset data 相关的多份存储：
  * - MongoDatasetData：主数据、Q/A、indexes、历史记录
- * - dataset_data_texts（FullTextStore）：兼容窗口内的全文检索 token
  * - 向量库：每个 index 对应的向量与全文检索词项记录
  * - S3：图片数据的生命周期或删除
  *
@@ -268,20 +266,6 @@ export class DatasetDataOperation {
           insertId = String(_id);
 
           const tx = bridgeClientSessionToDbSession(mongoSession);
-          await getFullTextStore().write(
-            [
-              {
-                teamId: String(teamId),
-                datasetId: String(datasetId),
-                collectionId: String(collectionId),
-                dataId: String(_id),
-                fullText:
-                  synonymContext?.transformText(`${indexQ}\n${a}`.trim()) ??
-                  `${indexQ}\n${a}`.trim()
-              }
-            ],
-            tx
-          );
           await assertSynonymContextCurrent();
           await persistChunkImageReferences({
             teamId: String(teamId),
@@ -478,21 +462,6 @@ export class DatasetDataOperation {
             throw new Error('数据已变化，请重试索引更新');
           }
 
-          await getFullTextStore().write(
-            [
-              {
-                teamId,
-                datasetId,
-                collectionId,
-                dataId: String(mongoData._id),
-                fullText:
-                  synonymContext?.transformText(`${nextQ}\n${nextA}`.trim()) ??
-                  `${nextQ}\n${nextA}`.trim()
-              }
-            ],
-            tx
-          );
-
           await persistChunkImageReferences({
             teamId,
             datasetId,
@@ -665,23 +634,6 @@ export class DatasetDataOperation {
             { session }
           );
           if (result.matchedCount !== 1) throw new Error('数据已变化，请重试索引更新');
-
-          const fullText = indexes
-            .filter((index) => index.type !== DatasetDataIndexTypeEnum.imageEmbedding)
-            .map((index) => index.text)
-            .join('\n');
-          await getFullTextStore().write(
-            [
-              {
-                teamId,
-                datasetId,
-                collectionId,
-                dataId: String(mongoData._id),
-                fullText: synonymContext?.transformText(fullText) ?? fullText
-              }
-            ],
-            bridgeClientSessionToDbSession(session)
-          );
         }
       });
     } catch (error) {
@@ -890,21 +842,6 @@ export class DatasetDataOperation {
           throw new Error('数据已变化，请重试索引更新');
         }
 
-        await getFullTextStore().write(
-          [
-            {
-              teamId,
-              datasetId,
-              collectionId,
-              dataId: String(mongoData._id),
-              fullText:
-                synonymContext?.transformText(`${nextQ}\n${nextA}`.trim()) ??
-                `${nextQ}\n${nextA}`.trim()
-            }
-          ],
-          tx
-        );
-
         await persistChunkImageReferences({
           teamId,
           datasetId,
@@ -973,7 +910,6 @@ export class DatasetDataOperation {
         const tx = bridgeClientSessionToDbSession(session);
         const inTraining = await touchDatasetTrainingRound(data, tx);
         await MongoDatasetData.deleteOne({ _id: data.id }, { session });
-        await getFullTextStore().deleteByDataId(data.id, tx);
 
         // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。

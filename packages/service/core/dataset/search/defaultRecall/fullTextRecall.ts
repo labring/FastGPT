@@ -6,10 +6,8 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { readFromSecondary } from '../../../../common/mongo/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { getFullTextProvider } from '../../../../common/vectorDB/fullText/config';
 import { MongoDatasetCollection } from '../../collection/schema';
 import { MongoDatasetData } from '../../data/schema';
-import { getFullTextStore } from '../../data/textStore';
 import { searchVectorFullTextDocs } from '../../fullText/store';
 import type { FullTextSearchItem } from '../../../../common/vectorDB/type';
 import { datasetCollectionSelectField, datasetDataSelectField } from './constant';
@@ -192,8 +190,7 @@ const buildResultsFromRecallItems = async ({
 
 /**
  * 执行 full-text 召回并按 query 来源分组返回。
- * 全部 6 种向量库统一经 VectorControllerType.fullTextRecall 召回，业务层单次反查 MongoDatasetData 完成映射与去重（与 embeddingRecall 对称）；
- * 兼容模式开启时回落旧 Mongo 全文集合。
+ * 全部向量库统一经 VectorControllerType.fullTextRecall 召回，业务层单次反查 MongoDatasetCollection 完成映射与去重（与 embeddingRecall 对称）。
  */
 export const fullTextRecall = async ({
   teamId,
@@ -232,22 +229,17 @@ export const fullTextRecall = async ({
     };
   }
 
-  const useLegacyMongo = getFullTextProvider() === 'legacy-mongo';
-  const legacyStore = useLegacyMongo ? getFullTextStore() : undefined;
   const taskItems = await trackDatasetSearchStage('fullTextRecall', () =>
     Promise.all(
       queryTasks.map(async ({ source, query }) => {
-        const searchProps = {
+        const items: FullTextRecallHitItem[] = await searchVectorFullTextDocs({
           teamId,
           datasetIds,
           query,
           limit,
           forbidCollectionIdList,
           filterCollectionIdList
-        };
-        const items: FullTextRecallHitItem[] = legacyStore
-          ? await legacyStore.search(searchProps)
-          : await searchVectorFullTextDocs(searchProps);
+        });
         return { source, items };
       })
     )

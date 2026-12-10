@@ -30,7 +30,6 @@ import { clampQueryLimit, dedupeNonEmptyStrings, PersistedDateSchema } from '../
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  CreateSandboxArchivedWriteSchema,
   CreateSandboxProvisioningWriteSchema,
   extractSandboxVolumeClaimNamesFromDoc,
   SandboxArchiveCandidateCursorSchema,
@@ -41,7 +40,6 @@ import {
   type AdvanceSandboxOperationInput,
   type ClaimSandboxOperationInput,
   type CompleteSandboxOperationInput,
-  type CreateSandboxArchivedWriteInput,
   type CreateSandboxProvisioningWriteInput,
   type FindSandboxArchiveCandidatesInput,
   type FindSandboxOpsInstancesPageInput,
@@ -525,85 +523,6 @@ export class MongoSandboxInstanceRepository
         ...(tx ? { tx } : {})
       });
       return { instance: existing, created: false };
-    }
-  }
-
-  async insertArchivedIfAbsent({
-    data,
-    tx
-  }: { data: CreateSandboxArchivedWriteInput } & DbWriteOptions): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const parsed = CreateSandboxArchivedWriteSchema.parse(data);
-    const now = new Date();
-    const insertDoc: Record<string, unknown> = {
-      ...(parsed._id !== undefined ? { _id: this.oid(parsed._id) } : {}),
-      provider: SANDBOX_PROVIDER,
-      sandboxId: parsed.sandboxId,
-      sourceType: parsed.sourceType,
-      sourceId: parsed.sourceId,
-      userId: parsed.userId,
-      ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
-      status: SandboxInstanceStatusEnum.archived,
-      createdAt: parsed.createdAt ?? now,
-      lastActiveAt: parsed.lastActiveAt ?? now,
-      ...(parsed.limit !== undefined && Object.keys(parsed.limit).length > 0
-        ? { limit: parsed.limit }
-        : {}),
-      ...(parsed.versionId !== undefined ? { versionId: parsed.versionId } : {}),
-      storage: {
-        archive: parsed.archive
-      }
-    };
-
-    try {
-      const result = await this.withUniqueConflict(() =>
-        this.model.updateOne(
-          {
-            sourceType: parsed.sourceType,
-            sourceId: parsed.sourceId,
-            userId: parsed.userId
-          },
-          {
-            $setOnInsert: insertDoc
-          },
-          {
-            upsert: true,
-            ...txOpts
-          }
-        )
-      );
-      return (result.upsertedCount ?? 0) > 0;
-    } catch (error) {
-      if (!isDbUniqueConflictError(error)) {
-        throw error;
-      }
-      const isExpectedConflict =
-        this.isUniqueConflictOnFields({
-          error,
-          fields: ['sourceType', 'sourceId', 'userId'],
-          strict: true
-        }) ||
-        this.isUniqueConflictOnFields({
-          error,
-          fields: ['provider', 'sandboxId'],
-          strict: true
-        }) ||
-        (parsed._id !== undefined &&
-          this.isUniqueConflictOnFields({
-            error,
-            fields: ['_id'],
-            strict: true
-          }));
-      if (!isExpectedConflict) {
-        throw error;
-      }
-      if (this.isInActiveTransaction(txOpts)) {
-        throw new DbTransactionConflictError(
-          error,
-          `${this.tableName} concurrent insertArchivedIfAbsent conflict inside transaction`
-        );
-      }
-      return false;
     }
   }
 

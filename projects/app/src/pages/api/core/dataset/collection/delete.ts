@@ -2,10 +2,7 @@ import { findCollectionAndChild } from '@fastgpt/service/core/dataset/collection
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import {
-  createApiFileSourceResolver,
-  LEGACY_SYSTEM_ROOT_API_FILE_ID
-} from '@fastgpt/service/core/dataset/apiDataset/utils';
+import { createApiFileSourceResolver } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { disableApiDatasetSyncAllInSession } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
@@ -148,15 +145,12 @@ async function handler(req: ApiRequestProps) {
   // 1. 删除任意有效 API 文件或目录都会关闭知识库级全量同步开关（Dataset.syncAll = false）；
   // 2. 依据同步计划使用的远端记录身份（带子文档正文优先对应存活的 doc#dir，否则对应存活的 apiFileParentId 目录）
   //    将实际决定新增准入的存活 API 目录置为 syncChildren = false，避免移入自建目录连删漏停或 doc#dir 正文误停外层。
-  const deletingApiCollections = collections.filter(
-    (item) => item.apiFileId && item.apiFileId !== LEGACY_SYSTEM_ROOT_API_FILE_ID
-  );
+  const deletingApiCollections = collections.filter((item) => Boolean(item.apiFileId));
 
   // delete
   await mongoSessionRun(async (session) => {
     const disableFolderIds = new Set<string>();
     const disableSyncAllDatasetIds = new Set<string>();
-    let hasLegacySystemRootRefs = false;
 
     if (deletingApiCollections.length > 0) {
       const deletingIdSet = new Set(collections.map((item) => String(item._id)));
@@ -171,12 +165,6 @@ async function handler(req: ApiRequestProps) {
         .session(session)
         .lean();
 
-      hasLegacySystemRootRefs = datasetApiCollections.some(
-        (item) =>
-          item.apiFileId === LEGACY_SYSTEM_ROOT_API_FILE_ID ||
-          item.apiFileParentId === LEGACY_SYSTEM_ROOT_API_FILE_ID
-      );
-
       const { getSourceId, isDerivedFolder } = createApiFileSourceResolver(datasetApiCollections);
       const survivingFolderIdsBySourceId = new Map<string, string[]>();
       const survivingDerivedFolderIdsBySourceId = new Map<string, string[]>();
@@ -185,7 +173,7 @@ async function handler(req: ApiRequestProps) {
         if (item.type !== DatasetCollectionTypeEnum.folder) continue;
         if (deletingIdSet.has(String(item._id))) continue;
         const sourceId = getSourceId(item);
-        if (!sourceId || sourceId === LEGACY_SYSTEM_ROOT_API_FILE_ID) continue;
+        if (!sourceId) continue;
 
         const id = String(item._id);
         const list = survivingFolderIdsBySourceId.get(sourceId) ?? [];
@@ -213,7 +201,7 @@ async function handler(req: ApiRequestProps) {
         }
 
         const remoteParentId = item.apiFileParentId;
-        if (!remoteParentId || remoteParentId === LEGACY_SYSTEM_ROOT_API_FILE_ID) continue;
+        if (!remoteParentId) continue;
         const survivingParentIds = survivingFolderIdsBySourceId.get(remoteParentId);
         if (survivingParentIds?.length) {
           for (const id of survivingParentIds) {
@@ -244,13 +232,11 @@ async function handler(req: ApiRequestProps) {
 
     if (disableSyncAllDatasetIds.size > 0) {
       const tx = bridgeClientSessionToDbSession(session);
-      // 与关闭 syncAll、暂停目录共用同一状态转换入口：关闭全量同步并按需拆除存量 SYSTEM_ROOT 哨兵。
       for (const dsId of disableSyncAllDatasetIds) {
         await disableApiDatasetSyncAllInSession({
           teamId,
           datasetId: dsId,
-          tx,
-          cleanLegacySystemRoot: hasLegacySystemRootRefs
+          tx
         });
       }
     }

@@ -18,7 +18,6 @@ import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter
 import { getAgentSandboxProxyConfig } from '../config';
 import { getSandboxStaticRuntimePaths } from '../infrastructure/opensandbox/runtimeProfile';
 import { resolveSandboxRuntimePath, trimSandboxPathRight } from '../utils';
-import { parseLegacySandboxPreviewCredential } from '../legacy';
 const SANDBOX_PREVIEW_SESSION_KEY_PREFIX = 'sandbox:preview';
 const CREATE_SANDBOX_PREVIEW_SESSION_SCRIPT = `
 redis.call("zremrangebyscore", KEYS[1], "-inf", ARGV[1])
@@ -95,43 +94,20 @@ export async function createSandboxPreviewSession(context: SandboxPreviewSession
 }
 
 /**
- * 解析 Preview session，支持以下两种凭证及 Redis key 格式。
- *
- * 新格式：随机 sessionId，不携带 Sandbox 信息。
+ * 解析 Preview session。
  * - 凭证：`a12345678901234567890123`
  * - URL：`/preview/a12345678901234567890123/dist/index.html`
  * - Redis key：`sandbox:preview:session:a12345678901234567890123`
- *
- * 旧格式：`sandboxId:sessionId`，sandboxId 也支持 `skilledit-<16 位小写 hex>`。
- * - 凭证：`app-0123456789abcdef:a12345678901234567890123`
- * - URL：`/preview/app-0123456789abcdef/a12345678901234567890123/dist/index.html`
- * - Redis key：`sandbox:preview:app-0123456789abcdef:a12345678901234567890123`
- *
- * 旧格式已弃用、不再维护，仅保留现有读取兼容；后续更新只针对新格式，
- * 新签发的 session 和生成的 URL 也统一使用新格式。
- *
- * 历史凭证只查询原 key，并校验上下文中的 sandboxId；不迁移、不续期、不回退扫描。
- * 两种 session 的有效期都由 Redis key TTL 管理；TTL 到期后按无效 session 拒绝。
  */
 export async function resolveSandboxPreviewSession(
   credential: string
 ): Promise<SandboxPreviewSession> {
-  const { sessionKey, legacySandboxId } = (() => {
-    try {
-      return credential.includes(':')
-        ? parseLegacySandboxPreviewCredential({
-            credential,
-            keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
-            sessionIdSchema: SandboxPreviewSessionIdSchema
-          })
-        : {
-            sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
-            legacySandboxId: undefined
-          };
-    } catch {
-      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
-    }
-  })();
+  let sessionKey;
+  try {
+    sessionKey = getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential));
+  } catch {
+    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+  }
 
   // Redis 读取异常保持原样上抛，不与“会话不存在/已过期”混淆。
   const serializedContext = await redisCacheAdapter.get(sessionKey);
@@ -140,11 +116,7 @@ export async function resolveSandboxPreviewSession(
   }
 
   try {
-    const context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
-    if (legacySandboxId && context.sandboxId !== legacySandboxId) {
-      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
-    }
-    return context;
+    return SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
   } catch {
     throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
   }

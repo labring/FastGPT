@@ -2,11 +2,8 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { S3PrivateBucket } from '../../buckets/private';
 
-/** 4.18.0 Agent Sandbox 新版 `.tar.zst` 归档 S3 前缀，与 4.17.x 旧 `sandbox/archive/` 完全隔离。 */
+/** Agent Sandbox `.tar.zst` 归档 S3 前缀。 */
 export const SANDBOX_ARCHIVE_PREFIX = 'sandbox/archive-v2';
-
-/** 4.17.x 旧版 Sandbox S3 归档前缀（运行期严格只读保护，仅在清理任务中移除）。 */
-export const LEGACY_SANDBOX_ARCHIVE_PREFIX = 'sandbox/archive';
 
 /** 运行期 Sandbox 归档上传时的 Write-Ahead TTL（小时），提交新 generation 时在事务内移除。 */
 export const SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS = 2;

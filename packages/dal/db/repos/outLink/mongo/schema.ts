@@ -135,9 +135,11 @@ const OutLinkMongoSchema = new Schema<OutLinkMongoDoc>(
     defaultResponse: {
       type: String
     },
-    // 历史废弃字段仅保留 Schema 兼容读取
+    /** @deprecated 历史废弃字段仅保留 Schema 兼容读取 */
     responseDetail: Boolean,
+    /** @deprecated 历史废弃字段仅保留 Schema 兼容读取 */
     showNodeStatus: Boolean,
+    /** @deprecated 历史废弃字段仅保留 Schema 兼容读取 */
     showRawSource: Boolean
   },
   {
