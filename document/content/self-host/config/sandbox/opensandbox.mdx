@@ -128,13 +128,13 @@ server {
 
 V4.18.0 推荐配套镜像版本如下（官方镜像同 tag 同时包含 `amd64` 与 `arm64` 双架构 manifest）：
 
-| 组件                                | 中国大陆镜像源                                                  | 全球镜像源                                     | 推荐 Tag        |
-| ----------------------------------- | --------------------------------------------------------------- | ---------------------------------------------- | --------------- |
-| 沙盒运行态（非 root）               | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`        | `v0.5.0`        |
-| 沙盒运行态（root）                  | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`   | `v0.5.0`        |
-| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager` | `v0.5.0`        |
-| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`  | `v0.5.0`        |
-| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `opensandbox/*`                                | `release-1.3.0` |
+| 组件                                | 中国大陆镜像源                                                  | 全球镜像源                                                      | 推荐 Tag        |
+| ----------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------- | --------------- |
+| 沙盒运行态（非 root）               | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`                         | `v0.5.0`        |
+| 沙盒运行态（root）                  | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`                    | `v0.5.0`        |
+| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager`                  | `v0.5.0`        |
+| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`                   | `v0.5.0`        |
+| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `release-1.3.0` |
 
 - **默认使用非 root 镜像**：`fastgpt-agent-sandbox` 以普通用户（`uid=10001`）运行，安全性更高；仅当明确需要在沙盒内使用 `apt-get install` 安装系统软件包或启用 **APT 镜像源地址** 时，改用 `fastgpt-agent-sandbox-root`（已统一将 `root` 家目录指向 `/home/sandbox`）。
 - **无感升级镜像**：在后台修改 **默认容器镜像** 并保存后，已有沙盒会在下次使用时自动以新镜像原地重建容器并继续挂载 `/home/sandbox` 持久卷。持久卷内的工作区文件与用户级数据会自动保留；安装于 `/home/sandbox` 之外的系统级依赖（例如使用 `root` 镜像通过 `apt` 或向系统目录全局安装的包）不会随容器重建保留，需通过新镜像或应用「启动脚本」/ Skill `entrypoint.sh` 自动恢复。
