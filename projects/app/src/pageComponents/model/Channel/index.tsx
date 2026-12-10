@@ -60,6 +60,21 @@ const ModelTest = dynamic(() => import('./ModelTest'), { ssr: false });
 const isActionableChannelStatus = (item: ChannelListItem) =>
   item.status !== ChannelStatusEnum.ChannelStatusUnknown;
 
+/** 单趟按最新列表行同步已选渠道状态，保留当前搜索或分页外已选项的最新观测状态。 */
+const syncSelectedChannels = (selectedItems: ChannelListItem[], channelList: ChannelListItem[]) => {
+  const latestById = new Map(channelList.map((item) => [item.id, item]));
+  let hasChanged = false;
+  const syncedItems = selectedItems.map((item) => {
+    const latest = latestById.get(item.id);
+    if (latest && latest.status !== item.status) {
+      hasChanged = true;
+      return latest;
+    }
+    return item;
+  });
+  return { syncedItems, hasChanged };
+};
+
 const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: ChannelType }) => {
   const { t, i18n } = useSafeTranslation();
   const { toast } = useToast();
@@ -210,26 +225,12 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
 
   // Batch operations
   const [batchOperating, setBatchOperating] = useState(false);
-  // 列表响应中再次出现已选渠道时立即同步其最新状态回 selectedItems，防止搜索或翻页隐藏该行后回退到勾选时的过期快照。
-  const latestChannelById = new Map(channelList.map((item) => [item.id, item]));
-  const hasStaleSelectedChannelStatus = selectedItems.some((item) => {
-    const latest = latestChannelById.get(item.id);
-    return latest !== undefined && latest.status !== item.status;
-  });
-  if (hasStaleSelectedChannelStatus) {
-    setSelectedItems((prev) =>
-      prev.map((item) => {
-        const latest = latestChannelById.get(item.id);
-        return latest && latest.status !== item.status ? latest : item;
-      })
-    );
+  const { syncedItems: syncedSelectedItems, hasChanged: hasStaleSelectedStatus } =
+    syncSelectedChannels(selectedItems, channelList);
+  if (hasStaleSelectedStatus) {
+    setSelectedItems(syncedSelectedItems);
   }
-  const actionableSelectedItems = selectedItems
-    .map((item) => {
-      const latest = latestChannelById.get(item.id);
-      return latest && latest.status !== item.status ? latest : item;
-    })
-    .filter(isActionableChannelStatus);
+  const actionableSelectedItems = syncedSelectedItems.filter(isActionableChannelStatus);
   const handleBatchStatus = async (status: 1 | 2) => {
     // 批量启停与单行开关共用同一状态门槛，跳过未知跨版本渠道防止覆盖原状态。
     const targetIds = actionableSelectedItems.map((c) => c.id);

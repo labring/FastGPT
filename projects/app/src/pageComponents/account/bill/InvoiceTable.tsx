@@ -15,6 +15,19 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { downloadFetch } from '@/web/common/system/utils';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 
+const getInvoiceStatusMeta = (
+  status: InvoiceStatusEnum | undefined,
+  t: ReturnType<typeof useSafeTranslation>['t']
+) => {
+  if (status === InvoiceStatusEnum.submitted) {
+    return { bg: 'blue.50', color: 'blue.600', label: t('account_bill:submitted') };
+  }
+  if (status === InvoiceStatusEnum.completed) {
+    return { bg: 'green.50', color: 'green.600', label: t('account_bill:completed') };
+  }
+  return { bg: 'myGray.100', color: 'myGray.600', label: t('common:UnKnow') };
+};
+
 const InvoiceTable = () => {
   const { t } = useSafeTranslation();
   const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceRecordType | ''>('');
@@ -68,69 +81,54 @@ const InvoiceTable = () => {
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {invoices.map((item, i) => (
-              <Tr key={item._id}>
-                <Td>{i + 1}</Td>
-                <Td>
-                  {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
-                </Td>
-                <Td>{t('account_bill:yuan', { amount: formatStorePrice2Read(item.amount) })}</Td>
-                <Td minW={'160px'}>
-                  <Flex
-                    px={'0.75rem'}
-                    py={'0.38rem'}
-                    w={'fit-content'}
-                    whiteSpace={'nowrap'}
-                    h={'1.75rem'}
-                    bg={
-                      item.status === InvoiceStatusEnum.submitted
-                        ? 'blue.50'
-                        : item.status === InvoiceStatusEnum.completed
-                          ? 'green.50'
-                          : 'myGray.100'
-                    }
-                    rounded={'md'}
-                    justify={'center'}
-                    align={'center'}
-                    color={
-                      item.status === InvoiceStatusEnum.submitted
-                        ? 'blue.600'
-                        : item.status === InvoiceStatusEnum.completed
-                          ? 'green.600'
-                          : 'myGray.600'
-                    }
-                  >
-                    <MyIcon name="point" w={'6px'} h={'6px'} flexShrink={0} />
-                    <Box ml={'0.25rem'}>
-                      {item.status === InvoiceStatusEnum.submitted
-                        ? t('account_bill:submitted')
-                        : item.status === InvoiceStatusEnum.completed
-                          ? t('account_bill:completed')
-                          : t('common:UnKnow')}
-                    </Box>
-                  </Flex>
-                </Td>
-                <Td>
-                  <Button
-                    onClick={() => setInvoiceDetailData(item)}
-                    h={'2rem'}
-                    w={'4.5rem'}
-                    variant={'whiteBase'}
-                    size={'sm'}
-                    py={'0.5rem'}
-                    px={'0.75rem'}
-                    _hover={{
-                      color: 'blue.600'
-                    }}
-                  >
-                    <Flex>
-                      <MyIcon name="paragraph" w={'16px'} h={'16px'} />
-                      <Box ml={'0.38rem'}>{t('account_bill:detail')}</Box>
+            {invoices.map((item, i) => {
+              const statusMeta = getInvoiceStatusMeta(item.status, t);
+              return (
+                <Tr key={item._id}>
+                  <Td>{i + 1}</Td>
+                  <Td>
+                    {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
+                  </Td>
+                  <Td>{t('account_bill:yuan', { amount: formatStorePrice2Read(item.amount) })}</Td>
+                  <Td minW={'160px'}>
+                    <Flex
+                      px={'0.75rem'}
+                      py={'0.38rem'}
+                      w={'fit-content'}
+                      whiteSpace={'nowrap'}
+                      h={'1.75rem'}
+                      bg={statusMeta.bg}
+                      rounded={'md'}
+                      justify={'center'}
+                      align={'center'}
+                      color={statusMeta.color}
+                    >
+                      <MyIcon name="point" w={'6px'} h={'6px'} flexShrink={0} />
+                      <Box ml={'0.25rem'}>{statusMeta.label}</Box>
                     </Flex>
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
+                  </Td>
+                  <Td>
+                    <Button
+                      onClick={() => setInvoiceDetailData(item)}
+                      h={'2rem'}
+                      w={'4.5rem'}
+                      variant={'whiteBase'}
+                      size={'sm'}
+                      py={'0.5rem'}
+                      px={'0.75rem'}
+                      _hover={{
+                        color: 'blue.600'
+                      }}
+                    >
+                      <Flex>
+                        <MyIcon name="paragraph" w={'16px'} h={'16px'} />
+                        <Box ml={'0.38rem'}>{t('account_bill:detail')}</Box>
+                      </Flex>
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && invoices.length === 0 && (

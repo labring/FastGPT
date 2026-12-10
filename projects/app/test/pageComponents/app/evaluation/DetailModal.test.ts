@@ -312,6 +312,34 @@ describe('evaluation model display', () => {
       expect(container.querySelector('[aria-label="edit"]')).toBeNull();
       expect(container.innerHTML).toContain('common:UnKnow');
       expect(mocks.updateEvalItem).not.toHaveBeenCalled();
+
+      // 3. 同一记录在轮询中变为未知态后立即收敛编辑态，后续再变回可编辑态时不会意外自动复开
+      mocks.items = [itemA];
+      await act(async () => {
+        root.render(renderModal());
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="edit"]')!.click();
+      });
+      mocks.items = [{ ...itemA, status: undefined }];
+      await act(async () => {
+        root.render(renderModal());
+      });
+      expect(
+        Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('common:Save')
+        )
+      ).toBeUndefined();
+      mocks.items = [itemA];
+      await act(async () => {
+        root.render(renderModal());
+      });
+      expect(
+        Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('common:Save')
+        )
+      ).toBeUndefined();
+      expect(container.querySelector('[aria-label="edit"]')).not.toBeNull();
     } finally {
       await act(async () => {
         root.unmount();

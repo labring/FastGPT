@@ -1,5 +1,5 @@
 import type z from 'zod';
-import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
+import { fallbackEnum, strictEnum, UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
 
 /**
  * 模型探测健康状态枚举：
@@ -26,3 +26,22 @@ export const ModelStatusProbeStatusReadSchema = fallbackEnum(ModelStatusProbeSta
 
 /** 模型探测读取健康状态联合类型（含 `'unknown'` 兜底态） */
 export type ModelStatusProbeStatusRead = z.infer<typeof ModelStatusProbeStatusReadSchema>;
+
+/** 判定探测状态是否为显式确认的健康态（green / yellow），排除失败 red 与跨版本 unknown。 */
+export const isHealthyModelStatusProbe = (
+  status?: ModelStatusProbeStatusRead
+): status is ModelStatusProbeStatusEnum.green | ModelStatusProbeStatusEnum.yellow =>
+  status === ModelStatusProbeStatusEnum.green || status === ModelStatusProbeStatusEnum.yellow;
+
+/** 按归一化后的模型状态列表统计各状态数量（服务层与前端读边界共享同一口径）。 */
+export const summarizeModelStatuses = (
+  models: ReadonlyArray<{ status: ModelStatusProbeStatusRead }>
+) =>
+  models.reduce(
+    (result, model) => {
+      if (model.status === UNKNOWN_ENUM_VALUE) result.unknown += 1;
+      else result[model.status] += 1;
+      return result;
+    },
+    { enabledModels: models.length, green: 0, yellow: 0, red: 0, unknown: 0 }
+  );

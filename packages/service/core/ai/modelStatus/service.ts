@@ -13,7 +13,9 @@ import { batchRun, delay, toPlainRecord } from '@fastgpt/global/common/system/ut
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  isHealthyModelStatusProbe,
   ModelStatusProbeStatusEnum,
+  summarizeModelStatuses,
   type ModelStatusProbeStatus,
   type ModelStatusProbeStatusRead
 } from '@fastgpt/global/core/ai/model/status';
@@ -274,13 +276,7 @@ export const aggregateRecordsToTimelinePoints = ({
     const failedChecks = list.filter((r) => r.status === ModelStatusProbeStatusEnum.red).length;
     const hasYellow = list.some((r) => r.status === ModelStatusProbeStatusEnum.yellow);
     const hasGreen = list.some((r) => r.status === ModelStatusProbeStatusEnum.green);
-    const latestSuccess = list
-      .filter(
-        (r) =>
-          r.status === ModelStatusProbeStatusEnum.green ||
-          r.status === ModelStatusProbeStatusEnum.yellow
-      )
-      .at(-1);
+    const latestSuccess = list.filter((r) => isHealthyModelStatusProbe(r.status)).at(-1);
     const latestError = list.filter((r) => !!r.error).at(-1)?.error;
 
     const status =
@@ -321,10 +317,8 @@ const getModelStatusItem = ({
   const latest = records.at(-1);
   // 保守 fail-closed 稳定率口径：分子仅计入显式识别为 green / yellow 的记录，
   // 分母包含跨版本 unknown 探测（不虚高可用率，如 1 green + 1 unknown = 50%），时间线 failedChecks 仅计确认失败的 red。
-  const successfulCount = records.filter(
-    (record) =>
-      record.status === ModelStatusProbeStatusEnum.green ||
-      record.status === ModelStatusProbeStatusEnum.yellow
+  const successfulCount = records.filter((record) =>
+    isHealthyModelStatusProbe(record.status)
   ).length;
   const stabilityPercent = records.length
     ? Number(((successfulCount / records.length) * 100).toFixed(2))
@@ -372,14 +366,7 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
   const statusModels = models.map((model) =>
     getModelStatusItem({ model, records: recordsByModelId.get(model.modelId) ?? [] })
   );
-  const summary = statusModels.reduce(
-    (result, model) => {
-      if (model.status === 'unknown') result.unknown += 1;
-      else result[model.status] += 1;
-      return result;
-    },
-    { enabledModels: models.length, green: 0, yellow: 0, red: 0, unknown: 0 }
-  );
+  const summary = summarizeModelStatuses(statusModels);
   const lastProbeTime = records.at(-1)?.requestEndedAt.toISOString() ?? null;
 
   return {
@@ -558,13 +545,11 @@ const sendModelWebhook = async ({
 }) => {
   if (!config.webhookUrl) return;
 
-  const isHealthyRecord =
-    record.status === ModelStatusProbeStatusEnum.green ||
-    record.status === ModelStatusProbeStatusEnum.yellow;
   const event =
     record.status === ModelStatusProbeStatusEnum.red && previousStatus !== record.status
       ? 'model_status_error'
-      : isHealthyRecord && previousStatus === ModelStatusProbeStatusEnum.red
+      : isHealthyModelStatusProbe(record.status) &&
+          previousStatus === ModelStatusProbeStatusEnum.red
         ? 'model_status_recovered'
         : undefined;
   if (!event) return;

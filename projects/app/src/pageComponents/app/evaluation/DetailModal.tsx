@@ -98,6 +98,267 @@ const formatEvaluationStatus = (
   );
 };
 
+/** 构建单条评测项的编辑表单初始值（含变量映射），用于面板挂载或同项重进编辑态。 */
+const buildEditFormValues = (item: listEvalItemsItem): Partial<updateEvalItemBody> => ({
+  question: item.question,
+  expectedResponse: item.expectedResponse,
+  ...(item.globalVariables ? { variables: { ...item.globalVariables } } : {})
+});
+
+/** 单条评测项右侧详情与编辑面板：按 `evalItemId` 挂载以天然隔离不同记录的编辑态与表单状态。 */
+const EvalItemDetailPanel = ({
+  evalId,
+  evalItem,
+  onMutated
+}: {
+  evalId: string;
+  evalItem?: listEvalItemsItem;
+  onMutated: () => void;
+}) => {
+  const { t } = useSafeTranslation();
+  const [editing, setEditing] = useState(false);
+
+  const { runAsync: delEvalItem, loading: isLoadingDelete } = useRequest(deleteEvalItem, {
+    onSuccess: onMutated
+  });
+  const { runAsync: rerunItem, loading: isLoadingRerun } = useRequest(retryEvalItem, {
+    onSuccess: onMutated
+  });
+  const { runAsync: updateItem, loading: isLoadingUpdate } = useRequest(
+    async (data: updateEvalItemBody) => {
+      await updateEvalItem(data);
+    },
+    { onSuccess: onMutated }
+  );
+
+  const { register, handleSubmit, reset } = useForm<updateEvalItemBody>({
+    defaultValues: evalItem ? buildEditFormValues(evalItem) : undefined
+  });
+
+  const isStatusKnown = isKnownEvaluationStatus(evalItem?.status);
+  const canEdit = canEditEvaluationItem(evalItem);
+  // 同一记录在轮询中变为不可编辑态时，同步收敛编辑态，防止后续错误再触发时意外复开。
+  if (editing && !canEdit) {
+    setEditing(false);
+  }
+  const isEditing = editing && canEdit;
+
+  return (
+    <Flex w={1 / 3} h={'full'} flexDirection={'column'}>
+      <Flex
+        h={16}
+        flexShrink={0}
+        alignItems={'center'}
+        justifyContent={'space-between'}
+        px={6}
+        borderBottom={'1px solid'}
+        borderColor={'myGray.200'}
+      >
+        <Flex gap={2}>
+          <MyIcon name={'common/detail'} w={5} color={'primary.600'} />
+          <Box fontSize={14} color={'myGray.900'} fontWeight={'medium'}>
+            {t('dashboard_evaluation:detail')}
+          </Box>
+        </Flex>
+        {evalItem && (
+          <Flex gap={2}>
+            {isEditing ? (
+              <Button
+                fontSize={'sm'}
+                isLoading={isLoadingUpdate}
+                onClick={handleSubmit(async (data) => {
+                  if (!canEditEvaluationItem(evalItem)) {
+                    setEditing(false);
+                    return;
+                  }
+                  await updateItem({ ...data, evalItemId: evalItem.evalItemId });
+                  setEditing(false);
+                })}
+              >
+                {t('common:Save')}
+              </Button>
+            ) : (
+              <>
+                {canEdit && (
+                  <IconButton
+                    aria-label="edit"
+                    size={'mdSquare'}
+                    variant={'whitePrimary'}
+                    icon={<MyIcon name={'edit'} w={4} />}
+                    onClick={() => {
+                      reset(buildEditFormValues(evalItem));
+                      setEditing(true);
+                    }}
+                  />
+                )}
+                {isStatusKnown && !!evalItem.errorMessage && (
+                  <IconButton
+                    aria-label="restroe"
+                    size={'mdSquare'}
+                    variant={'whitePrimary'}
+                    icon={<MyIcon name={'common/confirm/restoreTip'} w={4} />}
+                    isLoading={isLoadingRerun}
+                    onClick={() => {
+                      rerunItem({
+                        evalItemId: evalItem.evalItemId
+                      });
+                    }}
+                  />
+                )}
+                {canEdit && (
+                  <PopoverConfirm
+                    Trigger={
+                      <IconButton
+                        aria-label="delete"
+                        size={'mdSquare'}
+                        variant={'whiteDanger'}
+                        icon={<MyIcon name={'delete'} w={4} />}
+                        isLoading={isLoadingDelete}
+                      />
+                    }
+                    type="delete"
+                    content={t('dashboard_evaluation:comfirm_delete_item')}
+                    onConfirm={() =>
+                      delEvalItem({
+                        evalId,
+                        itemId: evalItem.evalItemId
+                      })
+                    }
+                  />
+                )}
+              </>
+            )}
+          </Flex>
+        )}
+      </Flex>
+
+      {evalItem ? (
+        <Flex
+          fontSize={'14px'}
+          flex={1}
+          minH={0}
+          px={6}
+          py={6}
+          flexDirection={'column'}
+          overflow={'auto'}
+        >
+          {!isEditing && evalItem.errorMessage && (
+            <Box
+              p={4}
+              bg={'red.50'}
+              border={'1px solid'}
+              borderColor={'red.200'}
+              borderRadius={'12px'}
+              color={'red.600'}
+              mb={5}
+            >
+              {evalItem.errorMessage}
+            </Box>
+          )}
+          {Object.keys(evalItem.globalVariables || {}).length > 0 && (
+            <Box borderBottom={'1px solid'} borderColor={'myGray.200'} mb={5}>
+              <Accordion allowToggle defaultIndex={[0]}>
+                <AccordionItem border={'none'}>
+                  <AccordionButton
+                    px={0}
+                    py={2}
+                    _hover={{ bg: 'transparent' }}
+                    justifyContent={'flex-start'}
+                  >
+                    <Box flex="1" textAlign="left" fontSize={14}>
+                      {t('dashboard_evaluation:variables')}
+                    </Box>
+                    <AccordionIcon />
+                  </AccordionButton>
+                  <AccordionPanel px={0} py={3}>
+                    {Object.entries(evalItem.globalVariables || {}).map(
+                      ([key, value], index, arr) => (
+                        <Flex
+                          key={key}
+                          border={'1px solid'}
+                          borderColor={'myGray.200'}
+                          borderTopLeftRadius={index === 0 ? 'sm' : 0}
+                          borderTopRightRadius={index === 0 ? 'sm' : 0}
+                          borderBottomLeftRadius={index === arr.length - 1 ? 'sm' : 0}
+                          borderBottomRightRadius={index === arr.length - 1 ? 'sm' : 0}
+                        >
+                          <Box
+                            w={1 / 3}
+                            borderRight={'1px solid'}
+                            borderColor={'myGray.200'}
+                            py={2}
+                            px={3}
+                          >
+                            {key}
+                          </Box>
+                          <Box w={2 / 3}>
+                            {isEditing ? (
+                              <Input
+                                {...register(`variables.${key}`)}
+                                bg={'myGray.25'}
+                                defaultValue={value}
+                                border={'none'}
+                              />
+                            ) : (
+                              <Box color={'myGray.900'} px={3} py={2}>
+                                {value}
+                              </Box>
+                            )}
+                          </Box>
+                        </Flex>
+                      )
+                    )}
+                  </AccordionPanel>
+                </AccordionItem>
+              </Accordion>
+            </Box>
+          )}
+          <Box borderBottom={'1px solid'} borderColor={'myGray.200'} pb={5}>
+            <Box>{t('dashboard_evaluation:question')}</Box>
+            {isEditing ? (
+              <Textarea
+                {...register('question')}
+                bg={'myGray.25'}
+                defaultValue={evalItem.question}
+              />
+            ) : (
+              <Box color={'myGray.900'} mt={3}>
+                {evalItem.question}
+              </Box>
+            )}
+          </Box>
+
+          <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
+            <Box>{t('dashboard_evaluation:standard_response')}</Box>
+            {isEditing ? (
+              <Textarea
+                {...register('expectedResponse')}
+                bg={'myGray.25'}
+                defaultValue={evalItem.expectedResponse}
+              />
+            ) : (
+              <Box color={'myGray.900'} mt={3}>
+                {evalItem.expectedResponse}
+              </Box>
+            )}
+          </Box>
+
+          {!isEditing && (
+            <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
+              <Box>{t('dashboard_evaluation:app_response')}</Box>
+              <Box color={'myGray.900'} mt={3}>
+                {evalItem.response}
+              </Box>
+            </Box>
+          )}
+        </Flex>
+      ) : (
+        <EmptyTip flex={1} minH={0} />
+      )}
+    </Flex>
+  );
+};
+
 const EvaluationDetailModal = ({
   evalDetail,
   onClose,
@@ -109,7 +370,6 @@ const EvaluationDetailModal = ({
 }) => {
   const { t } = useSafeTranslation();
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [pollingInterval, setPollingInterval] = useState(10000);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const modelDetail = useModelSummary({ modelId: evalDetail.evalModelId });
@@ -147,22 +407,6 @@ const EvaluationDetailModal = ({
   }, [evalItemsList]);
 
   const evalItem = evalItemsList[selectedIndex];
-  const isSelectedStatusKnown = isKnownEvaluationStatus(evalItem?.status);
-  const isEditingCurrentItem = Boolean(
-    editingItemId &&
-    evalItem &&
-    evalItem.evalItemId === editingItemId &&
-    canEditEvaluationItem(evalItem)
-  );
-
-  // 翻页、切换选中项或轮询导致当前项 ID / 状态变化为不可编辑时，立即通过派生值关闭编辑界面，并在下一帧清理残留编辑目标。
-  useEffect(() => {
-    if (!editingItemId || isEditingCurrentItem) return;
-    const frameId = window.requestAnimationFrame(() => {
-      setEditingItemId(null);
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [editingItemId, isEditingCurrentItem]);
 
   const statusMap = useMemo(
     () =>
@@ -183,39 +427,10 @@ const EvaluationDetailModal = ({
     });
   });
 
-  const { runAsync: delEvalItem, loading: isLoadingDelete } = useRequest(deleteEvalItem, {
-    onSuccess: () => {
-      fetchData();
-      fetchEvalList();
-    }
-  });
-
-  const { runAsync: rerunItem, loading: isLoadingRerun } = useRequest(retryEvalItem, {
-    onSuccess: () => {
-      fetchData();
-      fetchEvalList();
-    }
-  });
-
-  const { runAsync: updateItem, loading: isLoadingUpdate } = useRequest(
-    async ({ targetItemId, data }: { targetItemId: string; data: updateEvalItemBody }) => {
-      await updateEvalItem({ ...data, evalItemId: targetItemId });
-    },
-    {
-      onSuccess: () => {
-        fetchData();
-        fetchEvalList();
-      }
-    }
-  );
-
-  const { register, handleSubmit, reset } = useForm<updateEvalItemBody>();
-
-  const buildEditFormValues = (item: listEvalItemsItem): Partial<updateEvalItemBody> => ({
-    question: item.question,
-    expectedResponse: item.expectedResponse,
-    ...(item.globalVariables ? { variables: { ...item.globalVariables } } : {})
-  });
+  const handleItemMutated = () => {
+    fetchData();
+    fetchEvalList();
+  };
 
   return (
     <>
@@ -303,22 +518,29 @@ const EvaluationDetailModal = ({
             </Box>
           </Flex>
 
-          <Box
+          <Flex
             mt={4}
             borderRadius={'16px'}
             border={'1px solid'}
             borderColor={'myGray.200'}
             flex={'1 0 0'}
             h={0}
+            overflow={'hidden'}
           >
-            <Flex h={16} w={'full'} borderBottom={'1px solid'} borderColor={'myGray.200'}>
+            <Flex
+              h={'full'}
+              w={2 / 3}
+              borderRight={'1px solid'}
+              borderColor={'myGray.200'}
+              flexDirection={'column'}
+            >
               <Flex
+                h={16}
+                flexShrink={0}
                 alignItems={'center'}
                 justifyContent={'space-between'}
                 px={6}
-                h={'full'}
-                w={2 / 3}
-                borderRight={'1px solid'}
+                borderBottom={'1px solid'}
                 borderColor={'myGray.200'}
               >
                 <Flex gap={2}>
@@ -341,304 +563,87 @@ const EvaluationDetailModal = ({
                   {t('dashboard_evaluation:export')}
                 </Button>
               </Flex>
-              <Flex
-                alignItems={'center'}
-                justifyContent={'space-between'}
-                px={6}
-                h={'full'}
-                w={1 / 3}
+
+              <Box
+                w="full"
+                flex={1}
+                minH={0}
+                overflow={'hidden'}
+                display="flex"
+                flexDirection="column"
               >
-                <Flex gap={2}>
-                  <MyIcon name={'common/detail'} w={5} color={'primary.600'} />
-                  <Box fontSize={14} color={'myGray.900'} fontWeight={'medium'}>
-                    {t('dashboard_evaluation:detail')}
+                <Flex
+                  h={10}
+                  alignItems={'center'}
+                  borderBottom="1px solid"
+                  borderColor="myGray.200"
+                  fontSize={14}
+                  color={'myGray.600'}
+                  mx={6}
+                  mt={5}
+                >
+                  <Box flex={3} px={4} borderRight={'1px solid'} borderColor={'myGray.200'}>
+                    {t('dashboard_evaluation:question')}
+                  </Box>
+                  <Box flex={2} px={4} borderRight={'1px solid'} borderColor={'myGray.200'}>
+                    {t('dashboard_evaluation:stauts')}
+                  </Box>
+                  <Box flex={2} px={4}>
+                    {t('dashboard_evaluation:Overall_score')}
                   </Box>
                 </Flex>
-                {evalItem && (
-                  <Flex gap={2}>
-                    {isEditingCurrentItem ? (
-                      <Button
-                        fontSize={'sm'}
-                        isLoading={isLoadingUpdate}
-                        onClick={handleSubmit(async (data) => {
-                          if (
-                            !editingItemId ||
-                            !evalItem ||
-                            evalItem.evalItemId !== editingItemId ||
-                            !canEditEvaluationItem(evalItem)
-                          ) {
-                            setEditingItemId(null);
-                            return;
-                          }
-                          await updateItem({ targetItemId: editingItemId, data });
-                          setEditingItemId(null);
-                        })}
+
+                <Box ref={scrollContainerRef} flex={1} overflow={'auto'} px={6}>
+                  {evalItemsList.map((item: listEvalItemsItem, index: number) => {
+                    const formattedStatus = formatEvaluationStatus(item, t);
+
+                    return (
+                      <Flex
+                        key={index}
+                        py={3}
+                        fontSize={'14px'}
+                        border={'1px solid'}
+                        borderColor={index === selectedIndex ? 'primary.600' : 'transparent'}
+                        borderBottomColor={index !== selectedIndex ? 'myGray.100' : ''}
+                        _hover={{ bg: 'primary.50' }}
+                        borderRadius={'sm'}
+                        cursor={'pointer'}
+                        onClick={() => setSelectedIndex(index)}
                       >
-                        {t('common:Save')}
-                      </Button>
-                    ) : (
-                      <>
-                        {canEditEvaluationItem(evalItem) && (
-                          <IconButton
-                            aria-label="edit"
-                            size={'mdSquare'}
-                            variant={'whitePrimary'}
-                            icon={<MyIcon name={'edit'} w={4} />}
-                            onClick={() => {
-                              // 重置整份表单值（含变量映射），防止跨记录复用 useForm 时把上一条的旧字段提交给当前项。
-                              reset(buildEditFormValues(evalItem));
-                              setEditingItemId(evalItem.evalItemId);
-                            }}
-                          />
-                        )}
-                        {isSelectedStatusKnown && !!evalItem.errorMessage && (
-                          <IconButton
-                            aria-label="restroe"
-                            size={'mdSquare'}
-                            variant={'whitePrimary'}
-                            icon={<MyIcon name={'common/confirm/restoreTip'} w={4} />}
-                            isLoading={isLoadingRerun}
-                            onClick={() => {
-                              rerunItem({
-                                evalItemId: evalItem.evalItemId
-                              });
-                            }}
-                          />
-                        )}
-                        {isSelectedStatusKnown &&
-                          (evalItem.status === EvaluationStatusEnum.queuing ||
-                            !!evalItem.errorMessage) && (
-                            <PopoverConfirm
-                              Trigger={
-                                <IconButton
-                                  aria-label="delete"
-                                  size={'mdSquare'}
-                                  variant={'whiteDanger'}
-                                  icon={<MyIcon name={'delete'} w={4} />}
-                                  isLoading={isLoadingDelete}
-                                />
-                              }
-                              type="delete"
-                              content={t('dashboard_evaluation:comfirm_delete_item')}
-                              onConfirm={() =>
-                                delEvalItem({
-                                  evalId: evalDetail._id,
-                                  itemId: evalItem.evalItemId
-                                })
-                              }
-                            />
-                          )}
-                      </>
-                    )}
+                        <Box flex={3} px={4}>
+                          <Flex gap={2}>
+                            <Box color="myGray.500">{index < 9 ? `0${index + 1}` : index + 1}</Box>
+                            <Box noOfLines={3} textOverflow="ellipsis" overflow="hidden">
+                              {item.question}
+                            </Box>
+                          </Flex>
+                        </Box>
+                        <Box flex={2} px={4}>
+                          {formattedStatus}
+                        </Box>
+                        <Box flex={2} px={4} color={'myGray.600'}>
+                          {typeof item.score === 'number' ? (item.score * 100).toFixed(2) : '-'}
+                        </Box>
+                      </Flex>
+                    );
+                  })}
+                </Box>
+
+                {total >= pageSize && (
+                  <Flex my={3} justifyContent={'center'}>
+                    <Pagination />
                   </Flex>
                 )}
-              </Flex>
+              </Box>
             </Flex>
-            <Flex flex={1} h={'calc(100% - 64px)'} overflow={'hidden'}>
-              <Flex
-                h={'full'}
-                w={2 / 3}
-                borderRight={'1px solid'}
-                borderColor={'myGray.200'}
-                flexDirection={'column'}
-              >
-                <Box w="full" flex={1} overflow={'hidden'} display="flex" flexDirection="column">
-                  <Flex
-                    h={10}
-                    alignItems={'center'}
-                    borderBottom="1px solid"
-                    borderColor="myGray.200"
-                    fontSize={14}
-                    color={'myGray.600'}
-                    mx={6}
-                    mt={5}
-                  >
-                    <Box flex={3} px={4} borderRight={'1px solid'} borderColor={'myGray.200'}>
-                      {t('dashboard_evaluation:question')}
-                    </Box>
-                    <Box flex={2} px={4} borderRight={'1px solid'} borderColor={'myGray.200'}>
-                      {t('dashboard_evaluation:stauts')}
-                    </Box>
-                    <Box flex={2} px={4}>
-                      {t('dashboard_evaluation:Overall_score')}
-                    </Box>
-                  </Flex>
 
-                  <Box ref={scrollContainerRef} flex={1} overflow={'auto'} px={6}>
-                    {evalItemsList.map((item: listEvalItemsItem, index: number) => {
-                      const formattedStatus = formatEvaluationStatus(item, t);
-
-                      return (
-                        <Flex
-                          key={index}
-                          py={3}
-                          fontSize={'14px'}
-                          border={'1px solid'}
-                          borderColor={index === selectedIndex ? 'primary.600' : 'transparent'}
-                          borderBottomColor={index !== selectedIndex ? 'myGray.100' : ''}
-                          _hover={{ bg: 'primary.50' }}
-                          borderRadius={'sm'}
-                          cursor={'pointer'}
-                          onClick={() => {
-                            setSelectedIndex(index);
-                            setEditingItemId(null);
-                          }}
-                        >
-                          <Box flex={3} px={4}>
-                            <Flex gap={2}>
-                              <Box color="myGray.500">
-                                {index < 9 ? `0${index + 1}` : index + 1}
-                              </Box>
-                              <Box noOfLines={3} textOverflow="ellipsis" overflow="hidden">
-                                {item.question}
-                              </Box>
-                            </Flex>
-                          </Box>
-                          <Box flex={2} px={4}>
-                            {formattedStatus}
-                          </Box>
-                          <Box flex={2} px={4} color={'myGray.600'}>
-                            {typeof item.score === 'number' ? (item.score * 100).toFixed(2) : '-'}
-                          </Box>
-                        </Flex>
-                      );
-                    })}
-                  </Box>
-
-                  {total >= pageSize && (
-                    <Flex my={3} justifyContent={'center'}>
-                      <Pagination />
-                    </Flex>
-                  )}
-                </Box>
-              </Flex>
-              {evalItem ? (
-                <Flex
-                  fontSize={'14px'}
-                  w={1 / 3}
-                  px={6}
-                  py={6}
-                  flexDirection={'column'}
-                  overflow={'auto'}
-                >
-                  {!isEditingCurrentItem && evalItem?.errorMessage && (
-                    <Box
-                      p={4}
-                      bg={'red.50'}
-                      border={'1px solid'}
-                      borderColor={'red.200'}
-                      borderRadius={'12px'}
-                      color={'red.600'}
-                      mb={5}
-                    >
-                      {evalItem?.errorMessage}
-                    </Box>
-                  )}
-                  {Object.keys(evalItem?.globalVariables || {}).length > 0 && (
-                    <Box borderBottom={'1px solid'} borderColor={'myGray.200'} mb={5}>
-                      <Accordion allowToggle defaultIndex={[0]}>
-                        <AccordionItem border={'none'}>
-                          <AccordionButton
-                            px={0}
-                            py={2}
-                            _hover={{ bg: 'transparent' }}
-                            justifyContent={'flex-start'}
-                          >
-                            <Box flex="1" textAlign="left" fontSize={14}>
-                              {t('dashboard_evaluation:variables')}
-                            </Box>
-                            <AccordionIcon />
-                          </AccordionButton>
-                          <AccordionPanel px={0} py={3}>
-                            {Object.entries(evalItem?.globalVariables || {}).map(
-                              ([key, value], index, arr) => (
-                                <Flex
-                                  key={key}
-                                  border={'1px solid'}
-                                  borderColor={'myGray.200'}
-                                  borderTopLeftRadius={index === 0 ? 'sm' : 0}
-                                  borderTopRightRadius={index === 0 ? 'sm' : 0}
-                                  borderBottomLeftRadius={index === arr.length - 1 ? 'sm' : 0}
-                                  borderBottomRightRadius={index === arr.length - 1 ? 'sm' : 0}
-                                >
-                                  <Box
-                                    w={1 / 3}
-                                    borderRight={'1px solid'}
-                                    borderColor={'myGray.200'}
-                                    py={2}
-                                    px={3}
-                                  >
-                                    {key}
-                                  </Box>
-                                  <Box w={2 / 3}>
-                                    {isEditingCurrentItem ? (
-                                      <Input
-                                        key={`${evalItem.evalItemId}-var-${key}`}
-                                        {...register(`variables.${key}`)}
-                                        bg={'myGray.25'}
-                                        defaultValue={value}
-                                        border={'none'}
-                                      />
-                                    ) : (
-                                      <Box color={'myGray.900'} px={3} py={2}>
-                                        {value}
-                                      </Box>
-                                    )}
-                                  </Box>
-                                </Flex>
-                              )
-                            )}
-                          </AccordionPanel>
-                        </AccordionItem>
-                      </Accordion>
-                    </Box>
-                  )}
-                  <Box borderBottom={'1px solid'} borderColor={'myGray.200'} pb={5}>
-                    <Box>{t('dashboard_evaluation:question')}</Box>
-                    {isEditingCurrentItem ? (
-                      <Textarea
-                        key={`${evalItem.evalItemId}-question`}
-                        {...register('question')}
-                        bg={'myGray.25'}
-                        defaultValue={evalItem?.question}
-                      />
-                    ) : (
-                      <Box color={'myGray.900'} mt={3}>
-                        {evalItem?.question}
-                      </Box>
-                    )}
-                  </Box>
-
-                  <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
-                    <Box>{t('dashboard_evaluation:standard_response')}</Box>
-                    {isEditingCurrentItem ? (
-                      <Textarea
-                        key={`${evalItem.evalItemId}-expectedResponse`}
-                        {...register('expectedResponse')}
-                        bg={'myGray.25'}
-                        defaultValue={evalItem?.expectedResponse}
-                      />
-                    ) : (
-                      <Box color={'myGray.900'} mt={3}>
-                        {evalItem?.expectedResponse}
-                      </Box>
-                    )}
-                  </Box>
-
-                  {!isEditingCurrentItem && (
-                    <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
-                      <Box>{t('dashboard_evaluation:app_response')}</Box>
-                      <Box color={'myGray.900'} mt={3}>
-                        {evalItem?.response}
-                      </Box>
-                    </Box>
-                  )}
-                </Flex>
-              ) : (
-                <EmptyTip w={1 / 3} h={'full'} />
-              )}
-            </Flex>
-          </Box>
+            <EvalItemDetailPanel
+              key={evalItem?.evalItemId ?? 'empty'}
+              evalId={evalDetail._id}
+              evalItem={evalItem}
+              onMutated={handleItemMutated}
+            />
+          </Flex>
         </ModalBody>
       </MyModal>
     </>

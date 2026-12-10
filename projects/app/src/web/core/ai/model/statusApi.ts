@@ -1,6 +1,8 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { ModelStatusProbeStatusReadSchema } from '@fastgpt/global/core/ai/model/status';
+import {
+  ModelStatusProbeStatusReadSchema,
+  summarizeModelStatuses
+} from '@fastgpt/global/core/ai/model/status';
 import type {
   GetModelStatusResponse,
   ModelStatusProbeConfigResponse,
@@ -29,18 +31,9 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
       status: ModelStatusProbeStatusReadSchema.parse(point.status)
     }))
   }));
-  const summary = models.reduce(
-    (result, model) => {
-      if (model.status === UNKNOWN_ENUM_VALUE) result.unknown += 1;
-      else result[model.status] += 1;
-      return result;
-    },
-    { enabledModels: models.length, green: 0, yellow: 0, red: 0, unknown: 0 }
-  );
-
   return {
     ...response,
-    summary,
+    summary: summarizeModelStatuses(models),
     models
   };
 };
