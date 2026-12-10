@@ -1,4 +1,8 @@
-import { normalizeEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import {
+  isValidEntityId,
+  normalizeEntityId,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelDefaultIdsSchema } from '@fastgpt/global/core/ai/model/default';
 import { datasetModelSlotValues, type DatasetModelSlot } from '@fastgpt/global/core/ai/model/issue';
@@ -613,10 +617,11 @@ const getModelIssuesUpdate = (
 const createFailedRecord = (
   stage: WriteStage,
   id: string,
-  message: string
+  message: string,
+  appId?: string
 ): SystemMigrationFailedRecord => ({
   stageKey: stage,
-  data: { target: stage, id },
+  data: { target: stage, id, ...(appId && { appId }) },
   reason: { message }
 });
 
@@ -639,6 +644,7 @@ const writeBatch = async <Row extends OwnedRow>({
   ) => ModelUpdate | undefined | Promise<ModelUpdate | undefined>;
 }) => {
   const failures: SystemMigrationFailedRecord[] = [];
+  const appIdsByVersion = new Map<string, string>();
   let pending = ids;
   for (let attempt = 0; attempt < maxWriteAttempts && pending.length > 0; attempt++) {
     await assertActive();
@@ -653,12 +659,15 @@ const writeBatch = async <Row extends OwnedRow>({
     const batchFailures: SystemMigrationFailedRecord[] = [];
     for (const row of rows) {
       signal.throwIfAborted();
+      if ('appId' in row && isValidEntityId(row.appId)) appIdsByVersion.set(row._id, row.appId);
       try {
         const update = await propose(row, catalog);
         if (update) changes.set(row._id, { row, update });
       } catch (error) {
         if (!(error instanceof MigrationRecordError)) throw error;
-        batchFailures.push(createFailedRecord(stage, row._id, error.message));
+        batchFailures.push(
+          createFailedRecord(stage, row._id, error.message, appIdsByVersion.get(row._id))
+        );
       }
     }
     if (changes.size === 0 && batchFailures.length === 0) {
@@ -697,7 +706,9 @@ const writeBatch = async <Row extends OwnedRow>({
     if (result.failures) failures.push(...result.failures);
   }
   for (const id of pending) {
-    failures.push(createFailedRecord(stage, id, errorMessage('concurrentChanges')));
+    failures.push(
+      createFailedRecord(stage, id, errorMessage('concurrentChanges'), appIdsByVersion.get(id))
+    );
   }
   return failures;
 };
