@@ -399,5 +399,33 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
         value: [{ text: { content: 'orphan' } }]
       })
     ).toThrow(/missing required complete-message fields/);
+
+    const legacyMixedValueRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899905',
+      dataId: 'ai-legacy-corrupted-entry',
+      obj: ChatRoleEnum.AI,
+      value: [
+        'corrupted-string-entry',
+        null,
+        {
+          interactive: {
+            type: 'userSelect',
+            params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    };
+    const [normalizedLegacyMixed] = normalizeChatItemsInteractive({
+      histories: [legacyMixedValueRow]
+    });
+    const completeLegacyMixed = assertCompleteProjectedChatItem(normalizedLegacyMixed);
+    expect(completeLegacyMixed.value[0]).toBe('corrupted-string-entry');
+    expect(completeLegacyMixed.value[1]).toBeNull();
+    expect(completeLegacyMixed.value[2]).toMatchObject({
+      interactive: {
+        type: 'userSelect',
+        status: 'expired'
+      }
+    });
   });
 });

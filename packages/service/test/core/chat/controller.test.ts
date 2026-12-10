@@ -753,6 +753,34 @@ describe('getChatItems', () => {
         userGoodFeedback: 'human-good'
       });
     });
+
+    it('skips legacy non-record value entries in getChatItems without throwing', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'ai-legacy-value-entry',
+        obj: ChatRoleEnum.AI,
+        value: ['corrupted-entry', [1, 2], { text: { content: 'valid reply' } }]
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value'
+      });
+
+      const aiHistory = result.histories.find((h) => h.dataId === 'ai-legacy-value-entry');
+      expect(aiHistory).toMatchObject({
+        obj: ChatRoleEnum.AI,
+        value: ['corrupted-entry', [1, 2], { text: { content: 'valid reply' } }]
+      });
+    });
   });
 
   describe('Edge Cases', () => {

@@ -218,8 +218,8 @@ export type CompleteProjectedChatItem = ChatItemMiniType &
   Omit<ChatItemProjectedDTO, 'obj' | 'value' | 'responseData'>;
 
 /**
- * 判断投影读模型是否包含消费完整消息所需的核心结构字段（`obj` 与对象数组 `value`），
- * 不修改或丢弃任何已投影字段。
+ * 判断投影读模型是否包含消费完整消息所需的核心结构字段（`obj` 与数组 `value`），
+ * 不修改或丢弃任何已投影字段，并允许读边界逐项降级跳过非对象历史脏元素。
  */
 export const isCompleteProjectedChatItem = (
   item: ChatItemProjectedDTO
@@ -227,8 +227,7 @@ export const isCompleteProjectedChatItem = (
   (item.obj === ChatRoleEnum.Human ||
     item.obj === ChatRoleEnum.System ||
     item.obj === ChatRoleEnum.AI) &&
-  Array.isArray(item.value) &&
-  item.value.every(isPlainRecord);
+  Array.isArray(item.value);
 
 /**
  * 在消费完整消息的入口校验并收窄投影读模型，保留全部已投影字段（含 Human 反馈等稀疏扩展字段）。
