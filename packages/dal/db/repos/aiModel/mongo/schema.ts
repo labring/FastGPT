@@ -34,6 +34,7 @@ export type AIModelMongoDoc = {
   teamId?: Types.ObjectId | null;
   isActive?: boolean;
   isUpcomingDeprecation?: boolean;
+  deleteTime?: Date | null;
   requestUrl?: string;
   requestAuth?: string;
   testMode?: boolean;
@@ -101,6 +102,7 @@ const aiModelSchema = new Schema<AIModelMongoDoc>(
     },
     isActive: Boolean,
     isUpcomingDeprecation: Boolean,
+    deleteTime: Date,
     requestUrl: String,
     requestAuth: String,
     testMode: Boolean,
@@ -125,17 +127,19 @@ export const aiModelMongoCollection = defineMongoCollection<AIModelMongoDoc>({
   schema: aiModelSchema,
   indexes: [
     {
-      key: { scope: 1, model: 1 },
+      key: { scope: 1, model: 1, deleteTime: 1 },
       options: {
+        name: 'fg_ai_model_system_name',
         unique: true,
-        partialFilterExpression: { scope: ModelScopeEnum.system }
+        partialFilterExpression: { scope: ModelScopeEnum.system, deleteTime: null }
       }
     },
     {
-      key: { scope: 1, tmbId: 1, model: 1 },
+      key: { scope: 1, tmbId: 1, model: 1, deleteTime: 1 },
       options: {
+        name: 'fg_ai_model_member_name',
         unique: true,
-        partialFilterExpression: { scope: ModelScopeEnum.team }
+        partialFilterExpression: { scope: ModelScopeEnum.team, deleteTime: null }
       }
     },
     {

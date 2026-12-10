@@ -34,6 +34,7 @@ import { getFileS3Key } from '@fastgpt/service/common/s3/utils';
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
+import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
@@ -165,9 +166,11 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
               name,
               teamId: String(teamId),
               tmbId: String(tmbId),
-              vectorModelId: vectorModelData.modelId,
-              agentModelId: agentModelData.modelId,
-              ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
+              ...buildDatasetModelFields({
+                agent: agentModelData,
+                embedding: vectorModelData,
+                vlm: vlmModelData
+              }),
               avatar,
               intro: '',
               type: DatasetTypeEnum.dataset,

@@ -19,7 +19,7 @@ import React, {
   type MutableRefObject,
   type ReactNode
 } from 'react';
-import { useMemoizedFn, useUpdateEffect } from 'ahooks';
+import { useCreation, useMemoizedFn, useUpdateEffect } from 'ahooks';
 import { isEqual } from 'lodash-es';
 import { useTranslation } from 'next-i18next';
 import { createContext, useContextSelector } from 'use-context-selector';
@@ -29,6 +29,7 @@ import { AppChatConfigTypeSchema } from '@fastgpt/global/core/app/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { LoopRunBreakNode } from '@fastgpt/global/core/workflow/template/system/loopRun/loopRunBreak';
+import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
 import {
   hydrateWorkflowEditor,
   type StoreWorkflow
@@ -71,7 +72,7 @@ import {
 } from './workflowHistory';
 import {
   createWorkflowSaveCoordinator,
-  serializeWorkflowAndCheckData,
+  prepareWorkflowForRunOrPublish,
   serializeWorkflowData,
   type WorkflowSaveRequest
 } from './workflowPersistence';
@@ -82,6 +83,7 @@ export type WorkflowPersistenceState = {
   isSaved: boolean;
   serializeWorkflow: () => StoreWorkflow | undefined;
   serializeWorkflowAndCheck: (hideTip?: boolean) => Promise<StoreWorkflow | undefined>;
+  checkWorkflowForPublish: () => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
   markSaved: (request: WorkflowSaveRequest) => boolean;
   createSaveRequest: (
     appId: string,
@@ -199,6 +201,7 @@ const WorkflowSessionContext = createContext<WorkflowSessionValue>({
   persistence: {
     serializeWorkflow: notImplemented,
     serializeWorkflowAndCheck: notImplemented,
+    checkWorkflowForPublish: notImplemented,
     markSaved: notImplemented,
     createSaveRequest: notImplemented,
     isCurrentSaveRequest: notImplemented,
@@ -375,12 +378,15 @@ export const WorkflowSessionProvider = ({
     AppContext,
     ({ appDetail }) => appDetail._id === appId && appDetail.permission?.hasWritePer
   );
+  const openPublishedVersion = useContextSelector(
+    AppContext,
+    (value) => value.openPublishedVersion
+  );
   const showSandbox = feConfigs?.show_agent_sandbox;
   const enableSandbox = !teamPlanStatus?.standard || !!teamPlanStatus?.standard?.enableSandbox;
 
-  // appId intentionally rotates the session identity when switching apps.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const editorSessionId = useMemo(() => getNanoid(12), [appId]);
+  // 切换应用时更换编辑器会话 ID，隔离保存请求和 Monaco 模型。
+  const editorSessionId = useCreation(() => getNanoid(12), [appId]);
   const editorModelUriPrefix = useMemo(
     () => getWorkflowEditorPathPrefix({ appId, sessionId: editorSessionId }),
     [appId, editorSessionId]
@@ -529,7 +535,7 @@ export const WorkflowSessionProvider = ({
       const focusedNodeId = issueFocusRef.current;
       if (!focusedNodeId) return;
       const focusedNode = next.getNode(focusedNodeId);
-      if (!focusedNode || !focusedNode.issues.some((issue) => issue.level === 'error')) {
+      if (!focusedNode?.issues.length) {
         focusIssueNode(undefined);
       }
     });
@@ -598,8 +604,13 @@ export const WorkflowSessionProvider = ({
 
   const createSaveRequest = useMemoizedFn<WorkflowPersistenceState['createSaveRequest']>(
     (requestAppId, { explicit = false } = {}) => {
-      // 恢复后的节点升级和其他隐式保存都须等待用户确认整份工作流。
-      if ((recoveryNeedsSave || recoveredLocalDraftRef.current) && !explicit) return undefined;
+      // 打开发布版或恢复草稿后，节点升级等隐式保存须等待用户确认整份工作流。
+      if (
+        !explicit &&
+        (openPublishedVersion || recoveryNeedsSave || recoveredLocalDraftRef.current)
+      ) {
+        return undefined;
+      }
       const current = runtimeRef.current;
       if (!current || current.isDisposed() || !requestAppId) return undefined;
 
@@ -639,8 +650,8 @@ export const WorkflowSessionProvider = ({
     })
   );
 
-  const serializeWorkflowAndCheck = useMemoizedFn((hideTip = false) =>
-    serializeWorkflowAndCheckData({
+  const prepareWorkflow = useMemoizedFn((hideTip = false) =>
+    prepareWorkflowForRunOrPublish({
       runtimeRef,
       appId,
       pendingSaveRevisionRef: pendingSaveRevision,
@@ -650,6 +661,18 @@ export const WorkflowSessionProvider = ({
       focusIssueNode
     })
   );
+  const serializeWorkflowAndCheck = useMemoizedFn(
+    async (hideTip = false) => (await prepareWorkflow(hideTip))?.data
+  );
+  const checkWorkflowForPublish = useMemoizedFn(async () => {
+    const checked = await prepareWorkflow();
+    if (!checked) return undefined;
+    if (hasDebugToolInNodes(checked.data.nodes)) {
+      toast({ status: 'warning', title: t('app:publish_remove_debug_tool_tip') });
+      return undefined;
+    }
+    return { hasUpcomingModelDeprecation: checked.hasUpcomingModelDeprecation };
+  });
 
   const markSaved = useMemoizedFn((request: WorkflowSaveRequest) => {
     if (
@@ -795,7 +818,7 @@ export const WorkflowSessionProvider = ({
         setRecoveryNeedsSave(true);
       }
 
-      if (!hasWritePermission || !loginTmbId) return;
+      if (openPublishedVersion || !hasWritePermission || !loginTmbId) return;
       const draft = readWorkflowLocalDraft({ appId, tmbId: loginTmbId });
       if (!draft) return;
       try {
@@ -1023,6 +1046,7 @@ export const WorkflowSessionProvider = ({
     () => ({
       serializeWorkflow,
       serializeWorkflowAndCheck,
+      checkWorkflowForPublish,
       markSaved,
       createSaveRequest,
       isCurrentSaveRequest,
@@ -1032,6 +1056,7 @@ export const WorkflowSessionProvider = ({
     [
       serializeWorkflow,
       serializeWorkflowAndCheck,
+      checkWorkflowForPublish,
       markSaved,
       createSaveRequest,
       isCurrentSaveRequest,

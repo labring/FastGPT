@@ -252,12 +252,14 @@ const renderHost = async ({
   chatConfig = {},
   initialRuntime,
   additionalChildren,
-  onSaveApp
+  onSaveApp,
+  openPublishedVersion = false
 }: {
   chatConfig?: AppChatConfigType;
   initialRuntime?: WorkflowRuntimePort;
   additionalChildren?: React.ReactNode;
   onSaveApp?: AppSaveHandler;
+  openPublishedVersion?: boolean;
 } = {}) => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -295,6 +297,7 @@ const renderHost = async ({
       currentTab: 'appEdit' as TabEnum,
       route2Tab: () => undefined,
       appDetail: appDetail.current,
+      openPublishedVersion,
       setAppDetail,
       loadingApp: false,
       updateAppDetail: async () => undefined,
@@ -474,6 +477,47 @@ describe('WorkflowSessionProvider version history', () => {
       }
     }
   );
+
+  it('keeps the existing draft when leaving an edited published version', async () => {
+    const lifecycle = vi.mocked(useWorkflowDraftLifecycle);
+    const mock = lifecycle.getMockImplementation()!;
+    const actual = await vi.importActual<{
+      useWorkflowDraftLifecycle: typeof useWorkflowDraftLifecycle;
+    }>('@/web/core/workflow/localDraft/useWorkflowDraftLifecycle');
+    const scope = { appId: 'app-a', tmbId: 'member-a' };
+    const initial = answerDocument();
+    saveWorkflowLocalDraft({
+      ...scope,
+      data: { ...initial, chatConfig: { welcomeText: 'Existing draft' } }
+    });
+    const draft = readWorkflowLocalDraft(scope);
+    expect(draft?.data.chatConfig.welcomeText).toBe('Existing draft');
+    const onSaveApp = vi.fn(async () => false);
+    lifecycle.mockImplementation(actual.useWorkflowDraftLifecycle);
+    try {
+      const { root, readHost } = await renderHost({ openPublishedVersion: true, onSaveApp });
+      try {
+        await act(async () => readHost().loadInitialWorkflow({ input: initial }));
+        expect(readHost().runtime?.getWorkflow().chatConfig.welcomeText).toBeUndefined();
+        await act(async () => {
+          readHost().runtime?.getNodeActions('answer')?.setName('Published version edit');
+          window.dispatchEvent(new window.Event('beforeunload', { cancelable: true }));
+        });
+        expect(readWorkflowLocalDraft(scope)).toEqual(draft);
+        expect(onSaveApp).not.toHaveBeenCalled();
+        expect(readHost().createSaveRequest(scope.appId)).toBeUndefined();
+        expect(
+          readHost().createSaveRequest(scope.appId, { explicit: true })?.data.nodes[0]?.name
+        ).toBe('Published version edit');
+      } finally {
+        await act(async () => root.unmount());
+      }
+      expect(readWorkflowLocalDraft(scope)).toEqual(draft);
+      expect(onSaveApp).not.toHaveBeenCalled();
+    } finally {
+      lifecycle.mockImplementation(mock);
+    }
+  });
 
   it.each([false, true])(
     'keeps auto-save enabled when the backup matches the cloud workflow (legacy: %s)',

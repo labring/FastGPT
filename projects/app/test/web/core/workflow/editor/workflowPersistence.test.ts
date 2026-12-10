@@ -28,7 +28,7 @@ import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/cod
 import { runWorkflowTest } from '@/pageComponents/app/detail/Workflow/runWorkflowTest';
 import {
   dedupeWorkflowIssueMessages,
-  serializeWorkflowAndCheckData
+  prepareWorkflowForRunOrPublish
 } from '@/web/core/workflow/editor/session/workflowPersistence';
 
 vi.mock('@/web/core/ai/model/modelData', () => ({ ensureModelCatalog: vi.fn() }));
@@ -94,7 +94,11 @@ const invalidAnswerReference = {
   inputKey: NodeInputKeyEnum.answerText
 } as const;
 
-describe('serializeWorkflowAndCheckData', () => {
+const serializeWorkflowAndCheckData = async (
+  args: Parameters<typeof prepareWorkflowForRunOrPublish>[0]
+) => (await prepareWorkflowForRunOrPublish(args))?.data;
+
+describe('prepareWorkflowForRunOrPublish', () => {
   beforeEach(() => {
     vi.mocked(ensureModelCatalog).mockResolvedValue(useUserModelStore.getState());
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
@@ -112,6 +116,39 @@ describe('serializeWorkflowAndCheckData', () => {
     );
     expect(gate.focusIssueNode).toHaveBeenCalledWith(undefined);
     expect(gate.toast).not.toHaveBeenCalled();
+  });
+
+  it('reports upcoming deprecation after checks pass and still blocks missing models', async () => {
+    const model = { modelId: 'retiring', type: ModelTypeEnum.tts, isUpcomingDeprecation: true };
+    const gate = createGate(
+      createRuntime({
+        getEnvironment: () => ({
+          models: [model],
+          sandbox: { configured: true, planSupported: true }
+        })
+      })
+    );
+    const runtime = gate.runtimeRef.current;
+    runtime.dispatch({
+      type: 'updateChatConfig',
+      chatConfig: { ttsConfig: { type: 'model', modelId: model.modelId } }
+    });
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({
+      references: [model],
+      defaultModelIds: {}
+    });
+
+    expect(runtime.getWorkflowIssues().chatConfigIssues).toEqual([
+      expect.objectContaining({ level: 'warning', code: 'model_upcoming_deprecation' })
+    ]);
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toMatchObject({
+      hasUpcomingModelDeprecation: true
+    });
+    expect(gate.toast).not.toHaveBeenCalled();
+
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toBeUndefined();
+    expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
   });
 
   it.each([

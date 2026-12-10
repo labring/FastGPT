@@ -1,14 +1,15 @@
 import { vi } from 'vitest';
 
 // Mock BullMQ to prevent queue connection errors
-vi.mock('@fastgpt/dal/redis/bullmq', async (importOriginal) => {
-  const actual = (await importOriginal()) as any;
+vi.mock('@fastgpt/dal/redis/bullmq/binding', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/redis/bullmq/binding')>();
 
   const mockQueue = {
-    add: vi.fn().mockResolvedValue({ id: '1' }),
+    add: vi.fn(async () => ({ id: '1' })),
     addBulk: vi.fn(async (jobs: unknown[]) => jobs.map((_, index) => ({ id: String(index + 1) }))),
     getJob: vi.fn().mockResolvedValue(undefined),
     getDeduplicationJobId: vi.fn().mockResolvedValue(undefined),
+    removeJobScheduler: vi.fn(async () => false),
     setGlobalConcurrency: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
     on: vi.fn()
@@ -20,13 +21,11 @@ vi.mock('@fastgpt/dal/redis/bullmq', async (importOriginal) => {
     on: vi.fn()
   };
 
-  // MQ service 单例在模块加载时已经捕获 bullMQ，必须 mock 原对象而不是替换导出引用。
-  vi.spyOn(actual.bullMQ, 'getQueue').mockReturnValue(mockQueue);
-  vi.spyOn(actual.bullMQ, 'getWorker').mockReturnValue(mockWorker);
-  vi.spyOn(actual.bullMQ, 'getLogger').mockReturnValue({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn()
+  // 保留 MQ service 捕获的单例，restoreAllMocks 恢复单个用例的 spy 后仍使用测试连接。
+  Object.assign(actual.bullMQ, {
+    getQueue: vi.fn(() => mockQueue),
+    getWorker: vi.fn(() => mockWorker),
+    getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
   });
 
   return actual;

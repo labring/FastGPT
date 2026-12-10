@@ -1,10 +1,18 @@
+import { LeaseCache } from '@fastgpt/dal/redis/caches';
+import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import {
   getCachedSystemModelHandle,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
 
+import {
+  AdminAuditEventEnum,
+  SYSTEM_ADMIN_AUDIT_TEAM_ID
+} from '@fastgpt/global/support/user/audit/constants';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { getSupportedReasoningEfforts } from '@fastgpt/global/core/ai/llm/utils';
 import {
   UpdateSystemModelsWithJsonBodySchema,
@@ -38,7 +46,7 @@ import type { AIModelRepository } from '@fastgpt/dal/db/repos/aiModel/repo.type'
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as catalogEntity from '@fastgpt/service/core/ai/model/catalog/entity';
 import {
   loadInstalledModels,
@@ -46,6 +54,7 @@ import {
 } from '@fastgpt/service/core/ai/model/catalog/service';
 import { updateSystemDefaultModels } from '@fastgpt/service/core/ai/model/default/service';
 import { importSystemModels } from '@fastgpt/service/core/ai/model/import';
+import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
 import { removeModelsFromChannels } from '@fastgpt/service/core/ai/model/channel/binding';
 import {
   createModel as createSystemModel,
@@ -63,12 +72,16 @@ import {
   findAIModelDocById,
   findAIModelDocs,
   findOneAIModelCatalogDoc,
+  findOneAIModelDoc,
+  getAIModelCollection,
   insertAIModelRawDoc
 } from '@test/utils/aiModelFixture';
 import {
   clearResourcePermissionCollection,
   countResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
+
+vi.unmock('@fastgpt/service/support/user/audit/util');
 
 const resourcePermissionRepoOverrides = vi.hoisted(
   (): Partial<ResourcePermissionRepository> => ({})
@@ -169,7 +182,7 @@ describe('system model management integration: MongoDB transactions and runtime 
         model: 'rollback-delete',
         provider: 'OpenAI',
         type: ModelTypeEnum.llm,
-        status: 'green',
+        status: ModelStatusProbeStatusEnum.green,
         attempts: 1,
         startedAt: new Date(),
         requestStartedAt: new Date(),
@@ -185,7 +198,8 @@ describe('system model management integration: MongoDB transactions and runtime 
       'Injected permission delete failure'
     );
 
-    expect(await findAIModelDocById(modelId)).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+    expect((await findAIModelDocById(modelId))?.deleteTime ?? null).toBeNull();
     expect(
       await connectionMongo.connection
         .collection('model_status_probe_records')
@@ -207,7 +221,7 @@ describe('system model management integration: MongoDB transactions and runtime 
         model: 'rollback-probe-after-delete',
         provider: 'OpenAI',
         type: ModelTypeEnum.llm,
-        status: 'green',
+        status: ModelStatusProbeStatusEnum.green,
         attempts: 1,
         startedAt: new Date(),
         requestStartedAt: new Date(),
@@ -227,11 +241,12 @@ describe('system model management integration: MongoDB transactions and runtime 
 
     await expect(
       importSystemModels({
-        config: [createDraft('replacement-fails')]
+        config: [{ ...createDraft('replacement-fails'), modelId: 'source-replacement-fails' }]
       })
     ).rejects.toThrow('Injected bulkWrite failure after deleteModelRecords');
 
-    expect(await findAIModelDocById(modelId)).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+    expect((await findAIModelDocById(modelId))?.deleteTime ?? null).toBeNull();
     expect(
       await connectionMongo.connection
         .collection('model_status_probe_records')
@@ -248,7 +263,8 @@ describe('system model management integration: MongoDB transactions and runtime 
       modelData: createDraft('reload-repair')
     });
 
-    expect(await findAIModelDocById(modelId)).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+    expect((await findAIModelDocById(modelId))?.deleteTime ?? null).toBeNull();
     expect(await readSystemCatalogRevision()).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(0);
     failure.mockRestore();
@@ -371,7 +387,7 @@ describe('system model management integration: MongoDB transactions and runtime 
         model: 'json-original',
         provider: 'OpenAI',
         type: ModelTypeEnum.llm,
-        status: 'green',
+        status: ModelStatusProbeStatusEnum.green,
         attempts: 1,
         startedAt: new Date(),
         requestStartedAt: new Date(),
@@ -379,8 +395,13 @@ describe('system model management integration: MongoDB transactions and runtime 
       }
     });
     await importSystemModels({ config: [] });
-    expect(await findAIModelDocById(modelId)).toBeNull();
-    expect(await countAIModelDocs()).toBe(0);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      model: 'imported-name',
+      deleteTime: expect.any(Date),
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
+    expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
     expect(
       await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
     ).toBe(0);
@@ -417,6 +438,217 @@ describe('system model management integration: MongoDB transactions and runtime 
     expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(1);
     expect(await countAIModelDocs({ model: 'concurrent' })).toBe(1);
     expect(await readSystemCatalogRevision()).toBe(1);
+  });
+
+  it('saves a display-name edit without touching the scan queue', async () => {
+    const draft = createDraft('rename-during-redis-outage');
+    const { modelId } = await createSystemModel({ modelData: draft });
+    const getQueue = vi.spyOn(modelIssueScanMQService, 'getQueue').mockImplementation(() => {
+      throw new Error('Redis unavailable');
+    });
+    const getLease = vi
+      .spyOn(LeaseCache.prototype, 'withConcurrency')
+      .mockRejectedValue(new Error('Scan lease unavailable'));
+
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    await updateSystemModel({ modelId, modelData: { ...draft, name: 'New display name' }, audit });
+
+    expect(getLease).not.toHaveBeenCalled();
+    expect(getQueue).not.toHaveBeenCalled();
+    expect(await findAIModelDocById(modelId)).toMatchObject({ name: 'New display name' });
+    await expect(
+      findTeamAuditDocs({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL
+      })
+    ).resolves.toMatchObject([{ resources: [{ id: modelId, name: 'New display name' }] }]);
+  });
+
+  it('rejects a soft-deleted default even if its stored status is active', async () => {
+    const { modelId } = await createSystemModel({ modelData: createDraft('former-default') });
+    await deleteSystemModels({ modelIds: [modelId] });
+    // 历史数据可能保留旧的启用状态，默认模型校验必须独立识别软删除。
+    await getAIModelCollection().updateOne(
+      { _id: new Types.ObjectId(modelId) },
+      { $set: { isActive: true } }
+    );
+    const catalogBefore = await findOneAIModelCatalogDoc();
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+
+    await expect(updateSystemDefaultModels({ llm: modelId }, { audit })).rejects.toThrow(
+      ModelErrEnum.unExist
+    );
+
+    await expect(findOneAIModelCatalogDoc()).resolves.toEqual(catalogBefore);
+    await expect(
+      findTeamAuditDocs({
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL
+      })
+    ).resolves.toEqual([]);
+  });
+
+  it('commits lifecycle changes before enqueue and recovers a failed import delivery', async () => {
+    const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
+    const changesAt = (index: number) => {
+      const data = enqueue.mock.calls[index]?.[1];
+      expect(data?.scope).toBe('system');
+      return data?.delta?.changes;
+    };
+    const draft = createDraft('lifecycle-change');
+    const { modelId } = await createSystemModel({ modelData: draft });
+    const retained = await createSystemModel({ modelData: createDraft('lifecycle-retained') });
+    const removed = await createSystemModel({ modelData: createDraft('lifecycle-removed') });
+    expect(enqueue).not.toHaveBeenCalled();
+
+    await updateSystemModel({ modelId, modelData: { ...draft, isUpcomingDeprecation: true } });
+    const firstCommitRevision = await readSystemCatalogRevision();
+    expect(changesAt(0)).toMatchObject({
+      [modelId]: {
+        modelScope: 'system',
+        initialStatus: 'active',
+        window: { lastRevision: firstCommitRevision, nextStatus: 'upcoming_deprecation' }
+      }
+    });
+
+    await updateModelStatus({ modelIds: [modelId, retained.modelId], isActive: false });
+    expect(changesAt(1)).toMatchObject({
+      [modelId]: {
+        initialStatus: 'upcoming_deprecation',
+        window: { lastRevision: firstCommitRevision + 1, nextStatus: 'disabled' }
+      },
+      [retained.modelId]: {
+        initialStatus: 'active',
+        window: { lastRevision: firstCommitRevision + 1, nextStatus: 'disabled' }
+      }
+    });
+    await updateModelStatus({ modelIds: [modelId, retained.modelId], isActive: false });
+    expect(enqueue).toHaveBeenCalledTimes(2);
+
+    await deleteSystemModels({ modelIds: [modelId] });
+    expect(changesAt(2)).toMatchObject({
+      [modelId]: {
+        initialStatus: 'disabled',
+        window: { lastRevision: firstCommitRevision + 3, nextStatus: 'invalid' }
+      }
+    });
+
+    const update = {
+      config: [
+        {
+          ...createDraft('lifecycle-retained'),
+          modelId: retained.modelId
+        },
+        { ...createDraft('lifecycle-added'), modelId: 'source-lifecycle-added' }
+      ]
+    };
+    const context = { scope: ModelScopeEnum.system } as const;
+    let revisionWhenEnqueued: number | undefined;
+    enqueue.mockImplementationOnce(async () => {
+      revisionWhenEnqueued = await readSystemCatalogRevision();
+      throw new Error('Redis unavailable');
+    });
+
+    await expect(importSystemModels(update)).resolves.toBeDefined();
+
+    expect(await readSystemCatalogRevision()).toBe(firstCommitRevision + 4);
+    expect(getCachedSystemModelHandle()?.revision).toBe(firstCommitRevision + 4);
+    expect(revisionWhenEnqueued).toBe(firstCommitRevision + 4);
+    expect(await findOneAIModelDoc({ model: 'lifecycle-added' })).not.toBeNull();
+    const pending = await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context);
+    expect(pending).toMatchObject([{ revision: firstCommitRevision + 4 }]);
+    expect(changesAt(3)).toBeDefined();
+
+    await recoverModelIssueScans();
+    await recoverModelIssueScans();
+    expect(enqueue).toHaveBeenCalledTimes(5);
+    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toEqual([]);
+    const importedChanges = changesAt(4);
+    expect(importedChanges).toMatchObject({
+      [removed.modelId]: {
+        initialStatus: 'active',
+        window: { lastRevision: firstCommitRevision + 4, nextStatus: 'invalid' }
+      },
+      [retained.modelId]: {
+        initialStatus: 'disabled',
+        window: { lastRevision: firstCommitRevision + 4, nextStatus: 'active' }
+      }
+    });
+    expect(Object.keys(importedChanges ?? {})).toHaveLength(2);
+    const retainedDoc = await findAIModelDocById(retained.modelId);
+    expect(retainedDoc).toMatchObject({ isActive: true });
+    expect(retainedDoc?.deleteTime ?? null).toBeNull();
+    expect(await findAIModelDocById(removed.modelId)).toMatchObject({
+      isActive: false,
+      deleteTime: expect.any(Date)
+    });
+  });
+
+  it('rolls back the model, revision and pending scan if MongoDB rejects commit', async () => {
+    const { modelId } = await createSystemModel({ modelData: createDraft('commit-failure') });
+    const deliver = vi.spyOn(modelIssueScanMQService, 'deliverPending');
+    const client = connectionMongo.connection.getClient();
+    const startSession = client.startSession.bind(client);
+    vi.spyOn(client, 'startSession').mockImplementationOnce((options) => {
+      const session = startSession(options);
+      vi.spyOn(session, 'commitTransaction').mockRejectedValueOnce(
+        new connectionMongo.mongo.MongoServerError({ message: 'Commit rejected' })
+      );
+      return session;
+    });
+
+    await expect(updateModelStatus({ modelIds: [modelId], isActive: false })).rejects.toThrow(
+      'Commit rejected'
+    );
+
+    const context = { scope: ModelScopeEnum.system } as const;
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+    expect(await readSystemCatalogRevision()).toBe(1);
+    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toEqual([]);
+  });
+
+  it('keeps concurrent lifecycle changes when acknowledging an earlier revision', async () => {
+    const { modelId } = await createSystemModel({ modelData: createDraft('concurrent-status') });
+    const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
+    const deliver = vi.spyOn(modelIssueScanMQService, 'deliverPending');
+    const context = { scope: ModelScopeEnum.system } as const;
+    const firstEnqueue = Promise.withResolvers<void>();
+    const accept = Promise.withResolvers<void>();
+    const defaultAdd = enqueue.getMockImplementation();
+    if (!defaultAdd) throw new Error('Expected the fixture queue implementation');
+    enqueue.mockImplementationOnce(async (...args) => {
+      firstEnqueue.resolve();
+      await accept.promise;
+      return defaultAdd(...args);
+    });
+
+    const first = updateModelStatus({ modelIds: [modelId], isActive: false });
+    await Promise.race([firstEnqueue.promise, first]);
+    // 第二笔写入完成后才允许第一笔投递确认，模拟两个独立进程的提交和重投。
+    deliver.mockRejectedValueOnce(new Error('Second delivery unavailable'));
+    try {
+      await updateModelStatus({ modelIds: [modelId], isActive: true });
+    } finally {
+      accept.resolve();
+      await first;
+    }
+
+    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toMatchObject([
+      { revision: 3, changes: [{ initialStatus: 'disabled', nextStatus: 'active' }] }
+    ]);
+    await recoverModelIssueScans();
+    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toEqual([]);
+    expect(enqueue).toHaveBeenCalledTimes(2);
   });
 
   it('persists, updates, imports, and read-normalizes LLM reasoningEffortList across catalog lifecycle', async () => {

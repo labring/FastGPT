@@ -34,6 +34,7 @@ import {
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
 import { importSystemModels as importSystemModelRecords } from './import';
+import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { refreshModelTemplates } from './template';
 import {
   assertTeamModelRequestUrlSafe,
@@ -94,9 +95,8 @@ export const updateModel = async ({
   if (context.scope === ModelScopeEnum.team) {
     await assertTeamModelRequestUrlSafe(modelData);
   }
-  const { change, existingSnapshot, persistedSnapshot, auditModel } = await runModelTransaction(
-    context,
-    async (tx) => {
+  const { change, existingSnapshot, persistedSnapshot, auditModel } =
+    await runModelTransactionWithIssueScan(context, async (tx, revision) => {
       const aiModelRepo = injectRepo(AIModelRepoToken);
       const existing = await aiModelRepo.findByIdInScope({ modelId, scope: filter, tx });
       if (!existing) throw new UserError(ModelErrEnum.unExist);
@@ -119,14 +119,26 @@ export const updateModel = async ({
         context.scope === ModelScopeEnum.team
           ? sanitizeTeamModelData(normalizedModelData)
           : normalizedModelData;
-      await aiModelRepo.updateConfigInScope({
+      const patch = getModelConfigUpdate(persistedModelData);
+      const updated = await aiModelRepo.updateConfigInScope({
         modelId,
         scope: filter,
-        patch: getModelConfigUpdate(persistedModelData),
+        patch,
         tx
       });
+      if (updated.matchedCount !== 1) throw new UserError(ModelErrEnum.unExist);
       return {
         change: { modelId, oldModel: existing.model, newModel },
+        issueChanges: collectModelStatusChange({
+          modelId,
+          modelScope: context.scope,
+          revision,
+          before: existing,
+          after: {
+            isActive: patch.set.isActive ?? existing.isActive,
+            isUpcomingDeprecation: patch.set.isUpcomingDeprecation ?? existing.isUpcomingDeprecation
+          }
+        }),
         existingSnapshot: existing,
         persistedSnapshot: persistedModelData,
         auditModel: {
@@ -136,8 +148,7 @@ export const updateModel = async ({
           provider: persistedModelData.provider
         }
       };
-    }
-  );
+    });
   await refreshMutationCatalog(context);
   const { revertedModelIds, failures } = await synchronizeModelRenames({
     changes: [change],
@@ -210,20 +221,36 @@ export const updateModelStatus = async ({
           filter: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies AIModelScopeFilter
         }
       : getMutationScope(owner);
-  const changedModels = await runModelTransaction(context, async (tx) => {
-    const aiModelRepo = injectRepo(AIModelRepoToken);
-    const existing = audit
-      ? await aiModelRepo.listStatusSummariesByIdsInScope({ modelIds, scope: filter, tx })
-      : [];
-    const result = await aiModelRepo.updateActiveStatusByIdsInScope({
-      modelIds,
-      scope: filter,
-      isActive,
-      tx
-    });
-    if (result.matchedCount !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
-    return existing.filter((item) => Boolean(item.isActive) !== isActive);
-  });
+  const { changedModels } = await runModelTransactionWithIssueScan(
+    context,
+    async (tx, revision) => {
+      const aiModelRepo = injectRepo(AIModelRepoToken);
+      const existing = await aiModelRepo.listStatusSummariesByIdsInScope({
+        modelIds,
+        scope: filter,
+        tx
+      });
+      const result = await aiModelRepo.updateActiveStatusByIdsInScope({
+        modelIds,
+        scope: filter,
+        isActive,
+        tx
+      });
+      if (result.matchedCount !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
+      return {
+        changedModels: existing.filter((item) => Boolean(item.isActive) !== isActive),
+        issueChanges: existing.flatMap((record) =>
+          collectModelStatusChange({
+            modelId: record._id,
+            modelScope: context.scope,
+            revision,
+            before: record,
+            after: { isActive, isUpcomingDeprecation: record.isUpcomingDeprecation }
+          })
+        )
+      };
+    }
+  );
   await refreshMutationCatalog(context);
   if (audit && changedModels.length > 0) {
     await writeScopedModelAudit({
@@ -483,22 +510,33 @@ export const createModelsFromTemplates = async ({
   };
 };
 
-/** 同一事务删除实体、ACL 与探测记录；提交后清理渠道引用，渠道失败仅记录诊断。 */
+/** 同一事务软删除模型并清理 ACL 与探测记录；提交后清理渠道引用。 */
 export const deleteModels = async ({
   modelIds,
   audit,
   ...owner
 }: { modelIds: string[]; audit?: ModelAuditActor } & ModelMutationOwner): Promise<string[]> => {
   const { context, filter } = getMutationScope(owner);
-  const models = await runModelTransaction(context, async (tx) => {
-    const records = await injectRepo(AIModelRepoToken).listSummariesByIdsInScope({
+  const { models } = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
+    const records = await injectRepo(AIModelRepoToken).listStatusSummariesByIdsInScope({
       modelIds,
       scope: filter,
       tx
     });
     if (records.length !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
     await deleteModelRecords(modelIds, tx);
-    return records;
+    return {
+      models: records,
+      issueChanges: records.flatMap((record) =>
+        collectModelStatusChange({
+          modelId: record._id,
+          modelScope: context.scope,
+          revision,
+          before: record,
+          after: null
+        })
+      )
+    };
   });
   await refreshMutationCatalog(context);
   const names = models.map(({ model }) => model);

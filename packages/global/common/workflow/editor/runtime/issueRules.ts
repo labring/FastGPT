@@ -22,7 +22,7 @@ import { collectAgentSelectedToolModelEntries } from '../../model/agentTool';
 import {
   isWorkflowModelExpression,
   isWorkflowSystemModelInput,
-  workflowModelReferenceIsAvailable
+  findWorkflowModelReference
 } from '../../model/parse';
 import { getIfElseBranchConditions } from '../../condition';
 import { workflowModelKeyMappings } from '../../../../core/workflow/model/constants';
@@ -238,15 +238,17 @@ export const collectNodeIssues = (
   const addIssue = ({
     code,
     inputKey,
-    params
+    params,
+    level = 'error'
   }: {
     code: WorkflowIssueCode;
     inputKey?: string;
     params?: Record<string, string>;
+    level?: WorkflowCheckIssue['level'];
   }) => {
     issues.push({
       nodeId,
-      level: 'error',
+      level,
       code,
       ...(inputKey ? { inputKey } : {}),
       ...(params ? { params } : {})
@@ -311,24 +313,27 @@ export const collectNodeIssues = (
       return;
     }
     if (isDynamicModelValue(value)) return;
-    if (isEmptyModelValue(value)) {
-      if (defaultWhenEmpty) return;
+    const usesDefault = isEmptyModelValue(value);
+    if (usesDefault && !defaultWhenEmpty) {
       addIssue({ code: 'model_required', inputKey, params: nameParams });
       return;
     }
-    const available = workflowModelReferenceIsAvailable({
+    const effectiveModelId = usesDefault ? environment.defaultModelIds?.[type] : modelId;
+    if (usesDefault && !effectiveModelId) return;
+    const reference = findWorkflowModelReference({
       references: models,
       type,
-      modelId,
+      modelId: effectiveModelId,
       model,
       allowLegacyModelFallback
     });
-    if (available) return;
+    if (reference ? !reference.isUpcomingDeprecation : usesDefault) return;
     addIssue({
-      code: 'model_unavailable',
+      code: reference ? 'model_upcoming_deprecation' : 'model_unavailable',
+      level: reference ? 'warning' : 'error',
       inputKey,
       params: {
-        model: String(value),
+        model: String(reference?.modelId ?? value),
         nodeName: data.name,
         ...nameParams
       }
@@ -927,8 +932,9 @@ export const collectConfigIssues = ({
   }) => {
     if (!enabled || !config) return;
     const value = getModelReferenceValue(config);
-    if (isEmptyModelValue(value)) {
-      if (environment.defaultModelIds?.[type]) return;
+    const usesDefault = isEmptyModelValue(value);
+    const effectiveModelId = usesDefault ? environment.defaultModelIds?.[type] : config.modelId;
+    if (usesDefault && !effectiveModelId) {
       issues.push({
         level: 'error',
         code: 'model_required',
@@ -937,22 +943,19 @@ export const collectConfigIssues = ({
       });
       return;
     }
-    if (typeof value !== 'string' || isWorkflowModelExpression(value)) return;
-    if (
-      workflowModelReferenceIsAvailable({
-        references: models,
-        type,
-        modelId: config.modelId,
-        model: config.model
-      })
-    ) {
-      return;
-    }
+    if (!usesDefault && (typeof value !== 'string' || isWorkflowModelExpression(value))) return;
+    const reference = findWorkflowModelReference({
+      references: models,
+      type,
+      modelId: effectiveModelId,
+      model: config.model
+    });
+    if (reference ? !reference.isUpcomingDeprecation : usesDefault) return;
     issues.push({
-      level: 'error',
-      code: 'model_unavailable_short',
+      level: reference ? 'warning' : 'error',
+      code: reference ? 'model_upcoming_deprecation' : 'model_unavailable_short',
       inputKey: inputNameKey,
-      params: { inputNameKey }
+      params: { inputNameKey, ...(reference && { model: reference.modelId }) }
     });
   };
 

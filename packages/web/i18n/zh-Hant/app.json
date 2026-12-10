@@ -349,6 +349,7 @@
   "publish_channel": "發布通道",
   "publish_channel.wecom.empty": "發布到企業微信機器人，請先 <a>綁定自定義域名</a>，並且通過域名校驗。",
   "publish_remove_debug_tool_tip": "存在本地調試插件，請移除後再發布",
+  "switched_to_published_version": "已為您切換到目前發佈版本",
   "publish_success": "發布成功",
   "question_guide_tip": "對話結束後，會為你產生 3 個引導性問題。",
   "raw_params": "原始參數",

@@ -3,6 +3,12 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  AppModelIssueSchema,
+  appReplaceableModelTypes,
+  modelIssueStatuses,
+  type AppModelIssue
+} from '@fastgpt/global/core/ai/model/issue';
 import { AppTypeEnum, type AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import {
   NullableDisplayStringSchema,
@@ -390,6 +396,33 @@ export const AppPublishedLookupSummaryReadSchema = z.object({
 });
 export type AppPublishedLookupSummaryDTO = z.infer<typeof AppPublishedLookupSummaryReadSchema>;
 
+/** 已发布模型问题扫描使用的窄视图，保留 CAS 需要的更新时间。 */
+export const AppModelIssueScanReadSchema = AppReadSchema.pick({
+  _id: true,
+  teamId: true,
+  publishedVersionId: true,
+  updateTime: true
+}).extend({ modelIssues: optionalNullToUndefined(AppModelIssueSchema.array()) });
+export type AppModelIssueScanRow = z.infer<typeof AppModelIssueScanReadSchema>;
+
+export const AppModelIssueCandidateReadSchema = AppPublishedLookupSummaryReadSchema.extend({
+  type: AppTypeWriteSchema,
+  modelIssues: optionalNullToUndefined(AppModelIssueSchema.array())
+});
+export type AppModelIssueCandidateDTO = z.infer<typeof AppModelIssueCandidateReadSchema>;
+
+/** 写侧仅接受已知状态，软删除模型可以附带原始类型。 */
+const AppModelIssueWriteSchema = z
+  .object({
+    modelId: z.string(),
+    status: strictEnum(modelIssueStatuses, { reason: '问题状态决定可替换来源和修复方式' }),
+    modelType: strictEnum(appReplaceableModelTypes, { reason: '模型类型决定替换目标' }).optional()
+  })
+  .refine(({ status, modelType }) => status === 'invalid' || modelType === undefined, {
+    path: ['modelType'],
+    message: 'Only invalid model issues store the model type'
+  });
+
 /** 定时触发器到期扫描窄视图（保留原始 `scheduledTriggerConfig` 以便识别非字符串/缺失字段并关闭触发）。 */
 export const AppScheduledTriggerDueReadSchema = z.object({
   _id: EntityIdSchema,
@@ -571,6 +604,7 @@ export type MoveAppWriteInput = z.input<typeof MoveAppWriteSchema>;
 
 /** 发布正式版本时更新应用状态与定时触发器写契约。 */
 export const PublishAppStateWriteSchema = z.object({
+  modelIssues: AppModelIssueWriteSchema.array().optional(),
   id: EntityIdStringSchema,
   updateTime: PersistedDateSchema,
   version: AppVersionWriteSchema,
@@ -890,8 +924,37 @@ export type AppRepository = {
 
   /** 列出团队内全部带发布指针的未软删除应用摘要（用于资源反查）。 */
   listPublishedAppsByTeam: (
-    params: { teamId: string } & DbReadOptions
+    params: { teamId: string; ids?: readonly string[] } & DbReadOptions
   ) => Promise<AppPublishedLookupSummaryDTO[]>;
+
+  /** 按更新时间和 ID 排序读取有问题的应用候选。 */
+  listModelIssueCandidates: (
+    params: { teamId: string; category: 'agent' | 'tool' } & DbReadOptions
+  ) => Promise<AppModelIssueCandidateDTO[]>;
+
+  /** 按稳定的 ID 游标读取当前发布版本。恢复扫描可以只查已有的模型问题。 */
+  findModelIssueScanPage: (params: {
+    teamId?: string;
+    afterAppId?: string;
+    existingModelIds?: readonly string[];
+    limit: number;
+  }) => Promise<AppModelIssueScanRow[]>;
+
+  /** CAS 冲突后重读仍指向同一发布版本的应用。 */
+  findModelIssueScanRow: (
+    current: Pick<AppModelIssueScanRow, '_id' | 'teamId' | 'publishedVersionId'>
+  ) => Promise<AppModelIssueScanRow | null>;
+
+  /** 按发布指针和可选更新时间校验，原子替换本批扫描负责的问题。 */
+  updateModelIssuesIfCurrent: (params: {
+    expected: AppModelIssueScanRow;
+    patch: {
+      handledModelIds: readonly string[];
+      issues: readonly AppModelIssue[];
+      existingOnly?: boolean;
+    };
+    matchUpdateTime?: boolean;
+  } & DbWriteOptions) => Promise<boolean>;
 
   /** 扫描当前到期需要执行的定时触发应用列表（保留原始非法配置以便调度器清理）。 */
   listDueScheduledTriggers: (
@@ -906,7 +969,7 @@ export type AppRepository = {
 
   /** 创建初始版本后回写 `publishedVersionId` 与 `pluginData.nodeVersion`。 */
   updatePublishedVersionAndNodeVersion: (
-    params: { id: string; versionId: string } & DbWriteOptions
+    params: { id: string; versionId: string; modelIssues?: AppModelIssue[] } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 更新应用类型（用于应用类型转换为 workflow）。 */
@@ -959,6 +1022,7 @@ export type AppRepository = {
       expectedVersionId: string;
       newVersionId: string;
       updateTime: Date;
+      modelIssues?: AppModelIssue[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 
@@ -969,6 +1033,7 @@ export type AppRepository = {
       appId: string;
       expectedVersionId: string;
       nextUpdateTime: Date;
+      modelIssues?: AppModelIssue[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 

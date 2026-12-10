@@ -219,7 +219,7 @@ export type ResourcePermissionMemberBitsQuery = {
   teamId: string;
   resourceType: PerResourceTypeEnum;
   resourceIds: readonly string[];
-  tmbId: string;
+  tmbId?: string;
   groupIds: readonly string[];
   orgIds: readonly string[];
   permissionMask: number;

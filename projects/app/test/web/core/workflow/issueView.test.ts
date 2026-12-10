@@ -20,7 +20,8 @@ import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagno
 import type { WorkflowCheckIssue } from '@fastgpt/global/core/workflow/type/node';
 import {
   getWorkflowIssueUIStatus,
-  renderWorkflowIssueMessage
+  renderWorkflowIssueMessage,
+  summarizeWorkflowIssues
 } from '@/web/core/workflow/issueView';
 import { getToolErrorMessage } from '@/web/core/workflow/check/message';
 
@@ -57,6 +58,27 @@ const createIssue = (issue: Omit<WorkflowCheckIssue, 'nodeId' | 'level'>): Workf
   nodeId: 'node',
   level: 'error',
   ...issue
+});
+
+it('uses one configuration label for special fields and keeps only two distinct issue descriptions', async () => {
+  const i18n = createInstance();
+  await i18n.init({
+    lng: 'zh-CN',
+    resources: { 'zh-CN': { workflow: readNamespace('zh-CN', 'workflow') } }
+  });
+  const issues = [
+    WorkflowIssueCode.ifElseIncomplete,
+    WorkflowIssueCode.userSelectEmpty,
+    WorkflowIssueCode.userSelectValueEmpty,
+    WorkflowIssueCode.formInputEmpty,
+    WorkflowIssueCode.classifyQuestionEmpty,
+    WorkflowIssueCode.classifyQuestionValueEmpty,
+    WorkflowIssueCode.codeInputIncomplete,
+    WorkflowIssueCode.httpUrlEmpty,
+    WorkflowIssueCode.unreachableFromStart,
+    WorkflowIssueCode.invalidReference
+  ].map((code) => createIssue({ code }));
+  expect(summarizeWorkflowIssues(issues, i18n.getFixedT('zh-CN'))).toBe('配置不完整；连线异常');
 });
 
 describe('getToolErrorMessage', () => {

@@ -5,11 +5,13 @@ import { findDatasetIndexModelReferences } from './entity';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type {
   EmbeddingModelDataType,
+  LLMModelDataType,
   ModelReferenceType
 } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getTeamModelHandle } from '../ai/model/catalog/service';
+import { computeDatasetModelIssues, createReferenceModelLookup } from '../ai/model/issue';
 import type { DatasetModelAuthContext } from './collection/controller';
 import { getAuthorizedModelIds } from '../../support/permission/model/auth';
 
@@ -34,6 +36,30 @@ export const getDatasetModelReference = (
     modelId: id === undefined || id === null ? undefined : String(id),
     model: dataset[nameKey]
   };
+};
+
+/** 将已校验的初始槽位和模型问题写入新建知识库。 */
+export const buildDatasetModelFields = ({
+  agent,
+  embedding,
+  vlm,
+  isFolder = false
+}: {
+  agent: LLMModelDataType;
+  embedding: EmbeddingModelDataType;
+  vlm?: LLMModelDataType;
+  isFolder?: boolean;
+}) => {
+  const slots = {
+    vectorModelId: embedding.modelId,
+    agentModelId: agent.modelId,
+    ...(vlm && { vlmModelId: vlm.modelId })
+  };
+  if (isFolder) return slots;
+
+  const lookup = createReferenceModelLookup(vlm ? [embedding, agent, vlm] : [embedding, agent]);
+  const modelIssues = computeDatasetModelIssues(slots, lookup);
+  return { ...slots, ...(modelIssues.length > 0 && { modelIssues }) };
 };
 
 /**

@@ -241,6 +241,9 @@ export const checkWorkflowBeforeRunOrPublish = (input: WorkflowCheckInput) => {
   return {
     ...result,
     hasError: errors.length > 0,
+    hasUpcomingModelDeprecation: allIssues.some(
+      ({ code }) => code === WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation
+    ),
     firstErrorNodeId,
     firstErrorIssue: firstErrorNodeId
       ? result.issueMap[firstErrorNodeId].find((issue) => issue.level === 'error')

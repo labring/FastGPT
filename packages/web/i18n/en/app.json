@@ -349,6 +349,7 @@
   "publish_channel": "Publishing channels",
   "publish_channel.wecom.empty": "Publish to WeCom bot. Please <a>bind a custom domain</a> and complete domain verification first.",
   "publish_remove_debug_tool_tip": "Local debug plugins are present. Remove them before publishing.",
+  "switched_to_published_version": "Switched to the currently published version.",
   "publish_success": "Publish Successful",
   "question_guide_tip": "After the conversation, 3 guiding questions will be generated for you.",
   "raw_params": "original parameters",

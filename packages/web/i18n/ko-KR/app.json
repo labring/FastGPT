@@ -349,6 +349,7 @@
   "publish_channel": "게시 채널",
   "publish_channel.wecom.empty": "WeCom 봇에 게시합니다. 먼저 <a>커스텀 도메인을 연결</a>하고 도메인 인증을 완료해 주세요.",
   "publish_remove_debug_tool_tip": "로컬 디버그 플러그인이 있습니다. 게시하기 전에 제거해 주세요.",
+  "switched_to_published_version": "현재 게시 버전으로 전환했습니다.",
   "publish_success": "게시 성공",
   "question_guide_tip": "대화 후 3개의 추천 질문이 생성됩니다.",
   "raw_params": "원본 파라미터",

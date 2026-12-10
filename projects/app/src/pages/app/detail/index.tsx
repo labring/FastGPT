@@ -1,8 +1,9 @@
 'use client';
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Box } from '@chakra-ui/react';
 import dynamic from 'next/dynamic';
 import Loading from '@fastgpt/web/components/common/MyLoading';
+import { useRouter } from 'next/router';
 import { useRequiredQueryParam } from '@/web/common/hooks/useRequiredQueryParam';
 import NextHead from '@/components/common/NextHead';
 import { useContextSelector } from 'use-context-selector';
@@ -74,16 +75,35 @@ const AppDetail = () => {
 };
 
 const Provider = () => {
+  const { query } = useRouter();
   const appId = useRequiredQueryParam('appId', {
     fallbackRoute: '/dashboard/agent'
   });
+  const requestsPublished = query.version === 'published';
+  const [entry, setEntry] = useState({
+    appId,
+    requestsPublished,
+    publishedVisits: Number(requestsPublished)
+  });
+  // 清理地址栏时沿用本次编辑器实例，只有切换应用或重新请求发布版本才建立新会话。
+  if (entry.appId !== appId || entry.requestsPublished !== requestsPublished) {
+    setEntry({
+      appId,
+      requestsPublished,
+      publishedVisits:
+        (entry.appId === appId ? entry.publishedVisits : 0) + Number(requestsPublished)
+    });
+  }
 
   if (!appId) {
     return null;
   }
 
   return (
-    <AppContextProvider>
+    <AppContextProvider
+      key={`${appId}:${entry.publishedVisits}`}
+      openPublishedVersion={entry.publishedVisits > 0}
+    >
       <AppDetail />
     </AppContextProvider>
   );

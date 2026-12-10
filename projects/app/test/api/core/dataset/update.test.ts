@@ -1,3 +1,4 @@
+import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -152,6 +153,28 @@ const setDatasetCollaborators = async ({
 };
 
 describe('update dataset', () => {
+  it('recomputes issues for all model slots from the locked dataset', async () => {
+    const owner = await getUser('update-dataset-model-issue');
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'dataset-model-issue',
+        agentModelId: 'old-agent-model',
+        vectorModelId: 'old-vector-model',
+        modelIssues: [{ modelId: 'old-agent-model', slot: 'agent', status: 'invalid' }]
+      }
+    });
+    const result = await Call(updateHandler, {
+      auth: owner,
+      body: { id: String(dataset._id), agentModelId: getModelTestDefaults().llm!.modelId }
+    });
+    expect(result.code).toBe(200);
+    expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toEqual([
+      { modelId: 'old-vector-model', slot: 'embedding', status: 'invalid' }
+    ]);
+  });
+
   it.each(['legacy', 'id', 'invalid-id', 'invalid-name', 'clear-id', 'clear-legacy'] as const)(
     'resolves legacy model updates without overriding canonical selections (%s)',
     async (mode) => {

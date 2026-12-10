@@ -2,9 +2,9 @@ import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagno
 import { collectAgentSelectedToolModelEntries } from '@fastgpt/global/common/workflow/model/agentTool';
 import {
   getWorkflowNodeModelInputs,
+  findWorkflowModelReference,
   isWorkflowModelExpression,
-  isWorkflowSystemModelInput,
-  workflowModelReferenceIsAvailable
+  isWorkflowSystemModelInput
 } from '@fastgpt/global/common/workflow/model/parse';
 import {
   getSelectedInputRenderType,
@@ -29,7 +29,7 @@ import type { WorkflowDiagnostic } from '../domain/diagnostic';
 import { hasConfiguredValue } from '../template/defaultValue';
 
 /**
- * 根据调用方提供的模型状态检查节点与聊天配置，返回错误诊断，不修改文档、不查询目录或权限。
+ * 根据调用方提供的模型状态检查节点与聊天配置，返回错误或待下架告警。
  * templates 为已注入的系统节点模板，用于识别被删掉的模型槽位，不会回填模板默认值。
  * 未提供目录时只检查节点模型必填；聊天模型与静态可用性等待目录加载后校验。
  * 已配置的动态模型留到执行点校验；空引用仍检查模型必填，避免资源绑定槽位绕过缺项检查。
@@ -74,8 +74,8 @@ export const checkWorkflowModels = ({
     // 客户端已将失效引用视为空值，不能再把旧的模型名或引用模式当作有效配置。
     const value = isReference ? undefined : getModelReferenceValue({ modelId, model });
     if (isWorkflowModelExpression(value)) return;
-    if (isEmptyModelValue(value)) {
-      if (defaultWhenEmpty) return;
+    const usesDefault = isEmptyModelValue(value);
+    if (usesDefault && !defaultWhenEmpty) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.modelRequired,
         severity: 'error',
@@ -90,21 +90,25 @@ export const checkWorkflowModels = ({
     }
 
     if (!modelData) return;
-    const available = workflowModelReferenceIsAvailable({
+    const effectiveModelId = usesDefault ? modelData.defaultModelIds[type] : modelId;
+    if (usesDefault && !effectiveModelId) return;
+    const reference = findWorkflowModelReference({
       references: modelData.references,
       type,
-      modelId,
+      modelId: effectiveModelId,
       model,
       allowLegacyModelFallback
     });
-    if (available) return;
+    if (reference ? !reference.isUpcomingDeprecation : usesDefault) return;
     diagnostics.push({
-      code: WorkflowDiagnosticCodeEnum.modelUnavailable,
-      severity: 'error',
+      code: reference
+        ? WorkflowDiagnosticCodeEnum.modelUpcomingDeprecation
+        : WorkflowDiagnosticCodeEnum.modelUnavailable,
+      severity: reference ? 'warning' : 'error',
       ...location,
       params: {
         type,
-        model: String(value),
+        model: String(reference?.modelId ?? value),
         ...(slotKey ? { slotKey } : {}),
         ...(allowLegacyModelFallback ? { customSelector: true } : {})
       }

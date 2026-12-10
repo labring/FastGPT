@@ -13,6 +13,8 @@ import {
 } from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
 import { DATASET_STORAGE_MIGRATION_ID } from './tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset_storage';
+import { cleanupInvalidModelsAndInitIssues } from './tasks/4180/20261208_cleanup_invalid_models_and_init_issues';
+import { cleanupLegacyModelIndexes } from './tasks/4180/20261209_cleanup_mongo_indexes';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -157,6 +159,75 @@ export const systemMigrations = [
       }
     ],
     run: reconcileDatasetStorage
+  },
+  {
+    id: '20261208_cleanup_invalid_models_and_init_issues',
+    version: '4.18.0',
+    blockStartup: false,
+    independent: true,
+    nameKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.name'
+    ),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.result'
+    ),
+    progressSteps: [
+      {
+        key: 'preflight',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.preflight'
+        )
+      },
+      {
+        key: 'appVersions',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appVersions'
+        )
+      },
+      {
+        key: 'datasets',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.datasets'
+        )
+      },
+      {
+        key: 'appIssues',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appIssues'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.validation'
+        )
+      }
+    ],
+    run: cleanupInvalidModelsAndInitIssues
+  },
+  {
+    id: '20261209_cleanup_mongo_indexes',
+    version: '4.18.0',
+    requiresLegacyMongo: true,
+    // 模型软删除保留原名，必须在业务开始写入前完成旧唯一索引切换。
+    blockStartup: true,
+    nameKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.description'),
+    resultKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.result'),
+    progressSteps: [
+      {
+        key: 'cleanup',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.cleanup')
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.validation')
+      }
+    ],
+    run: cleanupLegacyModelIndexes
   }
 ] as const satisfies readonly SystemMigration[];
 

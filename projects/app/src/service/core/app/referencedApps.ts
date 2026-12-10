@@ -14,11 +14,14 @@ import { resourcePermissionService } from '@fastgpt/service/support/permission/r
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
-import { findTeamAppsByPublishedResource } from '@fastgpt/service/core/app/resourceLookup';
+import {
+  findPublishedAppVersionNames,
+  findTeamAppsByPublishedResource
+} from '@fastgpt/service/core/app/resourceLookup';
 
 type PublishedApp = Pick<
   AppEntityType,
-  '_id' | 'avatar' | 'name' | 'intro' | 'tmbId' | 'updateTime'
+  '_id' | 'avatar' | 'name' | 'intro' | 'tmbId' | 'updateTime' | 'publishedVersionId'
 > & {
   type: AppTypeEnum | UnknownEnumValue;
 };
@@ -81,14 +84,17 @@ export const formatReadableReferencedApps = async ({
   );
   const hiddenApps = apps.filter((app) => !readableApps.includes(app));
   // 按更新时间倒序保留最新 100 条，避免 Popover 一次加载过多数据。
-  const formattedApps = readableApps.slice(0, 100).map((app) => ({
+  const visibleApps = readableApps.slice(0, 100);
+  const publishedVersionNames = await findPublishedAppVersionNames(visibleApps);
+  const formattedApps = visibleApps.map((app) => ({
     _id: String(app._id),
     name: app.name,
     avatar: app.avatar ?? undefined,
     intro: app.intro ?? '',
     tmbId: String(app.tmbId),
     type: resolveReferencedAppType(app.type),
-    updateTime: app.updateTime ?? new Date(0)
+    updateTime: app.updateTime ?? new Date(0),
+    publishedVersionName: publishedVersionNames.get(String(app._id))
   }));
 
   const [list, hiddenAppsWithSourceMember] = await Promise.all([

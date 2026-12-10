@@ -29,6 +29,9 @@ type DefaultIdsBySlot = Partial<Record<DefaultSlot, string>>;
 type DefaultResult<S extends DefaultSlot> = S extends 'datasetImageLLM' | 'chatTitleLLM'
   ? DefaultModelsBySlot[S]
   : NonNullable<DefaultModelsBySlot[S]>;
+type DefaultModelCandidate = Pick<AIModelDataType, 'modelId' | 'scope' | 'type' | 'isActive'> & {
+  config: object;
+};
 
 const defaultSlots = [
   ModelTypeEnum.llm,
@@ -51,7 +54,7 @@ export const resolveDefaultModelIds = ({
   models,
   configuredDefaults
 }: {
-  models: readonly AIModelDataType[];
+  models: readonly DefaultModelCandidate[];
   configuredDefaults: ModelDefaultIds;
 }): DefaultIdsBySlot => {
   const candidates = models.filter((model) => model.isActive && isSystemModel(model));
@@ -63,9 +66,9 @@ export const resolveDefaultModelIds = ({
   }: {
     configuredId?: string;
     type: ModelTypeEnum;
-    predicate?: (model: AIModelDataType) => boolean;
+    predicate?: (model: DefaultModelCandidate) => boolean;
   }) => {
-    const isCandidate = (model?: AIModelDataType) =>
+    const isCandidate = (model?: DefaultModelCandidate) =>
       !!model && model.type === type && (!predicate || predicate(model));
     const configuredModel = configuredId ? modelMap.get(configuredId) : undefined;
     return isCandidate(configuredModel)
@@ -107,7 +110,9 @@ export const resolveDefaultModelIds = ({
       type: ModelTypeEnum.llm
     }),
     datasetImageLLM:
-      configuredDatasetImage?.type === ModelTypeEnum.llm && configuredDatasetImage.config.vision
+      configuredDatasetImage?.type === ModelTypeEnum.llm &&
+      'vision' in configuredDatasetImage.config &&
+      configuredDatasetImage.config.vision
         ? configuredDatasetImage.modelId
         : undefined,
     chatTitleLLM:

@@ -349,6 +349,7 @@
   "publish_channel": "发布渠道",
   "publish_channel.wecom.empty": "发布到企业微信机器人，请先 <a>绑定自定义域名</a>，并且通过域名校验。",
   "publish_remove_debug_tool_tip": "存在本地调试插件，请移除后再发布",
+  "switched_to_published_version": "已为您切换到当前发布版本",
   "publish_success": "发布成功",
   "question_guide_tip": "对话结束后，会为你生成 3 个引导性问题。",
   "raw_params": "原始参数",

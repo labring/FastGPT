@@ -72,17 +72,19 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(aiModelMongoCollection.indexes).toHaveLength(3);
     expect(aiModelMongoCollection.indexes).toMatchObject([
       {
-        key: { scope: 1, model: 1 },
+        key: { scope: 1, model: 1, deleteTime: 1 },
         options: {
+          name: 'fg_ai_model_system_name',
           unique: true,
-          partialFilterExpression: { scope: ModelScopeEnum.system }
+          partialFilterExpression: { scope: ModelScopeEnum.system, deleteTime: null }
         }
       },
       {
-        key: { scope: 1, tmbId: 1, model: 1 },
+        key: { scope: 1, tmbId: 1, model: 1, deleteTime: 1 },
         options: {
+          name: 'fg_ai_model_member_name',
           unique: true,
-          partialFilterExpression: { scope: ModelScopeEnum.team }
+          partialFilterExpression: { scope: ModelScopeEnum.team, deleteTime: null }
         }
       },
       {
@@ -92,9 +94,7 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
         }
       }
     ]);
-    for (const idx of aiModelMongoCollection.indexes) {
-      expect(idx.options?.name).toBeUndefined();
-    }
+    expect(aiModelMongoCollection.indexes[2].options?.name).toBeUndefined();
 
     // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）、
     // 显式写入的 tmbId/teamId: null 以及 6 个可选顶层字段的显式 null（交由上层文档合约拒绝或区分）
@@ -272,7 +272,7 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
           repo.bulkSyncSystemModels({
             operations: [{ kind: 'upsertNew', data: buildSystemLlmInput('gpt-4o') }]
           }),
-        () => repo.deleteByIds({ modelIds: [sampleId] })
+        () => repo.softDeleteByIds({ modelIds: [sampleId] })
       ],
       expectedMessagePattern:
         /OceanBase AIModelRepository is not yet implemented|does not support dialect "oceanbase"|requires MongoDB runtime/i
@@ -371,7 +371,7 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // 2. 跨 500 分片 createMany / deleteByIds 与单调 _id 顺序
+        // 2. 跨 500 分片 createMany / softDeleteByIds 与单调 _id 顺序
         expect(await repo.createMany({ items: [] })).toEqual([]);
         const bulkItems = Array.from({ length: 501 }, (_, idx) =>
           buildSystemLlmInput(`bulk-model-${idx}`, { sortOrder: 0 })
@@ -445,12 +445,19 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(true);
 
         // 跨 500 分片删除（自动过滤非法 ID 并去重）
-        expect(await repo.deleteByIds({ modelIds: [] })).toBe(0);
-        expect(await repo.deleteByIds({ modelIds: ['invalid-oid'] })).toBe(0);
+        expect(await repo.softDeleteByIds({ modelIds: [] })).toBe(0);
+        expect(await repo.softDeleteByIds({ modelIds: ['invalid-oid'] })).toBe(0);
         expect(
-          await repo.deleteByIds({ modelIds: [...createdIds, createdIds[0], 'invalid-oid'] })
+          await repo.softDeleteByIds({ modelIds: [...createdIds, createdIds[0], 'invalid-oid'] })
         ).toBe(501);
         expect(await repo.listSystemModelIdentities()).toHaveLength(1);
+        const sample = createdIds[0];
+        await expect(
+          repo.listSystemDeprecationConfigsByIds({ modelIds: [sample] })
+        ).resolves.toEqual([]);
+        await expect(repo.listDisplayNamesByIds({ modelIds: [sample] })).resolves.toMatchObject([
+          { _id: sample }
+        ]);
       });
 
       it('fails fast on authoritative listByScope while preserving raw historical pricing/type and isolating narrow projections', async () => {
@@ -1014,7 +1021,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
     await closeDbRuntime();
   });
 
-  it('preserves all 3 legacy partial indexes in place and hits IXSCAN without COLLSCAN across actual repo queries', async () => {
+  it('builds new unique indexes alongside legacy indexes before index cleanup', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
 
     try {
@@ -1042,6 +1049,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
       const legacyModel = legacyConnection.model('ai_models', legacySchema);
       expect(legacyModel.collection.name).toBe(aiModelMongoCollection.name);
 
+      const replacementIndexes = ['fg_ai_model_member_name', 'fg_ai_model_system_name'];
       const { report } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: aiModelMongoCollection,
@@ -1058,15 +1066,14 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
             key: { scope: 1, teamId: 1, model: 1 },
             options: { partialFilterExpression: { scope: ModelScopeEnum.team } }
           }
-        ]
+        ],
+        expectedCreatedIndexNames: replacementIndexes
       });
-      expect(report.created).toEqual([]);
+      expect(report.created.map(({ indexName }) => indexName).sort()).toEqual(replacementIndexes);
       expect(report.errors).toEqual([]);
       expect(report.optionDriftWarnings).toEqual([]);
-      expect(report.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
-        'scope_1_model_1',
-        'scope_1_teamId_1_model_1',
-        'scope_1_tmbId_1_model_1'
+      expect(report.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
+        'scope_1_teamId_1_model_1'
       ]);
 
       const inspect = await inspectMongoIndexes({
@@ -1114,7 +1121,9 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
         run: () => repo.listByScope({ scope: { scope: ModelScopeEnum.system }, sortBy: 'idDesc' })
       });
       expect(sysListPlan.hasCollscan).toBe(false);
-      expect(sysListPlan.usesIndex('scope_1_model_1')).toBe(true);
+      expect(
+        sysListPlan.usesIndex('fg_ai_model_system_name') || sysListPlan.usesIndex('scope_1_model_1')
+      ).toBe(true);
 
       const { explain: teamListPlan } = await captureAndExplainMongoQuery({
         model,
@@ -1136,7 +1145,8 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
       });
       expect(memberExistsPlan.hasCollscan).toBe(false);
       expect(
-        memberExistsPlan.usesIndex('scope_1_tmbId_1_model_1') ||
+        memberExistsPlan.usesIndex('fg_ai_model_member_name') ||
+          memberExistsPlan.usesIndex('scope_1_tmbId_1_model_1') ||
           memberExistsPlan.usesIndex('scope_1_teamId_1_model_1')
       ).toBe(true);
 
@@ -1202,7 +1212,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
         });
         dispose('aborted');
         await expect(
-          repo.deleteByIds({ modelIds: [sysModels[0]._id], tx: disposedTx })
+          repo.softDeleteByIds({ modelIds: [sysModels[0]._id], tx: disposedTx })
         ).rejects.toThrow();
 
         await expect(
@@ -1212,7 +1222,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
               datasource: 'main',
               nativeTx: nativeSession
             });
-            await repo.deleteByIds({ modelIds: [sysModels[0]._id], tx: bridgedTx });
+            await repo.softDeleteByIds({ modelIds: [sysModels[0]._id], tx: bridgedTx });
             throw new Error('abort native model delete');
           })
         ).rejects.toThrow('abort native model delete');
@@ -1323,7 +1333,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
         await assertRejectsOceanBaseTx((obTx) =>
           repo.bulkSyncSystemModels({ operations: [], tx: obTx })
         );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByIds({ modelIds: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.softDeleteByIds({ modelIds: [], tx: obTx }));
 
         // log 数据源事务传入主库仓储同样必须 fail-closed 拒绝（含空输入早退路径）
         const expectRejectsLogTx = async (
@@ -1335,7 +1345,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
         };
         await expectRejectsLogTx((logTx) => repo.listByScope({ scope: systemScope, tx: logTx }));
         await expectRejectsLogTx((logTx) => repo.createMany({ items: [], tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.deleteByIds({ modelIds: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.softDeleteByIds({ modelIds: [], tx: logTx }));
         await expectRejectsLogTx((logTx) =>
           repo.bulkSyncSystemModels({ operations: [], tx: logTx })
         );
@@ -1345,7 +1355,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
         await expect(
           runInTransaction(
             async (mongoTx) => {
-              await repo.deleteByIds({ modelIds: [created._id], tx: mongoTx });
+              await repo.softDeleteByIds({ modelIds: [created._id], tx: mongoTx });
               throw new Error('abort hybrid aiModel tx');
             },
             { dialect: 'mongo' }

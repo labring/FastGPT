@@ -34,6 +34,28 @@ describe('validateSystemMigrationRegistry', () => {
       delay: true,
       progressSteps: [{ key: 'scan' }, { key: 'validation' }]
     });
+  });
+
+  it('switches model indexes before startup and runs reference repair independently', () => {
+    const [repair, indexCutover] = systemMigrations;
+    expect(systemMigrations).toMatchObject([
+      {
+        id: '20261208_cleanup_invalid_models_and_init_issues',
+        version: '4.18.0',
+        independent: true,
+        blockStartup: false
+      },
+      {
+        id: '20261209_cleanup_mongo_indexes',
+        version: '4.18.0',
+        requiresLegacyMongo: true,
+        blockStartup: true
+      }
+    ]);
+    const plan = createSystemMigrationPlan(systemMigrations);
+    expect(plan.startupMigrations).toEqual([indexCutover]);
+    expect(plan.backgroundMigrations).toContain(repair);
+    expect(plan.backgroundMigrations).not.toContain(indexCutover);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 

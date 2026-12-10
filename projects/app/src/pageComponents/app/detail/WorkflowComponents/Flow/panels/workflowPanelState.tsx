@@ -7,14 +7,14 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
-import { AppContext, TabEnum } from '../../../context';
+import { AppContext, TabEnum, usePublishedVersionToast } from '../../../context';
 
 export type handleParamsType = OnConnectStartParams & {
   popoverPosition: { x: number; y: number };
   addNodePosition: { x: number; y: number };
 };
 
-export type WorkflowActivePanel = 'history' | 'run' | null;
+export type WorkflowActivePanel = 'history' | 'run' | 'issues' | null;
 
 type WorkflowTestData = {
   nodes: StoreNodeItemType[];
@@ -22,7 +22,7 @@ type WorkflowTestData = {
 };
 
 type WorkflowModalContextValue = {
-  /** 当前打开的右侧工作流弹窗，历史版本与运行预览通过单一状态互斥。 */
+  /** 当前打开的右侧工作流面板。 */
   activePanel: WorkflowActivePanel;
 
   /** 打开指定的工作流面板；同一时刻只保留一个面板。 */
@@ -79,7 +79,14 @@ export const useWorkflowModalValue = <T,>(selector: (value: WorkflowModalContext
  * Header 需要读写 activePanel，因此与 WorkflowUIProvider 一起挂在 Header 与画布的共同祖先上。
  */
 export const WorkflowModalProvider = ({ children }: { children: React.ReactNode }) => {
-  const [activePanel, setActivePanel] = useState<WorkflowActivePanel>(null);
+  usePublishedVersionToast();
+  const showPublishedIssues = useContextSelector(
+    AppContext,
+    (value) => value.openPublishedVersion && value.appDetail.permission.hasWritePer
+  );
+  const [activePanel, setActivePanel] = useState<WorkflowActivePanel>(
+    showPublishedIssues ? 'issues' : null
+  );
   const [debugLeftBoundary, setDebugLeftBoundary] = useState(0);
   const [handleParams, setHandleParams] = useState<handleParamsType | null>(null);
   const [workflowTestData, setWorkflowTestDataState] = useState<WorkflowTestData>();

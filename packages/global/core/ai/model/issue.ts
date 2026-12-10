@@ -1,0 +1,55 @@
+import { z } from 'zod';
+import {
+  fallbackEnum,
+  optionalFallbackEnum,
+  requiredFallbackEnum,
+  UNKNOWN_ENUM_VALUE
+} from '../../../common/zod/enum';
+import { ModelTypeEnum } from '../constants';
+
+const modelAvailabilityIssueStatuses = ['disabled', 'upcoming_deprecation'] as const;
+export const modelIssueStatuses = ['invalid', ...modelAvailabilityIssueStatuses] as const;
+export const teamModelImpactStatuses = [...modelAvailabilityIssueStatuses, 'active'] as const;
+export type ModelIssueStatus = (typeof modelIssueStatuses)[number];
+export const ModelIssueStatusSchema = requiredFallbackEnum(modelIssueStatuses);
+
+export const datasetModelSlotValues = ['agent', 'vlm', 'embedding'] as const;
+export type DatasetModelSlot = (typeof datasetModelSlotValues)[number];
+const DatasetModelSlotSchema = fallbackEnum(datasetModelSlotValues);
+
+export const appReplaceableModelTypes = [
+  ModelTypeEnum.llm,
+  ModelTypeEnum.tts,
+  ModelTypeEnum.rerank
+] as const;
+export const replaceableModelTypes = [
+  ...appReplaceableModelTypes,
+  ModelTypeEnum.embedding
+] as const;
+export const ReplaceableModelTypeSchema = optionalFallbackEnum(replaceableModelTypes);
+export const AppReplaceableModelTypeSchema = optionalFallbackEnum(appReplaceableModelTypes);
+
+export const AppModelIssueSchema = z
+  .object({
+    modelId: z.string(),
+    status: ModelIssueStatusSchema,
+    modelType: AppReplaceableModelTypeSchema
+  })
+  .refine(
+    ({ status, modelType }) =>
+      status === 'invalid' || status === UNKNOWN_ENUM_VALUE || modelType === undefined,
+    { path: ['modelType'], message: 'Only invalid model issues store the model type' }
+  );
+export type AppModelIssue = Omit<z.infer<typeof AppModelIssueSchema>, 'status'> & {
+  status: ModelIssueStatus;
+};
+
+export const DatasetModelIssueSchema = z.object({
+  modelId: z.string(),
+  status: ModelIssueStatusSchema,
+  slot: DatasetModelSlotSchema
+});
+export type DatasetModelIssue = Omit<z.infer<typeof DatasetModelIssueSchema>, 'status' | 'slot'> & {
+  status: ModelIssueStatus;
+  slot: DatasetModelSlot;
+};

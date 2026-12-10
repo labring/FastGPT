@@ -35,7 +35,6 @@ describe('AIModelCatalogRepository Phase 1A purity, schema & OceanBase guards', 
     expect(aiModelCatalogMongoCollection.name).toBe('ai_default_models');
     expect(aiModelCatalogMongoCollection.datasource).toBe('main');
     expect(aiModelCatalogMongoCollection.schema.get('versionKey')).toBe('__v');
-    expect(aiModelCatalogMongoCollection.indexes).toHaveLength(2);
     expect(aiModelCatalogMongoCollection.indexes).toMatchObject([
       {
         key: { scope: 1 },
@@ -50,9 +49,16 @@ describe('AIModelCatalogRepository Phase 1A purity, schema & OceanBase guards', 
           unique: true,
           partialFilterExpression: { scope: ModelScopeEnum.team, teamId: { $exists: true } }
         }
+      },
+      {
+        key: { scope: 1, teamId: 1, _id: 1 },
+        options: {
+          name: 'fg_ai_model_catalog_pending_scan',
+          partialFilterExpression: { pendingIssueScans: { $exists: true } }
+        }
       }
     ]);
-    for (const idx of aiModelCatalogMongoCollection.indexes) {
+    for (const idx of aiModelCatalogMongoCollection.indexes.slice(0, 2)) {
       expect(idx.options?.name).toBeUndefined();
     }
 
@@ -440,9 +446,12 @@ describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, e
               partialFilterExpression: { scope: ModelScopeEnum.team, teamId: { $exists: true } }
             }
           }
-        ]
+        ],
+        expectedCreatedIndexNames: ['fg_ai_model_catalog_pending_scan']
       });
-      expect(report.created).toEqual([]);
+      expect(report.created.map(({ indexName }) => indexName)).toEqual([
+        'fg_ai_model_catalog_pending_scan'
+      ]);
       expect(report.errors).toEqual([]);
       expect(report.optionDriftWarnings).toEqual([]);
       expect(report.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
