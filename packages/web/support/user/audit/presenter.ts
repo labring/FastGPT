@@ -907,7 +907,7 @@ export const formatAuditSummary = ({
       const status = processed.authProxy
         ? t('account_team:audit_status_enabled')
         : t('account_team:audit_status_disabled');
-      return `${channel}\n${t('dashboard_mcp:auth_proxy')} · ${status}`;
+      return `${channel}\n${t('common:support.openapi.Auth proxy')} · ${status}`;
     }
 
     case AuditEventEnum.CREATE_EVALUATION:

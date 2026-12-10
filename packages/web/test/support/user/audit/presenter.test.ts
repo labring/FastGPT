@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createInstance } from 'i18next';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { AuditFilterSchema } from '@fastgpt/global/openapi/support/user/team/audit/api';
 import { auditLogMap } from '../../../../support/user/audit/constants';
@@ -7,6 +8,8 @@ import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ManageRoleVal, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import zhCnAccountTeam from '../../../../i18n/zh-CN/account_team.json';
+import zhCnCommon from '../../../../i18n/zh-CN/common.json';
 import {
   formatAuditResourcesText,
   formatAuditSummary,
@@ -194,6 +197,30 @@ describe('audit presenter resources', () => {
 });
 
 describe('audit presenter summary', () => {
+  it.each([
+    { event: AuditEventEnum.CREATE_APP_PUBLISH_CHANNEL, authProxy: true, status: '已启用' },
+    { event: AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL, authProxy: false, status: '已停用' }
+  ])(
+    'localizes MCP identity proxy status for $event using export namespaces',
+    async ({ event, authProxy, status }) => {
+      const translator = createInstance();
+      await translator.init({
+        lng: 'zh-CN',
+        keySeparator: false,
+        nsSeparator: ':',
+        resources: { 'zh-CN': { account_team: zhCnAccountTeam, common: zhCnCommon } }
+      });
+
+      expect(
+        formatAuditSummary({
+          event,
+          metadata: { channelName: '客服 MCP', authProxy },
+          t: translator.t
+        })
+      ).toBe(`渠道：客服 MCP\n身份代理 · ${status}`);
+    }
+  );
+
   it('returns "-" for action-only events without detail changes', () => {
     for (const event of [
       AuditEventEnum.LOGIN,
