@@ -178,7 +178,7 @@
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "记录字段 {{detail}} 的值无效。",
   "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "旧索引任务已缺失。请用已保存的分块数据重试。",
   "migrations.20261110_migrate_sql_fulltext.name": "迁移向量库全文检索",
-  "migrations.20261110_migrate_sql_fulltext.description": "请确认所有 App/Pro 节点已完成升级、旧训练任务已排空并已准备当前向量库全文能力后再手动执行。确认向量行物理缺失后，会按知识库的索引模型补建向量和词串，只替换缺失项的向量 ID，免 FastGPT 积分检查及扣费。迁移分批校验并回填历史分词词串，完整验收通过后标为成功。配置 TMP_MIGRATE_FULL_TEXT=true 时，迁移成功后仍读旧全文并双写。确认成功后手动移除变量并重启，才切到当前向量库的原生全文。",
+  "migrations.20261110_migrate_sql_fulltext.description": "请确认所有 App/Pro 节点已完成升级、旧训练任务已排空并已准备当前向量库全文能力后再手动执行。确认向量行物理缺失后，会按知识库的索引模型补建向量和词串，只替换缺失项的向量 ID，免 FastGPT 积分检查及扣费。升级后节点直接使用当前向量库原生全文读写，迁移分批校验并回填历史分词词串，完整验收通过后标为成功。",
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 条，校验 {{validated}} 条",
   "migrations.20261110_migrate_sql_fulltext.prepare": "准备全文结构与索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填历史分词索引",

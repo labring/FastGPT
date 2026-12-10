@@ -219,7 +219,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         scanned: 1,
         validated: 1
       });
-      // 先重试游标之前的错误，再全量验收，旧全文表保留供兼容读取。
+      // 先重试游标之前的错误，再全量验收。
       expect(driver.fill).toHaveBeenCalledTimes(2);
       expect(await state.context.getFailedRecords()).toEqual([]);
     });

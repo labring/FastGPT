@@ -816,7 +816,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(await searchPgFullText(props('数据库'))).toHaveLength(1);
   });
 
-  it('writes, updates and deletes through the real business path with compatibility dual-writes', async () => {
+  it('writes, updates and deletes through the real business path using native full-text search', async () => {
     await initVectorStore();
     // 验证 initVectorStore() 无条件后台自动建好联合 GIN 索引，无需手动跑迁移即可就绪。
     await vi.waitFor(() => assertPgFullTextCapability(), { timeout: 5000, interval: 50 });

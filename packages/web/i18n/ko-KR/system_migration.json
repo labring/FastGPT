@@ -178,7 +178,7 @@
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "레코드의 {{detail}} 필드 값이 유효하지 않습니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "이전 인덱싱 작업이 누락되었습니다. 저장된 청크 데이터로 다시 시도하세요.",
   "migrations.20261110_migrate_sql_fulltext.name": "SQL 벡터 전문 검색 마이그레이션",
-  "migrations.20261110_migrate_sql_fulltext.description": "모든 App/Pro 노드의 업그레이드와 기존 학습 작업 종료를 확인하고 현재 벡터 데이터베이스의 전문 검색 기능을 준비한 뒤 실행하세요. 마이그레이션은 원본을 검증하고 토큰을 배치로 채운 뒤 최종 검증을 모두 통과하면 성공으로 표시됩니다. TMP_MIGRATE_FULL_TEXT=true이면 마이그레이션 성공 후에도 기존 전문 검색 컬렉션에서 읽고 두 저장소에 기록합니다. 변수를 제거하고 재시작하면 현재 벡터 데이터베이스의 전문 검색으로 전환됩니다. 벡터 행이 실제로 누락된 경우 데이터셋의 임베딩 모델로 벡터와 전문 검색 토큰을 다시 생성하고 누락된 벡터 ID만 바꿉니다. FastGPT 포인트 확인 및 차감은 생략합니다.",
+  "migrations.20261110_migrate_sql_fulltext.description": "모든 App/Pro 노드의 업그레이드와 기존 학습 작업 종료를 확인하고 현재 벡터 데이터베이스의 전문 검색 기능을 준비한 뒤 실행하세요. 업그레이드된 노드는 현재 벡터 데이터베이스의 기본 전문 검색으로 직접 읽고 쓰며, 마이그레이션은 원본을 검증하고 토큰을 배치로 채운 뒤 최종 검증을 모두 통과하면 성공으로 표시됩니다. 벡터 행이 실제로 누락된 경우 데이터셋의 임베딩 모델로 벡터와 전문 검색 토큰을 다시 생성하고 누락된 벡터 ID만 바꿉니다. FastGPT 포인트 확인 및 차감은 생략합니다.",
   "migrations.20261110_migrate_sql_fulltext.result": "{{scanned}}개 보충, {{validated}}개 검증",
   "migrations.20261110_migrate_sql_fulltext.prepare": "전문 구조 및 인덱스 준비",
   "migrations.20261110_migrate_sql_fulltext.scan": "기존 토크나이징 인덱스 보충",

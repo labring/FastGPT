@@ -178,7 +178,7 @@
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "記錄欄位 {{detail}} 的值無效。",
   "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "舊版索引任務已缺失。請使用已儲存的分塊資料重試。",
   "migrations.20261110_migrate_sql_fulltext.name": "遷移向量庫全文檢索",
-  "migrations.20261110_migrate_sql_fulltext.description": "請確認所有 App/Pro 節點已完成升級、舊訓練任務已排空並已準備目前向量庫全文能力後再手動執行。確認向量列確實缺失後，會依知識庫的索引模型補建向量與詞串，只替換缺失項目的向量 ID，略過 FastGPT 點數檢查及扣除。遷移會分批驗證並回填歷史分詞詞串，完整驗收通過後標示為成功。設定 TMP_MIGRATE_FULL_TEXT=true 時，遷移成功後仍讀取舊全文並雙寫。確認成功後手動移除變數並重新啟動，才切換至目前向量庫的原生全文檢索。",
+  "migrations.20261110_migrate_sql_fulltext.description": "請確認所有 App/Pro 節點已完成升級、舊訓練任務已排空並已準備目前向量庫全文能力後再手動執行。確認向量列確實缺失後，會依知識庫的索引模型補建向量與詞串，只替換缺失項目的向量 ID，略過 FastGPT 點數檢查及扣除。升級後節點直接使用目前向量庫原生全文讀寫，遷移會分批驗證並回填歷史分詞詞串，完整驗收通過後標示為成功。",
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 筆，驗證 {{validated}} 筆",
   "migrations.20261110_migrate_sql_fulltext.prepare": "準備全文結構與索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填歷史分詞索引",

@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert icon="💡" context="info">
 
-Later versions have removed the standalone `GET /api/admin/4162/milvus` migration endpoint along with the legacy full-text and migration-tracking collections (`dataset_data_texts`, `full_text_migration_logs`, and `full_text_migration_faileds`). If your Milvus deployment is still on a version earlier than `V4.16.2` and has not migrated `modeldata` to `modeldata_v2`, **you must first install and run a `V4.17.x` or `V4.18.x` image** (for example, `v4.18.1`) to complete this migration and run `?removeOld=1` cleanup before upgrading to the latest version.
+Later versions have removed the standalone `GET /api/admin/4162/milvus` migration endpoint along with the legacy full-text and migration-tracking collections (`dataset_data_texts`, `full_text_migration_logs`, and `full_text_migration_faileds`). If your Milvus deployment has not yet migrated `modeldata` to `modeldata_v2` (whether still on a version earlier than `V4.16.2`, or already on `V4.16.2+` with unmigrated data), **you must first install and run a `V4.17.x` or `V4.18.x` image** (for example, `v4.18.1`) to complete data copy and search verification before upgrading to the latest version; `?removeOld=1` cleanup should only be run optionally after your rollback window closes.
 
 </Alert>
 
@@ -77,11 +77,11 @@ The migration iterates Milvus `modeldata` vector rows, looks up the original tex
 - API returns `status: done` and `targetCount >= processedCount`.
 - Smoke-test full-text / hybrid search in a dataset to confirm hits.
 
-### 7. Actively Delete the Old `modeldata` Table
+### 7. Optionally Clean Up Old `modeldata` After Rollback Window
 
-After migration, the old `modeldata` table is **never auto-deleted**. Once the admin confirms the migration is correct, delete it explicitly:
+After migration, the old `modeldata` table is **never auto-deleted** so you can upgrade to the latest version and observe production behavior first. Once the rollback window ends and both migration and search results are verified, clean it up explicitly:
 
-- Via the migration API (available in `4.17.x` / `4.18.x` images; drops `modeldata` after validation and clears the legacy MongoDB `dataset_data_texts` table):
+- Via the migration API on the `4.17.x` / `4.18.x` image used for migration (drops `modeldata` after validation and clears the legacy MongoDB `dataset_data_texts` table; if already upgraded to a later image without this endpoint, manually drop the verified legacy `modeldata` collection in Milvus):
 
   ```bash
   curl 'http://host/api/admin/4162/milvus?removeOld=1' \
