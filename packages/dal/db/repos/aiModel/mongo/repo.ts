@@ -196,6 +196,7 @@ export class MongoAIModelRepository
   }
 
   async listIssueScanModels(modelIds: readonly string[]): Promise<AIModelIssueScanDTO[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
     const rows: AIModelIssueScanDTO[] = [];
     for (const chunk of this.chunkBatch(this.validUniqueOids(modelIds))) {
       const docs = await this.model
@@ -210,7 +211,7 @@ export class MongoAIModelRepository
             scope: 1,
             teamId: 1
           },
-          { ...this.readOpts({ forcePrimary: true }), readConcern: { level: 'majority' } }
+          { ...readOpts, readConcern: { level: 'majority' } }
         )
         .lean();
       rows.push(...docs.map((doc) => this.parseRow(doc, AIModelIssueScanReadSchema)));
@@ -225,6 +226,7 @@ export class MongoAIModelRepository
   }: Parameters<AIModelRepository['listDeletedSummaries']>[0]): Promise<
     DeletedAIModelSummaryDTO[]
   > {
+    const readOpts = this.readOpts({ tx });
     const team = this.oid(EntityIdStringSchema.parse(teamId));
     const docs = await this.model
       .find(
@@ -234,7 +236,7 @@ export class MongoAIModelRepository
           $or: [{ scope: ModelScopeEnum.system }, { scope: ModelScopeEnum.team, teamId: team }]
         },
         { _id: 1, name: 1, type: 1, scope: 1, provider: 1, deleteTime: 1 },
-        this.readOpts({ tx })
+        readOpts
       )
       .lean();
     return docs.map((doc) => this.parseRow(doc, DeletedAIModelSummaryReadSchema));

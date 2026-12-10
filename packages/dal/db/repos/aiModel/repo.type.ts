@@ -4,7 +4,7 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelPricingSchema, ModelScopeWriteSchema } from '@fastgpt/global/core/ai/model/schema';
-import { nullishToDefault } from '../../parse';
+import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
 /** 模型作用域查询/写过滤契约：团队作用域强制携带合法 `teamId`，成员级操作额外携带 `tmbId`。 */
@@ -115,7 +115,7 @@ export const AIModelIssueScanReadSchema = AIModelDomainReadSchema.pick({
   isUpcomingDeprecation: true
 }).extend({
   scope: optionalFallbackEnum(ModelScopeEnum),
-  deleteTime: z.date().nullish()
+  deleteTime: PersistedDateSchema.nullish()
 });
 export type AIModelIssueScanDTO = z.infer<typeof AIModelIssueScanReadSchema>;
 
@@ -126,7 +126,7 @@ export const DeletedAIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
   provider: true
 }).extend({
   scope: strictEnum(ModelScopeEnum, { reason: '只允许返回查询已锁定的系统或团队归属' }),
-  deleteTime: z.date()
+  deleteTime: PersistedDateSchema
 });
 export type DeletedAIModelSummaryDTO = z.infer<typeof DeletedAIModelSummaryReadSchema>;
 

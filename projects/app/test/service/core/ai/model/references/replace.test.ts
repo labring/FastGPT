@@ -39,6 +39,12 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import {
+  ManageRoleVal,
+  PerResourceTypeEnum,
+  ReadRoleVal,
+  WriteRoleVal
+} from '@fastgpt/global/support/permission/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';

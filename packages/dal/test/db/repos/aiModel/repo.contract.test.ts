@@ -28,6 +28,8 @@ import {
   type CreateAIModelWriteInput
 } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { MongoAIModelCatalogRepository } from '../../../../db/repos/aiModelCatalog/mongo/repo';
+import { MongoAIModelRepository } from '../../../../db/repos/aiModel/mongo/repo';
 import { aiModelCatalogMongoCollection } from '../../../../db/repos/aiModelCatalog/mongo/schema';
 import {
   AI_MODEL_COLLECTION_NAME,
@@ -55,6 +57,27 @@ const buildSystemLlmInput = (
 describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
+  });
+
+  it('rejects issue scan operations after the bound Mongo runtime closes', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    const modelRepo = new MongoAIModelRepository();
+    const catalogRepo = new MongoAIModelCatalogRepository();
+    await harness.close();
+
+    const scope = { scope: ModelScopeEnum.system } as const;
+    const closedRuntime = {
+      code: 'DB_CONFIGURATION_ERROR',
+      message: expect.stringContaining('DbRuntime is "closed"')
+    };
+    await expect(modelRepo.listIssueScanModels([])).rejects.toMatchObject(closedRuntime);
+    await expect(catalogRepo.listPendingIssueScans(scope)).rejects.toMatchObject(closedRuntime);
+    await expect(catalogRepo.acknowledgeIssueScans({ scope, revision: 1 })).rejects.toMatchObject(
+      closedRuntime
+    );
+    await expect(
+      catalogRepo.iterateScopesWithPendingIssueScans()[Symbol.asyncIterator]().next()
+    ).rejects.toMatchObject(closedRuntime);
   });
 
   it('preserves physical collection options, partial indexes, and historical read tolerance', () => {
