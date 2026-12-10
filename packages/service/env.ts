@@ -162,10 +162,6 @@ export const serviceEnv = createEnv({
     MILVUS_ADDRESS: z.string().optional().meta({ description: 'Milvus 向量库连接参数' }),
     MILVUS_TOKEN: z.string().optional().meta({ description: 'Milvus 向量库Token' }),
     // ==================== 全文检索 ====================
-    TMP_MIGRATE_FULL_TEXT: BoolSchema.default(false).meta({
-      description:
-        '原生全文迁移临时兼容开关。升级前开启以读取业务 Mongo 的旧全文并双写。迁移成功后移除并重启，使用当前向量库的原生全文'
-    }),
     MILVUS_LANGUAGE_IDENTIFIER: strictEnum(['lingua', 'whatlang'], {
       reason: '启动期 Milvus 语言识别引擎环境变量强校验，非法配置必须快速失败'
     })

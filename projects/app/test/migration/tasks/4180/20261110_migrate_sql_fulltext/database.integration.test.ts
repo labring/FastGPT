@@ -52,15 +52,12 @@ import {
   createVectorController,
   initVectorStore
 } from '@fastgpt/service/common/vectorDB/controller';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations } from '@/migration/registry';
@@ -68,21 +65,6 @@ import { createSystemMigrationRunner } from '@/migration/runner';
 import { DatasetDataOperation } from '@/service/core/dataset/data/data';
 import { migrateSqlFullTextRecord } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
-
-// 保留真实配置逻辑，用 getter 模拟不同部署进程的环境，无需重启测试宿主。
-const env = vi.hoisted(() => ({ compatibility: true }));
-vi.mock('@fastgpt/service/env', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@fastgpt/service/env')>();
-  return {
-    ...original,
-    serviceEnv: {
-      ...original.serviceEnv,
-      get TMP_MIGRATE_FULL_TEXT() {
-        return env.compatibility;
-      }
-    }
-  };
-});
 
 const model = {
   modelId: '68ad85a7463006c963799a05',
@@ -218,31 +200,13 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
         a: '',
         indexes: [{ dataId: vectorId, text, type: 'custom' }]
       });
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            teamId,
-            datasetId,
-            collectionId,
-            dataId: String(data._id),
-            fullTextToken: `${text} legacyonlyproof`
-          }
-        ]
-      });
       fixtures.push({ id: String(data._id), search });
     }
-    const datasetDataTextCollection = connectionMongo.connection.collection('dataset_data_texts');
     const before = await snapshot();
     const source = await MongoDatasetData.find().sort({ _id: 1 }).lean();
-    expect(await datasetDataTextCollection.countDocuments()).toBe(3);
     const operation = new DatasetDataOperation(model);
-    const store = getFullTextStore();
     const hits = async (term: string) =>
-      (
-        await (getFullTextProvider() === 'legacy-mongo'
-          ? store.search(props(term))
-          : searchVectorFullTextDocs(props(term)))
-      ).map(({ dataId }) => dataId);
+      (await searchVectorFullTextDocs(props(term))).map(({ dataId }) => dataId);
     const adapter = getFullTextAdapter();
     await initVectorStore();
 
@@ -254,9 +218,6 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
       status: 'waiting'
     });
-    expect(await hits('legacyonlyproof')).toEqual(
-      expect.arrayContaining(fixtures.map(({ id }) => id))
-    );
 
     const reachedScan = deferred();
     const continueScan = deferred();
@@ -266,7 +227,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       await continueScan.promise;
       return fill(...args);
     });
-    // 故意让一个固定搜索断言失败，实际 SQL 仍执行。必须阻断成功终态，且兼容读取继续可用。
+    // 故意让一个固定搜索断言失败，实际 SQL 仍执行。必须阻断成功终态。
     const search = adapter.search.bind(adapter);
     const probeFailure = vi.spyOn(adapter, 'search').mockImplementation(async (input) => {
       const result = await search(input);
@@ -299,13 +260,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       });
       concurrentId = String(during.insertId);
       expect(await hits('concurrentproof')).toEqual([concurrentId]);
-      expect(
-        await datasetDataTextCollection.findOne({ dataId: new Types.ObjectId(concurrentId) })
-      ).toBeTruthy();
       expect(await queryFullTextMatch('concurrentproof')).toHaveLength(1);
-      env.compatibility = false;
-      expect(await hits('legacyonlyproof')).toEqual([]);
-      env.compatibility = true;
     } finally {
       continueScan.release();
       await running;
@@ -328,8 +283,6 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
           throw new Error('Migration retry did not reach the success commit gate');
         })
       ]);
-      // Runner 尚未提交成功，兼容模式继续用 Mongo 全文。
-      expect(await hits('legacyonlyproof')).toHaveLength(3);
       expect(await hits('concurrentproof')).toEqual([concurrentId]);
     } finally {
       continueCommit.release();
@@ -352,30 +305,9 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
         .sort({ _id: 1 })
         .lean()
     ).toEqual(source);
-    expect(await datasetDataTextCollection.countDocuments()).toBe(4);
-    expect(await hits('legacyonlyproof')).toHaveLength(3);
     expect(await hits('concurrentproof')).toEqual([concurrentId]);
-    const compatibilityWrite = await operation.create({
-      teamId,
-      datasetId,
-      collectionId,
-      tmbId: new Types.ObjectId().toString(),
-      q: '验收后仍双写 compatibilityproof',
-      a: '',
-      embeddingModel: model
-    });
-    expect(
-      await datasetDataTextCollection.findOne({
-        dataId: new Types.ObjectId(String(compatibilityWrite.insertId))
-      })
-    ).toBeTruthy();
-    expect(await hits('compatibilityproof')).toEqual([String(compatibilityWrite.insertId)]);
 
-    // 模拟确认迁移成功后移除变量，下一次查询直接读 SQL。
     const metadataReads = vi.spyOn(adapter, 'getMetadata');
-    env.compatibility = false;
-    expect(await hits('concurrentproof')).toEqual([concurrentId]);
-    expect(await hits('legacyonlyproof')).toEqual([]);
     for (const fixture of fixtures) expect(await hits(fixture.search)).toContain(fixture.id);
     expect(
       await searchVectorFullTextDocs({
@@ -407,11 +339,6 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       a: '',
       embeddingModel: model
     });
-    expect(
-      await datasetDataTextCollection.findOne({
-        dataId: new Types.ObjectId(String(created.insertId))
-      })
-    ).toBeNull();
     expect(await hits('nativecreateproof')).toEqual([String(created.insertId)]);
     await operation.updateByIndexes({
       dataId: created.insertId,
@@ -425,7 +352,6 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     const current = (await MongoDatasetData.findById(created.insertId).lean())!;
     await operation.delete({ ...current, id: String(created.insertId) });
     expect(await hits('nativeupdateproof')).toEqual([]);
-    expect(await datasetDataTextCollection.countDocuments()).toBe(5);
     expect(await queryFullTextMatch('nativeupdateproof')).toEqual([]);
   }, 120000);
 

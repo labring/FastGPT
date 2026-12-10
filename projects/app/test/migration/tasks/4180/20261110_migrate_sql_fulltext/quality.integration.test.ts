@@ -36,12 +36,6 @@ import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 
-// 本用例验证显式选择原生读取后的业务行为；默认 Mongo 与手动回退由 textStore 用例覆盖。
-vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => 'pg',
-  shouldWriteMongoFullText: () => true
-}));
-
 type CorpusDocument = { _id: string; title: string; text: string };
 type Query = { _id: string; text: string };
 type Retrieval = { ids: string[]; scores: number[]; milliseconds: number };
@@ -256,7 +250,6 @@ describe.skipIf(!target).each(qualityDatasets)(
               fullTextToken: await jiebaSplit({ text: doc.q })
             }))
           );
-          await connectionMongo.connection.collection('dataset_data_texts').insertMany(legacyRows);
           await baselineCollection.insertMany(legacyRows);
         }
 
@@ -303,9 +296,6 @@ describe.skipIf(!target).each(qualityDatasets)(
             validated: corpus.length
           }
         });
-        expect(
-          await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-        ).toBe(corpus.length);
         const after = await snapshot();
         expect(after).toEqual(before);
         expect(

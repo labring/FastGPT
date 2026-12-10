@@ -7,6 +7,8 @@ upgradeTags:
   - MIGRATION
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 ## 📦 Upgrade Guide
 
 ### 1. Remove Worker concurrency settings
@@ -52,12 +54,18 @@ The cleanup and migration are safe to run repeatedly. After applying them, run a
 
 ### 4. Upgrade full-text search when using Milvus
 
+<Alert icon="💡" context="info">
+
+Images after V4.18 remove `GET /api/admin/4162/milvus` and the legacy full-text and migration-tracking collections (`dataset_data_texts`, `full_text_migration_logs`, and `full_text_migration_faileds`). To migrate an existing `modeldata` collection from before `V4.16.2` to `modeldata_v2`, first install and run a **`V4.17.x` or `V4.18.x` image** to complete the migration and old-table cleanup before upgrading to the latest version.
+
+</Alert>
+
 If Milvus is your current vector store, upgrade Milvus to **2.5.16 or later** before upgrading FastGPT. V4.16.2 automatically switches full-text search to Milvus BM25 and stores vectors and full-text data in the new `modeldata_v2` collection. FastGPT terminates during startup if the Milvus version is too old, the version cannot be identified, or the BM25 capability check fails. It does not fall back to MongoDB full-text search.
 
 For an existing Milvus deployment, verify that the old vector data is still available:
 
-- If the old Milvus `modeldata` collection exists and contains data, call `GET /api/admin/4162/milvus` to merge the old vectors with index text from MongoDB into `modeldata_v2`. This does not regenerate embeddings.
-- No action is required when using PG, OceanBase, SeekDB, or openGauss. Full-text search continues to use MongoDB `$text`.
+- If the old Milvus `modeldata` collection exists and contains data, run `GET /api/admin/4162/milvus` on a `4.17.x` or `4.18.x` image to merge the old vectors with index text from MongoDB into `modeldata_v2`. This does not regenerate embeddings.
+- No action is required when using PG, OceanBase, SeekDB, or openGauss (full-text search continued using MongoDB `$text` in 4.16.2–4.17.x and moved to native vector store full-text search in V4.18.0).
 
 Follow [Milvus BM25 full-text search configuration and migration](/en/self-host/milvus-bm25) for backups, the Milvus image upgrade, dry runs, resumable migration, validation, old-collection cleanup, and rollback.
 

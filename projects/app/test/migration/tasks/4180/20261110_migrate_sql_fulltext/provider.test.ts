@@ -12,11 +12,8 @@ import {
 import { migrateSqlFullTextMigration } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext';
 import { migrateSqlFullTextBatch } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
-import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
@@ -26,11 +23,6 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 
-// 兼容模式在迁移成功后仍固定读 Mongo；在测试中模拟启动时移除环境变量。
-vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => (driver.compatibility ? 'legacy-mongo' : driver.provider),
-  shouldWriteMongoFullText: () => driver.compatibility
-}));
 vi.mock('@/migration/tasks/4180/20261110_migrate_sql_fulltext/probe', () => ({
   verifySqlFullTextSearch: vi.fn(async () => undefined)
 }));
@@ -40,10 +32,9 @@ vi.mock('@/migration/constants', async (importOriginal) => ({
   systemMigrationBatchSize: 2
 }));
 
-// 仅隔离物理驱动；Mongo 权威引用、断点、查询归一化与旧表清理执行真实代码。
+// 仅隔离物理驱动；Mongo 权威引用、断点与查询归一化执行真实代码。
 const driver = vi.hoisted(() => ({
   provider: 'pg' as SqlFullTextProvider,
-  compatibility: true,
   prepare: vi.fn(),
   assertCapability: vi.fn(),
   getMetadata: vi.fn(),
@@ -99,7 +90,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
 
     beforeEach(() => {
       driver.provider = provider;
-      driver.compatibility = true;
       metadata = {
         targetId: randomUUID(),
         schemaVersion: 1,
@@ -113,7 +103,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       driver.search.mockReset().mockResolvedValue([]);
     });
 
-    it('prepares, backfills and validates without changing compatibility reads', async () => {
+    it('prepares, backfills, validates, and supports native full-text search', async () => {
       const teamId = new Types.ObjectId().toString();
       const datasetId = new Types.ObjectId().toString();
       const collectionId = new Types.ObjectId().toString();
@@ -125,17 +115,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '查询内容', type: 'custom' }]
       });
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            teamId,
-            datasetId,
-            collectionId,
-            dataId: String(doc._id),
-            fullTextToken: '查询 内容'
-          }
-        ]
-      });
 
       const queryProps = {
         teamId,
@@ -144,11 +123,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         limit: 10,
         forbidCollectionIdList: []
       };
-      // 迁移完成前，读取保持在旧 Mongo $text 路径，不触发未回填的 SQL 索引查询。
-      expect(await getFullTextStore().search(queryProps)).toEqual([
-        { dataId: String(doc._id), collectionId, score: expect.any(Number) }
-      ]);
-      expect(driver.search).not.toHaveBeenCalled();
 
       const state = createContext();
       const result = await migrateSqlFullTextMigration(state.context);
@@ -161,9 +135,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         scanned: 1,
         validated: 1
       });
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(1);
       expect(driver.prepare).toHaveBeenCalledOnce();
       expect(driver.fill).toHaveBeenCalledWith(
         [{ vectorId: '1', teamId, datasetId, collectionId, text: '查询内容' }],
@@ -187,17 +158,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       expect(await searchVectorFullTextDocs(queryProps)).toMatchObject([
         { dataId: String(doc._id), collectionId, score: 2.5 }
       ]);
-      expect(getFullTextProvider()).toBe('legacy-mongo');
-      expect(await getFullTextStore().search(queryProps)).toEqual([
-        { dataId: String(doc._id), collectionId, score: expect.any(Number) }
-      ]);
       expect(driver.search).toHaveBeenCalledOnce();
-      driver.compatibility = false;
-      expect(getFullTextProvider()).toBe(provider);
-      expect(await searchVectorFullTextDocs(queryProps)).toMatchObject([
-        { dataId: String(doc._id), collectionId, score: 2.5 }
-      ]);
-      expect(driver.search).toHaveBeenCalledTimes(2);
     });
 
     it('records failed backfills before advancing the cursor and retries them before validation', async () => {
@@ -211,17 +172,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         tmbId: new Types.ObjectId(),
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '待迁移', type: 'custom' }]
-      });
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            teamId: String(teamId),
-            datasetId: String(datasetId),
-            collectionId: String(collectionId),
-            dataId: String(doc._id),
-            fullTextToken: '待 迁移'
-          }
-        ]
       });
 
       const state = createContext();
@@ -240,9 +190,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       );
       await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
       expect(driver.fill).toHaveBeenCalledOnce();
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(1);
       expect(state.checkpoint()).toMatchObject({
         lastId: String(doc._id),
         scanned: 1,
@@ -275,9 +222,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       // 先重试游标之前的错误，再全量验收，旧全文表保留供兼容读取。
       expect(driver.fill).toHaveBeenCalledTimes(2);
       expect(await state.context.getFailedRecords()).toEqual([]);
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(1);
     });
 
     it.each(['replace', 'delete'] as const)(
@@ -477,7 +421,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       expect(await state.context.getFailedRecords()).toEqual([]);
     });
 
-    it('stays waiting on Mongo fallback until manually enqueued after legacy writers drain', async () => {
+    it('stays waiting until manually enqueued after legacy writers drain', async () => {
       const teamId = new Types.ObjectId().toString();
       const datasetId = new Types.ObjectId().toString();
       const collectionId = new Types.ObjectId().toString();
@@ -488,17 +432,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         tmbId: new Types.ObjectId(),
         synonymVersion: 0,
         indexes: [{ dataId: '1', text: '滚动升级期间写入', type: 'custom' }]
-      });
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            teamId,
-            datasetId,
-            collectionId,
-            dataId: String(doc._id),
-            fullTextToken: '滚动 升级 期间 写入'
-          }
-        ]
       });
 
       const migrations = systemMigrations.filter(
@@ -513,15 +446,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
           status: 'waiting'
         });
         expect(driver.prepare).not.toHaveBeenCalled();
-        expect(
-          await getFullTextStore().search({
-            teamId,
-            datasetIds: [datasetId],
-            query: '升级',
-            limit: 10,
-            forbidCollectionIdList: []
-          })
-        ).toEqual([{ dataId: String(doc._id), collectionId, score: expect.any(Number) }]);
         expect(driver.search).not.toHaveBeenCalled();
 
         expect(
@@ -532,8 +456,6 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
           status: 'succeeded'
         });
         driver.search.mockResolvedValue([{ id: '1', collectionId, score: 3.1 }]);
-        driver.compatibility = false;
-        expect(getFullTextProvider()).toBe(provider);
         expect(
           await searchVectorFullTextDocs({
             teamId,

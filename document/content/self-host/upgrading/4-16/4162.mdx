@@ -7,6 +7,8 @@ upgradeTags:
   - 升级脚本
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 ## 📦 升级指南
 
 ### 1. 删除 Worker 并发配置
@@ -52,12 +54,18 @@ dry-run 中的迁移预览基于清理前的当前权限数据；如果 `cleanup
 
 ### 4. 使用 Milvus 向量库时升级全文检索
 
+<Alert icon="💡" context="info">
+
+V4.18 之后的新版镜像已移除 `GET /api/admin/4162/milvus` 迁移接口以及旧全文与迁移日志集合（`dataset_data_texts`、`full_text_migration_logs`、`full_text_migration_faileds`）。如需从 `V4.16.2` 之前版本迁移旧 `modeldata` 到 `modeldata_v2`，请先安装并运行 **`V4.17.x` 或 `V4.18.x` 镜像**完成迁移和旧表清理，再升级至最新版本。
+
+</Alert>
+
 如果当前向量库是 Milvus，升级 FastGPT 前必须先将 Milvus 升级到 **2.5.16 或更高版本**。V4.16.2 会把全文检索自动切换到 Milvus BM25，并使用新的 `modeldata_v2` 集合存储向量和全文；Milvus 版本过低、版本无法识别或 BM25 能力校验失败时，FastGPT 会终止启动，不会回退到 MongoDB 全文检索。
 
 已有 Milvus 部署升级时，必须确认旧向量数据仍然存在：
 
-- 旧 Milvus `modeldata` 集合存在且有数据：调用 `GET /api/admin/4162/milvus`，将旧向量和 MongoDB 中的索引文本合并迁移到 `modeldata_v2`，无需重新生成嵌入。
-- 使用 PG、OceanBase、SeekDB 或 openGauss 时无需执行此步骤，全文检索仍使用 MongoDB `$text`。
+- 旧 Milvus `modeldata` 集合存在且有数据：在 `4.17.x` / `4.18.x` 镜像中调用 `GET /api/admin/4162/milvus`，将旧向量和 MongoDB 中的索引文本合并迁移到 `modeldata_v2`，无需重新生成嵌入。
+- 使用 PG、OceanBase、SeekDB 或 openGauss 时无需执行此步骤（4.16.2–4.17.x 期间全文检索仍使用 MongoDB `$text`，V4.18.0 起全面切换为向量库原生全文）。
 
 备份、Milvus 镜像升级、dry-run、断点续跑、结果校验、旧表清理和回滚步骤请严格按照 [Milvus BM25 全文检索配置与迁移](/self-host/milvus-bm25) 执行。
 

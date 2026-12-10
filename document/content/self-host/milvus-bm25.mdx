@@ -3,11 +3,19 @@ title: 'Milvus BM25 全文检索配置与迁移'
 description: '将 Milvus 升级到 2.5.16+ 并启用 FastGPT BM25 全文检索'
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 ## 背景
 
-本文适用于使用 Milvus 向量库并从 FastGPT V4.16.2 之前版本升级到 V4.16.2 及以上版本的部署。FastGPT 的全文检索默认走 MongoDB `$text`；当使用 **Milvus 作为向量库**时，自 V4.16.2 起全文检索自动切换到 Milvus BM25（`modeldata_v2` 单表，向量与全文同表存储）。这要求 Milvus 版本 **≥ 2.5.16**；低于 2.5.16 时 FastGPT 启动会直接报错退出以保障索引一致性。
+<Alert icon="💡" context="info">
 
-> 全文后端跟随实际向量库：向量库是 Milvus 时用 BM25；其他向量库（PG/OceanBase/SeekDB/openGauss）全文仍走 MongoDB `$text`。无需配置独立的全文本引擎开关。
+后续版本已移除独立迁移接口 `GET /api/admin/4162/milvus` 以及旧全文表和迁移记录集合（`dataset_data_texts`、`full_text_migration_logs`、`full_text_migration_faileds`）。如果当前 Milvus 部署仍处于 `V4.16.2` 之前版本且尚未将旧表 `modeldata` 迁移至 `modeldata_v2`，**请先部署并运行 `V4.17.x` 或 `V4.18.x` 镜像**（例如 `v4.18.1`），按本页流程执行迁移、`?removeOld=1` 清理旧表及旧全文表后，再升级到最新版本。
+
+</Alert>
+
+本文适用于使用 Milvus 向量库并从 FastGPT `V4.16.2` 之前版本升级到 `V4.16.2` 及以上版本的部署。当使用 **Milvus 作为向量库**时，自 `V4.16.2` 起全文检索自动切换到 Milvus BM25（`modeldata_v2` 单表，向量与全文同表存储）。这要求 Milvus 版本 **≥ 2.5.16**；低于 2.5.16 时 FastGPT 启动会直接报错退出以保障索引一致性。
+
+> 全文后端跟随实际向量库：向量库是 Milvus 时使用 BM25；V4.18.0 起所有向量库均已切换为各自原生全文检索（4.16.2–4.17.x 期间非 Milvus 向量库曾使用 `dataset_data_texts` MongoDB `$text` 索引）。无需配置独立的全文本引擎开关。
 
 ## 配置与迁移流程
 
@@ -73,7 +81,7 @@ curl 'http://host/api/admin/4162/milvus?resumeMigrationId=<uuid>' \
 
 迁移完成后旧表 `modeldata` **不会自动删除**。管理员确认迁移无误后，主动删除：
 
-- 通过迁移接口显式删除（校验通过后 drop + 清空 MongoDB 旧全文表）：
+- 通过迁移接口显式删除（仅在 `4.17.x` / `4.18.x` 镜像中提供；校验通过后 drop `modeldata` 并清空 MongoDB 旧全文表 `dataset_data_texts`）：
 
   ```bash
   curl 'http://host/api/admin/4162/milvus?removeOld=1' \
