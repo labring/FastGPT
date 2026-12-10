@@ -7,11 +7,7 @@ import { prepareLockedProfileAuth, runWithSessionRenewal } from './session-clien
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
 import { SESSION_REFRESH_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
 import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
-import {
-  DEFAULT_PROFILE_NAME,
-  type CliProfileConfig,
-  type ConfigRepository
-} from '../../infra/config/config-repository';
+import { DEFAULT_PROFILE_NAME, type ConfigRepository } from '../../infra/config/config-repository';
 import type { HttpClientFactory } from '../../infra/http/fastgpt-http-client';
 import type { SecretStore } from '../../infra/secrets/types';
 import type { CaptchaPreviewer } from '../../infra/ui/captcha-preview';
@@ -27,7 +23,7 @@ import {
   resolveServerAssetUrl
 } from '../../shared/url';
 import { resolveEffectiveAuth, type ResolvedAuthContext } from './auth-resolver';
-import { buildProfileFromProbe } from './profile-mapper';
+import { buildProfileFromProbe, buildProfilePatchFromProbe } from './profile-mapper';
 import { runWhoamiProbeChain, type WhoamiProbeHandler } from './probe/probe-chain';
 import type { LoginInputOptions, LoginMethod, LoginStrategy } from './strategies/login-strategy';
 
@@ -422,25 +418,14 @@ export function createAuthService({
             // 普通刷新可更新 Token 摘要；切团队 / 新登录后的旧探测结果不能覆盖缓存。
             if (!isSameSessionContext(credential.secret, current.secret)) return;
             const lifecycle = 'session' in current ? current.session : undefined;
-            const storageMode = profile.storageMode ?? (await secretStore.getBackendName());
-            const refreshed = buildProfileFromProbe({
-              existing: profile,
-              baseUrl: profile.baseUrl,
-              allowInsecureHttp: resolved.allowInsecureHttp,
-              secret: current.secret,
-              probe,
-              storageMode
-            });
             assertValid();
-            await configRepo.replaceProfile({
+            await configRepo.patchProfile({
               profileName: resolved.profileName,
-              profile: {
-                ...refreshed,
-                ...(lifecycle ? { sessionExpiresAt: lifecycle.refreshExpiresAt } : {}),
-                ...(profile.refreshRetryAt !== undefined
-                  ? { refreshRetryAt: profile.refreshRetryAt }
-                  : {})
-              }
+              patch: buildProfilePatchFromProbe({
+                secret: current.secret,
+                probe,
+                sessionExpiresAt: lifecycle?.refreshExpiresAt
+              })
             });
           }
         });
@@ -618,36 +603,24 @@ export function createAuthService({
           session: pair.session
         };
 
-        let clearedProfile: CliProfileConfig | undefined;
         let storageMode = resolved.profile?.storageMode;
         if (initialAuth.source === 'profile') {
-          const { config } = await configRepo.read();
-          const profile = config.profiles[resolved.profileName];
           assertValid();
           const saved = await secretStore.setSecret(
             resolved.profileName,
             encodeSessionCredential(nextAuth)
           );
           storageMode = saved.backend;
-          const updatedAt = Date.now();
-          const maskedSecret = maskSecret(nextAuth.secret);
-          clearedProfile = {
-            ...profile,
-            team: undefined,
-            maskedSecret,
-            sessionExpiresAt: nextAuth.session.refreshExpiresAt,
-            refreshRetryAt: undefined,
-            updatedAt
-          };
           assertValid();
           await configRepo.patchProfile({
             profileName: resolved.profileName,
             patch: {
               team: undefined,
-              maskedSecret,
+              maskedSecret: maskSecret(nextAuth.secret),
               sessionExpiresAt: nextAuth.session.refreshExpiresAt,
               refreshRetryAt: undefined,
-              updatedAt
+              storageMode,
+              updatedAt: Date.now()
             }
           });
         }
@@ -658,17 +631,14 @@ export function createAuthService({
           auth: nextAuth
         });
 
-        if (initialAuth.source === 'profile' && clearedProfile && storageMode) {
+        if (initialAuth.source === 'profile') {
           assertValid();
-          await configRepo.replaceProfile({
+          await configRepo.patchProfile({
             profileName: resolved.profileName,
-            profile: buildProfileFromProbe({
-              existing: clearedProfile,
-              baseUrl: clearedProfile.baseUrl,
-              allowInsecureHttp: resolved.allowInsecureHttp,
+            patch: buildProfilePatchFromProbe({
               secret: nextAuth.secret,
               probe,
-              storageMode
+              sessionExpiresAt: nextAuth.session.refreshExpiresAt
             })
           });
         }

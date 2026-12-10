@@ -65,7 +65,7 @@ export type ConfigRepository = {
     createDefaults?: CliProfileConfig;
     setAsCurrent?: boolean;
   }) => Promise<string>;
-  /** 显式整体替换单个 Profile（如 login/logout/whoami 缓存更新），其余 Profile 原样保留。 */
+  /** 显式整体替换单个 Profile（如 login/logout），其余 Profile 原样保留。 */
   replaceProfile: (params: {
     profileName: string;
     profile: CliProfileConfig;

@@ -1053,4 +1053,308 @@ describe('CLI auth command integration', () => {
     });
     expect(rawAfterLogout.profiles.local).toEqual(rawAfterLoginLocal.profiles.local);
   });
+
+  it('refreshes identity cache and clears stale identity keys in whoami and switch-team while preserving unrelated profile fields on disk', async () => {
+    const configDir = await makeConfigDir();
+    const configPath = join(configDir, 'config.json');
+    const secrets = createDefaultSecretStore({
+      configDir,
+      env: { FASTGPT_SECRET_STORE: 'file' }
+    });
+    const now = Date.now();
+    const initialSession = {
+      sessionId: `${OBJECT_ID_USER}:localdev`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      contextVersion: 1,
+      generation: 1
+    };
+    const initialToken = `at.${initialSession.sessionId}.1.1.${'a'.repeat(43)}`;
+    const initialAuth = {
+      authType: 'token' as const,
+      secret: initialToken,
+      refreshToken: `rt.${initialSession.sessionId}.1.1.${'b'.repeat(43)}`,
+      session: initialSession
+    };
+    const switchedSession = {
+      ...initialSession,
+      contextVersion: 2,
+      generation: 2,
+      refreshExpiresAt: now + 700_000_000
+    };
+    const switchedToken = `at.${initialSession.sessionId}.2.2.${'c'.repeat(43)}`;
+    const switchedRefreshToken = `rt.${initialSession.sessionId}.2.2.${'d'.repeat(43)}`;
+    const apiKeySecret = 'fastgpt-personal-local-1234567890abcdef';
+    const retryAt = now + 60_000;
+
+    const futureProfile = {
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'future@fastgpt.in',
+        locale: 'zh-CN'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Future Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'cn'
+      },
+      futureProfileMeta: { tier: 'enterprise' },
+      updatedAt: 2000
+    };
+
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        futureTopFlag: 'keep',
+        currentProfile: 'future',
+        profiles: {
+          future: futureProfile,
+          local: {
+            baseUrl: 'http://localhost:3000/api',
+            allowInsecureHttp: true,
+            authType: 'token',
+            apiKeyType: 'app',
+            apiKeyName: 'Stale Key',
+            boundAppId: OBJECT_ID_KEY,
+            boundAppName: 'Stale App',
+            maskedSecret: '******old0',
+            user: {
+              userId: OBJECT_ID_USER,
+              username: 'old-local',
+              locale: 'en-US'
+            },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Old Local Team',
+              tmbId: OBJECT_ID_TMB,
+              region: 'us'
+            },
+            isRoot: true,
+            sessionExpiresAt: now + 10_000,
+            refreshRetryAt: retryAt,
+            storageMode: 'file',
+            futureProfileMeta: { region: 'cn' },
+            updatedAt: 1000
+          },
+          'api-local': {
+            baseUrl: 'http://localhost:3000/api',
+            allowInsecureHttp: true,
+            authType: 'apikey',
+            apiKeyType: 'app',
+            apiKeyName: 'Old App Key',
+            boundAppId: OBJECT_ID_KEY,
+            boundAppName: 'Old Bound App',
+            maskedSecret: '******old1',
+            user: {
+              userId: OBJECT_ID_USER,
+              username: 'old-api-user',
+              locale: 'ja-JP'
+            },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Old API Team',
+              tmbId: OBJECT_ID_TMB,
+              region: 'jp'
+            },
+            isRoot: true,
+            sessionExpiresAt: now + 10_000,
+            storageMode: 'file',
+            futureProfileMeta: { region: 'cn' },
+            updatedAt: 1000
+          }
+        }
+      }),
+      'utf8'
+    );
+    await secrets.setSecret('local', encodeSessionCredential(initialAuth));
+    await secrets.setSecret('api-local', apiKeySecret);
+
+    // 1. whoami --profile local refreshes token identity cache, clears stale apikey keys, and preserves futureProfileMeta & other profiles.
+    const whoamiTokenRes = await execCli({
+      argv: ['whoami', '--profile', 'local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'token',
+            user: { userId: OBJECT_ID_USER, username: 'alice-refreshed', avatar: null },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Refreshed Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            isRoot: false,
+            session: { ...initialSession, expiresAt: initialSession.refreshExpiresAt }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(whoamiTokenRes.exitCode).toBe(0);
+
+    const rawAfterWhoamiToken = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterWhoamiToken.futureTopFlag).toBe('keep');
+    expect(rawAfterWhoamiToken.profiles.future).toEqual(futureProfile);
+    expect(rawAfterWhoamiToken.profiles.local).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'token',
+      maskedSecret: expect.stringMatching(/^\*{6}/),
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-refreshed'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Refreshed Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      isRoot: false,
+      sessionExpiresAt: initialSession.refreshExpiresAt,
+      refreshRetryAt: retryAt,
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('apiKeyType' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('apiKeyName' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('boundAppId' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('boundAppName' in rawAfterWhoamiToken.profiles.local).toBe(false);
+
+    // 2. switch-team on local updates team/session cache and preserves futureProfileMeta & untouched sibling profiles.
+    const switchTeamRes = await execCli({
+      argv: ['auth', 'switch-team', OBJECT_ID_TEAM_2, '--profile', 'local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/proApi/support/user/team/switch')) {
+          return jsonResp({
+            token: switchedToken,
+            refreshToken: switchedRefreshToken,
+            session: switchedSession
+          });
+        }
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'token',
+            user: { userId: OBJECT_ID_USER, username: 'alice-switched', avatar: null },
+            team: {
+              teamId: OBJECT_ID_TEAM_2,
+              teamName: 'Switched Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            isRoot: false,
+            session: { ...switchedSession, expiresAt: switchedSession.refreshExpiresAt }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(switchTeamRes.exitCode).toBe(0);
+
+    const rawAfterSwitchTeam = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterSwitchTeam.futureTopFlag).toBe('keep');
+    expect(rawAfterSwitchTeam.profiles.future).toEqual(futureProfile);
+    expect(rawAfterSwitchTeam.profiles.local).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'token',
+      maskedSecret: expect.stringMatching(/^\*{6}/),
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-switched'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM_2,
+        teamName: 'Switched Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      isRoot: false,
+      sessionExpiresAt: switchedSession.refreshExpiresAt,
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('refreshRetryAt' in rawAfterSwitchTeam.profiles.local).toBe(false);
+
+    // 3. whoami --profile api-local refreshes apikey cache, clears stale boundApp/session/isRoot keys, and preserves futureProfileMeta.
+    const whoamiApiRes = await execCli({
+      argv: ['whoami', '--profile', 'api-local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'apikey',
+            apiKeyType: 'personal',
+            user: { userId: OBJECT_ID_USER, username: 'alice-api' },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'API Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            apiKey: {
+              id: OBJECT_ID_KEY,
+              name: 'Fresh Personal Key',
+              maskedKey: '******cdef',
+              authProxy: false,
+              limit: {
+                expiredTime: null,
+                maxUsagePoints: -1,
+                usagePoints: 0,
+                remainingPoints: null
+              }
+            }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(whoamiApiRes.exitCode).toBe(0);
+
+    const rawAfterWhoamiApi = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterWhoamiApi.futureTopFlag).toBe('keep');
+    expect(rawAfterWhoamiApi.profiles.future).toEqual(futureProfile);
+    expect(rawAfterWhoamiApi.profiles.local).toEqual(rawAfterSwitchTeam.profiles.local);
+    expect(rawAfterWhoamiApi.profiles['api-local']).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'apikey',
+      apiKeyType: 'personal',
+      apiKeyName: 'Fresh Personal Key',
+      maskedSecret: 'fastgpt-******cdef',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-api'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'API Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('boundAppId' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('boundAppName' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('isRoot' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('sessionExpiresAt' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+  });
 });
