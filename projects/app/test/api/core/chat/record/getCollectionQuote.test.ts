@@ -1,6 +1,10 @@
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { Types } from 'mongoose';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
 
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
@@ -10,6 +14,18 @@ const mocks = vi.hoisted(() => ({
   findDatasetDataByInitialId: vi.fn(),
   findDatasetDataList: vi.fn()
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (handler: unknown) => handler
@@ -25,12 +41,6 @@ vi.mock('@/service/support/permission/auth/chat', () => ({
 
 vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mocks.getCollectionWithDataset
-}));
-
-vi.mock('@fastgpt/service/core/chat/chatItemSchema', () => ({
-  MongoChatItem: {
-    findOne: mocks.findChatItem
-  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
@@ -117,13 +127,16 @@ describe('getCollectionQuote handler', () => {
       teamId,
       datasetId
     });
-    mocks.findChatItem.mockReturnValue({
-      lean: () => Promise.resolve({ time: chatTime })
-    });
+    mocks.findChatItem.mockResolvedValue({ time: chatTime });
+    chatItemRepoOverrides.findTimeByDataId = mocks.findChatItem;
     mocks.findDatasetDataByInitialId.mockReturnValue({
       lean: () => Promise.resolve(null)
     });
     mockFindDatasetDataList([]);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   it('binds initialId center-node lookup to the authorized team, dataset and collection', async () => {

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import {
   ChatEntryModerationError,
@@ -19,11 +21,25 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { preChatRound } from '../../../../core/chat/utils/prepare';
 import { MongoChat } from '../../../../core/chat/chatSchema';
-import { MongoChatItem } from '../../../../core/chat/chatItemSchema';
+
+const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 describe('dispatchWorkFlow Entry Guard integration', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   it('rejects dispatchWorkFlow immediately when entry moderation fails and does not execute nodes', async () => {
@@ -113,7 +129,8 @@ describe('dispatchWorkFlow Entry Guard integration', () => {
     });
 
     const chatCreateSpy = vi.spyOn(MongoChat, 'findOneAndUpdate');
-    const chatItemCreateSpy = vi.spyOn(MongoChatItem, 'create');
+    const chatItemCreateSpy = vi.fn();
+    chatItemRepoOverrides.createMany = chatItemCreateSpy;
 
     let caughtError: unknown;
     try {

@@ -25,7 +25,7 @@ import type {
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -81,7 +81,7 @@ describe('system openapi chat auth', () => {
       hasBeenRead: false
     });
 
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         teamId: user.teamId,
         tmbId: user.tmbId,

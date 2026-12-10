@@ -80,6 +80,8 @@
     "./db/repos/chatFavouriteApp/repo.type": "./db/repos/chatFavouriteApp/repo.type.ts",
     "./db/repos/chatInputGuide/repo": "./db/repos/chatInputGuide/repo.ts",
     "./db/repos/chatInputGuide/repo.type": "./db/repos/chatInputGuide/repo.type.ts",
+    "./db/repos/chatItem/repo": "./db/repos/chatItem/repo.ts",
+    "./db/repos/chatItem/repo.type": "./db/repos/chatItem/repo.type.ts",
     "./db/repos/chatItemResponse/repo": "./db/repos/chatItemResponse/repo.ts",
     "./db/repos/chatItemResponse/repo.type": "./db/repos/chatItemResponse/repo.type.ts",
     "./db/repos/chatSetting/repo": "./db/repos/chatSetting/repo.ts",

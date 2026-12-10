@@ -85,10 +85,12 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   const commonField =
     'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg';
   const fieldMap = {
-    [GetChatTypeEnum.normal]: `${commonField} ${loadCustomFeedbacks ? 'customFeedbacks isFeedbackRead deleteTime' : ''}`,
+    [GetChatTypeEnum.normal]: loadCustomFeedbacks
+      ? (`${commonField} customFeedbacks isFeedbackRead deleteTime` as const)
+      : commonField,
     [GetChatTypeEnum.outLink]: commonField,
     [GetChatTypeEnum.home]: commonField
-  };
+  } as const;
 
   const result = await getChatItems({
     includeDeleted,

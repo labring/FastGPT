@@ -8,7 +8,12 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  countChatItemDocs,
+  findChatItemDocs,
+  insertChatItemDoc,
+  updateChatItemDocs
+} from '@test/utils/chatItemFixture';
 import {
   countChatItemResponseDocs,
   findChatItemResponseDocs,
@@ -72,7 +77,7 @@ const createChatTree = async ({
 }) => {
   const fields = { sourceType, appId: sourceId, chatId, teamId };
   await MongoChat.create({ ...fields, tmbId, source: ChatSourceEnum.online, title: chatId });
-  await MongoChatItem.create({
+  await insertChatItemDoc({
     ...fields,
     tmbId,
     dataId: 'item',
@@ -88,9 +93,8 @@ const createChatTree = async ({
   ]);
   if (legacy) {
     await Promise.all([
-      ...[MongoChat, MongoChatItem].map((model) =>
-        model.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
-      ),
+      MongoChat.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
+      updateChatItemDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
       updateChatItemResponseDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
     ]);
   }
@@ -154,7 +158,7 @@ describe('deleteAppDataProcessor', () => {
 
       const remaining = await Promise.all([
         MongoChat.find({}, 'chatId').lean(),
-        MongoChatItem.find({}, 'chatId').lean(),
+        findChatItemDocs({}),
         findChatItemResponseDocs({})
       ]);
       for (const items of remaining)
@@ -224,7 +228,7 @@ describe('deleteAppDataProcessor', () => {
       expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
-      expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);
+      expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
       expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     }
   );

@@ -11,7 +11,12 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  insertChatItemDocs,
+  updateOneChatItemDoc
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -50,7 +55,7 @@ describe('updateFeedbackReadStatus api test', () => {
     });
 
     // Create chat item with feedback
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -92,7 +97,7 @@ describe('updateFeedbackReadStatus api test', () => {
     expect(res.data?.success).toBe(true);
 
     // Verify that feedback was marked as read
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
@@ -103,7 +108,7 @@ describe('updateFeedbackReadStatus api test', () => {
 
   it('should mark feedback as unread', async () => {
     // First mark as read
-    await MongoChatItem.updateOne({ appId, chatId, dataId }, { isFeedbackRead: true });
+    await updateOneChatItemDoc({ appId, chatId, dataId }, { $set: { isFeedbackRead: true } });
 
     const res = await Call<
       UpdateFeedbackReadStatusBodyType,
@@ -124,7 +129,7 @@ describe('updateFeedbackReadStatus api test', () => {
     expect(res.data?.success).toBe(true);
 
     // Verify that feedback was marked as unread
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
@@ -157,7 +162,7 @@ describe('updateFeedbackReadStatus api test', () => {
   it('should only update AI role chat items', async () => {
     const sharedDataId = getNanoid();
 
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
@@ -215,13 +220,13 @@ describe('updateFeedbackReadStatus api test', () => {
 
     expect(res.code).toBe(200);
 
-    const humanChatItem = await MongoChatItem.findOne({
+    const humanChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId: sharedDataId,
       obj: ChatRoleEnum.Human
     });
-    const aiChatItem = await MongoChatItem.findOne({
+    const aiChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId: sharedDataId,
@@ -236,7 +241,7 @@ describe('updateFeedbackReadStatus api test', () => {
     const humanDataId = getNanoid();
 
     // Create a human message
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -273,7 +278,7 @@ describe('updateFeedbackReadStatus api test', () => {
     expect(res.code).toBe(200);
 
     // Verify that human message was not updated (obj filter should prevent it)
-    const humanChatItem = await MongoChatItem.findOne({
+    const humanChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId: humanDataId

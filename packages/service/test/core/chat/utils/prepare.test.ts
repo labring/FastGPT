@@ -5,6 +5,10 @@ import {
 } from '@fastgpt/service/core/chat/generationLease';
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import {
   createChatStopController,
@@ -21,7 +25,14 @@ import {
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  countChatItemDocs,
+  findChatItemDocById,
+  findChatItemDocs,
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  insertChatItemDocs
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
   ChatSourceEnum,
@@ -44,6 +55,20 @@ import {
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
+
+const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 const createPrepareParams = (
   overrides?: Partial<PrepareChatRoundParams>,
@@ -72,7 +97,7 @@ const createPrepareParams = (
 const createPreChatRoundParams = (
   overrides?: Partial<PreChatRoundParams>,
   ids?: { appId?: string; teamId?: string; tmbId?: string }
-): PreChatRoundParams => createPrepareParams(overrides, ids);
+): PreChatRoundParams & { chatId: string } => createPrepareParams(overrides, ids);
 
 describe('prepare chat round', () => {
   let testAppId: string;
@@ -141,7 +166,7 @@ describe('prepare chat round', () => {
       expect(result.shouldFinalizePreparedRound).toBe(true);
       expect(params.userContent.dataId).toBe('generated-round-data-id');
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: result.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: result.chatId });
       expect(chatItems).toHaveLength(2);
       expect(chatItems.map((item) => item.dataId)).toEqual([
         'generated-round-data-id',
@@ -170,7 +195,7 @@ describe('prepare chat round', () => {
         shouldFinalizePreparedRound: false
       });
       expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
-      expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
+      expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
     } finally {
       await result.releaseGenerationLease?.();
     }
@@ -195,7 +220,7 @@ describe('prepare chat round', () => {
       expect(stoppedPrepared.stopped).toBe(true);
       expect(stoppedPrepared.shouldPersistChatRound).toBe(false);
       expect(
-        await MongoChatItem.countDocuments({
+        await countChatItemDocs({
           appId: testAppId,
           chatId: preModerationParams.chatId
         })
@@ -209,18 +234,16 @@ describe('prepare chat round', () => {
       { chatId: 'stop-after-entry-moderation-chat' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    const originalCreate = MongoChatItem.create.bind(MongoChatItem);
-    const createSpy = vi
-      .spyOn(MongoChatItem, 'create')
-      .mockImplementationOnce(async (...args: any[]) => {
-        const created = await (originalCreate as (...params: any[]) => Promise<any>)(...args);
-        await setAgentRuntimeStop({
-          sourceType: postModerationParams.sourceType,
-          sourceId: postModerationParams.sourceId,
-          chatId: postModerationParams.chatId!
-        });
-        return created;
+    chatItemRepoOverrides.createMany = async (createParams) => {
+      delete chatItemRepoOverrides.createMany;
+      const created = await injectRepo(ChatItemRepoToken).createMany(createParams);
+      await setAgentRuntimeStop({
+        sourceType: postModerationParams.sourceType,
+        sourceId: postModerationParams.sourceId,
+        chatId: postModerationParams.chatId!
       });
+      return created;
+    };
     let prepared: Awaited<ReturnType<typeof preChatRound>> | undefined;
     try {
       prepared = await preChatRound(postModerationParams);
@@ -236,7 +259,7 @@ describe('prepare chat round', () => {
         await controller.cleanup();
       }
     } finally {
-      createSpy.mockRestore();
+      resetDalRepoOverrides(chatItemRepoOverrides);
       await prepared?.releaseGenerationLease?.();
     }
   });
@@ -254,7 +277,7 @@ describe('prepare chat round', () => {
       title: 'Existing Topic',
       variables: { customer: 'alice' }
     });
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         teamId: testTeamId,
         tmbId: testTmbId,
@@ -339,7 +362,7 @@ describe('prepare chat round', () => {
         })
       ).toBe(false);
 
-      const persistedItems = await MongoChatItem.find({ appId: testAppId, chatId }).lean();
+      const persistedItems = await findChatItemDocs({ appId: testAppId, chatId });
       expect(persistedItems).toHaveLength(2);
       expect(persistedItems.every((item) => item.dataId === 'round-1')).toBe(true);
       expect(JSON.stringify(persistedItems)).not.toContain('unmoderated draft text');
@@ -367,7 +390,7 @@ describe('prepare chat round', () => {
       expect(result.shouldFinalizePreparedRound).toBe(true);
       expect(params.userContent.dataId).toBe(result.responseChatItemId);
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(chatItems).toHaveLength(2);
       expect(new Set(chatItems.map((item) => item.dataId))).toEqual(
         new Set([result.responseChatItemId])
@@ -409,9 +432,7 @@ describe('prepare chat round', () => {
       expect(chat?.sourceName).toBe('original-source-name');
       expect(chat?.updateTime?.getTime()).toBe(originalUpdateTime.getTime());
       expect(chat).not.toHaveProperty('chatGenerateStatus');
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        0
-      );
+      expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(0);
     } finally {
       await lease?.release();
     }
@@ -435,7 +456,7 @@ describe('prepare chat round', () => {
         publishSource: { type: ChatSourceEnum.api, id: testTmbId }
       });
       if (interactive) {
-        await MongoChatItem.create({
+        await insertChatItemDoc({
           appId: testAppId,
           sourceType: ChatSourceTypeEnum.app,
           teamId: testTeamId,
@@ -479,7 +500,7 @@ describe('prepare chat round', () => {
         expect(prepared.responseChatItemId).toBe(
           interactive ? 'previous-ai' : params.responseChatItemId
         );
-        const count = await MongoChatItem.countDocuments({
+        const count = await countChatItemDocs({
           appId: testAppId,
           chatId: params.chatId
         });
@@ -520,10 +541,10 @@ describe('prepare chat round', () => {
         name: ChatGeneratingConflictError.name,
         data: { responseChatItemId: 'active-A' }
       });
-      const records = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId }).lean();
+      const records = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(records).toHaveLength(2);
       expect(records.every((item) => item.dataId === 'active-A')).toBe(true);
-      expect(await MongoChatItem.countDocuments({ dataId: 'rejected-B' })).toBe(0);
+      expect(await countChatItemDocs({ dataId: 'rejected-B' })).toBe(0);
     } finally {
       await active.releaseGenerationLease?.();
     }
@@ -542,7 +563,7 @@ describe('prepare chat round', () => {
       expect(prepared.shouldPersistChatRound).toBe(true);
       expect(prepared.shouldFinalizePreparedRound).toBe(true);
       expect(await MongoChat.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(1);
-      const items = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId }).lean();
+      const items = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(items.map((item) => item.obj).sort()).toEqual(
         [ChatRoleEnum.Human, ChatRoleEnum.AI].sort()
       );
@@ -589,7 +610,7 @@ describe('prepare chat round', () => {
       { responseChatItemId: 'duplicated-ai-data-id' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -640,7 +661,7 @@ describe('prepare chat round', () => {
       sourceType: ChatSourceTypeEnum.app,
       source: params.source
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -705,9 +726,7 @@ describe('prepare chat round', () => {
         name: ChatGeneratingConflictError.name,
         data: { reusePreviousAi: true }
       });
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        1
-      );
+      expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(1);
     } finally {
       await result.releaseGenerationLease?.();
     }
@@ -725,7 +744,7 @@ describe('prepare chat round', () => {
 
     await expect(preChatRound(params)).rejects.toThrow(UserError);
     await expect(preChatRound(params)).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-    expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(0);
+    expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(0);
     const statuses = await getChatGenerationStatuses({
       sourceType: params.sourceType,
       sourceId: params.sourceId,
@@ -771,7 +790,7 @@ describe('prepare chat round', () => {
         sourceType: ChatSourceTypeEnum.app,
         source: ChatSourceEnum.online
       });
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         ...base,
         sourceType: ChatSourceTypeEnum.app,
         chatId,
@@ -821,7 +840,7 @@ describe('prepare chat round', () => {
           )
         )
       ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId })).toBe(1);
+      expect(await countChatItemDocs({ appId: testAppId, chatId })).toBe(1);
       expect(
         (
           await workflowCheckpointService.findActiveByChat({
@@ -856,11 +875,11 @@ describe('prepare chat round', () => {
             chatId
           })
         ).toBeNull();
-        const updatedPrior = await MongoChatItem.findOne({
+        const updatedPrior = await findOneChatItemDoc({
           appId: testAppId,
           chatId,
           dataId: 'prior-ai-cancel'
-        }).lean();
+        });
         expect(
           updatedPrior?.obj === ChatRoleEnum.AI && updatedPrior.value[0].interactive?.status
         ).toBe('cancelled');
@@ -905,7 +924,7 @@ describe('prepare chat round', () => {
         sourceType: params.sourceType,
         source: params.source
       });
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testTeamId,
         tmbId: testTmbId,
         sourceType: params.sourceType,
@@ -963,11 +982,14 @@ describe('prepare chat round', () => {
         expect(result.shouldFinalizePreparedRound).toBe(true);
         expect(result.answeringInterrupt?.continuationMode).toBe('query');
         expect(result.answeringInterrupt?.parentToolCallId).toBe(nested ? 'tool_1' : undefined);
-        const records = await MongoChatItem.find({
-          appId: testAppId,
-          chatId: params.chatId,
-          sourceType: params.sourceType
-        }).sort({ _id: 1 });
+        const records = await findChatItemDocs(
+          {
+            appId: testAppId,
+            chatId: params.chatId,
+            sourceType: params.sourceType
+          },
+          { sort: { _id: 1 } }
+        );
         expect(records.map((record) => [record.obj, record.dataId])).toEqual([
           [ChatRoleEnum.AI, 'previous-helper-ai-data-id'],
           [ChatRoleEnum.Human, 'client-new-data-id'],
@@ -987,11 +1009,11 @@ describe('prepare chat round', () => {
           responseChatItemId: result.responseChatItemId,
           error: new Error('Resume failed')
         });
-        const refreshedHuman = await MongoChatItem.findById(human._id).lean();
+        const refreshedHuman = await findChatItemDocById(human._id);
         if (refreshedHuman?.obj !== ChatRoleEnum.Human) throw new Error('User record disappeared');
         expect(refreshedHuman?.value).toEqual(human.value);
         expect(refreshedHuman?.hideInUI).toBe(false);
-        const failedAi = await MongoChatItem.findById(records[2]._id).lean();
+        const failedAi = await findChatItemDocById(records[2]._id);
         if (failedAi?.obj !== ChatRoleEnum.AI) throw new Error('Expected the new AI record');
         expect(failedAi?.errorMsg).toBe('Resume failed');
         // 抛错后原断点仍保持 active，支持直接重试
@@ -1017,7 +1039,7 @@ describe('prepare chat round', () => {
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
     // 即使存在被软删的 AI 消息，也必须按 deleteTime: null 严格排除
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -1094,7 +1116,7 @@ describe('prepare chat round', () => {
     expect(chat).not.toHaveProperty('chatGenerateStatus');
     expect(chat?.hasBeenRead).toBe(false);
 
-    const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId });
+    const chatItems = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
     expect(chatItems).toHaveLength(2);
 
     const humanItem = chatItems.find((item) => item.obj === ChatRoleEnum.Human);
@@ -1153,7 +1175,7 @@ describe('prepare chat round', () => {
     expect(result.shouldGenerateTitle).toBe(false);
     expect(params.userContent.dataId).toBeUndefined();
     expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
-    expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
+    expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
   });
 
   it('should strip persisted file URLs before creating human placeholder', async () => {
@@ -1180,12 +1202,15 @@ describe('prepare chat round', () => {
     await updateChatPublishSource(params);
     await prepareChatRound(params);
 
-    const humanItem = await MongoChatItem.findOne({
+    const humanItem = await findOneChatItemDoc({
       appId: testAppId,
       chatId: params.chatId,
       obj: ChatRoleEnum.Human
     });
-    expect(humanItem?.value[0].file?.url).toBe('');
+    if (humanItem?.obj !== ChatRoleEnum.Human) {
+      throw new Error('Expected Human chat item');
+    }
+    expect(humanItem.value[0].file?.url).toBe('');
     expect(params.userContent.value[0].file?.url).toBe('https://signed-url.example/report.pdf');
   });
 

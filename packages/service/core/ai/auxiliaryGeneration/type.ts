@@ -4,7 +4,7 @@ import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType,
-  ChatItemDBSchemaType
+  HistoricalChatItemType
 } from '@fastgpt/global/core/chat/type';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -24,7 +24,7 @@ export type AuxiliaryGenerationProcessorParams<T = unknown> = {
   userAnswer?: string;
   files: AuxiliaryGenerationChatFileType[];
   data: T;
-  histories: ChatItemDBSchemaType[];
+  histories: HistoricalChatItemType[];
   streamWriter?: AuxiliaryGenerationStreamWriter;
   requestOrigin?: string;
   maxFiles?: number;
@@ -64,7 +64,7 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   userAnswer?: string;
   files: AuxiliaryGenerationChatFileType[];
   data: T;
-  histories: ChatItemDBSchemaType[];
+  histories: HistoricalChatItemType[];
   usageSource: UsageSourceEnum;
   processor: (
     params: AuxiliaryGenerationProcessorParams<T>

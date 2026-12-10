@@ -7,14 +7,14 @@ import { quoteDataFieldSelector } from '@/service/core/chat/constants';
 import { processChatTimeFilter } from '@/service/core/chat/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {
   GetQuoteBodySchema,
   GetQuoteResponseSchema,
   type GetQuoteResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 
 async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const {
@@ -43,14 +43,12 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const resolvedSourceId = authRes.sourceId;
 
   const [chatItem] = await Promise.all([
-    MongoChatItem.findOne(
-      {
-        ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }),
-        chatId,
-        dataId: chatItemDataId
-      },
-      'time'
-    ).lean(),
+    injectRepo(ChatItemRepoToken).findTimeByDataId({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId: chatId ?? '',
+      dataId: chatItemDataId
+    }),
     authCollectionInChat({
       sourceType,
       sourceId: resolvedSourceId,
@@ -70,7 +68,10 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const formatPreviewUrlList = await getFormatDatasetCiteList(list, {
     datasetIds: Array.from(new Set(list.map((item) => String(item.datasetId)).filter(Boolean)))
   });
-  const quoteList = processChatTimeFilter(formatPreviewUrlList, chatItem.time);
+  const quoteList = processChatTimeFilter(
+    formatPreviewUrlList,
+    chatItem.time ?? new Date(Number.NaN)
+  );
 
   return GetQuoteResponseSchema.parse(quoteList);
 }

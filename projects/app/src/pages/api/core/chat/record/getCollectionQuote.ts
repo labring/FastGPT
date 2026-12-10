@@ -10,13 +10,13 @@ import { processChatTimeFilter } from '@/service/core/chat/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {
   GetCollectionQuoteBodySchema,
   type GetCollectionQuoteResType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 
 type BaseMatchType = FilterQuery<DatasetDataSchemaType>;
 
@@ -55,14 +55,12 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
 
   const [collection, chatItem] = await Promise.all([
     getCollectionWithDataset(collectionId),
-    MongoChatItem.findOne(
-      {
-        ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }),
-        chatId,
-        dataId: chatItemDataId
-      },
-      'time'
-    ).lean(),
+    injectRepo(ChatItemRepoToken).findTimeByDataId({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      dataId: chatItemDataId
+    }),
     authCollectionInChat({
       sourceType,
       sourceId: resolvedSourceId,
@@ -75,13 +73,14 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
+  const chatTime = chatItem.time ?? new Date(Number.NaN);
   const baseMatch: BaseMatchType = {
     teamId: collection.teamId,
     datasetId: collection.datasetId,
     collectionId,
     $or: [
-      { updateTime: { $lt: new Date(chatItem.time) } },
-      { history: { $elemMatch: { updateTime: { $lt: new Date(chatItem.time) } } } }
+      { updateTime: { $lt: new Date(chatTime) } },
+      { history: { $elemMatch: { updateTime: { $lt: new Date(chatTime) } } } }
     ]
   };
 
@@ -90,7 +89,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
       initialId,
       initialIndex: initialAnchor,
       pageSize: limitedPageSize,
-      chatTime: chatItem.time,
+      chatTime,
       baseMatch
     });
   }
@@ -101,7 +100,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionQuoteResType>
       nextId,
       nextAnchor: initialAnchor,
       pageSize: limitedPageSize,
-      chatTime: chatItem.time,
+      chatTime,
       baseMatch
     });
   }

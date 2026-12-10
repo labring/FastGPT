@@ -35,13 +35,14 @@ import {
   filterWorkflowQueryFiles,
   getWorkflowFileLimits
 } from '../../../core/workflow/utils/fileLimits';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { MongoChat } from '../../../core/chat/chatSchema';
 import { buildChatSourceQuery, type ChatSourceParams } from '../../../core/chat/source';
-import { MongoChatItem } from '../../../core/chat/chatItemSchema';
 import { getRunningUserInfoByTmbId, getUserIdByTmbId } from '../../../support/user/team/utils';
 import { addOutLinkUsage } from '../../../support/outLink/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { authOutLinkLimit } from './auth';
 import { assertTeamFrequencyLimit, LimitTypeEnum } from '../../../common/api/frequencyLimit';
@@ -87,19 +88,24 @@ export const resetChat = ({
   chatId
 }: ChatSourceParams & { chatId: string }) => {
   const newChatId = getNanoid(26);
-  const chatSourceQuery = buildChatSourceQuery({ sourceType, sourceId });
+  const resolvedSourceId = String(sourceId);
+  const chatSourceQuery = buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId });
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   return mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     await MongoChat.updateOne(
       { ...chatSourceQuery, chatId },
       { $set: { chatId: newChatId } },
       { session }
     );
-    await MongoChatItem.updateMany(
-      { ...chatSourceQuery, chatId },
-      { $set: { chatId: newChatId } },
-      { session }
-    );
+    await chatItemRepo.reassignChatId({
+      sourceType,
+      sourceId: resolvedSourceId,
+      fromChatId: chatId,
+      toChatId: newChatId,
+      tx
+    });
   });
 };
 

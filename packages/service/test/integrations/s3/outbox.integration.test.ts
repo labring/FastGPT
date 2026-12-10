@@ -21,7 +21,11 @@ import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3
 import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  clearChatItemCollection,
+  countChatItemDocs,
+  findOneChatItemDoc
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { prepareChatRound } from '@fastgpt/service/core/chat/utils/prepare';
@@ -773,7 +777,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
           }
         })
       ).rejects.toThrow(S3TtlClaimedForDeletionError);
-      expect(await MongoChatItem.countDocuments({ appId, chatId: claimedChatId })).toBe(0);
+      expect(await countChatItemDocs({ appId, chatId: claimedChatId })).toBe(0);
 
       const recoveredJobs: S3MQJobData[] = [];
       const recoverSpy = vi
@@ -850,11 +854,11 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
         error: new Error('workflow failed after prepare')
       });
 
-      const savedFailHuman = await MongoChatItem.findOne({
+      const savedFailHuman = await findOneChatItemDoc({
         appId,
         chatId: failChatId,
         obj: ChatRoleEnum.Human
-      }).lean();
+      });
       expect(savedFailHuman?.value?.[0]).toMatchObject({
         file: { key: promotedKey }
       });
@@ -917,11 +921,11 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
         durationSeconds: 1
       });
 
-      const savedPermHuman = await MongoChatItem.findOne({
+      const savedPermHuman = await findOneChatItemDoc({
         appId,
         chatId: permChatId,
         obj: ChatRoleEnum.Human
-      }).lean();
+      });
       expect(savedPermHuman?.value?.[0]).toMatchObject({
         file: { key: permanentKey }
       });
@@ -934,7 +938,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       } else {
         vi.mocked(mongoSessionRun).mockReset();
       }
-      await MongoChatItem.deleteMany({ appId });
+      await clearChatItemCollection({ appId });
       await MongoChat.deleteMany({ appId });
     }
   });

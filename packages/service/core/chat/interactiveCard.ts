@@ -1,6 +1,18 @@
+import type z from 'zod';
+import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import {
+  HistoricalAIChatItemValueItemSchema,
+  HistoricalChatItemSchema,
+  HistoricalSystemChatItemValueItemSchema,
+  HistoricalUserChatItemValueItemSchema,
+  type AIChatItemValueItemType,
+  type ChatItemMiniType,
+  type HistoricalChatItemType,
+  type HistoricalChatItemWithResponsesType
+} from '@fastgpt/global/core/chat/type';
+import { getLogger, LogCategories } from '../../common/logger';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getInteractiveContinuationMode,
@@ -14,6 +26,7 @@ import {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 const MAX_LEGACY_INTERACTIVE_DEPTH = 100;
+const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 
 const LEGACY_CHILD_WRAPPER_TYPES = new Set([
   'childrenInteractive',
@@ -205,78 +218,359 @@ export const toClientInteractiveCard = (
 
 export type RawAIChatItemValueForNormalization = Omit<AIChatItemValueItemType, 'interactive'> & {
   interactive?: unknown;
+  [key: string]: unknown;
 };
 
 export type RawChatItemForInteractiveNormalization =
-  | Exclude<ChatItemMiniType, { obj: ChatRoleEnum.AI }>
+  | Exclude<HistoricalChatItemType, { obj: ChatRoleEnum.AI }>
   | (Omit<Extract<ChatItemMiniType, { obj: ChatRoleEnum.AI }>, 'value'> & {
       value: RawAIChatItemValueForNormalization[];
+      [key: string]: unknown;
     });
 
+type NormalizableChatItem =
+  | HistoricalChatItemType
+  | HistoricalChatItemWithResponsesType
+  | RawChatItemForInteractiveNormalization
+  | ChatItemProjectedDTO;
+
+type NormalizedChatItem =
+  | HistoricalChatItemType
+  | HistoricalChatItemWithResponsesType
+  | ChatItemProjectedDTO
+  | (Omit<Extract<ChatItemMiniType, { obj: ChatRoleEnum.AI }>, 'value'> & {
+      value: Record<string, unknown>[];
+      [key: string]: unknown;
+    });
+
+const normalizeLegacyValueEntry = (
+  value: unknown,
+  options?: { stripInteractive?: boolean }
+): Record<string, unknown> => {
+  if (value === null || value === undefined) {
+    return {};
+  }
+  // 与旧 `{ interactive: _omit, ...rest } = value` 展开语义 1:1 等价，避免原始字符串或 null 透传导致下游 `'file' in value` 崩溃。
+  const record: Record<string, unknown> = Object.assign({}, value);
+  if (options?.stripInteractive) {
+    delete record.interactive;
+  }
+  return record;
+};
+
+const isCompleteChatItemShell = (
+  item: NormalizableChatItem | NormalizedChatItem,
+  requireId: boolean
+): item is NormalizedChatItem & {
+  obj: ChatRoleEnum;
+  value: Record<string, unknown>[];
+} => {
+  if (requireId && (!('_id' in item) || typeof item._id !== 'string')) {
+    return false;
+  }
+  if (
+    item.obj !== ChatRoleEnum.Human &&
+    item.obj !== ChatRoleEnum.System &&
+    item.obj !== ChatRoleEnum.AI
+  ) {
+    return false;
+  }
+  if (!Array.isArray(item.value) || !item.value.every(isPlainRecord)) {
+    return false;
+  }
+  if (item.obj === ChatRoleEnum.AI) {
+    return item.value.every(
+      (entry) =>
+        isPlainRecord(entry) &&
+        (entry.interactive === undefined ||
+          ClientInteractiveCardSchema.safeParse(entry.interactive).success)
+    );
+  }
+  return true;
+};
+
+const getHistoricalEntrySchemaByRole = (obj: ChatRoleEnum) => {
+  if (obj === ChatRoleEnum.Human) return HistoricalUserChatItemValueItemSchema;
+  if (obj === ChatRoleEnum.System) return HistoricalSystemChatItemValueItemSchema;
+  return HistoricalAIChatItemValueItemSchema;
+};
+
+const reorderParsedRecordKeys = (
+  source: Record<string, unknown>,
+  target: Record<string, unknown>
+): void => {
+  if (source === target) return;
+
+  const snapshot: Record<string, unknown> = { ...target };
+  for (const key of Object.keys(target)) {
+    delete target[key];
+  }
+
+  const alignValue = (srcVal: unknown, tgtVal: unknown): void => {
+    if (isPlainRecord(srcVal) && isPlainRecord(tgtVal)) {
+      reorderParsedRecordKeys(srcVal, tgtVal);
+      return;
+    }
+    if (Array.isArray(srcVal) && Array.isArray(tgtVal) && srcVal !== tgtVal) {
+      tgtVal.forEach((entry, index) => {
+        alignValue(srcVal[index], entry);
+      });
+    }
+  };
+
+  for (const key of Object.keys(source)) {
+    if (!Object.prototype.hasOwnProperty.call(snapshot, key)) continue;
+    alignValue(source[key], snapshot[key]);
+    target[key] = snapshot[key];
+  }
+
+  for (const key of Object.keys(snapshot)) {
+    if (!Object.prototype.hasOwnProperty.call(target, key)) {
+      target[key] = snapshot[key];
+    }
+  }
+};
+
+const sanitizeHistoricalValueEntries = (
+  entries: readonly Record<string, unknown>[],
+  entrySchema: z.ZodType<Record<string, unknown>>,
+  context: { chatItemId?: unknown; obj: ChatRoleEnum }
+): Record<string, unknown>[] =>
+  entries.map((entry, entryIndex) => {
+    const parsed = entrySchema.safeParse(entry);
+    if (parsed.success) {
+      reorderParsedRecordKeys(entry, parsed.data);
+      return parsed.data;
+    }
+
+    // 与 normalizePersistedAgentData 保持同一降级不变量：剥离损坏子字段，保留合法内容，不阻断整页历史读取。
+    const sanitized: Record<string, unknown> = { ...entry };
+    const strippedKeys: string[] = [];
+    for (const issue of parsed.error.issues) {
+      const topKey = issue.path[0];
+      if (typeof topKey === 'string' && Object.prototype.hasOwnProperty.call(sanitized, topKey)) {
+        delete sanitized[topKey];
+        strippedKeys.push(topKey);
+      }
+    }
+    logger.warn('Stripped malformed persisted chat item value fields', {
+      chatItemId: context.chatItemId,
+      obj: context.obj,
+      entryIndex,
+      strippedKeys,
+      issues: parsed.error.issues
+    });
+
+    const reParsed = entrySchema.safeParse(sanitized);
+    if (reParsed.success) {
+      reorderParsedRecordKeys(sanitized, reParsed.data);
+      return reParsed.data;
+    }
+    return {};
+  });
+
+const normalizeHistoricalProjectedItemForConsumer = (
+  item: NormalizableChatItem | NormalizedChatItem,
+  options: { requireId: boolean }
+): HistoricalChatItemType => {
+  if (!isCompleteChatItemShell(item, options.requireId)) {
+    const itemId = '_id' in item && item._id !== undefined ? String(item._id) : item.dataId;
+    throw new Error(
+      `Projected chat item ${String(itemId ?? 'unknown')} is missing required normalized fields (obj, value)`
+    );
+  }
+
+  const parsed = HistoricalChatItemSchema.safeParse(item);
+  if (parsed.success) {
+    reorderParsedRecordKeys(item, parsed.data);
+    return parsed.data;
+  }
+
+  const chatItemId = '_id' in item && item._id !== undefined ? item._id : item.dataId;
+  const entrySchema = getHistoricalEntrySchemaByRole(item.obj);
+  const nextItem: Record<string, unknown> = {
+    ...item,
+    value: sanitizeHistoricalValueEntries(item.value, entrySchema, {
+      chatItemId,
+      obj: item.obj
+    })
+  };
+
+  const reParsed = HistoricalChatItemSchema.safeParse(nextItem);
+  if (reParsed.success) {
+    reorderParsedRecordKeys(nextItem, reParsed.data);
+    return reParsed.data;
+  }
+
+  const strippedTopKeys: string[] = [];
+  for (const issue of reParsed.error.issues) {
+    const topKey = issue.path[0];
+    if (
+      typeof topKey === 'string' &&
+      topKey !== 'obj' &&
+      topKey !== 'value' &&
+      topKey !== '_id' &&
+      Object.prototype.hasOwnProperty.call(nextItem, topKey)
+    ) {
+      delete nextItem[topKey];
+      strippedTopKeys.push(topKey);
+    }
+  }
+  logger.warn('Stripped malformed persisted chat item metadata fields', {
+    chatItemId,
+    obj: item.obj,
+    strippedTopKeys,
+    issues: reParsed.error.issues
+  });
+
+  const finalParsed = HistoricalChatItemSchema.parse(nextItem);
+  reorderParsedRecordKeys(nextItem, finalParsed);
+  return finalParsed;
+};
+
 /**
- * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象），
- * 适用于 getChatItems 以及绕过 getChatItems 直查 MongoChatItem.find 的历史读取路径。
+ * 专供 `getChatItems` 历史读出口使用：校验并归一化历史文档（未知附件类型回退为 `unknown`，
+ * 兼容 `Human.file` 缺省 `url`、`responseData: null`、旧版 `tool`/`tools` 与合法 `null` 反馈），
+ * 遇到坏子字段时按降级原则剥离而不阻断整页历史读取。
  */
-export const normalizeChatItemsInteractive = <
-  T extends ChatItemMiniType | RawChatItemForInteractiveNormalization
->({
+export const parseHistoricalCompleteChatItem = (
+  item: ChatItemProjectedDTO
+): HistoricalChatItemType =>
+  normalizeHistoricalProjectedItemForConsumer(item, {
+    requireId: true
+  });
+
+const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
+  value: TValue,
+  valueIndex: number,
+  context: {
+    chatItemDataId?: string;
+    isTailItem: boolean;
+    hasMoreNext: boolean;
+    hasFollowingHuman: boolean;
+  }
+): Omit<TValue, 'interactive'> & { interactive?: ClientInteractiveCard } => {
+  if (value.interactive === undefined) {
+    const { interactive: _omit, ...rest } = value;
+    return rest;
+  }
+
+  const card = toClientInteractiveCard(value.interactive, {
+    chatItemDataId: context.chatItemDataId,
+    valueIndex,
+    isTailItem: context.isTailItem,
+    hasMoreNext: context.hasMoreNext,
+    hasFollowingHuman: context.hasFollowingHuman
+  });
+
+  if (!card) {
+    const { interactive: _dropped, ...rest } = value;
+    return rest;
+  }
+
+  return {
+    ...value,
+    interactive: card
+  };
+};
+
+const normalizeChatItemsList = ({
   histories,
   hasMoreNext = false
 }: {
-  histories: readonly T[];
+  histories: readonly NormalizableChatItem[];
   hasMoreNext?: boolean;
-}): ChatItemMiniType[] => {
-  return histories.map((item, itemIndex): ChatItemMiniType => {
-    if (item.obj !== ChatRoleEnum.AI || !Array.isArray(item.value)) {
-      return item as ChatItemMiniType;
+}): NormalizedChatItem[] =>
+  histories.map((item, itemIndex): NormalizedChatItem => {
+    if (!Array.isArray(item.value)) {
+      return item;
+    }
+
+    if (item.obj !== ChatRoleEnum.AI) {
+      if (item.value.every(isPlainRecord)) {
+        return item;
+      }
+      return {
+        ...item,
+        value: item.value.map((v) => (isPlainRecord(v) ? v : normalizeLegacyValueEntry(v)))
+      };
     }
 
     const isLastMessageInPage = itemIndex === histories.length - 1;
     const hasFollowingHuman =
       !isLastMessageInPage && histories[itemIndex + 1]?.obj === ChatRoleEnum.Human;
 
-    let lastVisibleInteractiveValueIndex = -1;
-    if (isLastMessageInPage) {
+    const lastVisibleInteractiveValueIndex = (() => {
+      if (!isLastMessageInPage) return -1;
       for (let i = item.value.length - 1; i >= 0; i -= 1) {
         const candidate = item.value[i];
-        if (!candidate.displayOnly && candidate.interactive !== undefined) {
-          lastVisibleInteractiveValueIndex = i;
-          break;
+        if (
+          isPlainRecord(candidate) &&
+          !candidate.displayOnly &&
+          candidate.interactive !== undefined
+        ) {
+          return i;
         }
       }
-    }
+      return -1;
+    })();
 
-    const nextValues: AIChatItemValueItemType[] = item.value.map((value, valueIndex) => {
-      if (value.interactive === undefined) {
-        const { interactive: _omit, ...rest } = value;
-        return rest;
-      }
-
-      const card = toClientInteractiveCard(value.interactive, {
-        chatItemDataId: item.dataId,
-        valueIndex,
-        isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
-        hasMoreNext,
-        hasFollowingHuman
-      });
-
-      if (!card) {
-        const { interactive: _dropped, ...rest } = value;
-        return rest;
-      }
-
-      return {
-        ...value,
-        interactive: card
-      };
-    });
+    const nextValues = item.value.map((value, valueIndex) =>
+      isPlainRecord(value)
+        ? normalizeAiInteractiveEntry(value, valueIndex, {
+            chatItemDataId: item.dataId,
+            isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
+            hasMoreNext,
+            hasFollowingHuman
+          })
+        : normalizeLegacyValueEntry(value, { stripInteractive: true })
+    );
 
     return {
       ...item,
       value: nextValues
     };
   });
-};
+
+/**
+ * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象，原样保留全部投影键），
+ * 适用于 getChatItems 以及绕过 getChatItems 直查 ChatItem 仓储的历史读取路径。
+ */
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly HistoricalChatItemWithResponsesType[];
+  hasMoreNext?: boolean;
+}): HistoricalChatItemWithResponsesType[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly (HistoricalChatItemType | RawChatItemForInteractiveNormalization)[];
+  hasMoreNext?: boolean;
+}): HistoricalChatItemType[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly ChatItemProjectedDTO[];
+  hasMoreNext?: boolean;
+}): ChatItemProjectedDTO[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly NormalizableChatItem[];
+  hasMoreNext?: boolean;
+}): NormalizedChatItem[] {
+  return normalizeChatItemsList(params);
+}
+
+/**
+ * 对已包含完整消息字段的投影历史统一执行只读归一化，并在历史读边界兼容/非阻断降级为历史读类型数组，
+ * 供直查 ChatItem 仓储的完整消息消费链路复用。
+ */
+export const normalizeCompleteProjectedChatItems = ({
+  histories,
+  hasMoreNext = false
+}: {
+  histories: readonly NormalizableChatItem[];
+  hasMoreNext?: boolean;
+}): HistoricalChatItemType[] =>
+  normalizeChatItemsList({ histories, hasMoreNext }).map((item) =>
+    normalizeHistoricalProjectedItemForConsumer(item, {
+      requireId: '_id' in item && item._id !== undefined
+    })
+  );
 
 export type ActiveCheckpointSummary = {
   pendingInterrupts: readonly Pick<PendingInterruptEntry, 'interruptId'>[];
@@ -288,7 +582,7 @@ export type ActiveCheckpointSummary = {
  * - 真实回答与显式取消已持久化为 'submitted' / 'cancelled'，旧格式存量卡已在 toClientInteractiveCard 完成推导；
  * - 因此剩余 status === 'pending' 的卡片仅在与尾页活跃断点队首 interruptId 匹配时维持 'pending'，其余一律投影为 'expired'。
  */
-export const reconcilePendingInteractiveCards = async <T extends ChatItemMiniType>({
+export const reconcilePendingInteractiveCards = async <T extends HistoricalChatItemType>({
   histories,
   hasMoreNext,
   activeCheckpoint,

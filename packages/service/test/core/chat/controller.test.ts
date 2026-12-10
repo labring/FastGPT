@@ -1,9 +1,17 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { getChatItems, updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  findChatItemDocById,
+  insertChatItemDoc,
+  insertChatItemDocs,
+  updateChatItemDocs,
+  updateOneChatItemDoc,
+  type ChatItemStoredDoc
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import {
+  ChatFileTypeEnum,
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
@@ -16,13 +24,15 @@ import { Types } from '@fastgpt/service/common/mongo';
 import {
   AIChatItemSchema,
   UserChatItemSchema,
-  type ChatItemDBSchemaType,
-  type ChatItemMiniType
+  type HistoricalAIChatItemType,
+  type HistoricalAIChatItemWithResponsesType,
+  type HistoricalChatItemType,
+  type HistoricalChatItemWithResponsesType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getUserChatSelect } from '@fastgpt/global/core/chat/input/utils';
 
-type FixtureChatItem = ChatItemDBSchemaType & { _id: Types.ObjectId };
+type FixtureChatItem = ChatItemStoredDoc;
 
 describe('getChatItems', () => {
   let testUser: Awaited<ReturnType<typeof getUser>>;
@@ -35,7 +45,11 @@ describe('getChatItems', () => {
   });
 
   /** 这些断言读取 AI 专有字段，先验证角色，避免依赖已移除类型或隐式 any。 */
-  function requireAIItem(item: ChatItemMiniType) {
+  function requireAIItem(
+    item: HistoricalChatItemWithResponsesType
+  ): HistoricalAIChatItemWithResponsesType;
+  function requireAIItem(item: HistoricalChatItemType): HistoricalAIChatItemType;
+  function requireAIItem(item: HistoricalChatItemType | HistoricalChatItemWithResponsesType) {
     if (item.obj !== ChatRoleEnum.AI) throw new Error('Expected an AI history item');
     return item;
   }
@@ -59,7 +73,7 @@ describe('getChatItems', () => {
   const createChatItems = async (count: number): Promise<FixtureChatItem[]> => {
     const items: FixtureChatItem[] = [];
     for (let i = 0; i < count; i++) {
-      const item = await MongoChatItem.create({
+      const item = await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -77,22 +91,19 @@ describe('getChatItems', () => {
           }
         ]
       });
-      items.push(item.toObject() as FixtureChatItem);
+      items.push(item);
     }
     return items;
   };
 
   it('restores the continuous checkpoint tail and a preceding null plan marker', async () => {
     const items = await createChatItems(26);
-    await MongoChatItem.updateOne(
-      { dataId: items[1].dataId },
-      { $set: { value: [{ plan: null }] } }
-    );
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc({ dataId: items[1].dataId }, { $set: { value: [{ plan: null }] } });
+    await updateOneChatItemDoc(
       { dataId: items[21].dataId },
       { $set: { value: [{ contextCheckpoint: 'Summary', hideInUI: true }] } }
     );
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc(
       { dataId: items[25].dataId },
       { $set: { value: [{ displayOnly: true, contextCheckpoint: 'Child summary', plan: null }] } }
     );
@@ -129,7 +140,7 @@ describe('getChatItems', () => {
       toolName: 'Read',
       toolAvatar: ''
     };
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc(
       { dataId: items[1].dataId },
       {
         $set: {
@@ -184,12 +195,13 @@ describe('getChatItems', () => {
       limit: 20,
       field: 'obj value'
     });
-    expect(displayed.histories[1].value[0]).toMatchObject({
+    const displayedAi = requireAIItem(displayed.histories[1]);
+    expect(displayedAi.value[0]).toMatchObject({
       tools: [{ params: '', response: '', hideDetails: true }]
     });
-    expect(displayed.histories[1].value[0].tools?.[0]).not.toHaveProperty('content');
-    expect(displayed.histories[1].value[0].toolResponses?.[0]).not.toHaveProperty('content');
-    expect(displayed.histories[1].value[0]).not.toHaveProperty('inputContext');
+    expect(displayedAi.value[0].tools?.[0]).not.toHaveProperty('content');
+    expect(displayedAi.value[0].toolResponses?.[0]).not.toHaveProperty('content');
+    expect(displayedAi.value[0]).not.toHaveProperty('inputContext');
   });
 
   it('ignores invalid persisted selects in display and recovery without rewriting stored messages', async () => {
@@ -208,7 +220,7 @@ describe('getChatItems', () => {
       { type: 'workflowBuilderPreview', action: 'revise', reviseText: 'Add a review step' }
     ];
     const selects = [...invalidSelects, ...validSelects, undefined];
-    const messages = await MongoChatItem.create(
+    const messages = await insertChatItemDocs(
       selects.map((select, index) => ({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
@@ -246,7 +258,7 @@ describe('getChatItems', () => {
       });
     }
 
-    const stored = await MongoChatItem.findById(messages[0]._id).lean();
+    const stored = await findChatItemDocById(messages[0]._id);
     expect(stored?.value[0]).toMatchObject({ select: invalidSelects[0] });
   });
 
@@ -257,7 +269,7 @@ describe('getChatItems', () => {
         const items = await createChatItems(6);
         for (let round = 0; round < 3; round++) {
           const dataId = `shared-round-${round}`;
-          await MongoChatItem.updateMany(
+          await updateChatItemDocs(
             { _id: { $in: [items[round * 2]._id, items[round * 2 + 1]._id] } },
             { $set: { dataId } }
           );
@@ -266,7 +278,13 @@ describe('getChatItems', () => {
         }
         const label = (item: { value: unknown }) => JSON.stringify(item.value);
         const expected = items.map(label);
-        const options = { ...chatSource(), chatId, field: 'obj value', limit, completeRound: true };
+        const options = {
+          ...chatSource(),
+          chatId,
+          field: 'obj value' as const,
+          limit,
+          completeRound: true
+        };
         const backwards: string[] = [];
         let page = await getChatItems(options);
         let steps = 0;
@@ -310,7 +328,7 @@ describe('getChatItems', () => {
     it('preserves independent legacy IDs and unpaired visible messages in both directions', async () => {
       const items = await createChatItems(8);
       const removed = [0, 2, 7];
-      await MongoChatItem.updateMany(
+      await updateChatItemDocs(
         { _id: { $in: removed.map((index) => items[index]._id) } },
         { $set: { deleteTime: new Date() } }
       );
@@ -364,7 +382,7 @@ describe('getChatItems', () => {
       await expect(
         getChatItems({ ...options, sourceId: String(new Types.ObjectId()), prevId: cursor })
       ).rejects.toThrow('Prev item not found');
-      await MongoChatItem.updateOne({ _id: items[1]._id }, { $set: { deleteTime: new Date() } });
+      await updateOneChatItemDoc({ _id: items[1]._id }, { $set: { deleteTime: new Date() } });
       await expect(getChatItems({ ...options, initialId: cursor })).rejects.toThrow(
         'Target item not found'
       );
@@ -418,7 +436,7 @@ describe('getChatItems', () => {
     });
 
     it('should normalize legacy persisted plans to the current response shape', async () => {
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -472,7 +490,7 @@ describe('getChatItems', () => {
     });
 
     it('should omit a malformed persisted plan without blocking chat history', async () => {
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -508,7 +526,7 @@ describe('getChatItems', () => {
     });
 
     it('ignores malformed legacy Ask metadata and keeps readable text without converting ids', async () => {
-      await MongoChatItem.create([
+      await insertChatItemDocs([
         {
           teamId: testUser.teamId,
           tmbId: testUser.tmbId,
@@ -564,7 +582,7 @@ describe('getChatItems', () => {
     });
 
     it('projects legacy nested interactive records into flat ClientInteractiveCard on DB reads', async () => {
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -662,6 +680,7 @@ describe('getChatItems', () => {
       expect(result.histories[0].obj).toBeDefined();
       // Should not have other optional fields
       expect(result.histories[0].value).toBeUndefined();
+      expect(Object.hasOwn(result.histories[0], 'value')).toBe(false);
     });
   });
 
@@ -686,7 +705,7 @@ describe('getChatItems', () => {
 
     it('should include custom fields when specified', async () => {
       // Create AI items to support customFeedbacks
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -713,6 +732,191 @@ describe('getChatItems', () => {
       if (aiHistory && aiHistory.obj === ChatRoleEnum.AI) {
         expect(aiHistory.customFeedbacks).toEqual(['good', 'helpful']);
       }
+    });
+
+    it('preserves projected feedback fields on Human rows without dropping sparse keys', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'human-fb-row',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Human question' } }],
+        userGoodFeedback: 'human-good'
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value userGoodFeedback'
+      });
+
+      const humanHistory = result.histories.find((h) => h.dataId === 'human-fb-row');
+      expect(humanHistory).toMatchObject({
+        obj: ChatRoleEnum.Human,
+        userGoodFeedback: 'human-good'
+      });
+    });
+
+    it('normalizes legacy non-record value entries in getChatItems without throwing', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'ai-legacy-value-entry',
+        obj: ChatRoleEnum.AI,
+        value: ['corrupted-entry', [1, 2], null, { text: { content: 'valid reply' } }]
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value'
+      });
+
+      const aiHistory = result.histories.find((h) => h.dataId === 'ai-legacy-value-entry');
+      expect(aiHistory).toMatchObject({
+        obj: ChatRoleEnum.AI,
+        value: [
+          Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-entry'),
+          Object.assign<Record<string, unknown>, unknown>({}, [1, 2]),
+          {},
+          { text: { content: 'valid reply' } }
+        ]
+      });
+    });
+
+    it('preserves persisted null userGoodFeedback/userBadFeedback, responseData: null, and legacy tool/file fields while degrading malformed inner value shapes without throwing', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'ai-null-feedback-row',
+        obj: ChatRoleEnum.AI,
+        value: [
+          { text: { content: 'cleared feedback' } },
+          { tool: { id: 'legacy-single-tool', hideDetails: true } }
+        ],
+        responseData: null,
+        userGoodFeedback: null,
+        userBadFeedback: null
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value responseData userGoodFeedback userBadFeedback'
+      });
+
+      const aiHistory = result.histories.find((h) => h.dataId === 'ai-null-feedback-row');
+      expect(aiHistory?.obj).toBe(ChatRoleEnum.AI);
+      if (aiHistory?.obj === ChatRoleEnum.AI) {
+        const good: string | null | undefined = aiHistory.userGoodFeedback;
+        const bad: string | null | undefined = aiHistory.userBadFeedback;
+        expect(good).toBeNull();
+        expect(bad).toBeNull();
+        expect(aiHistory.responseData).toBeNull();
+        expect(aiHistory.value[1]).toEqual({
+          tool: { id: 'legacy-single-tool', hideDetails: true }
+        });
+      }
+
+      const legacyAndDirtyChatId = getNanoid();
+      await Promise.all([
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
+          dataId: 'human-file-without-url',
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              type: 'file',
+              file: { type: 'file', key: 'chat/files/doc.pdf', name: 'doc.pdf' }
+            }
+          ]
+        }),
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
+          dataId: 'human-future-file-type',
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              type: 'file',
+              file: {
+                type: 'future_file',
+                name: 'cross-version.bin',
+                url: 'https://example.com/cross-version.bin'
+              }
+            }
+          ]
+        }),
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
+          dataId: 'ai-invalid-inner-value',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 12 } }, { text: { content: 'Kept valid text' } }]
+        })
+      ]);
+
+      const mixedResult = await getChatItems({
+        ...chatSource(),
+        chatId: legacyAndDirtyChatId,
+        offset: 0,
+        limit: 10,
+        field: 'obj value'
+      });
+
+      const humanRow = mixedResult.histories.find((h) => h.dataId === 'human-file-without-url');
+      expect(humanRow?.value[0]).toEqual({
+        type: 'file',
+        file: { type: 'file', key: 'chat/files/doc.pdf', name: 'doc.pdf' }
+      });
+
+      const unknownFileRow = mixedResult.histories.find(
+        (h) => h.dataId === 'human-future-file-type'
+      );
+      expect(unknownFileRow?.value[0]).toEqual({
+        type: 'file',
+        file: {
+          type: ChatFileTypeEnum.unknown,
+          name: 'cross-version.bin',
+          url: 'https://example.com/cross-version.bin'
+        }
+      });
+
+      const dirtyAiRow = mixedResult.histories.find((h) => h.dataId === 'ai-invalid-inner-value');
+      expect(dirtyAiRow?.obj).toBe(ChatRoleEnum.AI);
+      expect(dirtyAiRow?.value[0]).not.toHaveProperty('text');
+      expect(dirtyAiRow?.value[1]).toEqual({ text: { content: 'Kept valid text' } });
     });
   });
 
@@ -770,7 +974,7 @@ describe('getChatItems', () => {
       await createChatItems(5);
 
       // Create items in another chat
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -1233,7 +1437,7 @@ describe('getChatItems', () => {
 
   describe('Node Response Detail', () => {
     it('composes v2 flat chat item responses into childrenResponses', async () => {
-      const aiItem = await MongoChatItem.create({
+      const aiItem = await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -1305,7 +1509,7 @@ describe('getChatItems', () => {
     });
 
     it('reads persisted rows even when chat item still has legacy inline responseData', async () => {
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -1356,7 +1560,7 @@ describe('getChatItems', () => {
     });
 
     it('does not use empty legacy chat item responseData as a fallback', async () => {
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -1404,7 +1608,7 @@ describe('getChatItems', () => {
       const uncitedQuoteId = 'fedcba9876543210fedcba98';
       const aiDataId = 'preview-ai-data-id';
 
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -1593,7 +1797,7 @@ describe('updateChatFeedbackCount', () => {
     },
     obj: ChatRoleEnum = ChatRoleEnum.AI
   ) => {
-    return await MongoChatItem.create({
+    return await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -1793,7 +1997,7 @@ describe('updateChatFeedbackCount', () => {
     expect(chat?.hasGoodFeedback).toBe(true);
 
     // Remove feedback
-    await MongoChatItem.updateOne({ _id: item._id }, { $unset: { userGoodFeedback: '' } });
+    await updateOneChatItemDoc({ _id: item._id }, { $unset: { userGoodFeedback: '' } });
 
     await updateChatFeedbackCount({ ...chatSource(), chatId });
 

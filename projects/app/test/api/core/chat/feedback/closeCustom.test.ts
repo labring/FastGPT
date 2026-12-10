@@ -11,7 +11,12 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  clearChatItemCollection,
+  findChatItemDocById,
+  findOneChatItemDoc,
+  insertChatItemDoc
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -51,7 +56,7 @@ describe.sequential('closeCustom api test', () => {
     });
 
     // Create chat item with custom feedbacks
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -91,15 +96,15 @@ describe.sequential('closeCustom api test', () => {
     expect(res.error).toBeUndefined();
 
     // Verify that custom feedback at index 1 was removed
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
     });
 
     expect(updatedChatItem?.customFeedbacks).toHaveLength(2);
-    expect(updatedChatItem?.customFeedbacks?.[0]).toBe('feedback1');
-    expect(updatedChatItem?.customFeedbacks?.[1]).toBe('feedback3');
+    expect((updatedChatItem?.customFeedbacks as string[] | undefined)?.[0]).toBe('feedback1');
+    expect((updatedChatItem?.customFeedbacks as string[] | undefined)?.[1]).toBe('feedback3');
   });
 
   it('should fail when user does not have permission', async () => {
@@ -140,14 +145,14 @@ describe.sequential('closeCustom api test', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
     });
 
     expect(updatedChatItem?.customFeedbacks).toHaveLength(2);
-    expect(updatedChatItem?.customFeedbacks?.[0]).toBe('feedback2');
+    expect((updatedChatItem?.customFeedbacks as string[] | undefined)?.[0]).toBe('feedback2');
   });
 
   it('should handle closing last feedback', async () => {
@@ -167,37 +172,37 @@ describe.sequential('closeCustom api test', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
     });
 
     expect(updatedChatItem?.customFeedbacks).toHaveLength(2);
-    expect(updatedChatItem?.customFeedbacks?.[1]).toBe('feedback2');
+    expect((updatedChatItem?.customFeedbacks as string[] | undefined)?.[1]).toBe('feedback2');
   });
   it('only updates AI when Human and AI share the round dataId', async () => {
-    const original = await MongoChatItem.findOne({
+    const original = await findOneChatItemDoc({
       appId,
       chatId,
       dataId,
       obj: ChatRoleEnum.AI
-    }).lean();
-    await MongoChatItem.deleteOne({ _id: original!._id });
-    const human = await MongoChatItem.create({
-      ...original,
+    });
+    await clearChatItemCollection({ _id: original!._id });
+    const human = await insertChatItemDoc({
+      ...original!,
       _id: undefined,
       obj: ChatRoleEnum.Human,
       adminFeedback: undefined,
       customFeedbacks: ['human-keep']
     });
-    const ai = await MongoChatItem.create({ ...original, _id: undefined });
+    const ai = await insertChatItemDoc({ ...original!, _id: undefined });
     const res = await Call(handler, { auth: testUser, body: { appId, chatId, dataId, index: 0 } });
     expect(res.code).toBe(200);
-    const afterHuman = await MongoChatItem.findById(human._id).lean();
+    const afterHuman = await findChatItemDocById(human._id);
     expect(afterHuman?.adminFeedback).toBeUndefined();
     expect(afterHuman?.customFeedbacks).toEqual(['human-keep']);
-    expect((await MongoChatItem.findById(ai._id).lean())?.customFeedbacks).toEqual([
+    expect((await findChatItemDocById(ai._id))?.customFeedbacks).toEqual([
       'feedback2',
       'feedback3'
     ]);
