@@ -56,9 +56,30 @@ describe('PopoverConfirm', () => {
     vi.unstubAllGlobals();
   });
 
-  it('stays open and loading across blur, Escape, and cancel while confirming, then closes on resolve', async () => {
+  it('preserves default close behavior while pending when keepOpenWhileLoading is false', async () => {
     const deferred = Promise.withResolvers<void>();
     await render({ onConfirm: () => deferred.promise });
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!.click()
+    );
+    const confirmBtn = buttonByText('common:Confirm')!;
+    await act(async () => confirmBtn.click());
+
+    expect(buttonByText('common:Cancel')?.disabled).toBe(false);
+    await act(async () => {
+      confirmBtn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="trigger"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('false');
+  });
+
+  it('stays open and loading across blur, Escape, and cancel while confirming when keepOpenWhileLoading is enabled, then closes on resolve', async () => {
+    const deferred = Promise.withResolvers<void>();
+    await render({ onConfirm: () => deferred.promise, keepOpenWhileLoading: true });
 
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!.click()
@@ -71,7 +92,7 @@ describe('PopoverConfirm', () => {
 
     // Disabling the loading button triggers blur in real browsers; popover must remain open.
     await act(async () => {
-      confirmBtn.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: null }));
+      confirmBtn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
       dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(dialog()).not.toBeNull();
@@ -86,9 +107,9 @@ describe('PopoverConfirm', () => {
     ).toBe('false');
   });
 
-  it('stays open and allows retry or cancel when confirm rejects', async () => {
+  it('stays open and allows retry or cancel when confirm rejects with keepOpenWhileLoading', async () => {
     const deferred = Promise.withResolvers<void>();
-    await render({ onConfirm: () => deferred.promise });
+    await render({ onConfirm: () => deferred.promise, keepOpenWhileLoading: true });
 
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!.click()

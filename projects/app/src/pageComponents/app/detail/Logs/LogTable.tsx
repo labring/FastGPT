@@ -849,6 +849,7 @@ const LogTable = ({
                     <PopoverConfirm
                       content={t('app:confirm_delete_chat_content')}
                       type="delete"
+                      keepOpenWhileLoading
                       onConfirm={() => deleteLogs([item.chatId])}
                       Trigger={
                         <Flex>
