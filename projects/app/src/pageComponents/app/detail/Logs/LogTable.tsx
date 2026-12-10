@@ -148,12 +148,16 @@ LogSearchInput.displayName = 'LogSearchInput';
 type LogTableProps = HeaderControlProps;
 type LogRow = AppLogsListItemType & { hidden?: boolean };
 type LogRowPatch = Partial<Pick<LogRow, 'hidden' | 'markCount' | 'customFeedbacksCount'>>;
-type UnreadFeedbackType = Exclude<NonNullable<SearchAppChatLogsBody['feedbackType']>, 'all'>;
 type LogFeedback = {
+  key: symbol;
   counts: Pick<LogRow, 'markCount' | 'customFeedbacksCount'>;
-  pending: Map<string, { response: Promise<unknown>; restoresUnread: boolean }>;
-  unreadRequest?: symbol;
+  /** 按消息锁定写入，只有恢复为未读的请求需要被查询等待。 */
+  pending: Map<string, Promise<unknown> | undefined>;
+  unreadRevision?: symbol;
 };
+
+const getPendingUnreadRestorations = ({ pending }: LogFeedback) =>
+  [...pending.values()].filter((response) => response !== undefined);
 
 const mergeLogRows = (rows: LogRow[], changes: ReadonlyMap<string, LogRowPatch | null>) =>
   rows.flatMap((row) => {
@@ -178,7 +182,7 @@ const LogTable = ({
   const [detailLogData, setDetailLogData] = useState<{
     chatId: string;
     feedbackUserName?: string;
-    feedback: LogFeedback;
+    feedbackKey: symbol;
     changes: ReadonlyMap<string, ChatFeedbackPatch>;
     pendingIds: string[];
   }>();
@@ -368,10 +372,7 @@ const LogTable = ({
       try {
         if (reset && params.unreadOnly) {
           // 新筛选会由服务端决定行是否入选，恢复未读的写入结算后再查询。
-          const restores = Array.from(feedbackByChat.values())
-            .flatMap(({ pending }) => [...pending.values()])
-            .filter(({ restoresUnread }) => restoresUnread)
-            .map(({ response }) => response);
+          const restores = [...feedbackByChat.values()].flatMap(getPendingUnreadRestorations);
           if (restores.length) await Promise.allSettled(restores);
           if (pendingSearch.current !== request) return;
         }
@@ -404,7 +405,6 @@ const LogTable = ({
   );
 
   React.useEffect(() => {
-    searchNextCursorRef.current = undefined;
     loadSearchPage({ reset: true });
     return () => {
       pendingSearch.current?.controller.abort();
@@ -451,14 +451,18 @@ const LogTable = ({
   const { loading, error, nextCursor } = searchResult;
   const openDetail = (row: LogRow) => {
     const counts = { markCount: row.markCount, customFeedbacksCount: row.customFeedbacksCount };
-    const feedback = feedbackByChat.get(row.chatId) ?? { counts, pending: new Map() };
+    const feedback = feedbackByChat.get(row.chatId) ?? {
+      key: Symbol(),
+      counts,
+      pending: new Map()
+    };
     // 写入在途时，新的搜索结果可能已经包含该次写入。
     if (!feedback.pending.size) feedback.counts = counts;
     feedbackByChat.set(row.chatId, feedback);
     setDetailLogData({
       chatId: row.chatId,
       feedbackUserName: getLogIdentity(row).name,
-      feedback,
+      feedbackKey: feedback.key,
       changes: new Map(),
       pendingIds: [...feedback.pending.keys()]
     });
@@ -487,28 +491,29 @@ const LogTable = ({
   const isCurrentFeedback = (chatId: string, feedback: LogFeedback) =>
     latestFeedbackByChat.current?.get(chatId) === feedback;
 
-  const { run: updateUnreadRow } = useRequest(
-    async (chatId: string, feedback: LogFeedback, feedbackType: UnreadFeedbackType) => {
-      // 写入已提交。用当前筛选读取会话的完整未读集合，忽略更早的查阅结果。
-      const request = Symbol();
-      feedback.unreadRequest = request;
-      const { dataIds } = await getFeedbackRecordIds({
-        appId,
-        chatId,
-        feedbackType,
-        unreadOnly: true
-      });
-      const current = latestParams.current;
-      if (
-        feedback.unreadRequest === request &&
-        isCurrentFeedback(chatId, feedback) &&
-        current?.unreadOnly &&
-        current.feedbackType === feedbackType
-      ) {
-        applyRowChanges(new Map([[chatId, { hidden: dataIds.length === 0 }]]));
-      }
+  const { run: updateUnreadRow } = useRequest(async (chatId: string, feedback: LogFeedback) => {
+    // 已确认的写入会使此前的未读查询失效，包括当前未开启仅未读时的写入。
+    const revision = Symbol();
+    feedback.unreadRevision = revision;
+    const params = latestParams.current;
+    if (!params?.unreadOnly || !params.feedbackType || params.feedbackType === 'all') return;
+    const { unreadOnly, feedbackType } = params;
+
+    const { dataIds } = await getFeedbackRecordIds({ appId, chatId, feedbackType, unreadOnly });
+    // 恢复请求成功时会产生更新的未读结果；失败时当前结果仍有效。
+    const restores = getPendingUnreadRestorations(feedback);
+    if (restores.length) await Promise.allSettled(restores);
+
+    const current = latestParams.current;
+    if (
+      feedback.unreadRevision === revision &&
+      isCurrentFeedback(chatId, feedback) &&
+      current?.unreadOnly &&
+      current.feedbackType === feedbackType
+    ) {
+      applyRowChanges(new Map([[chatId, { hidden: dataIds.length === 0 }]]));
     }
-  );
+  });
 
   /** 同一会话的详情共用写入锁，确认的字段交给当前打开的详情。 */
   const saveDetailFeedback: LogFeedbackActions['save'] = async (
@@ -516,54 +521,42 @@ const LogTable = ({
     write
   ) => {
     if (!detailLogData) return;
-    const { chatId, feedback } = detailLogData;
-    if (!isCurrentFeedback(chatId, feedback) || feedback.pending.has(dataId)) return;
+    const { chatId, feedbackKey } = detailLogData;
+    const feedback = latestFeedbackByChat.current?.get(chatId);
+    if (feedback?.key !== feedbackKey || feedback.pending.has(dataId)) return;
 
-    const updatePendingIds = () => {
+    const updateDetail = (confirmed?: ChatFeedbackPatch) => {
       const pendingIds = [...feedback.pending.keys()];
-      setDetailLogData((current) =>
-        current?.feedback === feedback ? { ...current, pendingIds } : current
-      );
+      setDetailLogData((current) => {
+        if (current?.feedbackKey !== feedbackKey) return current;
+        const changes = confirmed
+          ? new Map(current.changes).set(dataId, { ...current.changes.get(dataId), ...confirmed })
+          : current.changes;
+        return { ...current, pendingIds, changes };
+      });
     };
 
     const response = write();
-    feedback.pending.set(dataId, { response, restoresUnread: patch.isFeedbackRead === false });
-    updatePendingIds();
+    feedback.pending.set(dataId, patch.isFeedbackRead === false ? response : undefined);
+    updateDetail();
+
+    let confirmed: ChatFeedbackPatch | undefined;
     try {
       await response;
-      if (!isCurrentFeedback(chatId, feedback)) return;
-      setDetailLogData((current) =>
-        current?.feedback === feedback
-          ? {
-              ...current,
-              changes: new Map(current.changes).set(dataId, {
-                ...current.changes.get(dataId),
-                ...patch
-              })
-            }
-          : current
-      );
-
-      if (count) {
-        const delta = count === 'markCount' ? 1 : -1;
-        const value = Math.max(0, (feedback.counts[count] ?? 0) + delta);
-        feedback.counts[count] = value;
-        applyRowChanges(new Map([[chatId, { [count]: value }]]));
-      }
-
-      const current = latestParams.current;
-      if (
-        patch.isFeedbackRead !== undefined &&
-        current?.unreadOnly &&
-        current.feedbackType &&
-        current.feedbackType !== 'all'
-      ) {
-        updateUnreadRow(chatId, feedback, current.feedbackType);
-      }
+      confirmed = patch;
     } finally {
       feedback.pending.delete(dataId);
-      if (isCurrentFeedback(chatId, feedback)) updatePendingIds();
+      if (isCurrentFeedback(chatId, feedback)) updateDetail(confirmed);
     }
+
+    if (!isCurrentFeedback(chatId, feedback)) return;
+    if (count) {
+      const delta = count === 'markCount' ? 1 : -1;
+      const value = Math.max(0, (feedback.counts[count] ?? 0) + delta);
+      feedback.counts[count] = value;
+      applyRowChanges(new Map([[chatId, { [count]: value }]]));
+    }
+    if (patch.isFeedbackRead !== undefined) updateUnreadRow(chatId, feedback);
   };
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
@@ -992,17 +985,18 @@ const LogTable = ({
         )}
       </FixedTableContainer>
 
-      {detailLogData && feedbackByChat.get(detailLogData.chatId) === detailLogData.feedback && (
-        <DetailLogsModal
-          key={detailLogData.chatId}
-          appId={appId}
-          chatId={detailLogData.chatId}
-          feedbackUserName={detailLogData.feedbackUserName}
-          feedbackChanges={detailLogData.changes}
-          logFeedback={{ pendingIds: detailLogData.pendingIds, save: saveDetailFeedback }}
-          onClose={() => setDetailLogData(undefined)}
-        />
-      )}
+      {detailLogData &&
+        feedbackByChat.get(detailLogData.chatId)?.key === detailLogData.feedbackKey && (
+          <DetailLogsModal
+            key={detailLogData.chatId}
+            appId={appId}
+            chatId={detailLogData.chatId}
+            feedbackUserName={detailLogData.feedbackUserName}
+            feedbackChanges={detailLogData.changes}
+            logFeedback={{ pendingIds: detailLogData.pendingIds, save: saveDetailFeedback }}
+            onClose={() => setDetailLogData(undefined)}
+          />
+        )}
 
       <ConfirmDeleteModal />
     </Flex>

@@ -189,13 +189,19 @@ vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', async (importOrig
     setFeedbackType,
     setUnreadOnly
   }: {
-    setFeedbackType: (type: 'good' | 'bad') => void;
+    setFeedbackType: (type: 'all' | 'good' | 'bad') => void;
     setUnreadOnly: (unreadOnly: boolean) => void;
   }) =>
     React.createElement(
       React.Fragment,
       null,
-      ...(['bad', 'good'] as const).map((type) =>
+      ...(
+        [
+          ['bad', 'unread-feedback'],
+          ['good', 'unread-good'],
+          ['all', 'all-feedback']
+        ] as const
+      ).map(([type, label]) =>
         React.createElement(
           'button',
           {
@@ -205,7 +211,7 @@ vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', async (importOrig
               setUnreadOnly(true);
             }
           },
-          type === 'bad' ? 'unread-feedback' : 'unread-good'
+          label
         )
       )
     )
@@ -780,10 +786,12 @@ describe('LogTable identity columns UI', () => {
       await closeDetail();
 
       let restored = false;
-      vi.mocked(searchAppChatLogs).mockImplementationOnce(async () => ({
-        list: restored ? [row, other] : [other],
-        nextCursor
-      }));
+      vi.mocked(searchAppChatLogs)
+        .mockImplementationOnce(async () => ({
+          list: restored ? [row, other] : [other],
+          nextCursor
+        }))
+        .mockResolvedValueOnce({ list: [] });
       await setSearch();
 
       await act(async () => {
@@ -821,33 +829,98 @@ describe('LogTable identity columns UI', () => {
     expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
   });
 
-  it('selects a remaining unread message when filtering a reopened detail', async () => {
-    const save = Promise.withResolvers<Awaited<ReturnType<typeof updateFeedbackReadStatus>>>();
-    const unread = Promise.withResolvers<Awaited<ReturnType<typeof getFeedbackRecordIds>>>();
-    vi.mocked(updateFeedbackReadStatus).mockReturnValueOnce(save.promise);
-    vi.mocked(getFeedbackRecordIds).mockImplementation((params) =>
-      params.unreadOnly ? unread.promise : Promise.resolve({ dataIds: ['b', 'a'], total: 2 })
-    );
-    await render();
-    await openDetail('Question');
-    await click(button('read-a'));
-    await closeDetail();
-    await openDetail('Question');
-    const menuItem = (label: string) =>
-      [...container.querySelectorAll('[role="menuitem"]')].find(
-        (item) => item.textContent === label
+  it.each([true, false])(
+    'selects a remaining unread message when filtering a reopened detail (batched: %s)',
+    async (batched) => {
+      const save = Promise.withResolvers<Awaited<ReturnType<typeof updateFeedbackReadStatus>>>();
+      const unread = Promise.withResolvers<Awaited<ReturnType<typeof getFeedbackRecordIds>>>();
+      vi.mocked(updateFeedbackReadStatus).mockReturnValueOnce(save.promise);
+      vi.mocked(getFeedbackRecordIds).mockImplementation((params) =>
+        params.unreadOnly ? unread.promise : Promise.resolve({ dataIds: ['b', 'a'], total: 2 })
       );
-    await click(button('app:logs_keys_feedback'));
-    await click(menuItem('app:logs_has_bad_feedback'));
-    const position = () => button('chat:Next')?.parentElement?.parentElement?.textContent;
-    expect(position()).toContain('2/2');
-    await click(menuItem('app:logs_unread_only'));
-    await act(async () => {
-      save.resolve(undefined);
-      unread.resolve({ dataIds: ['b', 'a'], total: 2 });
-    });
-    expect(position()).toContain('1/1');
-  });
+      await render();
+      await openDetail('Question');
+      await click(button('read-a'));
+      await closeDetail();
+      await openDetail('Question');
+      const menuItem = (label: string) =>
+        [...container.querySelectorAll('[role="menuitem"]')].find(
+          (item) => item.textContent === label
+        );
+      await click(button('app:logs_keys_feedback'));
+      await click(menuItem('app:logs_has_bad_feedback'));
+      const position = () => button('chat:Next')?.parentElement?.parentElement?.textContent;
+      expect(position()).toContain('2/2');
+      await click(menuItem('app:logs_unread_only'));
+      const finishLookup = () => unread.resolve({ dataIds: ['b', 'a'], total: 2 });
+      if (batched) {
+        await act(async () => {
+          save.resolve(undefined);
+          finishLookup();
+        });
+      } else {
+        await act(async () => finishLookup());
+        expect(position()).toContain('2/2');
+        await act(async () => save.resolve(undefined));
+      }
+      expect(position()).toContain('1/1');
+    }
+  );
+
+  it.each([true, false])(
+    'keeps a restored conversation around an older unread lookup (restore first: %s)',
+    async (restoreFirst) => {
+      const oldLookup = Promise.withResolvers<Awaited<ReturnType<typeof getFeedbackRecordIds>>>();
+      const restore = Promise.withResolvers<void>();
+      const latestLookup =
+        Promise.withResolvers<Awaited<ReturnType<typeof getFeedbackRecordIds>>>();
+      vi.mocked(getFeedbackRecordIds)
+        .mockReturnValueOnce(oldLookup.promise)
+        .mockReturnValueOnce(latestLookup.promise);
+      const [row, other] = makeLogs('Question', 'Other conversation');
+      const nextCursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
+      let read = false;
+
+      vi.mocked(updateFeedbackReadStatus).mockImplementation(async ({ isRead }) => {
+        if (!isRead) await restore.promise;
+        read = isRead;
+      });
+      vi.mocked(getChatRecords).mockImplementation(async () => ({
+        list: [{ id: 'a', dataId: 'a', obj: ChatRoleEnum.AI, value: [], isFeedbackRead: read }],
+        total: 1,
+        hasMorePrev: false,
+        hasMoreNext: false,
+        prevCursor: null,
+        nextCursor: null
+      }));
+      vi.mocked(searchAppChatLogs).mockImplementation(async ({ unreadOnly }) => ({
+        list: unreadOnly && read ? [other] : [row, other],
+        nextCursor
+      }));
+
+      await render();
+      await click(button('unread-feedback'));
+      await openDetail('Question');
+      await click(button('read-a'));
+      await closeDetail();
+
+      await click(button('all-feedback'));
+      await openDetail('Question');
+      await click(button('unread-a'));
+      await closeDetail();
+      const finishRestore = () => act(async () => restore.resolve());
+      if (restoreFirst) await finishRestore();
+      await click(button('unread-feedback'));
+
+      await act(async () => oldLookup.resolve({ dataIds: [], total: 0 }));
+      if (!restoreFirst) await finishRestore();
+      expect(logTitles()).toEqual(['Question', 'Other conversation']);
+      await act(async () => latestLookup.resolve({ dataIds: ['a'], total: 1 }));
+      vi.mocked(searchAppChatLogs).mockResolvedValueOnce({ list: [] });
+      await click(button('common:request_more'));
+      expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
+    }
+  );
 
   it('keeps a deleted row out of a late search response while accepting its cursor and other rows', async () => {
     const cursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };

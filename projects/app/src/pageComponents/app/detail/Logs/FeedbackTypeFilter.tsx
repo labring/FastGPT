@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { ButtonProps, PlacementWithLogical } from '@chakra-ui/react';
 import {
   Checkbox,
@@ -16,7 +16,6 @@ import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
-import { useMemoizedFn } from 'ahooks';
 import type { ChatFeedbackPatch } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
 type FilterProps = {
@@ -188,27 +187,23 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   onRecordChange,
   feedbackChanges
 }: FilterProps & {
-  appId?: string;
-  chatId?: string;
+  appId: string;
+  chatId: string;
   currentRecordId?: string;
-  onRecordChange?: (recordId: string | undefined) => void;
+  onRecordChange: (recordId: string | undefined) => void;
   feedbackChanges: ReadonlyMap<string, ChatFeedbackPatch>;
 }) => {
   const { t } = useTranslation();
 
   const { data: records, run: loadFeedbackRecords } = useRequest(
-    async (_feedbackType = feedbackType, _unreadOnly: boolean = unreadOnly) => {
-      if (!appId || !chatId || _feedbackType === 'all') return null;
-      const params = { appId, chatId, feedbackType: _feedbackType };
+    async (type: FilterProps['feedbackType'], onlyUnread: boolean) => {
+      if (type === 'all') return null;
+      const params = { appId, chatId, feedbackType: type };
       const [matching, all] = await Promise.all([
-        getFeedbackRecordIds({ ...params, unreadOnly: _unreadOnly }),
-        _unreadOnly && getFeedbackRecordIds(params)
+        getFeedbackRecordIds({ ...params, unreadOnly: onlyUnread }),
+        onlyUnread && getFeedbackRecordIds(params)
       ]);
       return { ...matching, orderedIds: all ? all.dataIds : undefined };
-    },
-    {
-      manual: false,
-      refreshDeps: [appId, chatId]
     }
   );
 
@@ -221,37 +216,30 @@ export const DetailLogsModalFeedbackTypeFilter = ({
     return { dataIds, total: dataIds.length };
   }, [records, feedbackChanges]);
 
-  const selectLatest = useMemoizedFn(() => onRecordChange?.(feedbackRecords?.dataIds.at(-1)));
-  // 按已渲染的记录定位，同批次确认的保存和查询结果在这里一起生效。
-  useEffect(() => {
-    if (records) selectLatest();
-  }, [records, selectLatest]);
-
-  // Calculate current position
   const currentIndex = feedbackRecords?.dataIds.findIndex((id) => id === currentRecordId) ?? -1;
-  const currentPosition = currentIndex >= 0 ? currentIndex + 1 : 0;
-  const totalCount = feedbackRecords?.total ?? 0;
-
-  // Navigation handlers
-  const handlePrev = useCallback(() => {
-    if (!feedbackRecords) return;
-    if (currentIndex > 0) {
-      onRecordChange?.(feedbackRecords.dataIds[currentIndex - 1]);
-    } else {
-      onRecordChange?.(feedbackRecords.dataIds[feedbackRecords.dataIds.length - 1]);
+  const latestRecordId = feedbackRecords?.dataIds.at(-1);
+  const lastRecords = useRef<typeof records>();
+  useEffect(() => {
+    // 新查询定位到最新匹配项。保存后若当前项被筛掉，且还有未读，则定位到其中最新一条。
+    if (
+      records &&
+      feedbackType !== 'all' &&
+      (records !== lastRecords.current || (currentIndex < 0 && latestRecordId))
+    ) {
+      onRecordChange(latestRecordId);
     }
-  }, [feedbackRecords, currentIndex, onRecordChange]);
+    lastRecords.current = records;
+  }, [records, feedbackType, currentIndex, latestRecordId, onRecordChange]);
 
-  const handleNext = useCallback(() => {
+  const handlePrev = () => {
     if (!feedbackRecords) return;
-    if (currentIndex < (feedbackRecords?.dataIds.length ?? 0) - 1) {
-      onRecordChange?.(feedbackRecords.dataIds[currentIndex + 1]);
-    } else {
-      onRecordChange?.(feedbackRecords.dataIds[0]);
-    }
-  }, [feedbackRecords, currentIndex, onRecordChange]);
-
-  const showNavigation = appId && chatId && feedbackType !== 'all';
+    onRecordChange(feedbackRecords.dataIds.at(currentIndex > 0 ? currentIndex - 1 : -1));
+  };
+  const handleNext = () => {
+    if (!feedbackRecords) return;
+    const { dataIds } = feedbackRecords;
+    onRecordChange(dataIds[currentIndex + 1] ?? dataIds[0]);
+  };
 
   return (
     <Flex alignItems={'center'} gap={3} w={'100%'}>
@@ -269,11 +257,11 @@ export const DetailLogsModalFeedbackTypeFilter = ({
         menuButtonProps={menuButtonProps}
       />
 
-      {showNavigation && (
+      {feedbackType !== 'all' && (
         <>
           {/* Current position indicator */}
           <Box fontSize={'sm'} color={'myGray.600'} whiteSpace={'nowrap'}>
-            {currentPosition}/{totalCount}
+            {currentIndex + 1}/{feedbackRecords?.total ?? 0}
           </Box>
 
           <Flex flex={1} gap={3} minW={0}>
