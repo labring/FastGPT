@@ -9,7 +9,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useQuery } from '@tanstack/react-query';
 import { getEnterpriseAuthStatus } from '@/web/support/user/team/enterpriseAuth/api';
 import { TeamEnterpriseAuthStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 import {
   canManageEnterpriseAuth,
   isEnterpriseAuthUnknownStatus

@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { AccountCancellationReminder } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  AccountCancellationReminder,
+  AccountCancellationStatus
+} from '@fastgpt/global/support/user/account/cancellation/constants';
 import {
   deriveAccountCancellationSchedule,
   getAccountCancellationPendingDueCutoff,
   getAccountCancellationReminderAt,
   getAccountCancellationReminderRequestedAtWindow,
-  isAccountCancellationAnonymizedUsername
+  isAccountCancellationAnonymizedUsername,
+  isActiveAccountCancellationStatus
 } from '@fastgpt/global/support/user/account/cancellation/utils';
 
 describe('deriveAccountCancellationSchedule', () => {
@@ -102,5 +107,15 @@ describe('isAccountCancellationAnonymizedUsername', () => {
     expect(isAccountCancellationAnonymizedUsername('user-12345678-delete')).toBe(false);
     expect(isAccountCancellationAnonymizedUsername('user-a1B2c3D4-delete-suffix')).toBe(false);
     expect(isAccountCancellationAnonymizedUsername(`deleted-${'g'.repeat(32)}`)).toBe(false);
+  });
+});
+
+describe('isActiveAccountCancellationStatus', () => {
+  it('treats active and unknown cross-version statuses as frozen', () => {
+    expect(isActiveAccountCancellationStatus(AccountCancellationStatus.pending)).toBe(true);
+    expect(isActiveAccountCancellationStatus(AccountCancellationStatus.finalizing)).toBe(true);
+    expect(isActiveAccountCancellationStatus(UNKNOWN_ENUM_VALUE)).toBe(true);
+    expect(isActiveAccountCancellationStatus(undefined)).toBe(false);
+    expect(isActiveAccountCancellationStatus(null)).toBe(false);
   });
 });

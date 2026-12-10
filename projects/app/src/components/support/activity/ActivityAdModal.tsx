@@ -17,7 +17,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useLocalStorageState } from 'ahooks';
 import { useRouter } from 'next/router';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { z } from 'zod';
 
 const ClosedAdSchema = z.object({

@@ -4,7 +4,7 @@ import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/r
 import { normalizeTeamTmbRead } from './team/readBoundary';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UserUpdateParams } from '@/types/user';
-import { TeamAccountCancellationStatusReadSchema } from '@fastgpt/global/support/user/account/cancellation/type';
+import { normalizeAccountCancellationSummary } from '@/web/support/user/account/cancellation/readBoundary';
 import {
   UserStatusReadSchema,
   UserTagsReadSchema,
@@ -61,17 +61,6 @@ export const getCaptchaPic = (username: string, purpose: UserVerificationPurpose
 export const verifyPuzzleCaptcha = (data: VerifyPuzzleCaptchaBody) =>
   POST<VerifyPuzzleCaptchaResponse>({ url: '/support/user/account/captcha/verify', data });
 
-const normalizeAccountCancellationSummary = <T extends { status: unknown }>(
-  summary: T,
-  label: string
-) => {
-  const validSummary = assertResponseObject(summary, label);
-  return {
-    ...validSummary,
-    status: TeamAccountCancellationStatusReadSchema.parse(validSummary.status)
-  };
-};
-
 /** 归一化登录/会话接口返回的用户读模型，兼容跨版本 status、tags、账号注销状态与 team 读字段。 */
 const normalizeUserRead = <
   T extends {
@@ -85,17 +74,6 @@ const normalizeUserRead = <
   label: string
 ): T => {
   const validUser = assertResponseObject(user, label);
-  const normalizedTeam = normalizeTeamTmbRead(validUser.team, `${label}.team`);
-  const nextTeam =
-    normalizedTeam.accountCancellation !== undefined
-      ? {
-          ...normalizedTeam,
-          accountCancellation: normalizeAccountCancellationSummary(
-            normalizedTeam.accountCancellation,
-            `${label}.team.accountCancellation`
-          )
-        }
-      : normalizedTeam;
 
   return {
     ...validUser,
@@ -109,7 +87,7 @@ const normalizeUserRead = <
           )
         }
       : {}),
-    team: nextTeam
+    team: normalizeTeamTmbRead(validUser.team, `${label}.team`)
   };
 };
 

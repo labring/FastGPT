@@ -18,7 +18,7 @@ import MyTag from '@fastgpt/web/components/common/Tag';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useRouter } from 'next/router';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 
 const TeamNameText = ({ name }: { name: string }) => (
   <MyTooltip label={name} showOnlyWhenOverflow>

@@ -1,4 +1,5 @@
 import { assertResponseObject } from '@/web/common/api/readBoundary';
+import { normalizeAccountCancellationSummary } from '@/web/support/user/account/cancellation/readBoundary';
 import {
   TeamMemberRoleReadSchema,
   TeamMemberStatusReadSchema,
@@ -6,9 +7,13 @@ import {
 } from '@fastgpt/global/support/user/team/type';
 import type { SourceMemberType } from '@fastgpt/global/support/user/type';
 
-/** 归一化团队上下文对象（`TeamTmbItemType` / `OpenAPIUserType['team']`）的 `role` 与 `status`。 */
+/** 归一化团队上下文对象（`TeamTmbItemType` / `OpenAPIUserType['team']`）的 `role`、`status` 与可选 `accountCancellation`。 */
 export const normalizeTeamTmbRead = <
-  T extends { role?: TeamTmbItemType['role']; status: TeamTmbItemType['status'] }
+  T extends {
+    role?: TeamTmbItemType['role'];
+    status: TeamTmbItemType['status'];
+    accountCancellation?: TeamTmbItemType['accountCancellation'];
+  }
 >(
   team: T,
   label = 'team'
@@ -17,7 +22,15 @@ export const normalizeTeamTmbRead = <
   return {
     ...valid,
     role: TeamMemberRoleReadSchema.parse(valid.role),
-    status: TeamMemberStatusReadSchema.parse(valid.status)
+    status: TeamMemberStatusReadSchema.parse(valid.status),
+    ...(valid.accountCancellation !== undefined
+      ? {
+          accountCancellation: normalizeAccountCancellationSummary(
+            valid.accountCancellation,
+            `${label}.accountCancellation`
+          )
+        }
+      : {})
   };
 };
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getCheckPswExpired } from '@/web/support/user/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 import PasswordChangeModal from './PasswordChangeModal';
 import { shouldCheckPasswordExpiration } from '@/pageComponents/account/info/password';
 

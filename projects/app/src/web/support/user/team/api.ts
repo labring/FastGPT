@@ -1,10 +1,5 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import {
-  assertResponseObject,
-  normalizeArrayResponse,
-  normalizeListResponse
-} from '@/web/common/api/readBoundary';
-import { TeamAccountCancellationStatusReadSchema } from '@fastgpt/global/support/user/account/cancellation/type';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
 import { normalizeTeamTmbRead } from './readBoundary';
 import type {
   CollaboratorListType,
@@ -69,23 +64,7 @@ export const getTeamList = async (
     url: `/proApi/support/user/team/list`,
     params: { status }
   });
-  return normalizeArrayResponse(response, (item) => {
-    const valid = normalizeTeamTmbRead(item, 'team');
-    return {
-      ...valid,
-      ...(valid.accountCancellation !== undefined
-        ? {
-            accountCancellation: {
-              ...assertResponseObject(
-                valid.accountCancellation,
-                'team account cancellation summary'
-              ),
-              status: TeamAccountCancellationStatusReadSchema.parse(valid.accountCancellation.status)
-            }
-          }
-        : {})
-    };
-  });
+  return normalizeArrayResponse(response, (item) => normalizeTeamTmbRead(item, 'team'));
 };
 export const postCreateTeam = (data: CreateTeamProps) =>
   POST<string>({ url: `/proApi/support/user/team/create`, data });

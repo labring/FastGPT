@@ -11,7 +11,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRouter } from 'next/router';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 
 const EditInfoModal = dynamic(() => import('./EditInfoModal'));
 

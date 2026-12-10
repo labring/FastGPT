@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import type { UserType } from '@fastgpt/global/support/user/type';
-import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 import {
   type WorkflowLocalDraftRestoreResult,
   useWorkflowLocalDraftRestore

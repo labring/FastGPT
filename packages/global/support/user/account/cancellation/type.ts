@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import { fallbackEnum, strictEnum, UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import {
-  accountCancellationActiveStatuses,
   AccountCancellationStatus as AccountCancellationStatusValues,
   AccountCancellationReminder as AccountCancellationReminderValues,
   AccountCancellationUnavailableReason as AccountCancellationUnavailableReasonValues
@@ -28,17 +27,6 @@ export type TeamAccountCancellationStatusRead = z.infer<
   typeof TeamAccountCancellationStatusReadSchema
 >;
 
-/** 判断读路径注销摘要状态是否处于活跃冻结态；未知跨版本状态按 fail-closed 视为冻结中。 */
-export const isActiveAccountCancellationStatus = (
-  status?: TeamAccountCancellationStatusRead | null
-): boolean =>
-  status === UNKNOWN_ENUM_VALUE ||
-  (status !== undefined &&
-    status !== null &&
-    accountCancellationActiveStatuses.includes(
-      status as (typeof accountCancellationActiveStatuses)[number]
-    ));
-
 export const AccountCancellationSummarySchema = z.object({
   status: TeamAccountCancellationStatusReadSchema,
   scheduledCancelAt: z.union([z.date(), z.iso.datetime({ offset: true })]).optional()
@@ -50,12 +38,6 @@ export const AccountCancellationReminderSchema = strictEnum(AccountCancellationR
 });
 export type AccountCancellationReminder = z.infer<typeof AccountCancellationReminderSchema>;
 
-export const AccountCancellationUnavailableReasonSchema = strictEnum(
-  AccountCancellationUnavailableReasonValues,
-  {
-    reason: '账号注销不可申请原因写侧强校验，对外响应读取由 ReadSchema 归一化'
-  }
-);
 export const AccountCancellationUnavailableReasonReadSchema = fallbackEnum(
   AccountCancellationUnavailableReasonValues
 );
