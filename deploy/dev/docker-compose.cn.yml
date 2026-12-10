@@ -61,7 +61,7 @@ x-no-proxy-config: &x-no-proxy-config
 services:
   # Vector DB
   fastgpt-pg:
-    image: docker.m.daocloud.io/pgvector/pgvector:0.8.7-pg18
+    image: ghcr.dockerproxy.net/labring/fastgpt-pg:0.8.7-pg18
     container_name: fastgpt-pg
     restart: always
     ports: # 生产环境建议不要暴露

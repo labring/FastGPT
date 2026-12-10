@@ -37,7 +37,7 @@ import { Alert } from '@/components/docs/Alert';
 
 ```yaml
 # docker-compose 中 Milvus 服务
-image: milvusdb/milvus:v2.6.22
+image: ghcr.io/labring/milvus:v2.6.22
 ```
 
 > 旧 `modeldata` 是后续迁移的向量数据源。升级后应先确认该集合存在且非空；如果集合缺失或为空，请停止迁移并从备份恢复 Milvus 数据。

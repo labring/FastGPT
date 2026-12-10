@@ -7,7 +7,7 @@ version: '3.3'
 services:
   # pg DB
   pgTest:
-    image: registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector:0.8.0-pg15
+    image: ghcr.io/labring/fastgpt-pg:0.8.7-pg18
     container_name: pgTest
     restart: always
     ports:
@@ -20,7 +20,7 @@ services:
       - POSTGRES_PASSWORD=password
       - POSTGRES_DB=postgres
     volumes:
-      - ./local/pg/data:/var/lib/postgresql/data
+      - ./local/pg/data:/var/lib/postgresql
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'username', '-d', 'postgres']
       interval: 5s
@@ -72,7 +72,7 @@ services:
       retries: 3
   milvus-test:
     container_name: milvus-test-standalone
-    image: milvusdb/milvus:v2.5.16
+    image: ghcr.io/labring/milvus:v2.5.16
     command: ['milvus', 'run', 'standalone']
     ports:
       - 6002:19530
