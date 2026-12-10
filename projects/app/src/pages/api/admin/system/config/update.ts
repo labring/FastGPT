@@ -2,7 +2,7 @@ import { systemInstanceConfig } from '@fastgpt/service/common/system/systemInsta
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { deepMergeConfig } from '@fastgpt/global/common/system/config/merge';
-import { parseDomainOverrides } from '@fastgpt/global/common/system/config/schema';
+import { parseAdminDomainOverrides } from '@fastgpt/global/common/system/config/schema';
 import { stripDomainSecretMarkers } from '@fastgpt/global/common/system/config/permission';
 import {
   ApiRequestInputParseError,
@@ -133,7 +133,7 @@ async function handler(
   // 再按实际触及的域读取 site 域（favicon/navbarItems）与 auth.sso.icon 旧值做头像生命周期对比，避免无关域额外读库。
   for (const item of items) {
     try {
-      parseDomainOverrides({
+      parseAdminDomainOverrides({
         domain: item.domain,
         overrides: stripDomainSecretMarkers(item.domain, item.overrides)
       });

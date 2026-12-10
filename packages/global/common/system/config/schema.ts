@@ -60,13 +60,15 @@ export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigSc
  */
 export const makeDomainOverrideSchema = <T extends z.ZodRawShape>(
   schema: z.ZodObject<T>,
-  options?: { strict?: boolean }
+  options?: { strict?: boolean; excludePaths?: ReadonlySet<string>; pathPrefix?: string }
 ): z.ZodObject<{ [K in keyof T]: z.ZodOptional<z.ZodTypeAny> }> => {
   const shape = schema.shape;
   const newShape: Record<string, z.ZodTypeAny> = {};
 
   for (const key in shape) {
-    newShape[key] = makeFieldPartial(shape[key] as any, options);
+    const fieldPath = options?.pathPrefix ? `${options.pathPrefix}.${key}` : key;
+    if (options?.excludePaths?.has(fieldPath)) continue;
+    newShape[key] = makeFieldPartial(shape[key] as any, { ...options, pathPrefix: fieldPath });
   }
 
   return (options?.strict === false ? z.object(newShape) : z.strictObject(newShape)) as any;
@@ -74,7 +76,7 @@ export const makeDomainOverrideSchema = <T extends z.ZodRawShape>(
 
 const makeFieldPartial = (
   fieldSchema: z.ZodTypeAny,
-  options?: { strict?: boolean }
+  options?: { strict?: boolean; excludePaths?: ReadonlySet<string>; pathPrefix?: string }
 ): z.ZodTypeAny => {
   const type = (fieldSchema as any)?.type ?? (fieldSchema as any)?._def?.type;
 
@@ -172,6 +174,46 @@ const systemInstanceConfigDomainBaseSchemaMap = {
   vector: VectorConfigSchema,
   providers: ProvidersConfigBaseSchema,
   subservice: SubserviceConfigBaseSchema
+} as const;
+
+/**
+ * 只读弃用字段路径表：仅保留在持久化/读契约中并标注 `deprecated: true`（兼容历史库值与 Pro DTO 映射），
+ * 禁止通过 Admin 写入边界显式提交。
+ */
+export const SYSTEM_INSTANCE_CONFIG_READONLY_DEPRECATED_PATHS: Readonly<
+  Partial<Record<SystemInstanceConfigDomainKey, readonly string[]>>
+> = {
+  auth: ['teamMode', 'loginProviders.sms.register'],
+  performance: [
+    'dataset.parseMaxProcess',
+    'dataset.vectorMaxProcess',
+    'dataset.qaMaxProcess',
+    'dataset.vlmMaxProcess'
+  ]
+};
+
+const buildAdminOverrideSchema = (domain: SystemInstanceConfigDomainKey) => {
+  const excludePaths = SYSTEM_INSTANCE_CONFIG_READONLY_DEPRECATED_PATHS[domain];
+  return makeDomainOverrideSchema(
+    systemInstanceConfigDomainBaseSchemaMap[domain] as z.ZodObject<any>,
+    {
+      excludePaths: excludePaths ? new Set(excludePaths) : undefined
+    }
+  );
+};
+
+export const systemInstanceConfigDomainAdminOverrideSchemaMap = {
+  site: buildAdminOverrideSchema('site'),
+  auth: buildAdminOverrideSchema('auth'),
+  security: buildAdminOverrideSchema('security'),
+  feature: buildAdminOverrideSchema('feature'),
+  commercial: buildAdminOverrideSchema('commercial'),
+  resource: buildAdminOverrideSchema('resource'),
+  performance: buildAdminOverrideSchema('performance'),
+  storage: buildAdminOverrideSchema('storage'),
+  vector: buildAdminOverrideSchema('vector'),
+  providers: buildAdminOverrideSchema('providers'),
+  subservice: buildAdminOverrideSchema('subservice')
 } as const;
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
@@ -330,6 +372,21 @@ export const parseDomainOverrides = <T extends SystemInstanceConfigDomainKey>({
     SystemInstanceConfigDomainMap[T]
   >;
 };
+
+/**
+ * Admin 提交写入边界专用的稀疏 overrides 校验：
+ * 复用域严格 override 结构并剔除只读弃用字段，保留库内历史读取与合并兼容的同时拒绝显式新写入。
+ */
+export const parseAdminDomainOverrides = <T extends SystemInstanceConfigDomainKey>({
+  domain,
+  overrides
+}: {
+  domain: T;
+  overrides: unknown;
+}): DeepPartial<SystemInstanceConfigDomainMap[T]> =>
+  systemInstanceConfigDomainAdminOverrideSchemaMap[domain].parse(overrides ?? {}) as DeepPartial<
+    SystemInstanceConfigDomainMap[T]
+  >;
 
 /**
  * 合成单个 Domain 的生效配置：

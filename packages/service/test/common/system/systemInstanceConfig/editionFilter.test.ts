@@ -22,11 +22,12 @@ describe('service edition gating for Admin config APIs', () => {
   });
 
   it('strips pro-only and deprecated hidden fields on admin reads while preserving active pro fields', async () => {
-    await updateDomainConfig({
+    await seedSystemInstanceConfigDocs({
       domain: 'auth',
-      expectedRevision: 0,
-      submittedOverrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
-      actor: { actor: 'system' }
+      schemaVersion: 1,
+      revision: 1,
+      overrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
+      updatedBy: { actor: 'system' }
     });
 
     const community = await getDomainConfigForAdmin('auth', 'community');

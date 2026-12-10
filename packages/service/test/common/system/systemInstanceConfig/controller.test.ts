@@ -1515,5 +1515,60 @@ describe('systemInstanceConfig controller', () => {
       });
       expect(Array.isArray(stored?.explicitDefaultPaths)).toBe(true);
     });
+
+    it('rejects explicit writes to read-only deprecated fields while preserving existing DB values when updating active fields', async () => {
+      await seedSystemInstanceConfigDocs([
+        {
+          domain: 'auth',
+          schemaVersion: 1,
+          revision: 1,
+          overrides: {
+            teamMode: 'multi',
+            loginProviders: { sms: { register: { zh: 'LEGACY_REG' } } }
+          },
+          updatedBy: { actor: 'system' }
+        },
+        {
+          domain: 'performance',
+          schemaVersion: 1,
+          revision: 1,
+          overrides: { dataset: { parseMaxProcess: 7 } },
+          updatedBy: { actor: 'system' }
+        }
+      ]);
+
+      for (const item of [
+        { domain: 'auth' as const, overrides: { teamMode: 'single' } },
+        {
+          domain: 'auth' as const,
+          overrides: { loginProviders: { sms: { register: { zh: 'NEW_REG' } } } }
+        },
+        { domain: 'performance' as const, overrides: { dataset: { parseMaxProcess: 3 } } }
+      ]) {
+        await expect(
+          batchUpdateDomainConfigs({
+            items: [{ domain: item.domain, expectedRevision: 1, overrides: item.overrides }],
+            actor: { actor: 'admin' }
+          })
+        ).rejects.toMatchObject({ name: 'ApiRequestInputParseError' });
+      }
+
+      const [updatedAuth, updatedPerf] = await batchUpdateDomainConfigs({
+        items: [
+          { domain: 'auth', expectedRevision: 1, overrides: { openApiKeyMaxCount: 250 } },
+          {
+            domain: 'performance',
+            expectedRevision: 1,
+            overrides: { dataset: { documentMaxProcess: 6 } }
+          }
+        ],
+        actor: { actor: 'admin' }
+      });
+      expect(updatedAuth.effectiveConfig.openApiKeyMaxCount).toBe(250);
+      expect(updatedAuth.effectiveConfig.teamMode).toBe('multi');
+      expect(updatedAuth.effectiveConfig.loginProviders.sms.register.zh).toBe('LEGACY_REG');
+      expect(updatedPerf.effectiveConfig.dataset.documentMaxProcess).toBe(6);
+      expect(updatedPerf.effectiveConfig.dataset.parseMaxProcess).toBe(7);
+    });
   });
 });
