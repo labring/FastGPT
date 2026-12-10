@@ -13,9 +13,9 @@ on:
           - pgvector
           - milvus
       pg_versions:
-        description: 'Comma-separated ECR Public PostgreSQL versions (e.g. 18.7,15)'
+        description: 'Comma-separated ECR Public PostgreSQL versions (e.g. 18.7 or 18.7,15)'
         required: false
-        default: '18.7,15'
+        default: '18.7'
         type: string
       pgvector_apt_version:
         description: 'Optional pinned apt version for postgresql-<major>-pgvector (blank = PGDG latest)'
