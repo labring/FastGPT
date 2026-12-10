@@ -86,6 +86,7 @@ const seedModel = async (
     config?: Record<string, unknown>;
     isActive?: boolean;
     isUpcomingDeprecation?: boolean;
+    model?: string;
     deleteTime?: Date;
     teamId?: Types.ObjectId;
   } = {}
@@ -368,6 +369,46 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(writeVersion).not.toHaveBeenCalled();
     expect(writeDataset).not.toHaveBeenCalled();
     expect(writeApp).not.toHaveBeenCalled();
+  });
+
+  it('initializes issues for knowledge bases using legacy language model names', async () => {
+    const { llm, embedding } = await seedDefaults();
+    const agentId = await seedModel(ModelTypeEnum.llm, {
+      model: 'legacy-text-model',
+      isActive: false
+    });
+    const vlmId = await seedModel(ModelTypeEnum.llm, {
+      model: 'legacy-vision-model',
+      isUpcomingDeprecation: true,
+      config: { vision: true }
+    });
+    const teamId = new Types.ObjectId();
+    const legacyId = await addDataset(teamId, {
+      agentModel: 'legacy-text-model',
+      vlmModel: 'legacy-vision-model',
+      vectorModelId: embedding
+    });
+    const withId = await addDataset(teamId, {
+      agentModel: 'legacy-text-model',
+      agentModelId: llm,
+      vectorModelId: embedding
+    });
+
+    const { context } = createContext();
+    await cleanupInvalidModelsAndInitIssues(context);
+
+    await expect(findDatasetRawDoc(legacyId)).resolves.toMatchObject({
+      agentModelId: agentId,
+      vlmModelId: vlmId,
+      vectorModelId: embedding,
+      modelIssues: [
+        { modelId: agentId, status: 'disabled', slot: 'agent' },
+        { modelId: vlmId, status: 'upcoming_deprecation', slot: 'vlm' }
+      ]
+    });
+    const current = await findDatasetRawDoc(withId);
+    expect(current).toMatchObject({ agentModelId: llm });
+    expect(current).not.toHaveProperty('modelIssues');
   });
 
   it('repairs numeric Agent tool model bindings even when the saved resources omit them', async () => {
