@@ -19,7 +19,6 @@ import {
   GetModerationRecordsBodySchema,
   GetModerationRecordsResponseSchema,
   RawModerationCheckBodySchema,
-  RawModerationCheckReadResponseSchema,
   SaveModerationConfigBodySchema
 } from '../../../../openapi/core/plugin/admin/moderation/api';
 import { PluginPath } from '../../../../openapi/core/plugin/index';
@@ -66,16 +65,6 @@ describe('moderation admin OpenAPI contracts', () => {
         errorMessage: 'provider timeout'
       }).success
     ).toBe(true);
-
-    // 客户端读边界派生契约保留 SDK 字段并将未知裁决降级为 unknown
-    expect(
-      RawModerationCheckReadResponseSchema.parse({
-        verdict: 'future_verdict',
-        keywords: [],
-        hits: [],
-        provider: 'baidu'
-      }).verdict
-    ).toBe(UNKNOWN_ENUM_VALUE);
   });
 
   it('rejects unknown fields in the check input', () => {

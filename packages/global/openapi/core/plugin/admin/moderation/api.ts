@@ -1,5 +1,5 @@
 import z from 'zod';
-import { ModerationCheckInputSchema, ModerationResultSchema } from '@fastgpt-plugin/sdk-client';
+import { ModerationCheckInputSchema, type ModerationResultType } from '@fastgpt-plugin/sdk-client';
 import { BoolSchema, IntSchema } from '../../../../../common/zod';
 import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import { ModerationStageEnum } from '../../../../../core/plugin/moderation/constants';
@@ -7,7 +7,6 @@ import {
   AdminModerationPluginItemSchema,
   type AdminModerationPluginItemType,
   ModerationRecordSchema,
-  ModerationVerdictReadSchema,
   ModerationVerdictValues,
   type SystemModerationPolicyReadType,
   type SystemModerationPolicyUpdateType
@@ -88,15 +87,7 @@ export const RawModerationCheckBodySchema = z.object({
 });
 export type RawModerationCheckBodyType = z.infer<typeof RawModerationCheckBodySchema>;
 
-export type RawModerationCheckResponseType = z.infer<typeof ModerationResultSchema>;
-/** 客户端读边界派生契约：复用 SDK 响应字段并将裁决扩展为宽松读枚举，兼容滚动升级期新裁决值。 */
-export const RawModerationCheckReadResponseSchema = z.object({
-  ...ModerationResultSchema.shape,
-  verdict: ModerationVerdictReadSchema
-});
-export type RawModerationCheckReadResponseType = z.infer<
-  typeof RawModerationCheckReadResponseSchema
->;
+export type RawModerationCheckResponseType = ModerationResultType;
 
 /* ============================================================================
  * API: 删除（卸装）内容审查插件

@@ -3,12 +3,12 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import type { RawModerationCheckReadResponseType } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
+import type { AdminModerationCheckResultType } from '@/web/core/plugin/admin/moderation/api';
 import type { AdminModerationPluginItemType } from '@fastgpt/global/core/plugin/moderation/type';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
-  checkResponse: undefined as RawModerationCheckReadResponseType | undefined,
+  checkResponse: undefined as AdminModerationCheckResultType | undefined,
   postAdminCheckModeration: vi.fn()
 }));
 
@@ -124,7 +124,7 @@ describe('ModerationTestCard', () => {
     vi.unstubAllGlobals();
   });
 
-  const renderCardAndSubmit = async (response: RawModerationCheckReadResponseType) => {
+  const renderCardAndSubmit = async (response: AdminModerationCheckResultType) => {
     mocks.postAdminCheckModeration.mockResolvedValueOnce(response);
     const host = document.createElement('div');
     document.body.appendChild(host);

@@ -1,19 +1,17 @@
-import {
-  RawModerationCheckReadResponseSchema,
-  type RestoreModerationPluginBodyType,
-  type GetModerationPluginListQueryType,
-  type GetModerationPluginListResponseType,
-  type SaveModerationConfigBodyType,
-  type SaveModerationConfigResponseType,
-  type DeleteModerationPluginBodyType,
-  type RawModerationCheckBodyType,
-  type RawModerationCheckReadResponseType,
-  type RawModerationCheckResponseType,
-  type GetModerationPolicyResponseType,
-  type UpdateModerationPolicyBodyType,
-  type UpdateModerationPolicyResponseType,
-  type GetModerationRecordsBodyType,
-  type GetModerationRecordsResponseType
+import type {
+  RestoreModerationPluginBodyType,
+  GetModerationPluginListQueryType,
+  GetModerationPluginListResponseType,
+  SaveModerationConfigBodyType,
+  SaveModerationConfigResponseType,
+  DeleteModerationPluginBodyType,
+  RawModerationCheckBodyType,
+  RawModerationCheckResponseType,
+  GetModerationPolicyResponseType,
+  UpdateModerationPolicyBodyType,
+  UpdateModerationPolicyResponseType,
+  GetModerationRecordsBodyType,
+  GetModerationRecordsResponseType
 } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
 import {
   ModerationActionReadSchema,
@@ -54,16 +52,15 @@ export const postAdminSaveModerationConfig = (data: SaveModerationConfigBodyType
 export const postAdminDeleteModerationPlugin = (data: DeleteModerationPluginBodyType) =>
   POST<void>({ url: '/core/plugin/admin/moderation/delete', data });
 
-/** 测试调用审查插件 */
-export const postAdminCheckModeration = (
-  data: RawModerationCheckBodyType
-): Promise<RawModerationCheckReadResponseType> =>
+/** 测试调用审查插件；客户端读边界仅复用浏览器安全的 `ModerationVerdictReadSchema` 归一化裁决。 */
+export const postAdminCheckModeration = (data: RawModerationCheckBodyType) =>
   POST<RawModerationCheckResponseType>({ url: '/core/plugin/admin/moderation/check', data }).then(
     (res) => ({
       ...res,
-      verdict: RawModerationCheckReadResponseSchema.shape.verdict.parse(res?.verdict)
+      verdict: ModerationVerdictReadSchema.parse(res?.verdict)
     })
   );
+export type AdminModerationCheckResultType = Awaited<ReturnType<typeof postAdminCheckModeration>>;
 
 /** 获取全局内容审核策略 */
 export const getAdminModerationPolicy = () =>
