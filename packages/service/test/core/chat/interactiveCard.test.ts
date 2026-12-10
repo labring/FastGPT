@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -6,6 +7,7 @@ import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
+  assertCompleteProjectedChatItem,
   buildClientInteractiveCardFromInterrupt,
   normalizeChatItemsInteractive,
   reconcilePendingInteractiveCards,
@@ -343,5 +345,59 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(
       tailActive[0].obj === ChatRoleEnum.AI && tailActive[0].value[0].interactive?.status
     ).toBe('pending');
+  });
+
+  it('preserves sparse projected keys (e.g. Human feedback, obj-only rows) and validates complete messages explicitly', () => {
+    const projectedRows: ChatItemProjectedDTO[] = [
+      {
+        _id: '65ab7007462ada7dbb899901',
+        dataId: 'h-fb',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'hi' } }],
+        userGoodFeedback: 'good-on-human'
+      },
+      {
+        _id: '65ab7007462ada7dbb899902',
+        dataId: 'ai-obj-only',
+        obj: ChatRoleEnum.AI
+      },
+      {
+        _id: '65ab7007462ada7dbb899903',
+        dataId: 'ai-full',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+            }
+          }
+        ]
+      }
+    ];
+
+    const normalized = normalizeChatItemsInteractive({ histories: projectedRows });
+    expect(normalized[0].userGoodFeedback).toBe('good-on-human');
+    expect(Object.hasOwn(normalized[1], 'value')).toBe(false);
+    expect(normalized[1].value).toBeUndefined();
+    expect(normalized[2].value?.[0]).toMatchObject({
+      interactive: {
+        type: 'userSelect',
+        status: 'expired'
+      }
+    });
+
+    const completeHuman = assertCompleteProjectedChatItem(normalized[0]);
+    expect(completeHuman.userGoodFeedback).toBe('good-on-human');
+    expect(() => assertCompleteProjectedChatItem(normalized[1])).toThrow(
+      /missing required complete-message fields/
+    );
+    expect(() =>
+      assertCompleteProjectedChatItem({
+        _id: '65ab7007462ada7dbb899904',
+        dataId: 'missing-obj',
+        value: [{ text: { content: 'orphan' } }]
+      })
+    ).toThrow(/missing required complete-message fields/);
   });
 });

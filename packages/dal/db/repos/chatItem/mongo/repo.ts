@@ -2,10 +2,13 @@ import type { FilterQuery, PipelineStage, ProjectionType, Types } from 'mongoose
 import z from 'zod';
 import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
+import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
+import {
+  WorkflowBuilderVersionSchema,
+  type WorkflowBuilderVersion
+} from '@fastgpt/global/core/workflow/builder/type';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
@@ -36,10 +39,8 @@ import {
   ChatItemUserFeedbackReadSchema,
   ChatItemValueReadSchema,
   ChatItemWorkflowBuilderVersionItemReadSchema,
-  ChatItemWorkflowBuilderVersionWriteSchema,
   CreateChatItemWriteSchema,
   FinalizeChatItemWriteSchema,
-  UpdateAdminFeedbackWriteSchema,
   UpdateInteractiveCardStatusWriteSchema,
   UpdateInteractiveChatItemWriteSchema,
   UpdateUserFeedbackWriteSchema,
@@ -74,7 +75,25 @@ const DEFAULT_CITED_COLLECTION_WINDOW_LIMIT = 50;
 
 const NonNegativeIntSchema = z.number().int().nonnegative();
 
-const escapeRegexLiteral = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 安全合并已有过滤条件（可能含 `app` 来源 `$or`）与新增 `$or` 分支，保留顶层索引前缀字段。 */
+const mergeFilterWithOr = (
+  baseFilter: FilterQuery<ChatItemMongoDoc>,
+  orBranches: FilterQuery<ChatItemMongoDoc>[]
+): FilterQuery<ChatItemMongoDoc> => {
+  if (baseFilter.$or === undefined) {
+    return {
+      ...baseFilter,
+      $or: orBranches
+    };
+  }
+
+  const { $or: baseOr, $and: baseAnd, ...rest } = baseFilter;
+  const existingAnd = Array.isArray(baseAnd) ? baseAnd : [];
+  return {
+    ...rest,
+    $and: [...existingAnd, { $or: baseOr }, { $or: orBranches }]
+  };
+};
 
 const buildSelectableProjection = (
   fields?: readonly ChatItemSelectableField[]
@@ -90,22 +109,11 @@ const buildSelectableProjection = (
   return projection;
 };
 
-/** 列表与导出共用的 AI 响应耗时统计 `$group` 字段（过滤非有限脏值，保持口径一致）。 */
+/** 列表与导出共用的 AI 响应耗时统计 `$group` 字段（与基线聚合表达式 1:1 对齐）。 */
 const CHAT_ITEM_RESPONSE_TIME_GROUP_FIELDS = {
   totalResponseTime: {
     $sum: {
-      $cond: [
-        {
-          $and: [
-            { $eq: ['$obj', ChatRoleEnum.AI] },
-            { $isNumber: '$durationSeconds' },
-            { $gt: ['$durationSeconds', Number.NEGATIVE_INFINITY] },
-            { $lt: ['$durationSeconds', Number.POSITIVE_INFINITY] }
-          ]
-        },
-        '$durationSeconds',
-        0
-      ]
+      $cond: [{ $eq: ['$obj', ChatRoleEnum.AI] }, { $ifNull: ['$durationSeconds', 0] }, 0]
     }
   },
   aiMessageCount: {
@@ -115,31 +123,14 @@ const CHAT_ITEM_RESPONSE_TIME_GROUP_FIELDS = {
   }
 };
 
-/** 列表与导出共用的历史内联积分 `$group` 字段（兼容非数组/非有限脏值）。 */
+/** 列表与导出共用的历史内联积分 `$group` 字段（与基线聚合表达式 1:1 对齐）。 */
 const CHAT_ITEM_LEGACY_POINTS_GROUP_FIELD = {
   totalPointsFromChatItem: {
     $sum: {
       $reduce: {
-        input: { $cond: [{ $isArray: '$responseData' }, '$responseData', []] },
+        input: { $ifNull: ['$responseData', []] },
         initialValue: 0,
-        in: {
-          $add: [
-            '$$value',
-            {
-              $cond: [
-                {
-                  $and: [
-                    { $isNumber: '$$this.totalPoints' },
-                    { $gt: ['$$this.totalPoints', Number.NEGATIVE_INFINITY] },
-                    { $lt: ['$$this.totalPoints', Number.POSITIVE_INFINITY] }
-                  ]
-                },
-                '$$this.totalPoints',
-                0
-              ]
-            }
-          ]
-        }
+        in: { $add: ['$$value', { $ifNull: ['$$this.totalPoints', 0] }] }
       }
     }
   }
@@ -166,9 +157,9 @@ export class MongoChatItemRepository
   }
 
   /**
-   * 构造 source-aware 过滤条件并与 `ChatItemReadSchema` 的 `sourceType` 归约保持严格对称：
-   * - `app` 来源通过 `{ sourceType: { $in: ['app', null] } }` 同时匹配 `'app'`、`null` 与历史缺省字段，
-   *   避免占用顶层 `$or` 并优先命中 `{ appId: 1, chatId: 1, ... }` 复合索引；
+   * 构造 source-aware 过滤条件并与基线 `buildChatSourceQuery` 保持 1:1 语义：
+   * - `app` 来源匹配 `'app'` 与缺失 `sourceType` 的历史记录（不匹配显式 `null`），
+   *   顶层保留 `appId` 以优先命中 `{ appId: 1, chatId: 1, ... }` 复合索引；
    * - 非 `app` 来源精确匹配 `sourceType`，命中 `{ sourceType: 1, appId: 1, chatId: 1, ... }` 复合索引。
    */
   private buildSourceFilter({
@@ -184,7 +175,7 @@ export class MongoChatItemRepository
     if (validSourceType === ChatSourceTypeEnum.app) {
       return {
         appId: sourceOid,
-        sourceType: { $in: [ChatSourceTypeEnum.app, null] }
+        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
       };
     }
 
@@ -309,6 +300,8 @@ export class MongoChatItemRepository
         citeCollectionIds: parsed.citeCollectionIds ?? [],
         customFeedbacks: parsed.customFeedbacks ?? [],
         deleteTime: parsed.deleteTime ?? null,
+        // 与旧 Mongoose Model.create 默认 versionKey 保持 1:1，确保滚动升级期交互续跑乐观并发锁互操作。
+        __v: 0,
         ...omitUndefinedFields({
           userId: parsed.userId !== undefined ? this.oid(parsed.userId) : undefined,
           memories: parsed.memories,
@@ -701,6 +694,7 @@ export class MongoChatItemRepository
         {
           _id: 1,
           obj: 1,
+          __v: 1,
           value: 1,
           customFeedbacks: 1,
           citeCollectionIds: 1,
@@ -711,7 +705,18 @@ export class MongoChatItemRepository
       )
       .lean();
 
-    return doc !== null ? this.parseRow(doc, ChatItemInteractiveUpdateReadSchema) : null;
+    if (doc === null) {
+      return null;
+    }
+
+    const { __v, ...rest } = doc;
+    return this.parseRow(
+      {
+        ...rest,
+        version: __v ?? null
+      },
+      ChatItemInteractiveUpdateReadSchema
+    );
   }
 
   async findLatestActiveInteractiveTail({
@@ -1227,7 +1232,7 @@ export class MongoChatItemRepository
             tools: {
               $elemMatch: {
                 functionName: buildEqOrInFilter(uniqueToolNames),
-                response: { $regex: `"taskId"\\s*:\\s*"${escapeRegexLiteral(taskId)}"` }
+                response: { $regex: `"taskId"\\s*:\\s*"${replaceRegChars(taskId)}"` }
               }
             }
           }
@@ -1239,17 +1244,10 @@ export class MongoChatItemRepository
     }
 
     const docs = await this.model
-      .find(
-        {
-          ...scopeFilter,
-          $or: orBranches
-        },
-        projection,
-        {
-          ...readOpts,
-          sort: { _id: 1 }
-        }
-      )
+      .find(mergeFilterWithOr(scopeFilter, orBranches), projection, {
+        ...readOpts,
+        sort: { _id: 1 }
+      })
       .lean();
 
     return this.parseList(docs, ChatItemProjectedReadSchema);
@@ -1340,13 +1338,16 @@ export class MongoChatItemRepository
 
   async updateInteractiveAiItem({
     id,
+    expectedVersion,
     data,
     tx
   }: {
     id: string;
+    expectedVersion: number | null;
     data: UpdateInteractiveChatItemWriteInput;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const validExpectedVersion = NonNegativeIntSchema.nullable().parse(expectedVersion);
     const parsedData = UpdateInteractiveChatItemWriteSchema.parse(data);
     const itemOid = this.tryOid(id);
     if (itemOid === null) {
@@ -1354,12 +1355,22 @@ export class MongoChatItemRepository
     }
 
     const setPayload = omitUndefinedFields(parsedData);
-    const res = await this.model.updateOne(
-      { _id: itemOid },
-      { $set: setPayload },
-      { ...txOpts, ignoreUndefined: true }
-    );
-    return (res.matchedCount ?? 0) > 0;
+    // 保留与旧 Mongoose .save({ session }) 等价的乐观并发锁：
+    // 有数字版本号时校验 __v 并原子 +1；缺失/__v 为 null 的历史记录仅匹配 __v: null 并初始化为 1。
+    const filter: FilterQuery<ChatItemMongoDoc> =
+      validExpectedVersion !== null
+        ? { _id: itemOid, __v: validExpectedVersion }
+        : { _id: itemOid, __v: null };
+    const update: Record<string, unknown> =
+      validExpectedVersion !== null
+        ? { $set: setPayload, $inc: { __v: 1 } }
+        : { $set: { ...setPayload, __v: 1 } };
+
+    const res = await this.model.updateOne(filter, update, {
+      ...txOpts,
+      ignoreUndefined: true
+    });
+    return (res.matchedCount ?? 0) === 1;
   }
 
   async patchValueInteractiveEntries({
@@ -1482,7 +1493,7 @@ export class MongoChatItemRepository
     adminFeedback: AdminFbkType;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const parsedFeedback = UpdateAdminFeedbackWriteSchema.parse(adminFeedback);
+    const parsedFeedback = AdminFbkSchema.parse(adminFeedback);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null || chatId.length === 0 || dataId.length === 0) {
       return false;
@@ -1719,7 +1730,7 @@ export class MongoChatItemRepository
     version: WorkflowBuilderVersion;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const parsedVersion = ChatItemWorkflowBuilderVersionWriteSchema.parse(version);
+    const parsedVersion = WorkflowBuilderVersionSchema.parse(version);
     const scopeFilter = this.buildChatScopeFilter({
       sourceType,
       sourceId,
@@ -1762,7 +1773,7 @@ export class MongoChatItemRepository
     appliedVersion: WorkflowBuilderVersion;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const parsedVersion = ChatItemWorkflowBuilderVersionWriteSchema.parse(appliedVersion);
+    const parsedVersion = WorkflowBuilderVersionSchema.parse(appliedVersion);
     const itemOid = this.tryOid(id);
     if (itemOid === null || checksum.length === 0) {
       return false;
@@ -1821,12 +1832,14 @@ export class MongoChatItemRepository
         case 'bad':
           return { ...sourceFilter, chatId, obj: ChatRoleEnum.AI, ...badCondition };
         case 'has_feedback':
-          return {
-            ...sourceFilter,
-            chatId,
-            obj: ChatRoleEnum.AI,
-            $or: [goodCondition, badCondition]
-          };
+          return mergeFilterWithOr(
+            {
+              ...sourceFilter,
+              chatId,
+              obj: ChatRoleEnum.AI
+            },
+            [goodCondition, badCondition]
+          );
       }
     })();
 
@@ -2045,9 +2058,7 @@ export class MongoChatItemRepository
                   }
                 },
                 customFeedback: {
-                  $sum: {
-                    $size: { $cond: [{ $isArray: '$customFeedbacks' }, '$customFeedbacks', []] }
-                  }
+                  $sum: { $size: { $ifNull: ['$customFeedbacks', []] } }
                 },
                 ...CHAT_ITEM_LEGACY_POINTS_GROUP_FIELD
               }
@@ -2176,18 +2187,7 @@ export class MongoChatItemRepository
                 input: '$feedbackMeta',
                 as: 'item',
                 cond: {
-                  $gt: [
-                    {
-                      $size: {
-                        $cond: [
-                          { $isArray: '$$item.customFeedbacks' },
-                          '$$item.customFeedbacks',
-                          []
-                        ]
-                      }
-                    },
-                    0
-                  ]
+                  $gt: [{ $size: { $ifNull: ['$$item.customFeedbacks', []] } }, 0]
                 }
               }
             }

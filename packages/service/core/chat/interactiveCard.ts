@@ -1,14 +1,7 @@
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type {
-  AdminFbkType,
-  AIChatItemValueItemType,
-  ChatHistoryItemResType,
-  ChatItemMiniType,
-  SystemChatItemValueItemType,
-  UserChatItemValueItemType
-} from '@fastgpt/global/core/chat/type';
+import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getInteractiveContinuationMode,
@@ -221,129 +214,160 @@ export type RawChatItemForInteractiveNormalization =
       value: RawAIChatItemValueForNormalization[];
     });
 
-/**
- * 将 DAL 受控投影读模型转为上层只读/归一化边界所需的 `ChatItemMiniType & { _id: string }` 视图。
- * 保持稀疏键语义，不补写未投影字段，也不丢失历史 `null` 字段值。
- */
-export const adaptProjectedChatItemToMini = (
-  item: ChatItemProjectedDTO
-): ChatItemMiniType & { _id: string } => {
-  const {
-    obj,
-    value,
-    adminFeedback,
-    userGoodFeedback,
-    userBadFeedback,
-    responseData,
-    ...commonFields
-  } = item;
-  const compatFeedbackFields = {
-    ...(adminFeedback !== undefined ? { adminFeedback: adminFeedback as AdminFbkType } : {}),
-    ...(userGoodFeedback !== undefined
-      ? { userGoodFeedback: userGoodFeedback as string | undefined }
-      : {}),
-    ...(userBadFeedback !== undefined
-      ? { userBadFeedback: userBadFeedback as string | undefined }
-      : {}),
-    ...(responseData !== undefined
-      ? { responseData: responseData as ChatHistoryItemResType[] | undefined }
-      : {})
-  };
+export type CompleteProjectedChatItem = ChatItemMiniType &
+  Omit<ChatItemProjectedDTO, 'obj' | 'value' | 'responseData'>;
 
-  if (obj === ChatRoleEnum.Human) {
-    return {
-      ...commonFields,
-      obj: ChatRoleEnum.Human,
-      ...(value !== undefined ? { value: value as UserChatItemValueItemType[] } : {})
-    } as ChatItemMiniType & { _id: string };
+/**
+ * 判断投影读模型是否包含消费完整消息所需的核心结构字段（`obj` 与对象数组 `value`），
+ * 不修改或丢弃任何已投影字段。
+ */
+export const isCompleteProjectedChatItem = (
+  item: ChatItemProjectedDTO
+): item is CompleteProjectedChatItem =>
+  (item.obj === ChatRoleEnum.Human ||
+    item.obj === ChatRoleEnum.System ||
+    item.obj === ChatRoleEnum.AI) &&
+  Array.isArray(item.value) &&
+  item.value.every(isPlainRecord);
+
+/**
+ * 在消费完整消息的入口校验并收窄投影读模型，保留全部已投影字段（含 Human 反馈等稀疏扩展字段）。
+ */
+export const assertCompleteProjectedChatItem = (
+  item: ChatItemProjectedDTO
+): CompleteProjectedChatItem => {
+  if (!isCompleteProjectedChatItem(item)) {
+    throw new Error(
+      `Projected chat item ${item._id} is missing required complete-message fields (obj, value)`
+    );
   }
-  if (obj === ChatRoleEnum.System) {
-    return {
-      ...commonFields,
-      obj: ChatRoleEnum.System,
-      ...(value !== undefined ? { value: value as SystemChatItemValueItemType[] } : {})
-    } as ChatItemMiniType & { _id: string };
+  return item;
+};
+
+const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
+  value: TValue,
+  valueIndex: number,
+  context: {
+    chatItemDataId?: string;
+    isTailItem: boolean;
+    hasMoreNext: boolean;
+    hasFollowingHuman: boolean;
   }
-  if (obj === ChatRoleEnum.AI) {
-    return {
-      ...commonFields,
-      ...compatFeedbackFields,
-      obj: ChatRoleEnum.AI,
-      ...(value !== undefined ? { value: value as AIChatItemValueItemType[] } : {})
-    } as ChatItemMiniType & { _id: string };
+): Omit<TValue, 'interactive'> & { interactive?: ClientInteractiveCard } => {
+  if (value.interactive === undefined) {
+    const { interactive: _omit, ...rest } = value;
+    return rest;
+  }
+
+  const card = toClientInteractiveCard(value.interactive, {
+    chatItemDataId: context.chatItemDataId,
+    valueIndex,
+    isTailItem: context.isTailItem,
+    hasMoreNext: context.hasMoreNext,
+    hasFollowingHuman: context.hasFollowingHuman
+  });
+
+  if (!card) {
+    const { interactive: _dropped, ...rest } = value;
+    return rest;
   }
 
   return {
-    ...commonFields,
-    ...compatFeedbackFields,
-    ...(value !== undefined ? { value: value as AIChatItemValueItemType[] } : {})
-  } as ChatItemMiniType & { _id: string };
+    ...value,
+    interactive: card
+  };
 };
 
+const isProjectedDtoItem = (
+  item: ChatItemMiniType | RawChatItemForInteractiveNormalization | ChatItemProjectedDTO
+): item is ChatItemProjectedDTO => '_id' in item && typeof item._id === 'string';
+
 /**
- * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象），
+ * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象，原样保留全部投影键），
  * 适用于 getChatItems 以及绕过 getChatItems 直查 ChatItem 仓储的历史读取路径。
  */
-export const normalizeChatItemsInteractive = <
+export function normalizeChatItemsInteractive<
   T extends ChatItemMiniType | RawChatItemForInteractiveNormalization
->({
+>(params: { histories: readonly T[]; hasMoreNext?: boolean }): ChatItemMiniType[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly ChatItemProjectedDTO[];
+  hasMoreNext?: boolean;
+}): ChatItemProjectedDTO[];
+export function normalizeChatItemsInteractive({
   histories,
   hasMoreNext = false
 }: {
-  histories: readonly T[];
+  histories: readonly (
+    | ChatItemMiniType
+    | RawChatItemForInteractiveNormalization
+    | ChatItemProjectedDTO
+  )[];
   hasMoreNext?: boolean;
-}): ChatItemMiniType[] => {
-  return histories.map((item, itemIndex): ChatItemMiniType => {
-    if (item.obj !== ChatRoleEnum.AI || !Array.isArray(item.value)) {
-      return item as ChatItemMiniType;
-    }
-
+}): (ChatItemMiniType | ChatItemProjectedDTO)[] {
+  return histories.map((item, itemIndex): ChatItemMiniType | ChatItemProjectedDTO => {
     const isLastMessageInPage = itemIndex === histories.length - 1;
     const hasFollowingHuman =
       !isLastMessageInPage && histories[itemIndex + 1]?.obj === ChatRoleEnum.Human;
 
-    let lastVisibleInteractiveValueIndex = -1;
-    if (isLastMessageInPage) {
-      for (let i = item.value.length - 1; i >= 0; i -= 1) {
-        const candidate = item.value[i];
-        if (!candidate.displayOnly && candidate.interactive !== undefined) {
-          lastVisibleInteractiveValueIndex = i;
-          break;
+    const findLastVisibleInteractiveIndex = (values: readonly unknown[]) => {
+      if (!isLastMessageInPage) return -1;
+      for (let i = values.length - 1; i >= 0; i -= 1) {
+        const candidate = values[i];
+        if (
+          isPlainRecord(candidate) &&
+          !candidate.displayOnly &&
+          candidate.interactive !== undefined
+        ) {
+          return i;
         }
       }
-    }
+      return -1;
+    };
 
-    const nextValues: AIChatItemValueItemType[] = item.value.map((value, valueIndex) => {
-      if (value.interactive === undefined) {
-        const { interactive: _omit, ...rest } = value;
-        return rest;
+    if (isProjectedDtoItem(item)) {
+      if (item.obj !== ChatRoleEnum.AI || !Array.isArray(item.value)) {
+        return item;
       }
 
-      const card = toClientInteractiveCard(value.interactive, {
+      const lastVisibleInteractiveValueIndex = findLastVisibleInteractiveIndex(item.value);
+      const nextProjectedValues: unknown[] = item.value.map((value, valueIndex) => {
+        if (!isPlainRecord(value)) {
+          return value;
+        }
+        return normalizeAiInteractiveEntry(value, valueIndex, {
+          chatItemDataId: item.dataId,
+          isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
+          hasMoreNext,
+          hasFollowingHuman
+        });
+      });
+
+      return {
+        ...item,
+        value: nextProjectedValues
+      };
+    }
+
+    if (item.obj !== ChatRoleEnum.AI) {
+      return item;
+    }
+
+    const lastVisibleInteractiveValueIndex = findLastVisibleInteractiveIndex(item.value);
+    const nextValues: AIChatItemValueItemType[] = item.value.map((value, valueIndex) =>
+      normalizeAiInteractiveEntry(value, valueIndex, {
         chatItemDataId: item.dataId,
-        valueIndex,
         isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
         hasMoreNext,
         hasFollowingHuman
-      });
-
-      if (!card) {
-        const { interactive: _dropped, ...rest } = value;
-        return rest;
-      }
-
-      return {
-        ...value,
-        interactive: card
-      };
-    });
+      })
+    );
 
     return {
       ...item,
       value: nextValues
     };
   });
-};
+}
 
 export type ActiveCheckpointSummary = {
   pendingInterrupts: readonly Pick<PendingInterruptEntry, 'interruptId'>[];

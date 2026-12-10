@@ -1107,8 +1107,9 @@ export const updateInteractiveChat = async ({
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      await chatItemRepo.updateInteractiveAiItem({
+      const updated = await chatItemRepo.updateInteractiveAiItem({
         id: chatItem._id,
+        expectedVersion: chatItem.version,
         data: {
           value: nextValue,
           durationSeconds: nextDurationSeconds,
@@ -1120,6 +1121,12 @@ export const updateInteractiveChat = async ({
         },
         tx
       });
+      if (!updated) {
+        // chatItem 在事务外读取，抛普通 Error 立即回滚中止，避免误判为瞬态写冲突触发无效重试。
+        throw new Error(
+          `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
+        );
+      }
       await MongoChat.updateOne(
         {
           ...buildChatSourceQuery(chatSource),

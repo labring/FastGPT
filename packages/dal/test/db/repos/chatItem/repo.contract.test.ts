@@ -125,14 +125,36 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
     await closeDbRuntime();
   });
 
-  it('preserves physical collection name chatitems, main datasource, required sourceType without default, and exact 8 legacy indexes', () => {
+  it('preserves physical collection name chatitems, main datasource, required sourceType without default, legacy validation parity, and exact 8 legacy indexes', async () => {
     expect(ChatItemCollectionName).toBe('chatitems');
     expect(chatItemMongoCollection.datasource).toBe('main');
-    expect(chatItemMongoCollection.schema.get('versionKey')).toBe(false);
+    expect(chatItemMongoCollection.schema.get('versionKey')).toBe('__v');
 
     const sourceTypePath = chatItemMongoCollection.schema.path('sourceType');
     expect(sourceTypePath?.options.required).toBe(true);
     expect(sourceTypePath?.options.default).toBeUndefined();
+
+    // 物理 Schema 与基线保持一致：chatId / dataId 因基线误写 require: true 而非必填，空串校验留在 WriteSchema 边界。
+    const probeMongoose = new Mongoose();
+    const LegacyProbeModel = probeMongoose.model(
+      'legacy_validation_probe',
+      buildLegacyChatItemSchema()
+    );
+    const DalProbeModel = probeMongoose.model(
+      'dal_validation_probe',
+      chatItemMongoCollection.schema
+    );
+    const emptyIdPayload = {
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      appId: new Types.ObjectId(),
+      sourceType: ChatSourceTypeEnum.app,
+      obj: ChatRoleEnum.AI,
+      chatId: '',
+      dataId: ''
+    };
+    await expect(new LegacyProbeModel(emptyIdPayload).validate()).resolves.toBeUndefined();
+    await expect(new DalProbeModel(emptyIdPayload).validate()).resolves.toBeUndefined();
 
     expect(
       chatItemMongoCollection.indexes.map(({ key, options }) => ({
@@ -309,10 +331,20 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
     const interactiveUpdateRow = ChatItemInteractiveUpdateReadSchema.parse({
       _id: new Types.ObjectId(id),
       obj: ChatRoleEnum.AI,
+      version: 0,
       value: [{ text: { content: 'step' } }],
       durationSeconds: 'bad'
     });
+    expect(interactiveUpdateRow.version).toBe(0);
     expect(Object.hasOwn(interactiveUpdateRow, 'durationSeconds')).toBe(false);
+
+    const legacyNoVersionUpdateRow = ChatItemInteractiveUpdateReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      obj: ChatRoleEnum.AI,
+      version: null,
+      value: [{ text: { content: 'legacy' } }]
+    });
+    expect(legacyNoVersionUpdateRow.version).toBeNull();
 
     const tailRow = ChatItemInteractiveTailReadSchema.parse({
       _id: new Types.ObjectId(id),
@@ -343,6 +375,29 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
         time: '2026-12-01T00:00:00.000Z'
       })
     ).toThrow();
+
+    expect(
+      CreateChatItemWriteSchema.safeParse({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: '',
+        obj: ChatRoleEnum.Human
+      }).success
+    ).toBe(false);
+
+    expect(
+      CreateChatItemWriteSchema.safeParse({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'c1',
+        dataId: '',
+        obj: ChatRoleEnum.Human
+      }).success
+    ).toBe(false);
 
     expect(
       CreateChatItemWriteSchema.safeParse({
@@ -445,6 +500,7 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
         () =>
           repo.updateInteractiveAiItem({
             id: 'invalid-id',
+            expectedVersion: 0,
             data: { value: [], durationSeconds: 1 }
           }),
         () => repo.patchValueInteractiveEntries({ id: 'invalid-id', updates: [] }),
@@ -675,7 +731,7 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
         )
       ).toEqual([]);
 
-      // 旧写新读：历史文档缺失 sourceType 或 sourceType: null
+      // 旧写新读：app 仅匹配 'app' 与缺失 sourceType（1:1 对齐 buildChatSourceQuery，不命中显式 null 或非 app 来源）
       const teamId = createEntityId();
       const tmbId = createEntityId();
       const appId = createEntityId();
@@ -690,7 +746,10 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
           dataId: 'legacy-1',
           obj: ChatRoleEnum.AI,
           value: [{ text: { content: 'legacy missing sourceType' } }],
+          userGoodFeedback: 'legacy-missing',
           citeCollectionIds: [colId],
+          durationSeconds: 1,
+          responseData: [{ totalPoints: 2 }],
           deleteTime: null,
           time: new Date('2026-10-01T00:00:00.000Z')
         }
@@ -707,8 +766,43 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
           obj: ChatRoleEnum.AI,
           value: [{ text: { content: 'legacy null sourceType' } }],
           userGoodFeedback: 'nice',
+          durationSeconds: 10,
+          responseData: [{ totalPoints: 50 }],
           deleteTime: null,
           time: new Date('2026-10-01T00:01:00.000Z')
+        }
+      });
+      await harness.insertRawRow({
+        collection: ChatItemCollectionName,
+        doc: {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          sourceType: ChatSourceTypeEnum.app,
+          appId: new Types.ObjectId(appId),
+          chatId: 'legacy-chat',
+          dataId: 'legacy-3',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'explicit app sourceType' } }],
+          durationSeconds: 3,
+          responseData: [{ totalPoints: 4 }],
+          deleteTime: null,
+          time: new Date('2026-10-01T00:02:00.000Z')
+        }
+      });
+      await harness.insertRawRow({
+        collection: ChatItemCollectionName,
+        doc: {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          appId: new Types.ObjectId(appId),
+          chatId: 'legacy-chat',
+          dataId: 'skill-1',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'skill item' } }],
+          userGoodFeedback: 'skill-good',
+          deleteTime: null,
+          time: new Date('2026-10-01T00:03:00.000Z')
         }
       });
 
@@ -720,7 +814,45 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
         fields: ['dataId', 'obj', 'value'],
         sortDirection: 'asc'
       });
-      expect(appItems.map((row) => row.dataId)).toEqual(['legacy-1', 'legacy-2']);
+      expect(appItems.map((row) => row.dataId)).toEqual(['legacy-1', 'legacy-3']);
+
+      // app 来源下带 $or 的反馈检索与日志统计/导出同样排除显式 null 与非 app 来源
+      expect(
+        await repo.listFeedbackDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'legacy-chat',
+          feedbackType: 'has_feedback'
+        })
+      ).toEqual({ total: 1, dataIds: ['legacy-1'] });
+
+      const legacyPageStats = await repo.aggregateAppLogPageStats({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatIds: ['legacy-chat']
+      });
+      expect(legacyPageStats.get('legacy-chat')).toMatchObject({
+        messageCount: 2,
+        totalResponseTime: 4,
+        totalPointsFromChatItem: 6,
+        goodFeedback: 1
+      });
+
+      const legacyExportStats = await repo.aggregateAppLogExportStats({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatIds: ['legacy-chat'],
+        needResponseTime: true,
+        needPoints: true,
+        needFeedback: true,
+        needCustomFeedback: true,
+        needAnnotated: true
+      });
+      expect(legacyExportStats.get('legacy-chat')).toMatchObject({
+        messageCount: 2,
+        totalResponseTime: 4,
+        totalPointsFromChatItem: 6
+      });
 
       // 非 app 来源不匹配缺失/null sourceType 的旧文档
       const skillItems = await repo.listByChat({
@@ -730,7 +862,7 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
         fields: ['dataId'],
         sortDirection: 'asc'
       });
-      expect(skillItems).toEqual([]);
+      expect(skillItems.map((row) => row.dataId)).toEqual(['skill-1']);
 
       expect(
         await repo.areCollectionsCitedInLatestAiItems({
@@ -741,7 +873,22 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
         })
       ).toBe(true);
 
-      // 新写旧读：校验物理 BSON 字段与类型完全零漂移（appId 为 ObjectId，无 sourceId/无 __v/无多余派生列）
+      // 按 app 来源硬删除不误删显式 sourceType: null 与 skillEdit 记录
+      expect(
+        await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['legacy-chat']
+        })
+      ).toBe(2);
+      const remainingDocs = await harness.client.connection
+        .db!.collection(ChatItemCollectionName)
+        .find({ appId: new Types.ObjectId(appId), chatId: 'legacy-chat' })
+        .sort({ dataId: 1 })
+        .toArray();
+      expect(remainingDocs.map((doc) => doc.dataId)).toEqual(['legacy-2', 'skill-1']);
+
+      // 新写旧读：校验物理 BSON 字段与类型完全零漂移（appId 为 ObjectId，__v 为 0，无 sourceId/多余派生列）
       const newId = createEntityId();
       const writtenTime = new Date('2026-12-01T00:00:00.000Z');
       await repo.createMany({
@@ -772,10 +919,103 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
       expect(rawDoc?.sourceType).toBe(ChatSourceTypeEnum.app);
       expect(rawDoc?.deleteTime).toBeNull();
       expect(rawDoc?.time).toEqual(writtenTime);
+      expect(rawDoc?.__v).toBe(0);
       expect(Object.hasOwn(rawDoc!, 'sourceId')).toBe(false);
-      expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
       expect(Object.hasOwn(rawDoc!, 'errorMsg')).toBe(false);
       expect(Object.hasOwn(rawDoc!, 'responseData')).toBe(false);
+
+      // 滚动升级期双向乐观并发互操作：旧模型 .save() 与新仓储 updateInteractiveAiItem 共享 __v 锁
+      const LegacyLiveModel = harness.client.model(
+        'chatitems_legacy_live_probe',
+        buildLegacyChatItemSchema(),
+        ChatItemCollectionName
+      );
+      const staleLegacyDoc = await LegacyLiveModel.findById(newId);
+      expect(staleLegacyDoc).not.toBeNull();
+      expect(
+        await repo.updateInteractiveAiItem({
+          id: newId,
+          expectedVersion: 0,
+          data: { value: [{ text: { content: 'new-repo-won' } }], durationSeconds: 1.2 }
+        })
+      ).toBe(true);
+      staleLegacyDoc!.value = [{ text: { content: 'stale-legacy-save' } }];
+      staleLegacyDoc!.markModified('value');
+      await expect(staleLegacyDoc!.save()).rejects.toThrow(
+        /No matching document found|VersionError/
+      );
+
+      // 反向：旧模型先 create + save 推进 __v 到 1，新仓储用过期 expectedVersion: 0 写入返回 false
+      const legacyCreated = await LegacyLiveModel.create({
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        sourceType: ChatSourceTypeEnum.app,
+        appId: new Types.ObjectId(appId),
+        chatId: 'bson-chat',
+        dataId: 'legacy-created-v0',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'v0' } }]
+      });
+      const preReadByNewRepo = await repo.findActiveAiForInteractiveUpdate({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'bson-chat',
+        dataId: 'legacy-created-v0'
+      });
+      expect(preReadByNewRepo?.version).toBe(0);
+      legacyCreated.value = [{ text: { content: 'legacy-won' } }];
+      legacyCreated.markModified('value');
+      await legacyCreated.save();
+      expect(
+        await repo.updateInteractiveAiItem({
+          id: preReadByNewRepo!._id,
+          expectedVersion: preReadByNewRepo!.version,
+          data: { value: [{ text: { content: 'stale-new-repo' } }], durationSeconds: 2 }
+        })
+      ).toBe(false);
+
+      // 缺失 __v 的极老存量文档：读取 version === null，首次 CAS 成功并推进至 __v: 1，二次返回 false
+      const legacyNoVerId = createEntityId();
+      await harness.insertRawRow({
+        collection: ChatItemCollectionName,
+        doc: {
+          _id: new Types.ObjectId(legacyNoVerId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          sourceType: ChatSourceTypeEnum.app,
+          appId: new Types.ObjectId(appId),
+          chatId: 'bson-chat',
+          dataId: 'legacy-no-ver',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'no-ver' } }],
+          deleteTime: null
+        }
+      });
+      const noVerSnapshot = await repo.findActiveAiForInteractiveUpdate({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'bson-chat',
+        dataId: 'legacy-no-ver'
+      });
+      expect(noVerSnapshot?.version).toBeNull();
+      expect(
+        await repo.updateInteractiveAiItem({
+          id: legacyNoVerId,
+          expectedVersion: null,
+          data: { value: [{ text: { content: 'first-no-ver-win' } }], durationSeconds: 1 }
+        })
+      ).toBe(true);
+      expect(
+        await repo.updateInteractiveAiItem({
+          id: legacyNoVerId,
+          expectedVersion: null,
+          data: { value: [{ text: { content: 'second-no-ver-stale' } }], durationSeconds: 2 }
+        })
+      ).toBe(false);
+      const noVerRawAfter = await harness.client.connection
+        .db!.collection(ChatItemCollectionName)
+        .findOne({ _id: new Types.ObjectId(legacyNoVerId) });
+      expect(noVerRawAfter?.__v).toBe(1);
     } finally {
       await harness.close();
     }
@@ -1307,11 +1547,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
           dataId: 'r2'
         });
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
+        expect(afterPatch?.version).toBe(0);
 
-        // updateInteractiveAiItem 仅写入传入字段
+        // updateInteractiveAiItem 仅写入传入字段，并严格校验乐观并发版本
         expect(
           await repo.updateInteractiveAiItem({
             id: a2._id,
+            expectedVersion: afterPatch!.version,
             data: {
               value: [{ text: { content: 'resumed' } }],
               durationSeconds: 3.5,
@@ -1325,6 +1567,38 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(afterInteractive?.durationSeconds).toBe(3.5);
         expect(afterInteractive?.citeCollectionIds).toEqual(['col-a']);
+        expect(afterInteractive?.version).toBe(1);
+
+        // 过期版本写入返回 false 且不覆盖已提交值
+        expect(
+          await repo.updateInteractiveAiItem({
+            id: a2._id,
+            expectedVersion: 0,
+            data: {
+              value: [{ text: { content: 'stale-overwrite' } }],
+              durationSeconds: 99
+            }
+          })
+        ).toBe(false);
+        const preservedAfterStale = await repo.findActiveAiForInteractiveUpdate({
+          ...chatScope,
+          dataId: 'r2'
+        });
+        expect(preservedAfterStale?.value).toEqual([{ text: { content: 'resumed' } }]);
+        expect(preservedAfterStale?.durationSeconds).toBe(3.5);
+
+        // 硬删后更新返回 false
+        await repo.deleteBySource({ ...chatScope, chatIds: [chatScope.chatId] });
+        expect(
+          await repo.updateInteractiveAiItem({
+            id: a2._id,
+            expectedVersion: 1,
+            data: {
+              value: [{ text: { content: 'after-delete' } }],
+              durationSeconds: 5
+            }
+          })
+        ).toBe(false);
       });
 
       it('preserves 3-state user feedback, atomic removeCustomFeedbackAtIndex, feedback stats, citations, and app log aggregations', async () => {
@@ -1517,6 +1791,64 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(exportEntry?.customFeedbackItems).toHaveLength(1);
         expect(exportEntry?.markItems).toHaveLength(1);
         expect(a2._id).toBeTruthy();
+
+        // 8. 历史聚合口径 1:1 对齐：正常内联积分累加，字符串脏值沿基线 $add 抛错（不静默归零）
+        await ctx.insertRawRow({
+          table: ChatItemCollectionName,
+          row: {
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            sourceType: ChatSourceTypeEnum.app,
+            appId: new Types.ObjectId(appId),
+            chatId: 'chat-points-ok',
+            dataId: 'pts-1',
+            obj: ChatRoleEnum.AI,
+            value: [],
+            responseData: [{ totalPoints: 2.5 }, { totalPoints: null }],
+            deleteTime: null
+          }
+        });
+        const okPointsStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-points-ok']
+        });
+        expect(okPointsStats.get('chat-points-ok')?.totalPointsFromChatItem).toBe(2.5);
+
+        await ctx.insertRawRow({
+          table: ChatItemCollectionName,
+          row: {
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            sourceType: ChatSourceTypeEnum.app,
+            appId: new Types.ObjectId(appId),
+            chatId: 'chat-points-bad',
+            dataId: 'pts-bad',
+            obj: ChatRoleEnum.AI,
+            value: [],
+            responseData: [{ totalPoints: 'not-a-number' }],
+            deleteTime: null
+          }
+        });
+        await expect(
+          repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad']
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.aggregateAppLogExportStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad'],
+            needResponseTime: false,
+            needPoints: true,
+            needFeedback: false,
+            needCustomFeedback: false,
+            needAnnotated: false
+          })
+        ).rejects.toThrow();
       });
 
       it('enforces atomic Workflow Builder version CAS and task reference queries', async () => {

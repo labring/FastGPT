@@ -5,11 +5,8 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
-import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
-import {
-  WorkflowBuilderVersionSchema,
-  type WorkflowBuilderVersion
-} from '@fastgpt/global/core/workflow/builder/type';
+import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
+import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
 import {
   ClientInteractiveCardSchema,
   InteractiveCardStatusSchema,
@@ -81,8 +78,8 @@ const TolerantEntityIdStringSchema = z.unknown().transform((value) => String(val
 
 /**
  * 聊天消息完整读模型基准 Schema（读宽写严）：
- * - 历史 App 记录可能缺失 `sourceType` 或显式存为 `null`，读出口统一归约为 `ChatSourceTypeEnum.app`，
- *   并与服务端过滤条件对称；
+ * - 历史 App 记录可能缺失 `sourceType`，读出口安全归约为 `ChatSourceTypeEnum.app`；
+ *   查询谓词仍保持与基线一致（仅匹配 `'app'` 与缺失 `sourceType`，不匹配显式 `null`）；
  * - 保留 `deleteTime`、`userGoodFeedback`、`userBadFeedback`、`responseData` 的 `null` vs `undefined` 三态，
  *   配合 `omitUndefinedFields` 还原 MongoDB `.lean()` 稀疏键语义；
  * - `value` 保持原始 JSON 数组由业务读边界按需归一化与降级，不因单条旧子项脏值阻断整页历史读取；
@@ -217,20 +214,22 @@ export const ChatItemLogPushReadSchema = z
   }));
 export type ChatItemLogPushDTO = z.infer<typeof ChatItemLogPushReadSchema>;
 
-/** 交互续跑原位合并所需的 AI 消息窄 Read Schema（隔离无关历史反馈与内联响应字段）。 */
+/** 交互续跑原位合并所需的 AI 消息窄 Read Schema（隔离无关历史反馈与内联响应字段，保留乐观并发版本号）。 */
 export const ChatItemInteractiveUpdateReadSchema = z
   .object({
     _id: EntityIdSchema,
     obj: ChatItemRoleSchema,
+    version: z.number().int().nonnegative().nullable(),
     value: nullishToDefault(z.array(z.unknown()), () => []),
     customFeedbacks: LooseStringArrayReadSchema.optional().catch(undefined),
     citeCollectionIds: StringifiedIdArrayReadSchema.optional().catch(undefined),
     memories: PlainRecordSchema.optional().catch(undefined),
     durationSeconds: z.number().optional().catch(undefined)
   })
-  .transform(({ _id, obj, value, ...rest }) => ({
+  .transform(({ _id, obj, version, value, ...rest }) => ({
     _id,
     obj,
+    version,
     value,
     ...omitUndefinedFields(rest)
   }));
@@ -453,10 +452,6 @@ export type UpdateInteractiveChatItemWriteInput = z.input<
   typeof UpdateInteractiveChatItemWriteSchema
 >;
 
-/** 管理员标注写契约。 */
-export const UpdateAdminFeedbackWriteSchema = AdminFbkSchema;
-export type UpdateAdminFeedbackWriteInput = z.input<typeof UpdateAdminFeedbackWriteSchema>;
-
 /** 用户赞踩反馈写契约（保留 `undefined` 清除 / `null` 显式置空 / 字符串写入三态）。 */
 export const UpdateUserFeedbackWriteSchema = z.object({
   userGoodFeedback: z.string().nullish(),
@@ -478,9 +473,6 @@ export const UpdateInteractiveCardStatusWriteSchema = z.object({
   toStatus: InteractiveCardStatusSchema,
   pendingInterruptCount: z.number().int().positive().optional()
 });
-
-/** Workflow Builder 版本写契约（复用全局单一事实源）。 */
-export const ChatItemWorkflowBuilderVersionWriteSchema = WorkflowBuilderVersionSchema;
 
 export type ChatItemSourceScope = {
   sourceType: ChatSourceTypeEnum;
@@ -718,10 +710,16 @@ export type ChatItemRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
-  /** 原位更新交互续跑合并后的 AI 消息字段（仅写入本次变更字段）。 */
+  /**
+   * 原位原子更新交互续跑合并后的 AI 消息字段（仅写入本次变更字段）：
+   * - `expectedVersion` 为非负整数时原子校验并递增版本；
+   * - `expectedVersion` 为 `null` 时仅匹配未带版本号的历史记录并初始化版本为 `1`；
+   * - 版本冲突或记录已被硬删除时返回 `false`。
+   */
   updateInteractiveAiItem: (
     params: {
       id: string;
+      expectedVersion: number | null;
       data: UpdateInteractiveChatItemWriteInput;
     } & DbWriteOptions
   ) => Promise<boolean>;

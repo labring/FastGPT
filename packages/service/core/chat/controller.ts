@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChat } from './chatSchema';
@@ -22,7 +23,7 @@ import {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
-import { adaptProjectedChatItemToMini, normalizeChatItemsInteractive } from './interactiveCard';
+import { assertCompleteProjectedChatItem, normalizeChatItemsInteractive } from './interactiveCard';
 
 const SELECTABLE_FIELD_MAP = new Map<string, ChatItemSelectableField>(
   CHAT_ITEM_SELECTABLE_FIELDS.map((field) => [field, field])
@@ -62,10 +63,43 @@ const persistedAdminFeedbackRawSchema = z.object({
 
 export type ChatItemNodeResponseMode = 'none' | 'preview' | 'full';
 
+export type GetChatItemsParams<TField extends string = string> = {
+  includeDeleted?: boolean;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId?: string;
+  field: TField;
+  limit: number;
+  nodeResponseMode?: ChatItemNodeResponseMode;
+
+  offset?: number;
+  initialId?: string;
+  prevId?: string;
+  nextId?: string;
+  /** 公开链式分页补齐轮次，避免同轮 Human/AI 被不同页截断；其他内部读取保持原条数语义。 */
+  completeRound?: boolean;
+  includeInternalContext?: boolean;
+};
+
+export type GetChatItemsResult<THistory> = {
+  histories: THistory[];
+  total: number;
+  hasMorePrev: boolean;
+  hasMoreNext: boolean;
+};
+
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
  * 恢复模式读取压缩点之后的完整历史，普通分页始终按消息 _id 排序。
  */
+export async function getChatItems(
+  params: GetChatItemsParams<
+    `${string}obj${string}value${string}` | `${string}value${string}obj${string}`
+  >
+): Promise<GetChatItemsResult<ChatItemMiniType>>;
+export async function getChatItems(
+  params: GetChatItemsParams
+): Promise<GetChatItemsResult<ChatItemProjectedDTO>>;
 export async function getChatItems({
   includeDeleted = false,
   sourceType,
@@ -81,28 +115,9 @@ export async function getChatItems({
   nextId,
   completeRound = false,
   includeInternalContext = offset === 0 && limit === 0
-}: {
-  includeDeleted?: boolean;
-  sourceType: ChatSourceTypeEnum;
-  sourceId: string;
-  chatId?: string;
-  field: string;
-  limit: number;
-  nodeResponseMode?: ChatItemNodeResponseMode;
-
-  offset?: number;
-  initialId?: string;
-  prevId?: string;
-  nextId?: string;
-  /** 公开链式分页补齐轮次，避免同轮 Human/AI 被不同页截断；其他内部读取保持原条数语义。 */
-  completeRound?: boolean;
-  includeInternalContext?: boolean;
-}): Promise<{
-  histories: ChatItemMiniType[];
-  total: number;
-  hasMorePrev: boolean;
-  hasMoreNext: boolean;
-}> {
+}: GetChatItemsParams): Promise<
+  GetChatItemsResult<ChatItemMiniType> | GetChatItemsResult<ChatItemProjectedDTO>
+> {
   /**
    * 归一化历史持久化的管理员标注数据：兼容旧字段名（dataId/kbId/content）与缺失 collectionId，
    * 避免存量记录阻断整页会话读取。
@@ -135,7 +150,7 @@ export async function getChatItems({
   /**
    * 读取时校验交互回复、管理员标注和计划展示数据；无效数据按降级处理，不阻断整页历史读取。
    */
-  const normalizePersistedAgentData = (histories: ChatItemMiniType[]) => {
+  const normalizePersistedAgentData = (histories: ChatItemProjectedDTO[]) => {
     histories.forEach((item) => {
       if (item.obj === ChatRoleEnum.AI && item.adminFeedback !== undefined) {
         const normalizedFeedback = normalizePersistedAdminFeedback(item.adminFeedback);
@@ -146,10 +161,11 @@ export async function getChatItems({
         }
       }
 
-      if (!item.value) return;
+      if (!Array.isArray(item.value)) return;
 
       if (item.obj === ChatRoleEnum.Human) {
         item.value.forEach((value) => {
+          if (!isPlainRecord(value)) return;
           // 旧记录不能阻断整页历史读取；只移除无效交互信息，保留正文且不写回数据库。
           if (
             value.select !== undefined &&
@@ -164,18 +180,21 @@ export async function getChatItems({
       if (item.obj !== ChatRoleEnum.AI) return;
 
       item.value.forEach((value) => {
+        if (!isPlainRecord(value)) return;
         if (!includeInternalContext) delete value.inputContext;
-        if (!includeInternalContext && value.tools) {
+        if (!includeInternalContext && Array.isArray(value.tools)) {
           value.tools = value.tools.map((tool) => {
-            if (!tool.internalOnly) return tool;
+            if (!isPlainRecord(tool) || !tool.internalOnly) return tool;
             const { content: _content, ...publicTool } = tool;
             return { ...publicTool, params: '', response: '', hideDetails: true };
           });
         }
-        if (!includeInternalContext && value.toolResponses) {
-          value.toolResponses = value.toolResponses.map(
-            ({ content: _content, ...response }) => response
-          );
+        if (!includeInternalContext && Array.isArray(value.toolResponses)) {
+          value.toolResponses = value.toolResponses.map((response) => {
+            if (!isPlainRecord(response)) return response;
+            const { content: _content, ...publicResponse } = response;
+            return publicResponse;
+          });
         }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
@@ -188,7 +207,7 @@ export async function getChatItems({
         }
 
         logger.warn('Failed to parse persisted agent plan', {
-          planId: value.plan.planId,
+          planId: isPlainRecord(value.plan) ? value.plan.planId : undefined,
           issues: parsedPlan.error.issues
         });
         value.plan = undefined;
@@ -502,11 +521,10 @@ export async function getChatItems({
     };
   })();
 
-  const projectedHistories = histories.map(adaptProjectedChatItemToMini);
-  normalizePersistedAgentData(projectedHistories);
-  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段）。
+  normalizePersistedAgentData(histories);
+  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段并保留全部投影键）。
   const normalizedHistories = normalizeChatItemsInteractive({
-    histories: projectedHistories,
+    histories,
     hasMoreNext
   });
 
@@ -565,7 +583,16 @@ export async function getChatItems({
     }
   }
 
-  return { histories: normalizedHistories, total, hasMorePrev, hasMoreNext };
+  const hasCompleteMessageFields =
+    selectableFields.includes('obj') && selectableFields.includes('value');
+  return {
+    histories: hasCompleteMessageFields
+      ? normalizedHistories.map(assertCompleteProjectedChatItem)
+      : normalizedHistories,
+    total,
+    hasMorePrev,
+    hasMoreNext
+  };
 }
 
 /**

@@ -45,6 +45,8 @@ export type ChatItemMongoDoc = {
   adminFeedback?: ChatItemAdminFeedbackMongoDoc;
   isFeedbackRead?: boolean;
   deleteTime?: Date | null;
+  /** 承载交互续跑数组乐观并发锁版本，与旧 Mongoose 默认 versionKey 双向互操作。 */
+  __v?: number;
   /** @deprecated nodeResponses 已迁移到 chat_item_responses；保留 schema path 仅避免历史数据被误清理。 */
   [DispatchNodeResponseKeyEnum.nodeResponse]?: unknown[] | null;
 };
@@ -66,8 +68,8 @@ const ChatItemMongoSchema = new Schema<ChatItemMongoDoc>(
       ref: 'users'
     },
     chatId: {
-      type: String,
-      required: true
+      // 基线 Schema 误写为 require: true（Mongoose 未注册必填校验），物理层保持原校验语义，非空约束留在 CreateChatItemWriteSchema。
+      type: String
     },
     sourceType: {
       type: String,
@@ -75,8 +77,8 @@ const ChatItemMongoSchema = new Schema<ChatItemMongoDoc>(
       required: true
     },
     dataId: {
+      // 基线 Schema 误写为 require: true（Mongoose 未注册必填校验），物理层保持原校验语义，非空约束留在 CreateChatItemWriteSchema。
       type: String,
-      required: true,
       default: () => getNanoid(24)
     },
     // 历史物理字段名，业务语义为 sourceId；App 场景才是真实 appId。
@@ -133,7 +135,7 @@ const ChatItemMongoSchema = new Schema<ChatItemMongoDoc>(
     }
   },
   {
-    versionKey: false
+    timestamps: false
   }
 );
 

@@ -19,6 +19,7 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
+  clearChatItemCollection,
   countChatItemDocs,
   findChatItemDocs,
   findOneChatItemDoc,
@@ -182,6 +183,7 @@ describe('pushChatRecords', () => {
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(chatItemRepoOverrides);
     serviceEnv.CHAT_LOG_URL = originalChatLogUrl;
     serviceEnv.CHAT_LOG_INTERVAL = originalChatLogInterval;
     serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = originalChatLogSourceIdPrefix;
@@ -2635,6 +2637,313 @@ describe('pushChatRecords', () => {
       const aiRecord = records.histories.find((item) => item.obj === ChatRoleEnum.AI);
 
       expect(aiRecord?.responseData?.map((item) => item.id)).toEqual(['existing-root', 'new-root']);
+    });
+
+    it('aborts transaction without overwriting committed continuation when interactive item snapshot is stale', async () => {
+      const chatId = 'interactive-stale-snapshot-chat';
+      const dataId = 'stale-ai-1';
+      await pushChatRecords(
+        createMockProps(
+          {
+            chatId,
+            workflowRuntimeSummary: {
+              citeCollectionIds: [],
+              responseIds: [],
+              finishedNodeIds: [],
+              hasLoopRunBreak: false,
+              hasToolStop: false,
+              hasNestedEnd: false,
+              errorCount: 0,
+              totalPoints: 1,
+              llmInputTokens: 10,
+              llmOutputTokens: 20
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-stale-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'go', value: 'Go' }] }
+        }
+      });
+
+      await injectRepo(ChatItemRepoToken).createMany({
+        items: [
+          {
+            teamId: testTeamId,
+            tmbId: testTmbId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId,
+            dataId,
+            obj: ChatRoleEnum.AI,
+            value: [{ interactive: card }]
+          }
+        ]
+      });
+
+      const loserFileKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/loser.md`;
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: S3Buckets.private,
+        minioKey: loserFileKey,
+        expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+      });
+
+      // 两次续跑均先读出同一版本快照（version=0），再顺序提交以复现并发过期快照写保护。
+      let firstReadResolve!: () => void;
+      const firstReadPromise = new Promise<void>((resolve) => {
+        firstReadResolve = resolve;
+      });
+      let bothReadResolve!: () => void;
+      const bothReadPromise = new Promise<void>((resolve) => {
+        bothReadResolve = resolve;
+      });
+      let firstCommittedResolve!: () => void;
+      const firstCommittedPromise = new Promise<void>((resolve) => {
+        firstCommittedResolve = resolve;
+      });
+      let readCount = 0;
+
+      const realRepo = injectRepo(ChatItemRepoToken);
+      const realFindActiveAi = realRepo.findActiveAiForInteractiveUpdate.bind(realRepo);
+
+      chatItemRepoOverrides.findActiveAiForInteractiveUpdate = async (params) => {
+        const snapshot = await realFindActiveAi(params);
+        readCount += 1;
+        if (readCount === 1) {
+          // 显式等待首个调用完成读快照后再发起第二个并发调用，避免微任务调度反超造成自等待死锁。
+          firstReadResolve();
+          await bothReadPromise;
+        } else {
+          bothReadResolve();
+          await firstCommittedPromise;
+        }
+        return snapshot;
+      };
+
+      try {
+        const firstPromise = updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Go' } }] },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: [{ text: { content: 'winner-reply' } }]
+              },
+              durationSeconds: 1.5,
+              workflowRuntimeSummary: {
+                citeCollectionIds: [],
+                responseIds: [],
+                finishedNodeIds: [],
+                hasLoopRunBreak: false,
+                hasToolStop: false,
+                hasNestedEnd: false,
+                errorCount: 0,
+                totalPoints: 2,
+                llmInputTokens: 5,
+                llmOutputTokens: 7
+              }
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint,
+          answeringInterrupt
+        }).finally(() => {
+          firstCommittedResolve();
+        });
+
+        await firstReadPromise;
+
+        const secondPromise = updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [
+                  { text: { content: 'Go' } },
+                  {
+                    file: {
+                      type: ChatFileTypeEnum.file,
+                      name: 'loser.md',
+                      url: 'https://example.com/loser',
+                      key: loserFileKey
+                    }
+                  }
+                ]
+              },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: [{ text: { content: 'loser-reply' } }]
+              },
+              durationSeconds: 9.5,
+              workflowRuntimeSummary: {
+                citeCollectionIds: [],
+                responseIds: [],
+                finishedNodeIds: [],
+                hasLoopRunBreak: false,
+                hasToolStop: false,
+                hasNestedEnd: false,
+                errorCount: 1,
+                totalPoints: 99,
+                llmInputTokens: 100,
+                llmOutputTokens: 200
+              }
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint,
+          answeringInterrupt
+        });
+
+        await expect(firstPromise).resolves.toBeUndefined();
+        await expect(secondPromise).rejects.toThrow(/version conflict or deleted/);
+      } finally {
+        firstReadResolve();
+        bothReadResolve();
+        firstCommittedResolve();
+        resetDalRepoOverrides(chatItemRepoOverrides);
+      }
+
+      const savedAi = await findOneChatItemDoc({ appId: testAppId, chatId, dataId });
+      expect(savedAi?.value).toEqual([
+        {
+          interactive: expect.objectContaining({ status: 'submitted' })
+        },
+        { text: { content: 'winner-reply' } }
+      ]);
+      expect(savedAi?.durationSeconds).toBe(1.5);
+
+      const savedChat = await MongoChat.findOne({ appId: testAppId, chatId }).lean();
+      expect(savedChat?.summary).toMatchObject({
+        llmInputTokens: 15,
+        llmOutputTokens: 27
+      });
+      expect(savedChat?.errorCount ?? 0).toBe(0);
+
+      // 失败方未转正附件且未重复累加应用日志桶
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [loserFileKey]
+        })
+      ).toEqual([loserFileKey]);
+      const buckets = await findAppChatLogDocs({ appId: testAppId, chatId });
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]).toMatchObject({
+        totalPoints: 3,
+        totalInputTokens: 15,
+        totalOutputTokens: 27,
+        errorCount: 0
+      });
+    });
+
+    it('aborts transaction and skips side effects when interactive item is hard-deleted after read', async () => {
+      const chatId = 'interactive-hard-delete-race-chat';
+      const dataId = 'deleted-ai-1';
+
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-del-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'go', value: 'Go' }] }
+        }
+      });
+
+      await createAiChatItem(chatId, dataId, [{ interactive: card }]);
+
+      const fileKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/abort.md`;
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: S3Buckets.private,
+        minioKey: fileKey,
+        expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+      });
+
+      const realRepo = injectRepo(ChatItemRepoToken);
+      const realFindActiveAi = realRepo.findActiveAiForInteractiveUpdate.bind(realRepo);
+
+      chatItemRepoOverrides.findActiveAiForInteractiveUpdate = async (params) => {
+        const snapshot = await realFindActiveAi(params);
+        await clearChatItemCollection({ appId: testAppId, chatId });
+        delete chatItemRepoOverrides.findActiveAiForInteractiveUpdate;
+        return snapshot;
+      };
+
+      try {
+        await expect(
+          updateInteractiveChat({
+            ...createMockProps(
+              {
+                chatId,
+                userContent: {
+                  obj: ChatRoleEnum.Human,
+                  value: [
+                    { text: { content: 'Go' } },
+                    {
+                      file: {
+                        type: ChatFileTypeEnum.file,
+                        name: 'abort.md',
+                        url: 'https://example.com/abort',
+                        key: fileKey
+                      }
+                    }
+                  ]
+                },
+                aiContent: {
+                  obj: ChatRoleEnum.AI,
+                  value: [{ text: { content: 'should-not-commit' } }]
+                },
+                variables: { leaked: true },
+                durationSeconds: 4,
+                workflowRuntimeSummary: {
+                  citeCollectionIds: [],
+                  responseIds: [],
+                  finishedNodeIds: [],
+                  hasLoopRunBreak: false,
+                  hasToolStop: false,
+                  hasNestedEnd: false,
+                  errorCount: 1,
+                  totalPoints: 10,
+                  llmInputTokens: 50,
+                  llmOutputTokens: 60
+                }
+              },
+              { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+            ),
+            activeCheckpoint,
+            answeringInterrupt
+          })
+        ).rejects.toThrow(/version conflict or deleted/);
+      } finally {
+        resetDalRepoOverrides(chatItemRepoOverrides);
+      }
+
+      // 事务回滚：MongoChat、S3 TTL、WorkflowCheckpoint 与 AppChatLog 均未产生副作用
+      const chatDoc = await MongoChat.findOne({ appId: testAppId, chatId }).lean();
+      expect(chatDoc).toBeTruthy();
+      expect(chatDoc?.variables).toEqual({});
+      expect(chatDoc?.summary).toMatchObject({ llmInputTokens: 0, llmOutputTokens: 0 });
+      expect(chatDoc?.errorCount ?? 0).toBe(0);
+
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [fileKey]
+        })
+      ).toEqual([fileKey]);
+
+      const activeCkpt = await findActiveCkpt(chatId);
+      expect(activeCkpt?.pendingInterrupts[0]?.interruptId).toBe('int-del-1');
+      expect(await findAppChatLogDocs({ appId: testAppId, chatId })).toEqual([]);
     });
   });
 });

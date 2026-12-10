@@ -269,7 +269,13 @@ describe('getChatItems', () => {
         }
         const label = (item: { value: unknown }) => JSON.stringify(item.value);
         const expected = items.map(label);
-        const options = { ...chatSource(), chatId, field: 'obj value', limit, completeRound: true };
+        const options = {
+          ...chatSource(),
+          chatId,
+          field: 'obj value' as const,
+          limit,
+          completeRound: true
+        };
         const backwards: string[] = [];
         let page = await getChatItems(options);
         let steps = 0;
@@ -665,6 +671,7 @@ describe('getChatItems', () => {
       expect(result.histories[0].obj).toBeDefined();
       // Should not have other optional fields
       expect(result.histories[0].value).toBeUndefined();
+      expect(Object.hasOwn(result.histories[0], 'value')).toBe(false);
     });
   });
 
@@ -716,6 +723,35 @@ describe('getChatItems', () => {
       if (aiHistory && aiHistory.obj === ChatRoleEnum.AI) {
         expect(aiHistory.customFeedbacks).toEqual(['good', 'helpful']);
       }
+    });
+
+    it('preserves projected feedback fields on Human rows without dropping sparse keys', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'human-fb-row',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Human question' } }],
+        userGoodFeedback: 'human-good'
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value userGoodFeedback'
+      });
+
+      const humanHistory = result.histories.find((h) => h.dataId === 'human-fb-row');
+      expect(humanHistory).toMatchObject({
+        obj: ChatRoleEnum.Human,
+        userGoodFeedback: 'human-good'
+      });
     });
   });
 
