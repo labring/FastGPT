@@ -23,6 +23,9 @@ export const ModelIssueStatusWriteSchema = strictEnum(modelIssueStatuses, {
 export const datasetModelSlotValues = ['agent', 'vlm', 'embedding'] as const;
 export type DatasetModelSlot = (typeof datasetModelSlotValues)[number];
 const DatasetModelSlotSchema = fallbackEnum(datasetModelSlotValues);
+export const DatasetModelSlotWriteSchema = strictEnum(datasetModelSlotValues, {
+  reason: '模型槽位决定替换和持久化的位置，必须拒绝未知值'
+});
 
 export const appReplaceableModelTypes = [
   ModelTypeEnum.llm,

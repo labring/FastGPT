@@ -9,6 +9,7 @@ import {
 import { ModelScopeEnum } from '../../../../core/ai/constants';
 import {
   datasetModelSlotValues,
+  DatasetModelSlotWriteSchema,
   modelIssueStatuses,
   ModelIssueStatusReadSchema,
   ModelIssueStatusWriteSchema,
@@ -312,14 +313,10 @@ const PersonalDatasetReplacementItemSchema = z.object({
       z
         .object({
           ...PersonalModelReplacementFields,
-          slot: strictEnum(datasetModelSlotValues, {
-            reason: '指定槽位必须精确匹配，非法值不能退化成写入所有兼容槽位'
+          slot: DatasetModelSlotWriteSchema.optional().meta({
+            example: 'vlm',
+            description: '指定槽位，省略时匹配该知识库中引用源模型且类型兼容的槽位'
           })
-            .optional()
-            .meta({
-              example: 'vlm',
-              description: '指定槽位，省略时匹配该知识库中引用源模型且类型兼容的槽位'
-            })
         })
         .refine(differentPersonalModelIds, differentModelIdsError)
     )
