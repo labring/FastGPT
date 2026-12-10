@@ -7,7 +7,11 @@ import {
   HStack,
   ModalBody,
   Checkbox,
-  ModalFooter
+  ModalFooter,
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  Portal
 } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
@@ -87,6 +91,26 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
     }
   );
 
+  const moreButton = (
+    <IconButton
+      variant={'whitePrimary'}
+      size={'mdSquare'}
+      icon={<MyIcon name={'more'} w={'18px'} />}
+      aria-label={t('common:More')}
+    />
+  );
+  const exportConfig = (
+    <ExportConfigPopover
+      appType={appDetail.type}
+      appName={appDetail.name}
+      appIntro={appDetail.intro}
+      {...(getWorkflowData ? { getWorkflowData } : { appForm })}
+      trigger={getWorkflowData ? 'click' : undefined}
+      filterSensitiveInfo={filterSensitiveInfo}
+      onFilterSensitiveInfoChange={setFilterSensitiveInfo}
+    />
+  );
+
   return (
     <>
       {/* basic info */}
@@ -133,58 +157,62 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
                 onClick={onOpenInfoEdit}
               />
             )}
-            {appDetail.permission.isOwner && (
-              <MyMenu
-                size={'xs'}
-                Button={
-                  <IconButton
-                    variant={'whitePrimary'}
-                    size={'mdSquare'}
-                    icon={<MyIcon name={'more'} w={'18px'} />}
-                    aria-label={'more'}
-                  />
-                }
-                menuList={[
-                  {
-                    children: [
-                      {
-                        label: (
-                          <Flex>
-                            <ExportConfigPopover
-                              appType={appDetail.type}
-                              appName={appDetail.name}
-                              appIntro={appDetail.intro}
-                              {...(getWorkflowData ? { getWorkflowData } : { appForm })}
-                              filterSensitiveInfo={filterSensitiveInfo}
-                              onFilterSensitiveInfoChange={setFilterSensitiveInfo}
-                            />
-                          </Flex>
-                        )
-                      },
-                      ...(form2WorkflowFn
-                        ? [
-                            {
-                              icon: 'core/app/type/workflow',
-                              label: t('app:transition_to_workflow'),
-                              onClick: () => setTransitionCreateNew(true)
-                            }
-                          ]
-                        : [])
-                    ]
-                  },
-                  {
-                    children: [
-                      {
-                        icon: 'delete',
-                        type: 'danger',
-                        label: t('common:Delete'),
-                        onClick: onDelApp
-                      }
-                    ]
-                  }
-                ]}
-              />
-            )}
+            {appDetail.permission.isOwner &&
+              (getWorkflowData ? (
+                <Popover placement={'bottom-end'} isLazy>
+                  {({ onClose }) => (
+                    <>
+                      <PopoverTrigger>{moreButton}</PopoverTrigger>
+                      <Portal>
+                        <PopoverContent w={'fit-content'} p={1.5}>
+                          {exportConfig}
+                          <Button
+                            variant={'ghost'}
+                            size={'sm'}
+                            px={2}
+                            justifyContent={'flex-start'}
+                            color={'red.600'}
+                            leftIcon={<MyIcon name={'delete'} w={'16px'} />}
+                            onClick={() => {
+                              onClose();
+                              onDelApp();
+                            }}
+                          >
+                            {t('common:Delete')}
+                          </Button>
+                        </PopoverContent>
+                      </Portal>
+                    </>
+                  )}
+                </Popover>
+              ) : (
+                <MyMenu
+                  size={'xs'}
+                  Button={moreButton}
+                  menuList={[
+                    {
+                      children: [
+                        { label: <Flex>{exportConfig}</Flex> },
+                        {
+                          icon: 'core/app/type/workflow',
+                          label: t('app:transition_to_workflow'),
+                          onClick: () => setTransitionCreateNew(true)
+                        }
+                      ]
+                    },
+                    {
+                      children: [
+                        {
+                          icon: 'delete',
+                          type: 'danger',
+                          label: t('common:Delete'),
+                          onClick: onDelApp
+                        }
+                      ]
+                    }
+                  ]}
+                />
+              ))}
           </HStack>
         </Flex>
 

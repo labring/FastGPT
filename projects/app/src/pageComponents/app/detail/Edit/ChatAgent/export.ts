@@ -1,5 +1,5 @@
 import { cloneDeep } from 'lodash-es';
-import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
+import { getSecretReferenceValue, parseSecretValue } from '@fastgpt/global/common/secret/utils';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { getWorkflowSecretInputKind } from '@fastgpt/global/common/workflow/input';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
@@ -94,15 +94,15 @@ const filterToolForExport = (tool: SelectedToolItemType) => {
     // 失效工具序列化使用持久化 config，不读取完整 inputs。
     const config = tool.config;
     if (!config) return;
-    if (NodeInputKeyEnum.systemInputConfig in config) {
-      config[NodeInputKeyEnum.systemInputConfig] = filterSystemConfig(
-        config[NodeInputKeyEnum.systemInputConfig]
-      );
-    }
-    if (NodeInputKeyEnum.headerSecret in config) {
-      config[NodeInputKeyEnum.headerSecret] = filterHeaderSecrets(
-        config[NodeInputKeyEnum.headerSecret]
-      );
+    for (const [key, value] of Object.entries(config)) {
+      if (key === NodeInputKeyEnum.systemInputConfig) {
+        config[key] = filterSystemConfig(value);
+      } else if (key === NodeInputKeyEnum.headerSecret) {
+        config[key] = filterHeaderSecrets(value);
+      } else if (isPlainRecord(value) && 'secret' in value && parseSecretValue(value)) {
+        // 加密包装能确认凭据身份。缺少输入定义时，单独的 { value } 也可能是业务参数。
+        delete config[key];
+      }
     }
     return;
   }

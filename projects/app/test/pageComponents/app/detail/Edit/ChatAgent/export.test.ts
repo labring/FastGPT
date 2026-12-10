@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildAgentExportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/export';
+import { parseDashboardImportConfig } from '@/pageComponents/dashboard/agent/utils/appTemplateParse';
 import { filterSensitiveChatConfig } from '@/web/core/workflow/utils';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
@@ -140,6 +142,9 @@ const createForm = () => {
       config: {
         priority: 'low',
         business: { value: 'ordinary' },
+        savedPassword: { secret: 'saved-password' },
+        legacyPassword: legacySecret,
+        passwordReference: reference,
         [NodeInputKeyEnum.systemInputConfig]: { type: 'manual', value: headers },
         [NodeInputKeyEnum.headerSecret]: headers
       },
@@ -184,7 +189,7 @@ const createForm = () => {
 };
 
 const getAgentInput = (
-  workflow: ReturnType<typeof buildAgentExportWorkflow>,
+  workflow: Pick<ReturnType<typeof buildAgentExportWorkflow>, 'nodes'>,
   key: NodeInputKeyEnum
 ): unknown =>
   workflow.nodes
@@ -217,7 +222,7 @@ describe('Agent V2 export', () => {
     expect(workflow.chatConfig.variables).toEqual(form.chatConfig.variables);
   });
 
-  it('filters a copy before serializing sparse tools and keeps reference and ordinary settings', () => {
+  it('filters a copy and reimports the export with references and ordinary settings', async () => {
     const form = createForm();
     const originalForm = structuredClone(form);
     const workflow = buildAgentExportWorkflow({ appForm: form, filterSensitiveInfo: true, t });
@@ -262,6 +267,7 @@ describe('Agent V2 export', () => {
         config: {
           priority: 'low',
           business: { value: 'ordinary' },
+          passwordReference: reference,
           [NodeInputKeyEnum.systemInputConfig]: { type: 'manual', value: { reference } },
           [NodeInputKeyEnum.headerSecret]: { reference }
         },
@@ -275,7 +281,8 @@ describe('Agent V2 export', () => {
       }
     ]);
 
-    expect(filterSensitiveChatConfig(workflow.chatConfig).variables).toEqual([
+    const chatConfig = filterSensitiveChatConfig(workflow.chatConfig);
+    expect(chatConfig.variables).toEqual([
       { key: 'static', label: 'Static', type: VariableInputEnum.password, description: '' },
       {
         key: 'linked',
@@ -292,6 +299,13 @@ describe('Agent V2 export', () => {
         defaultValue: 'Guest'
       }
     ]);
+    const { appType, workflow: imported } = await parseDashboardImportConfig({
+      config: JSON.parse(JSON.stringify({ ...workflow, chatConfig, type: AppTypeEnum.chatAgent })),
+      scene: 'agent',
+      t
+    });
+    expect(appType).toBe(AppTypeEnum.chatAgent);
+    expect(getAgentInput(imported, NodeInputKeyEnum.datasetParams)).toEqual(exportedDatasetParams);
     expect(form).toEqual(originalForm);
   });
 });

@@ -11,13 +11,12 @@ import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge'
 import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
 import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
-import { validateAgentImportNodes } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
+import { validateAgentImportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { TFunction } from 'next-i18next';
 
 export type JsonImportModalScene = 'agent' | 'tool';
 
@@ -38,19 +37,10 @@ const supportedImportAppTypes = [
 type SupportedImportAppType = (typeof supportedImportAppTypes)[number];
 type WorkflowImportAppType = Exclude<SupportedImportAppType, AppTypeEnum.simple>;
 
-const workflowImportRules: Record<
-  WorkflowImportAppType,
-  {
-    requiredNodeTypes: readonly FlowNodeTypeEnum[];
-    validateNodes?: (nodes: StoreNodeItemType[], t: TFunction) => void;
-  }
-> = {
-  [AppTypeEnum.chatAgent]: {
-    requiredNodeTypes: [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.agent],
-    validateNodes: validateAgentImportNodes
-  },
-  [AppTypeEnum.workflow]: { requiredNodeTypes: [FlowNodeTypeEnum.workflowStart] },
-  [AppTypeEnum.workflowTool]: { requiredNodeTypes: [FlowNodeTypeEnum.pluginInput] }
+const requiredWorkflowImportNodes: Record<WorkflowImportAppType, readonly FlowNodeTypeEnum[]> = {
+  [AppTypeEnum.chatAgent]: [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.agent],
+  [AppTypeEnum.workflow]: [FlowNodeTypeEnum.workflowStart],
+  [AppTypeEnum.workflowTool]: [FlowNodeTypeEnum.pluginInput]
 };
 
 type ParsedImportConfig = {
@@ -314,7 +304,7 @@ const parseWorkflowLikeImportConfig = async ({
   t: any;
 }): Promise<ImportWorkflowConfig> => {
   const { nodes } = config;
-  const { requiredNodeTypes, validateNodes } = workflowImportRules[appType];
+  const requiredNodeTypes = requiredWorkflowImportNodes[appType];
   if (
     !Array.isArray(nodes) ||
     !requiredNodeTypes.every((type) =>
@@ -325,18 +315,22 @@ const parseWorkflowLikeImportConfig = async ({
   }
 
   const workflow = {
-    nodes: nodes as StoreNodeItemType[],
-    edges: Array.isArray(config.edges) ? (config.edges as StoreEdgeItemType[]) : [],
-    chatConfig: (config.chatConfig ?? {}) as AppChatConfigType,
+    nodes,
+    edges: Array.isArray(config.edges) ? config.edges : [],
+    chatConfig: config.chatConfig ?? {},
     ...(Array.isArray(config.referenceSnapshots)
-      ? { referenceSnapshots: config.referenceSnapshots as WorkflowReferenceSnapshot[] }
+      ? { referenceSnapshots: config.referenceSnapshots }
       : {})
   };
 
-  if (!migrateWorkflow && !validateNodes) return workflow;
-  const migrated = migrateWorkflowToCurrent(workflow);
-  validateNodes?.(migrated.nodes, t);
-  return migrated;
+  if (migrateWorkflow || appType === AppTypeEnum.chatAgent) {
+    const migrated = migrateWorkflowToCurrent(workflow);
+    if (appType === AppTypeEnum.chatAgent) validateAgentImportWorkflow(migrated, t);
+    return migrated;
+  }
+
+  // 历史工作流和工具仍由创建接口迁移，保留原始字段。
+  return workflow as ImportWorkflowConfig;
 };
 
 /**

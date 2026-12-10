@@ -698,6 +698,21 @@ describe('Agent V2 JSON import', () => {
   );
 
   it.each([
+    { key: NodeInputKeyEnum.sandboxEntrypoint, value: 123 },
+    { key: NodeInputKeyEnum.datasetParams, value: { datasets: 'not-an-array' } }
+  ])('rejects $key when it cannot be restored in the V2 editor', async ({ key, value }) => {
+    await expect(
+      parseDashboardImportConfig({
+        config: createAgentV2Config([
+          { key, value, label: '', renderTypeList: [FlowNodeInputTypeEnum.hidden] }
+        ]),
+        scene: 'agent',
+        t
+      })
+    ).rejects.toThrow('app:type_not_recognized');
+  });
+
+  it.each([
     {
       key: NodeInputKeyEnum.selectedTools,
       value: [{ id: 'systemTool-debug', source: 'debug:tmbId:local', config: {} }]
