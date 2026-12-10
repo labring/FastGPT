@@ -6,6 +6,7 @@ import type {
   ProviderMetasResponse,
   ChannelListItem
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
+import { ChannelStatusEnum } from '@fastgpt/global/core/ai/model/channel';
 import { getChannelProviders } from '@/web/core/ai/model/channel';
 
 const mocks = vi.hoisted(() => ({
@@ -113,5 +114,43 @@ describe('ChannelTable protocol display', () => {
   it('waits for metadata even when the channel list has finished loading', () => {
     mocks.loading = true;
     expect(render('team')).toContain('data-loading="true"');
+  });
+
+  it('renders neutral unknown status tag without interactive switch for ChannelStatusUnknown while keeping switches for known statuses', () => {
+    mocks.list = [
+      {
+        id: 1,
+        type: 1,
+        name: 'Enabled Channel',
+        models: [],
+        status: ChannelStatusEnum.ChannelStatusEnabled,
+        priority: 1,
+        relatedModelCount: 0
+      },
+      {
+        id: 2,
+        type: 1,
+        name: 'Disabled Channel',
+        models: [],
+        status: ChannelStatusEnum.ChannelStatusDisabled,
+        priority: 1,
+        relatedModelCount: 0
+      },
+      {
+        id: 3,
+        type: 1,
+        name: 'Unknown Channel',
+        models: [],
+        status: ChannelStatusEnum.ChannelStatusUnknown,
+        priority: 1,
+        relatedModelCount: 0
+      }
+    ];
+
+    const html = render('system');
+    expect(html).toContain('config_model:channel_status_unknown');
+    // 仅已知的 2 行渲染 Switch，未知状态行不渲染可切换开关
+    const switchMatches = html.match(/class="chakra-switch__input"/g) ?? [];
+    expect(switchMatches).toHaveLength(2);
   });
 });

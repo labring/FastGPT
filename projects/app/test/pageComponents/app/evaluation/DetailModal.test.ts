@@ -1,22 +1,33 @@
 import DetailModal from '@/pageComponents/app/evaluation/DetailModal';
-import React from 'react';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import type { evaluationType, listEvalItemsItem } from '@fastgpt/global/core/app/evaluation/type';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ detail: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  detail: vi.fn(),
+  items: [] as listEvalItemsItem[],
+  pollingIntervals: [] as Array<number | undefined>
+}));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({ useModelSummary: mocks.detail }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: () => ({ runAsync: vi.fn(), loading: false })
 }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
-  usePagination: () => ({
-    data: [],
-    Pagination: () => null,
-    pageSize: 10,
-    total: 0,
-    getData: vi.fn()
-  })
+  usePagination: (_fn: unknown, options?: { pollingInterval?: number }) => {
+    mocks.pollingIntervals.push(options?.pollingInterval);
+    return {
+      data: mocks.items,
+      Pagination: () => null,
+      pageSize: 10,
+      total: mocks.items.length,
+      getData: vi.fn()
+    };
+  }
 }));
 vi.mock('@fastgpt/web/components/common/MyModal', () => ({
   default: ({ children }: { children: React.ReactNode }) => children
@@ -27,26 +38,41 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
 }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
+  default: ({ Trigger }: { Trigger: React.ReactNode }) => Trigger
+}));
+
+const buildEvalDetail = (evalModelId?: string): evaluationType => ({
+  _id: 'eval',
+  name: 'Evaluation',
+  appId: 'app-1',
+  appAvatar: '',
+  appName: 'App',
+  executorAvatar: '',
+  executorName: 'User',
+  createTime: new Date(),
+  evalModelId,
+  evalModel: 'old-name',
+  completedCount: 0,
+  errorCount: 0,
+  totalCount: mocks.items.length
+});
 
 describe('evaluation model display', () => {
   beforeEach(() => {
     mocks.detail.mockReset().mockReturnValue({ loading: false, error: false });
+    mocks.items = [];
+    mocks.pollingIntervals = [];
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const render = (evalModelId?: string) =>
     renderToStaticMarkup(
       React.createElement(DetailModal, {
-        evalDetail: {
-          _id: 'eval',
-          name: 'Evaluation',
-          appName: 'App',
-          executorName: 'User',
-          createTime: new Date(),
-          evalModelId,
-          evalModel: 'old-name',
-          completedCount: 0,
-          errorCount: 0,
-          totalCount: 0
-        } as any,
+        evalDetail: buildEvalDetail(evalModelId),
         onClose: vi.fn(),
         fetchEvalList: vi.fn()
       })
@@ -77,4 +103,126 @@ describe('evaluation model display', () => {
       );
     }
   );
+
+  it('prioritizes unknown status over errorMessage to render neutral label and disable polling and mutations', async () => {
+    mocks.items = [
+      {
+        evalItemId: 'item-unknown-err',
+        evalId: 'eval',
+        question: 'Unknown status item',
+        expectedResponse: 'Expected',
+        response: 'Actual',
+        retry: 0,
+        status: undefined,
+        errorMessage: 'Future worker error detail'
+      }
+    ];
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const rafQueue: Array<FrameRequestCallback> = [];
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true
+    });
+    dom.window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    dom.window.cancelAnimationFrame = () => {};
+
+    const container = dom.window.document.getElementById('root')!;
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DetailModal, {
+            evalDetail: buildEvalDetail('id'),
+            onClose: vi.fn(),
+            fetchEvalList: vi.fn()
+          })
+        );
+      });
+      await act(async () => {
+        for (const cb of rafQueue) cb(0);
+      });
+
+      const html = container.innerHTML;
+      expect(html).toContain('common:UnKnow');
+      expect(html).not.toContain('dashboard_evaluation:error');
+      expect(html).toContain('Future worker error detail');
+      expect(container.querySelector('[aria-label="edit"]')).toBeNull();
+      expect(container.querySelector('[aria-label="restroe"]')).toBeNull();
+      expect(container.querySelector('[aria-label="delete"]')).toBeNull();
+      expect(mocks.pollingIntervals.at(-1)).toBe(0);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+      Object.assign(globalThis, { window: prevWindow, document: prevDocument });
+    }
+  });
+
+  it('keeps error status badge, polling, and action buttons for known status items with errorMessage', async () => {
+    mocks.items = [
+      {
+        evalItemId: 'item-known-err',
+        evalId: 'eval',
+        question: 'Known status error item',
+        expectedResponse: 'Expected',
+        response: '',
+        retry: 0,
+        status: EvaluationStatusEnum.completed,
+        errorMessage: 'Timeout error'
+      }
+    ];
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const rafQueue: Array<FrameRequestCallback> = [];
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true
+    });
+    dom.window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    dom.window.cancelAnimationFrame = () => {};
+
+    const container = dom.window.document.getElementById('root')!;
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DetailModal, {
+            evalDetail: buildEvalDetail('id'),
+            onClose: vi.fn(),
+            fetchEvalList: vi.fn()
+          })
+        );
+      });
+      await act(async () => {
+        for (const cb of rafQueue) cb(0);
+      });
+
+      const html = container.innerHTML;
+      expect(html).toContain('dashboard_evaluation:error');
+      expect(container.querySelector('[aria-label="edit"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="restroe"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="delete"]')).not.toBeNull();
+      expect(mocks.pollingIntervals.at(-1)).toBe(10000);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+      Object.assign(globalThis, { window: prevWindow, document: prevDocument });
+    }
+  });
 });

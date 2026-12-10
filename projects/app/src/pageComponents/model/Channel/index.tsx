@@ -52,6 +52,7 @@ import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelec
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
+import ChannelStatusTag from '../ChannelStatusTag';
 
 const EditChannelModal = dynamic(() => import('./EditChannelModal'), { ssr: false });
 const ModelTest = dynamic(() => import('./ModelTest'), { ssr: false });
@@ -409,28 +410,32 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
                       </Td>
                       <Td>{item.models.length}</Td>
                       <Td>
-                        <Flex w={'32px'} justifyContent={'center'}>
-                          {updatingChannelIds.has(item.id) ? (
-                            <Spinner size={'sm'} color={'primary.600'} />
-                          ) : (
-                            <Switch
-                              size={'sm'}
-                              cursor={'pointer'}
-                              isDisabled={channelMutationLoading}
-                              isChecked={item.status === ChannelStatusEnum.ChannelStatusEnabled}
-                              onChange={(e) =>
-                                updateChannelStatus({
-                                  channelId: item.id,
-                                  channelName: item.name,
-                                  status: e.target.checked
-                                    ? ChannelStatusEnum.ChannelStatusEnabled
-                                    : ChannelStatusEnum.ChannelStatusDisabled
-                                })
-                              }
-                              colorScheme={'myBlue'}
-                            />
-                          )}
-                        </Flex>
+                        {item.status === ChannelStatusEnum.ChannelStatusUnknown ? (
+                          <ChannelStatusTag status={item.status} />
+                        ) : (
+                          <Flex w={'32px'} justifyContent={'center'}>
+                            {updatingChannelIds.has(item.id) ? (
+                              <Spinner size={'sm'} color={'primary.600'} />
+                            ) : (
+                              <Switch
+                                size={'sm'}
+                                cursor={'pointer'}
+                                isDisabled={channelMutationLoading}
+                                isChecked={item.status === ChannelStatusEnum.ChannelStatusEnabled}
+                                onChange={(e) =>
+                                  updateChannelStatus({
+                                    channelId: item.id,
+                                    channelName: item.name,
+                                    status: e.target.checked
+                                      ? ChannelStatusEnum.ChannelStatusEnabled
+                                      : ChannelStatusEnum.ChannelStatusDisabled
+                                  })
+                                }
+                                colorScheme={'myBlue'}
+                              />
+                            )}
+                          </Flex>
+                        )}
                       </Td>
                       <Td>
                         <MyNumberInput

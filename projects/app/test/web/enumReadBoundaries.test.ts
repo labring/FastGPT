@@ -50,12 +50,25 @@ describe('frontend HTTP read boundary enum normalization', () => {
     ]);
   });
 
-  it('normalizes unknown model status probe values across getModelStatus and postModelStatusProbe', async () => {
+  it('normalizes unknown model status probe values and recomputes summary counts from normalized models', async () => {
+    // 模拟新版服务端将新状态 degraded 单独分桶，原始 summary.unknown 为 0
     mocks.get.mockResolvedValueOnce({
       config: { enabled: true, intervalMinutes: 5, webhookTokenConfigured: false },
-      summary: { enabledModels: 1, green: 0, yellow: 0, red: 0, unknown: 1 },
+      summary: { enabledModels: 2, green: 1, yellow: 0, red: 0, unknown: 0, degraded: 1 },
       lastProbeTime: null,
       models: [
+        {
+          modelId: 'm0',
+          name: 'GPT-Green',
+          model: 'gpt-4o',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'green',
+          latest: { status: 'green', attempts: 1 },
+          points: [{ status: 'green', totalChecks: 1, failedChecks: 0 }],
+          stabilityPercent: 100,
+          totalChecks: 1
+        },
         {
           modelId: 'm1',
           name: 'GPT',
@@ -75,9 +88,16 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
 
     const statusRes = await getModelStatus();
-    expect(statusRes.models[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(statusRes.models[0]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(statusRes.models[0]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.models.map((m) => m.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.models[1]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(statusRes.models[1]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.summary).toEqual({
+      enabledModels: 2,
+      green: 1,
+      yellow: 0,
+      red: 0,
+      unknown: 1
+    });
 
     mocks.post.mockResolvedValueOnce({
       skipped: false,

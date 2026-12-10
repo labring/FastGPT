@@ -883,6 +883,16 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
     expect(probeRes.records.every((r) => r.status === 'green')).toBe(true);
     // 上一条状态为未知跨版本状态（非 red），本次 green 探活不应误发 model_status_recovered 告警
     expect(fetchMock).not.toHaveBeenCalled();
+
+    // 混合样例（1 条 unknown + 1 条 green）：保守 fail-closed 稳定率将未知探测计入分母 -> 50%，失败次数保持 0
+    const mixedSnapshot = await getModelStatus();
+    const mixedLlmStatus = mixedSnapshot.models.find((item) => item.modelId === llmModelId);
+    expect(mixedLlmStatus).toMatchObject({
+      status: 'green',
+      stabilityPercent: 50,
+      totalChecks: 2
+    });
+    expect(mixedLlmStatus?.points.reduce((sum, p) => sum + p.failedChecks, 0)).toBe(0);
   });
 
   it('audits webhookToken actions accurately without false positives on identical resubmission or missing empty-string clears', async () => {

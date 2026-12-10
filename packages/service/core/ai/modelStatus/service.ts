@@ -319,7 +319,8 @@ const getModelStatusItem = ({
   records: ModelStatusProbeRecordDomainDTO[];
 }): ModelStatusProbeModel => {
   const latest = records.at(-1);
-  // 仅显式识别为 green / yellow 的记录计入健康成功率，未知跨版本状态不视作成功。
+  // 保守 fail-closed 稳定率口径：分子仅计入显式识别为 green / yellow 的记录，
+  // 分母包含跨版本 unknown 探测（不虚高可用率，如 1 green + 1 unknown = 50%），时间线 failedChecks 仅计确认失败的 red。
   const successfulCount = records.filter(
     (record) =>
       record.status === ModelStatusProbeStatusEnum.green ||

@@ -1,10 +1,10 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { NumSchema } from '../../../../../common/zod';
-import { fallbackEnum } from '../../../../../common/zod/enum';
 import { InvoiceStatusEnum } from '../../../../../support/wallet/bill/invoice/constants';
 import { InvoiceStatusReadSchema } from '../../../../../support/wallet/bill/invoice/type';
 import { BillTypeEnum } from '../../../../../support/wallet/bill/constants';
+import { BillTypeReadSchema } from '../../../../../support/wallet/bill/type';
 import { PaginationResponseSchema, PaginationSchema } from '../../../../api';
 
 /* ============================================================================
@@ -123,7 +123,7 @@ export const UnInvoiceListItemSchema = z
       description: '待开票订单 ID'
     }),
     price: NumSchema.meta({ example: 9900, description: '订单金额' }),
-    type: fallbackEnum(BillTypeEnum).meta({
+    type: BillTypeReadSchema.meta({
       example: BillTypeEnum.standSubPlan,
       description: '订单类型'
     }),

@@ -40,10 +40,24 @@ import { type TFunction } from 'i18next';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useForm } from 'react-hook-form';
 
+/** 判定评测项状态是否属于当前版本已知枚举；未知跨版本状态优先于错误分支处理，统一禁用轮询与写操作。 */
+const isKnownEvaluationStatus = (status?: EvaluationStatusEnum): status is EvaluationStatusEnum =>
+  status === EvaluationStatusEnum.queuing ||
+  status === EvaluationStatusEnum.evaluating ||
+  status === EvaluationStatusEnum.completed;
+
 const formatEvaluationStatus = (
   item: { status?: EvaluationStatusEnum; errorMessage?: string },
   t: TFunction
 ) => {
+  if (!isKnownEvaluationStatus(item.status)) {
+    return (
+      <Box color="myGray.500" fontWeight={'medium'}>
+        {t('common:UnKnow')}
+      </Box>
+    );
+  }
+
   if (item.errorMessage) {
     return (
       <Box color="red.600" fontWeight={'medium'}>
@@ -67,14 +81,7 @@ const formatEvaluationStatus = (
     }
   };
 
-  const config = item.status !== undefined ? statusConfig[item.status] : undefined;
-  if (!config) {
-    return (
-      <Box color="myGray.500" fontWeight={'medium'}>
-        {t('common:UnKnow')}
-      </Box>
-    );
-  }
+  const config = statusConfig[item.status];
 
   return (
     <Box color={config.color} fontWeight={'medium'}>
@@ -117,6 +124,7 @@ const EvaluationDetailModal = ({
 
   useEffect(() => {
     const hasRunningOrErrorTasks = evalItemsList.some((item) => {
+      if (!isKnownEvaluationStatus(item.status)) return false;
       return (
         item.status === EvaluationStatusEnum.evaluating ||
         item.status === EvaluationStatusEnum.queuing ||
@@ -131,6 +139,7 @@ const EvaluationDetailModal = ({
   }, [evalItemsList]);
 
   const evalItem = evalItemsList[selectedIndex];
+  const isSelectedStatusKnown = isKnownEvaluationStatus(evalItem?.status);
 
   const statusMap = useMemo(
     () =>
@@ -331,19 +340,20 @@ const EvaluationDetailModal = ({
                       </Button>
                     ) : (
                       <>
-                        {(evalItem.status === EvaluationStatusEnum.queuing ||
-                          !!evalItem.errorMessage) && (
-                          <IconButton
-                            aria-label="edit"
-                            size={'mdSquare'}
-                            variant={'whitePrimary'}
-                            icon={<MyIcon name={'edit'} w={4} />}
-                            onClick={() => {
-                              setEditing(true);
-                            }}
-                          />
-                        )}
-                        {!!evalItem.errorMessage && (
+                        {isSelectedStatusKnown &&
+                          (evalItem.status === EvaluationStatusEnum.queuing ||
+                            !!evalItem.errorMessage) && (
+                            <IconButton
+                              aria-label="edit"
+                              size={'mdSquare'}
+                              variant={'whitePrimary'}
+                              icon={<MyIcon name={'edit'} w={4} />}
+                              onClick={() => {
+                                setEditing(true);
+                              }}
+                            />
+                          )}
+                        {isSelectedStatusKnown && !!evalItem.errorMessage && (
                           <IconButton
                             aria-label="restroe"
                             size={'mdSquare'}
@@ -357,28 +367,29 @@ const EvaluationDetailModal = ({
                             }}
                           />
                         )}
-                        {(evalItem.status === EvaluationStatusEnum.queuing ||
-                          !!evalItem.errorMessage) && (
-                          <PopoverConfirm
-                            Trigger={
-                              <IconButton
-                                aria-label="delete"
-                                size={'mdSquare'}
-                                variant={'whiteDanger'}
-                                icon={<MyIcon name={'delete'} w={4} />}
-                                isLoading={isLoadingDelete}
-                              />
-                            }
-                            type="delete"
-                            content={t('dashboard_evaluation:comfirm_delete_item')}
-                            onConfirm={() =>
-                              delEvalItem({
-                                evalId: evalDetail._id,
-                                itemId: evalItem.evalItemId
-                              })
-                            }
-                          />
-                        )}
+                        {isSelectedStatusKnown &&
+                          (evalItem.status === EvaluationStatusEnum.queuing ||
+                            !!evalItem.errorMessage) && (
+                            <PopoverConfirm
+                              Trigger={
+                                <IconButton
+                                  aria-label="delete"
+                                  size={'mdSquare'}
+                                  variant={'whiteDanger'}
+                                  icon={<MyIcon name={'delete'} w={4} />}
+                                  isLoading={isLoadingDelete}
+                                />
+                              }
+                              type="delete"
+                              content={t('dashboard_evaluation:comfirm_delete_item')}
+                              onConfirm={() =>
+                                delEvalItem({
+                                  evalId: evalDetail._id,
+                                  itemId: evalItem.evalItemId
+                                })
+                              }
+                            />
+                          )}
                       </>
                     )}
                   </Flex>
