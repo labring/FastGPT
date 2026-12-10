@@ -14,7 +14,7 @@ import {
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { getUser } from '@test/datas/users';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -230,7 +230,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
         source: ChatSourceEnum.api,
         title: 'TTL Expired'
       });
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -284,7 +284,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       source: ChatSourceEnum.api,
       title: 'OpenAI Multi-Turn'
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,

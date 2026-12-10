@@ -21,7 +21,13 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  clearChatItemCollection,
+  findChatItemDocById,
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  updateOneChatItemDoc
+} from '@test/utils/chatItemFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -61,7 +67,7 @@ describe('adminUpdate api test', () => {
     });
 
     // Create chat item
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -109,11 +115,11 @@ describe('adminUpdate api test', () => {
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    const updatedChatItem = await MongoChatItem.findOne({
+    const updatedChatItem = await findOneChatItemDoc({
       appId,
       chatId,
       dataId
-    }).lean();
+    });
 
     expect(updatedChatItem?.adminFeedback).toMatchObject({
       datasetId,
@@ -164,7 +170,7 @@ describe('adminUpdate api test', () => {
   });
 
   it('normalizes legacy persisted adminFeedback records without failing record queries', async () => {
-    await MongoChatItem.collection.updateOne(
+    await updateOneChatItemDoc(
       { chatId, dataId, obj: ChatRoleEnum.AI },
       {
         $set: {
@@ -244,21 +250,21 @@ describe('adminUpdate api test', () => {
     expect(res.error).toBeDefined();
   });
   it('only updates AI when Human and AI share the round dataId', async () => {
-    const original = await MongoChatItem.findOne({
+    const original = await findOneChatItemDoc({
       appId,
       chatId,
       dataId,
       obj: ChatRoleEnum.AI
-    }).lean();
-    await MongoChatItem.deleteOne({ _id: original!._id });
-    const human = await MongoChatItem.create({
-      ...original,
+    });
+    await clearChatItemCollection({ _id: original!._id });
+    const human = await insertChatItemDoc({
+      ...original!,
       _id: undefined,
       obj: ChatRoleEnum.Human,
       adminFeedback: undefined,
       customFeedbacks: ['human-keep']
     });
-    const ai = await MongoChatItem.create({ ...original, _id: undefined });
+    const ai = await insertChatItemDoc({ ...original!, _id: undefined });
     const res = await Call(handler, {
       auth: testUser,
       body: {
@@ -272,10 +278,10 @@ describe('adminUpdate api test', () => {
       }
     });
     expect(res.code).toBe(200);
-    const afterHuman = await MongoChatItem.findById(human._id).lean();
+    const afterHuman = await findChatItemDocById(human._id);
     expect(afterHuman?.adminFeedback).toBeUndefined();
     expect(afterHuman?.customFeedbacks).toEqual(['human-keep']);
-    expect((await MongoChatItem.findById(ai._id).lean())?.adminFeedback?.feedbackDataId).toBe(
+    expect((await findChatItemDocById(ai._id))?.adminFeedback?.feedbackDataId).toBe(
       'fixture-reference'
     );
   });

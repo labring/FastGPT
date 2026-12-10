@@ -1,12 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
-import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { axiosWithoutSSRF } from '../../common/api/axios';
-import {
-  type AIChatItemType,
-  type ChatItemDBSchemaType,
-  type UserChatItemType
-} from '@fastgpt/global/core/chat/type';
+import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { serviceEnv } from '../../env';
 import { getChatItemResponseData } from './nodeResponseStorage';
@@ -81,13 +78,10 @@ const pushChatLogInternal = async ({
   metadata?: Metadata;
 }) => {
   try {
+    const chatItemRepo = injectRepo(ChatItemRepoToken);
     const [chatItemHuman, chatItemAi] = await Promise.all([
-      MongoChatItem.findById(chatItemIdHuman).lean() as Promise<
-        (UserChatItemType & ChatItemDBSchemaType) | null
-      >,
-      MongoChatItem.findById(chatItemIdAi).lean() as Promise<
-        (AIChatItemType & ChatItemDBSchemaType) | null
-      >
+      chatItemRepo.findLogPushItemById({ id: chatItemIdHuman }),
+      chatItemRepo.findLogPushItemById({ id: chatItemIdAi })
     ]);
 
     if (!chatItemHuman || !chatItemAi) {
@@ -106,8 +100,10 @@ const pushChatLogInternal = async ({
     const metadataString = JSON.stringify(metadata ?? {});
 
     const uid = chat.outLinkUid || chat.tmbId;
+    const humanValues = chatItemHuman.value as UserChatItemType['value'];
+    const aiValues = chatItemAi.value as AIChatItemType['value'];
     // Pop last two items
-    const question = chatItemHuman.value
+    const question = humanValues
       .map((item) => {
         if (item.text) {
           return item.text?.content;
@@ -120,7 +116,7 @@ const pushChatLogInternal = async ({
         return '';
       })
       .join('\n');
-    const answer = chatItemAi.value
+    const answer = aiValues
       .map((item) => {
         const text: (string | string[])[] = [];
         if (item.text?.content) {
@@ -166,7 +162,7 @@ ${JSON.stringify(item.interactive, null, 2)}
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
       chatId,
-      chatItemDataId: chatItemAi.dataId
+      chatItemDataId: chatItemAi.dataId ?? ''
     });
     const responseTime = responseData.reduce((acc, item) => acc + (item?.runningTime ?? 0), 0) || 0;
 
@@ -191,8 +187,7 @@ ${JSON.stringify(item.interactive, null, 2)}
       responseTime: responseTime * 1000,
       metadata: metadataString,
       sourceName: getChatPublishSourceType(chat) ?? '-',
-      // @ts-ignore
-      createdAt: new Date(chatItemAi.time).getTime(),
+      createdAt: chatItemAi.time ? chatItemAi.time.getTime() : Number.NaN,
       sourceId: `${sourceIdPrefix}${appId}`
     };
     // CHAT_LOG_URL 由部署方配置，可能指向内网日志服务，不使用 SSRF 拦截器。

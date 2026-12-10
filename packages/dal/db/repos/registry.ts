@@ -14,6 +14,7 @@ import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
@@ -80,6 +81,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appVersionMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
+  chatItemMongoCollection,
   chatItemResponseMongoCollection,
   chatSettingMongoCollection,
   countLimitMongoCollection,

@@ -8,7 +8,7 @@ import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants
 import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType, UserChatItemType } from '@fastgpt/global/core/chat/type';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { countChatItemDocs } from '@test/utils/chatItemFixture';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound, updateInteractiveChat } from '@fastgpt/service/core/chat/saveChat';
@@ -167,8 +167,5 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
   const completed = await runRound('Confirm', awaitingChoice);
   expect(await workflowCheckpointService.findActiveByChat(source)).toBeNull();
   expect(completed.at(-1)?.value).toContainEqual({ text: { content: '\n子工作流结束' } });
-  expect(
-    await MongoChatItem.countDocuments({ appId: source.sourceId, chatId: source.chatId })
-  ).toBe(2);
-}, // 三轮交互均执行真实 Mongo 读写，为冷启动和并发套件留出余量。
-40_000);
+  expect(await countChatItemDocs({ appId: source.sourceId, chatId: source.chatId })).toBe(2);
+}, 40_000); // 三轮交互均执行真实 Mongo 读写，为冷启动和并发套件留出余量。

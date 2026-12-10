@@ -9,7 +9,11 @@ import {
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import {
+  countChatItemDocs,
+  findChatItemDocs,
+  insertChatItemDoc
+} from '@test/utils/chatItemFixture';
 import {
   countChatItemResponseDocs,
   findChatItemResponseDocs,
@@ -76,7 +80,7 @@ describe('batchDelete api test', () => {
     // Create chat items for each chat
     await Promise.all(
       chatIds.map((chatId) =>
-        MongoChatItem.create({
+        insertChatItemDoc({
           teamId: testUser.teamId,
           tmbId: testUser.tmbId,
           userId: testUser.userId,
@@ -132,7 +136,7 @@ describe('batchDelete api test', () => {
     expect(remainingChats).toHaveLength(0);
 
     // Verify that chat items were deleted
-    const remainingChatItems = await MongoChatItem.find({
+    const remainingChatItems = await findChatItemDocs({
       appId,
       chatId: { $in: deleteIds }
     });
@@ -165,7 +169,7 @@ describe('batchDelete api test', () => {
     expect(denied.code).toBe(500);
     const target = { appId, chatId: chatIds[0] };
     expect(await MongoChat.countDocuments(target)).toBe(1);
-    expect(await MongoChatItem.countDocuments(target)).toBe(1);
+    expect(await countChatItemDocs(target)).toBe(1);
     expect(await countChatItemResponseDocs(target)).toBe(1);
 
     await insertResourcePermissionDoc({
@@ -181,7 +185,7 @@ describe('batchDelete api test', () => {
     });
     expect(allowed.code).toBe(200);
     expect(await MongoChat.countDocuments(target)).toBe(0);
-    expect(await MongoChatItem.countDocuments(target)).toBe(0);
+    expect(await countChatItemDocs(target)).toBe(0);
     expect(await countChatItemResponseDocs(target)).toBe(0);
     expect(await MongoChat.countDocuments({ appId })).toBe(2);
   });
@@ -211,7 +215,7 @@ describe('batchDelete api test', () => {
     );
     await Promise.all(
       skillChatIds.map((chatId) =>
-        MongoChatItem.create({
+        insertChatItemDoc({
           teamId: testUser.teamId,
           tmbId: testUser.tmbId,
           userId: testUser.userId,
@@ -253,7 +257,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItem.countDocuments({
+      await countChatItemDocs({
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
         chatId: { $in: skillChatIds }
@@ -280,7 +284,7 @@ describe('batchDelete api test', () => {
         chatId: helperChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -321,7 +325,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItem.countDocuments({
+      await countChatItemDocs({
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
         appId,
         chatId: helperChatId
@@ -348,7 +352,7 @@ describe('batchDelete api test', () => {
         chatId: builderChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -389,7 +393,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItem.countDocuments({
+      await countChatItemDocs({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
         appId,
         chatId: builderChatId
@@ -424,7 +428,7 @@ describe('batchDelete api test', () => {
         chatId: builderChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -455,7 +459,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(1);
     expect(
-      await MongoChatItem.countDocuments({
+      await countChatItemDocs({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
         appId,
         chatId: builderChatId

@@ -16,7 +16,7 @@ import type {
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatItemDoc, updateOneChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -46,7 +46,7 @@ describe('getRecords_v2 skill edit target', () => {
     text?: string;
     deleteTime?: Date | null;
   } = {}) =>
-    MongoChatItem.create({
+    insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -97,7 +97,7 @@ describe('getRecords_v2 skill edit target', () => {
       createSkillItem({ dataId: deletedId, deleteTime: new Date() }),
       createSkillItem({ targetChatId: otherChatId }),
       createSkillItem({ sourceId: String(otherSkill._id) }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -109,7 +109,7 @@ describe('getRecords_v2 skill edit target', () => {
         value: [{ type: 'text', text: { content: 'legacy item' } }]
       })
     ]);
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc(
       {
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
@@ -156,7 +156,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('returns readable history when a persisted Preview reply has no recognized action', async () => {
-    const human = await MongoChatItem.create({
+    const human = await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -231,7 +231,7 @@ describe('getRecords_v2 skill edit target', () => {
         chatId: helperChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -242,7 +242,7 @@ describe('getRecords_v2 skill edit target', () => {
         obj: ChatRoleEnum.Human,
         value: [{ text: { content: 'build an app' } }]
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -329,7 +329,7 @@ describe('getRecords_v2 skill edit target', () => {
         outLinkUid,
         publishSource: { type: ChatSourceEnum.share, id: String(outLink._id) }
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'nested',
@@ -349,7 +349,7 @@ describe('getRecords_v2 skill edit target', () => {
           }
         }
       ]),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'internal',
@@ -417,14 +417,14 @@ describe('getRecords_v2 skill edit target', () => {
     });
 
     await Promise.all([
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'legacy-q',
         obj: ChatRoleEnum.Human,
         value: [{ text: { content: '[]' } }]
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'legacy-a',
@@ -542,7 +542,7 @@ describe('getRecords_v2 skill edit target', () => {
         tmbId: testUser.tmbId,
         source: ChatSourceEnum.online
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'ai-quote',
@@ -619,7 +619,7 @@ describe('getRecords_v2 skill edit target', () => {
       source: ChatSourceEnum.online,
       title: 'Reconcile Chat'
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,

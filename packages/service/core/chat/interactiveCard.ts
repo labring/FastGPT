@@ -1,6 +1,14 @@
+import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import type {
+  AdminFbkType,
+  AIChatItemValueItemType,
+  ChatHistoryItemResType,
+  ChatItemMiniType,
+  SystemChatItemValueItemType,
+  UserChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getInteractiveContinuationMode,
@@ -214,8 +222,67 @@ export type RawChatItemForInteractiveNormalization =
     });
 
 /**
+ * 将 DAL 受控投影读模型转为上层只读/归一化边界所需的 `ChatItemMiniType & { _id: string }` 视图。
+ * 保持稀疏键语义，不补写未投影字段，也不丢失历史 `null` 字段值。
+ */
+export const adaptProjectedChatItemToMini = (
+  item: ChatItemProjectedDTO
+): ChatItemMiniType & { _id: string } => {
+  const {
+    obj,
+    value,
+    adminFeedback,
+    userGoodFeedback,
+    userBadFeedback,
+    responseData,
+    ...commonFields
+  } = item;
+  const compatFeedbackFields = {
+    ...(adminFeedback !== undefined ? { adminFeedback: adminFeedback as AdminFbkType } : {}),
+    ...(userGoodFeedback !== undefined
+      ? { userGoodFeedback: userGoodFeedback as string | undefined }
+      : {}),
+    ...(userBadFeedback !== undefined
+      ? { userBadFeedback: userBadFeedback as string | undefined }
+      : {}),
+    ...(responseData !== undefined
+      ? { responseData: responseData as ChatHistoryItemResType[] | undefined }
+      : {})
+  };
+
+  if (obj === ChatRoleEnum.Human) {
+    return {
+      ...commonFields,
+      obj: ChatRoleEnum.Human,
+      ...(value !== undefined ? { value: value as UserChatItemValueItemType[] } : {})
+    } as ChatItemMiniType & { _id: string };
+  }
+  if (obj === ChatRoleEnum.System) {
+    return {
+      ...commonFields,
+      obj: ChatRoleEnum.System,
+      ...(value !== undefined ? { value: value as SystemChatItemValueItemType[] } : {})
+    } as ChatItemMiniType & { _id: string };
+  }
+  if (obj === ChatRoleEnum.AI) {
+    return {
+      ...commonFields,
+      ...compatFeedbackFields,
+      obj: ChatRoleEnum.AI,
+      ...(value !== undefined ? { value: value as AIChatItemValueItemType[] } : {})
+    } as ChatItemMiniType & { _id: string };
+  }
+
+  return {
+    ...commonFields,
+    ...compatFeedbackFields,
+    ...(value !== undefined ? { value: value as AIChatItemValueItemType[] } : {})
+  } as ChatItemMiniType & { _id: string };
+};
+
+/**
  * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象），
- * 适用于 getChatItems 以及绕过 getChatItems 直查 MongoChatItem.find 的历史读取路径。
+ * 适用于 getChatItems 以及绕过 getChatItems 直查 ChatItem 仓储的历史读取路径。
  */
 export const normalizeChatItemsInteractive = <
   T extends ChatItemMiniType | RawChatItemForInteractiveNormalization

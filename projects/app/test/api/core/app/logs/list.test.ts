@@ -14,7 +14,7 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -350,7 +350,7 @@ describe('logs list API - errorFilter', () => {
     });
 
     // Create chat items - one with error
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         chatId: 'chat-all-1',
         teamId: testTeamId,
@@ -445,7 +445,7 @@ describe('logs list API - errorFilter', () => {
     ]);
 
     // Create chat items
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         chatId: 'chat-error-filter-1',
         teamId: testTeamId,
@@ -580,7 +580,7 @@ describe('logs list API - errorFilter', () => {
       responseData: []
     }));
 
-    await MongoChatItem.create([...errorChatItems, ...normalChatItems]);
+    await insertChatItemDocs([...errorChatItems, ...normalChatItems]);
 
     const dateStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
     const dateEnd = new Date(now.getTime() + 1000).toISOString();
@@ -670,7 +670,7 @@ describe('logs list API - errorFilter', () => {
     ]);
 
     // Create chat items
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         chatId: 'chat-user-error-1',
         teamId: testTeamId,
@@ -1629,7 +1629,7 @@ describe('logs list API - errorFilter', () => {
       }
     ]);
 
-    await MongoChatItem.collection.insertMany([
+    await insertChatItemDocs([
       {
         teamId: new Types.ObjectId(testTeamId),
         tmbId: new Types.ObjectId(testTmbId),

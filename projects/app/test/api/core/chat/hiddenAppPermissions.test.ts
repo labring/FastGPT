@@ -17,7 +17,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { TeamManageRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { findOneChatItemDoc, insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -65,7 +65,7 @@ describe('hidden application chat permissions', () => {
       chatGenerateStatus: ChatGenerateStatusEnum.done,
       hasBeenRead: false
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       appId,
       chatId,
       dataId,
@@ -117,7 +117,7 @@ describe('hidden application chat permissions', () => {
       body: { appId, chatId, contentId: dataId }
     });
     expect(res).toMatchObject({ code: 500, error: ChatErrEnum.unAuthChat });
-    const message = await MongoChatItem.findOne({ appId, chatId, dataId }).lean();
+    const message = await findOneChatItemDoc({ appId, chatId, dataId });
     expect(message).toBeTruthy();
     expect(message?.deleteTime ?? null).toBeNull();
   });
@@ -147,9 +147,7 @@ describe('hidden application chat permissions', () => {
       body: { appId, chatId, contentId: dataId }
     });
     expect(deleteRes.code).toBe(200);
-    expect(
-      (await MongoChatItem.findOne({ appId, chatId, dataId }).lean())?.deleteTime
-    ).toBeInstanceOf(Date);
+    expect((await findOneChatItemDoc({ appId, chatId, dataId }))?.deleteTime).toBeInstanceOf(Date);
   });
 
   it.each(['owner', 'member'] as const)(

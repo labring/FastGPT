@@ -1,10 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
-import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { buildChatSourceQuery, type ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
@@ -33,15 +34,17 @@ export const softDeleteChatItems = async (
 ) => {
   if (contentIds.length === 0) return;
 
-  const execute = async (tx: DbSession, mongoSession?: ClientSession) => {
-    const sourceQuery = buildChatSourceQuery({ sourceType, sourceId });
+  const execute = async (tx: DbSession) => {
+    const chatItemRepo = injectRepo(ChatItemRepoToken);
 
     // 步骤 1：标记目标消息软删除时间
-    await MongoChatItem.updateMany(
-      { ...sourceQuery, chatId, dataId: { $in: contentIds } },
-      { $set: { deleteTime: new Date() } },
-      { session: mongoSession }
-    );
+    await chatItemRepo.softDeleteByDataIds({
+      sourceType,
+      sourceId,
+      chatId,
+      dataIds: contentIds,
+      tx
+    });
 
     // 步骤 2：先清理被删 AI 承载的断点，防止与步骤 3 重开的旧断点冲突于 fg_wf_ckpt_one_active_u
     await workflowCheckpointService.deleteByAiChatItemDataIds({
@@ -60,27 +63,26 @@ export const softDeleteChatItems = async (
       deletedDataIds: contentIds,
       tx,
       canReopen: async (candidate) => {
-        const originalAi = await MongoChatItem.findOne(
-          {
-            ...sourceQuery,
-            chatId,
-            dataId: candidate.aiChatItemDataId,
-            obj: ChatRoleEnum.AI,
-            deleteTime: null
-          },
-          '_id'
-        )
-          .session(mongoSession ?? null)
-          .lean();
+        const originalAi = await chatItemRepo.findActiveRefByDataId({
+          sourceType,
+          sourceId,
+          chatId,
+          dataId: candidate.aiChatItemDataId,
+          obj: ChatRoleEnum.AI,
+          tx
+        });
         if (!originalAi) return false;
 
-        const newerVisibleAi = await MongoChatItem.exists({
-          ...sourceQuery,
+        const newerVisibleAi = await chatItemRepo.existsInIdDirection({
+          sourceType,
+          sourceId,
           chatId,
+          includeDeleted: false,
           obj: ChatRoleEnum.AI,
-          deleteTime: null,
-          _id: { $gt: originalAi._id }
-        }).session(mongoSession ?? null);
+          direction: 'after',
+          anchorId: originalAi._id,
+          tx
+        });
 
         return !newerVisibleAi;
       }
@@ -97,7 +99,7 @@ export const softDeleteChatItems = async (
         fromStatus: 'submitted',
         toStatus: 'pending',
         pendingInterruptCount: reopenedCheckpoint.pendingInterrupts.length,
-        session: mongoSession
+        tx
       });
     }
   };
@@ -105,18 +107,14 @@ export const softDeleteChatItems = async (
   if (session) {
     const bridgedTx = bridgeClientSessionToDbSession(session, 'main');
     if (bridgedTx) {
-      await execute(bridgedTx, session);
+      await execute(bridgedTx);
       return;
     }
   }
 
-  await runInTransaction(
-    async (tx) => {
-      const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
-      await execute(tx, mongoSession);
-    },
-    { dialect: 'mongo' }
-  );
+  await runInTransaction(execute, {
+    repos: [ChatItemRepoToken, WorkflowCheckpointRepoToken]
+  });
 };
 
 export type DeleteChatResourcesBySourceParams = ChatSourceParams & {
@@ -193,13 +191,14 @@ export async function deleteChatResourcesBySource({
       return chat ? [chat] : [];
     });
   })();
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
   const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
 
   if (!chatIds?.length && !scope) {
     // 整源清理（如删 App / Skill）可能含海量历史子表记录：先删子表避免单事务超限，
     // 再在删除主表会话的同一事务内登记整源 prefixKey（0s）并在提交后立即冲刷。
     await chatItemResponseRepo.deleteBySource({ sourceType, sourceId });
-    await MongoChatItem.deleteMany(chatQuery);
+    await chatItemRepo.deleteBySource({ sourceType, sourceId });
     await runInTransaction(
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
@@ -229,7 +228,7 @@ export async function deleteChatResourcesBySource({
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
         await chatItemResponseRepo.deleteBySource({ sourceType, sourceId, chatIds, tx });
-        await MongoChatItem.deleteMany(chatQuery, { session });
+        await chatItemRepo.deleteBySource({ sourceType, sourceId, chatIds, tx });
         await MongoChat.deleteMany({ ...chatQuery, ...scope }, { session });
         if (chatIds?.length) {
           await workflowCheckpointService.deleteByChats({ sourceType, sourceId, chatIds, tx });
@@ -263,7 +262,12 @@ export async function deleteChatResourcesBySource({
           chatIds: batchChatIds,
           tx
         });
-        await MongoChatItem.deleteMany(batchQuery, { session });
+        await chatItemRepo.deleteBySource({
+          sourceType,
+          sourceId,
+          chatIds: batchChatIds,
+          tx
+        });
         // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
         await MongoChat.deleteMany({ ...batchQuery, ...scope }, { session });
         await workflowCheckpointService.deleteByChats({

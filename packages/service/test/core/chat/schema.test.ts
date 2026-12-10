@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { getSchemaDeprecatedMongoIndexes } from '@fastgpt/service/common/mongo';
 
 const hasIndex = (
@@ -22,12 +21,10 @@ const findIndex = (
 
 describe('chat schema indexes', () => {
   it('requires sourceType for new chat writes without silently defaulting to app', () => {
-    for (const schema of [MongoChat.schema, MongoChatItem.schema]) {
-      const sourceTypePath = schema.path('sourceType');
+    const sourceTypePath = MongoChat.schema.path('sourceType');
 
-      expect(sourceTypePath?.options.required).toBe(true);
-      expect(sourceTypePath?.options.default).toBeUndefined();
-    }
+    expect(sourceTypePath?.options.required).toBe(true);
+    expect(sourceTypePath?.options.default).toBeUndefined();
   });
 
   it('declares source-aware unique chat identity index', () => {
@@ -51,14 +48,5 @@ describe('chat schema indexes', () => {
       false
     );
     expect(getSchemaDeprecatedMongoIndexes(MongoChat.schema)).toEqual([]);
-  });
-
-  it('keeps legacy chat item read and pagination indexes', () => {
-    const indexes = MongoChatItem.schema.indexes();
-
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, dataId: 1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, deleteTime: 1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, _id: -1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, obj: 1, _id: -1 })).toBe(true);
   });
 });

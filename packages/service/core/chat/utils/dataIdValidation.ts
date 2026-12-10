@@ -1,9 +1,10 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemMiniType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { MongoChatItem } from '../chatItemSchema';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import { buildChatSourceQuery, type ChatSourceParams } from '../source';
+import type { ChatSourceParams } from '../source';
 
 export const CHAT_DATA_ID_DUPLICATE_ERROR_MESSAGE = 'Chat dataId already exists';
 
@@ -70,19 +71,15 @@ export const assertNoExistingChatDataIds = async ({
   const validDataIds = getValidDataIds(dataIds);
   if (validDataIds.length === 0) return;
 
-  const existingChatItem = await MongoChatItem.findOne(
-    {
-      ...buildChatSourceQuery({ sourceType, sourceId }),
-      chatId,
-      dataId: { $in: validDataIds }
-    },
-    'dataId'
-  )
-    .lean()
-    .exec();
+  const existingDataId = await injectRepo(ChatItemRepoToken).findExistingDataId({
+    sourceType,
+    sourceId,
+    chatId,
+    dataIds: validDataIds
+  });
 
-  if (existingChatItem?.dataId) {
-    throw new UserError(`${CHAT_DATA_ID_DUPLICATE_ERROR_MESSAGE}: ${existingChatItem.dataId}`);
+  if (existingDataId) {
+    throw new UserError(`${CHAT_DATA_ID_DUPLICATE_ERROR_MESSAGE}: ${existingDataId}`);
   }
 };
 
@@ -100,19 +97,15 @@ export const validateChatRoundDataIds = async ({
 }: ValidateChatRoundDataIdsParams) => {
   if (!responseChatItemId) return;
 
-  const existingChatItem = await MongoChatItem.findOne(
-    {
-      ...buildChatSourceQuery({ sourceType, sourceId }),
-      chatId,
-      obj: ChatRoleEnum.AI,
-      dataId: responseChatItemId
-    },
-    'dataId'
-  )
-    .lean()
-    .exec();
+  const existingDataId = await injectRepo(ChatItemRepoToken).findExistingDataId({
+    sourceType,
+    sourceId,
+    chatId,
+    dataIds: [responseChatItemId],
+    obj: ChatRoleEnum.AI
+  });
 
-  if (existingChatItem?.dataId) {
-    throw new UserError(`${CHAT_DATA_ID_DUPLICATE_ERROR_MESSAGE}: ${existingChatItem.dataId}`);
+  if (existingDataId) {
+    throw new UserError(`${CHAT_DATA_ID_DUPLICATE_ERROR_MESSAGE}: ${existingDataId}`);
   }
 };
