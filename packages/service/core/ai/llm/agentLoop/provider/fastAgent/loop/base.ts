@@ -113,14 +113,6 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     afterTokens: number;
     prunedToolCalls?: Record<string, string>;
   }) => void;
-  // L4 溢出重试在未到达 onLLMRequestEnd 前被中止时，补推首次失败请求产生的真实上游计费
-  onOverflowRetryUsage?: (usage: {
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens?: number;
-    cacheCreationTokens?: number;
-    totalPoints: number;
-  }) => void;
   // 处理交互工具
   onRunInteractiveTool: (
     e: AgentLoopInteractiveToolExecuteParams
@@ -351,7 +343,6 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
   onAfterCompressContext,
   onAfterContextPrune,
-  onOverflowRetryUsage,
   toolOutputSpillStore,
   getToolVisibility,
   onPrimeSpillCache,
@@ -963,6 +954,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             totalPoints: number;
           }
         | undefined;
+      let pendingOverflowRetryRequestId: string | undefined;
 
       while (true) {
         const llmRequestLocalTextTokens = requestMessagesTokenCount;
@@ -1025,30 +1017,35 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           if (attempt.requestId) {
             requestIds.push(attempt.requestId);
           }
-          if (attempt.usage.inputTokens > 0 || attempt.usage.outputTokens > 0) {
+          // 仅从上游真实上报的 rawUsage 回收首次失败用量，避免把 createLLMResponse 的本地估算兜底计入账单与详情；
+          // 首次失败与后续重试各自独立按档计价。
+          const reportedInputTokens = attempt.rawUsage?.prompt_tokens ?? 0;
+          const reportedOutputTokens = attempt.rawUsage?.completion_tokens ?? 0;
+          const reportedCacheReadTokens = attempt.rawUsage?.cache_read_tokens ?? 0;
+          const reportedCacheCreationTokens = attempt.rawUsage?.cache_write_tokens ?? 0;
+          if (reportedInputTokens > 0 || reportedOutputTokens > 0) {
             const failedPoints = attempt.usage.usedUserOpenAIKey
               ? 0
               : formatModelChars2Points({
                   model: modelData,
-                  inputTokens: attempt.usage.inputTokens,
-                  outputTokens: attempt.usage.outputTokens,
-                  cacheReadTokens: attempt.usage.cacheReadTokens,
-                  cacheCreationTokens: attempt.usage.cacheCreationTokens
+                  inputTokens: reportedInputTokens,
+                  outputTokens: reportedOutputTokens,
+                  cacheReadTokens: reportedCacheReadTokens,
+                  cacheCreationTokens: reportedCacheCreationTokens
                 }).totalPoints;
-            inputTokens += attempt.usage.inputTokens;
-            outputTokens += attempt.usage.outputTokens;
-            cacheReadTokens += attempt.usage.cacheReadTokens ?? 0;
-            cacheCreationTokens += attempt.usage.cacheCreationTokens ?? 0;
+            inputTokens += reportedInputTokens;
+            outputTokens += reportedOutputTokens;
+            cacheReadTokens += reportedCacheReadTokens;
+            cacheCreationTokens += reportedCacheCreationTokens;
             llmTotalPoints += failedPoints;
-            // 详情与团队账单统一计入首次失败请求产生的真实上游用量：正常重试时合并到本次 onLLMRequestEnd，
-            // 若在重试完成前被中止则在退出前通过 onOverflowRetryUsage 补推账单。
             pendingOverflowRetryUsage = {
-              inputTokens: attempt.usage.inputTokens,
-              outputTokens: attempt.usage.outputTokens,
-              cacheReadTokens: attempt.usage.cacheReadTokens ?? 0,
-              cacheCreationTokens: attempt.usage.cacheCreationTokens ?? 0,
+              inputTokens: reportedInputTokens,
+              outputTokens: reportedOutputTokens,
+              cacheReadTokens: reportedCacheReadTokens,
+              cacheCreationTokens: reportedCacheCreationTokens,
               totalPoints: failedPoints
             };
+            pendingOverflowRetryRequestId = attempt.requestId;
           }
 
           // L4 静默恢复：先执行激进 L2 剪枝，再执行强制激进 L3（含零成本紧急兜底），然后复用同一 responseId 重试。
@@ -1082,6 +1079,11 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                   ? l4Prune.prunedToolCalls
                   : undefined
             });
+          }
+
+          if (isStopping()) {
+            detachedDuringLLM = true;
+            break;
           }
 
           const activeSpillRefs = toolOutputSpillStore?.listActiveRefs?.();
@@ -1130,6 +1132,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           } else {
             tokenCalibration.reset();
           }
+          if (isStopping()) {
+            detachedDuringLLM = true;
+            break;
+          }
           continue;
         }
 
@@ -1148,8 +1154,21 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
       if (detachedDuringLLM || !llmValue) {
         if (pendingOverflowRetryUsage) {
-          onOverflowRetryUsage?.(pendingOverflowRetryUsage);
+          // 取消时复用同一 responseId 的 onLLMRequestEnd 完成结束事件与计费结算，确保账单、节点详情与汇总严格一致。
+          onLLMRequestEnd?.({
+            responseId,
+            requestIndex: runTimes,
+            modelName: modelData.name,
+            requestId: pendingOverflowRetryRequestId || getNanoid(),
+            finishReason: 'close',
+            answerText: '',
+            reasoningText: '',
+            toolCalls: [],
+            usage: pendingOverflowRetryUsage,
+            seconds: +((Date.now() - requestStartTime) / 1000).toFixed(2)
+          });
           pendingOverflowRetryUsage = undefined;
+          pendingOverflowRetryRequestId = undefined;
         }
         finish_reason = 'close';
         break;

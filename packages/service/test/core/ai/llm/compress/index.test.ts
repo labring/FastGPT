@@ -2004,6 +2004,7 @@ describe('compressToolResponse', () => {
     ];
 
     const result = await compressRequestMessages({
+      teamId: testTeamId,
       messages,
       model: toolCompressionModel,
       force: true,
