@@ -67,7 +67,7 @@ import {
   EDIT_DEBUG_SANDBOX_CHAT_ID,
   getEditDebugSandboxId
 } from '@fastgpt/service/core/ai/skill/edit/config';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteOneAgentSkillDoc, findAgentSkillById } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getSandboxIntegrationProvider } from './config';
 import { cleanupAppSandbox } from './fixtures';
@@ -739,10 +739,10 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
           .catch(() => undefined);
       }
       await versionRepo.deleteBySkillIds({ skillIds: [skillId] }).catch(() => undefined);
-      await MongoAgentSkills.deleteOne({ _id: skillId }).catch(() => undefined);
+      await deleteOneAgentSkillDoc({ _id: skillId }).catch(() => undefined);
     });
 
-    const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+    const importedSkill = await findAgentSkillById(skillId);
     expect(importedSkill?.currentVersionId).toBeTruthy();
     const v1 = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
       id: String(importedSkill!.currentVersionId),

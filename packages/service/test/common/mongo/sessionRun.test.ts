@@ -10,7 +10,8 @@ import {
   bridgeClientSessionToDbSession,
   bridgeDbSessionToClientSession,
   MongoTransactionConflictError,
-  mongoSessionRun
+  mongoSessionRun,
+  resolveBridgedDbSession
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { runMongoSessionTasks } from '@fastgpt/service/common/mongo/sessionTasks';
 import { afterMongoCommit } from '@fastgpt/service/common/mongo/sessionCommitHook';
@@ -719,5 +720,40 @@ describe('mongoSessionRun', () => {
       await idleSession.endSession();
       await activeUnmanagedSession.endSession();
     }
+  });
+
+  it('resolveBridgedDbSession normalizes matching sessions and fails closed on mismatch', async () => {
+    const sessionA = createSession();
+    const sessionB = createSession();
+    const txA = bridgeClientSessionToDbSession(sessionA, 'main')!;
+    const { session: nonMongoTx } = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: {}
+    });
+
+    expect(resolveBridgedDbSession({})).toBeUndefined();
+    expect(resolveBridgedDbSession({ tx: txA })).toBe(txA);
+    expect(resolveBridgedDbSession({ session: sessionA, tx: txA })).toBe(txA);
+
+    const bridgedOnly = resolveBridgedDbSession({ session: sessionB });
+    expect(bridgedOnly).toBeDefined();
+    expect(unwrapMongoSession(bridgedOnly, 'main')).toBe(sessionB);
+
+    expect(() =>
+      resolveBridgedDbSession({
+        session: sessionB,
+        tx: txA,
+        operationName: 'testOp'
+      })
+    ).toThrow(DbConfigurationError);
+
+    expect(() =>
+      resolveBridgedDbSession({
+        session: sessionA,
+        tx: nonMongoTx,
+        operationName: 'testOp'
+      })
+    ).toThrow(DbConfigurationError);
   });
 });

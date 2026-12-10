@@ -11,6 +11,8 @@ import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigra
 import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import * as dialect from '@fastgpt/service/common/db/dialect';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
 import {
   findSystemMigrationState as findState,
   getSystemMigrationStateCollection as getStateCollection
@@ -21,10 +23,11 @@ import {
   defaultSystemMigrationRunnerStore,
   type SystemMigrationRunnerStore
 } from '@/migration/runner';
-import type {
-  SystemMigration,
-  SystemMigrationContext,
-  SystemMigrationLogger
+import {
+  systemMigrations,
+  type SystemMigration,
+  type SystemMigrationContext,
+  type SystemMigrationLogger
 } from '@/migration/registry';
 
 const logger: SystemMigrationLogger = {
@@ -1625,6 +1628,67 @@ describe('system migration runner', () => {
         expect((await findState(dependentSafeTask.id))?.status).toBe(
           SystemMigrationStatusEnum.succeeded
         );
+      } finally {
+        runner.stop();
+        await runner.tick();
+      }
+    });
+
+    it('skips registered 20261125_migrate_dataset_document_training without touching legacy dataset_trainings when hasLegacyMongoSource() is false', async () => {
+      vi.spyOn(dialect, 'hasLegacyMongoSource').mockReturnValue(false);
+      const registered = systemMigrations.find(
+        (task) => task.id === '20261125_migrate_dataset_document_training'
+      );
+      expect(registered).toBeDefined();
+      expect(registered?.requiresLegacyMongo).toBe(true);
+
+      const legacyTaskId = new Types.ObjectId();
+      const legacyCollection = getLegacyDatasetTrainingCollection();
+      await legacyCollection.insertOne({
+        _id: legacyTaskId,
+        teamId: new Types.ObjectId(),
+        tmbId: new Types.ObjectId(),
+        datasetId: new Types.ObjectId(),
+        collectionId: new Types.ObjectId(),
+        mode: 'parse',
+        retryCount: 3,
+        expireAt: new Date()
+      });
+
+      const runSpy = vi.fn(registered!.run);
+      const runner = createSystemMigrationRunner({
+        migrations: [{ ...registered!, run: runSpy }],
+        logger
+      });
+
+      try {
+        await runner.start();
+        runner.startBackgroundMigrations();
+        await runner.tick();
+
+        expect(runSpy).not.toHaveBeenCalled();
+
+        const state = await findState('20261125_migrate_dataset_document_training');
+        expect(state?.status).toBe(SystemMigrationStatusEnum.succeeded);
+        expect(state?.progress).toEqual(
+          ['preflight', 'legacyTasks', 'remainingData', 'verifyPrepared', 'validation'].map((key) =>
+            expect.objectContaining({
+              key,
+              current: 0,
+              total: 0,
+              status: SystemMigrationStatusEnum.succeeded
+            })
+          )
+        );
+
+        const untouched = await legacyCollection.findOne({ _id: legacyTaskId });
+        expect(untouched).toBeTruthy();
+        expect(untouched?.documentTrainingMigrationId).toBeUndefined();
+        expect(
+          await connectionMongo.connection
+            .collection('migration_20261125_dataset_training_tasks')
+            .countDocuments({})
+        ).toBe(0);
       } finally {
         runner.stop();
         await runner.tick();

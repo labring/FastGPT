@@ -6,7 +6,6 @@ import {
 } from '@fastgpt/dal/db/mongo/indexSync';
 import type { DbDatasource } from '@fastgpt/dal/db/types';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
-import { agentSkillsCollectionName } from '@fastgpt/global/core/ai/skill/constants';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import type { Mongoose } from 'mongoose';
 import { connectionLogMongo, connectionMongo } from './index';
@@ -167,7 +166,7 @@ export const LEGACY_DEPRECATED_MONGO_INDEXES: readonly LegacyDeprecatedMongoInde
     reason: 'Replaced by requestEndedAt_1 TTL index'
   },
   {
-    collectionName: agentSkillsCollectionName,
+    collectionName: 'agent_skills',
     datasource: 'main',
     indexName: 'source_1_teamId_1_deleteTime_1_createTime_-1',
     key: { source: 1, teamId: 1, deleteTime: 1, createTime: -1 },

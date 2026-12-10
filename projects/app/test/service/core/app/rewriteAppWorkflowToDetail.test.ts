@@ -1,8 +1,9 @@
 import { serializeAgentTool } from '@fastgpt/global/core/app/formEdit/utils';
 import { getModelTestDefaults } from '@test/modelCache';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { insertAgentSkillDocs } from '@test/utils/agentSkillFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
@@ -1354,7 +1355,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('在 app detail 改写阶段标记已删除 Skill，并刷新可用 Skill 的快照信息', async () => {
     const user = await getUser(`agent-skill-detail-${getNanoid(6)}`);
-    const [activeSkill, deletedSkill] = await MongoAgentSkills.create([
+    const [activeSkill, deletedSkill] = await insertAgentSkillDocs([
       {
         name: 'Current Skill Name',
         description: 'Current skill description',
@@ -2107,11 +2108,13 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('保留 Agent 知识库选择输入的引用模式值，不按知识库列表重写', async () => {
     const user = await getUser(`agent-dataset-reference-${getNanoid(6)}`);
-    const dataset = await MongoDataset.create({
-      name: 'Reference Trigger Dataset',
-      vectorModel: 'text-embedding-3-small',
-      teamId: user.teamId,
-      tmbId: user.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Reference Trigger Dataset',
+        vectorModel: 'text-embedding-3-small',
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
+      }
     });
     const referenceValue = ['source-node', 'datasets'];
     const datasetSelectInput = {
@@ -2164,12 +2167,14 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
   it('刷新 ChatAgent 的知识库参数快照信息', async () => {
     const user = await getUser(`agent-dataset-params-${getNanoid(6)}`);
     const embeddingModel = getModelTestDefaults().embedding;
-    const dataset = await MongoDataset.create({
-      name: 'Current Dataset Name',
-      avatar: '/icon/current-dataset.svg',
-      vectorModelId: embeddingModel.modelId,
-      teamId: user.teamId,
-      tmbId: user.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Current Dataset Name',
+        avatar: '/icon/current-dataset.svg',
+        vectorModelId: embeddingModel.modelId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
+      }
     });
     const datasetParamsInput = {
       key: NodeInputKeyEnum.datasetParams,
@@ -2229,12 +2234,14 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
   it('兼容旧版单对象知识库选择项并补齐详情快照', async () => {
     const user = await getUser(`legacy-single-dataset-detail-${getNanoid(6)}`);
     const embeddingModel = getModelTestDefaults().embedding;
-    const dataset = await MongoDataset.create({
-      name: 'Legacy Dataset Name',
-      avatar: '/icon/legacy-dataset.svg',
-      vectorModelId: embeddingModel.modelId,
-      teamId: user.teamId,
-      tmbId: user.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Legacy Dataset Name',
+        avatar: '/icon/legacy-dataset.svg',
+        vectorModelId: embeddingModel.modelId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
+      }
     });
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
@@ -2276,15 +2283,17 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('已删除知识库在 app detail 改写阶段使用通用知识库默认头像', async () => {
     const user = await getUser(`deleted-dataset-detail-${getNanoid(6)}`);
-    const deletedDataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'Deleted Dataset',
-      avatar: '/icon/logo.svg',
-      vectorModel: 'text-embedding-3-small',
-      agentModel: 'gpt-4o-mini',
-      deleteTime: new Date()
+    const deletedDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'Deleted Dataset',
+        avatar: '/icon/logo.svg',
+        vectorModel: 'text-embedding-3-small',
+        agentModel: 'gpt-4o-mini',
+        deleteTime: new Date()
+      }
     });
     const deletedDatasetId = String(deletedDataset._id);
     const datasetSelectInput = {
@@ -2339,13 +2348,19 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('缺失知识库在 app detail 改写阶段保留合法快照并标记删除态', async () => {
     const user = await getUser(`missing-dataset-detail-${getNanoid(6)}`);
-    const missingDataset = await MongoDataset.create({
-      name: 'Missing Dataset',
-      teamId: user.teamId,
-      tmbId: user.tmbId
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const missingDataset = await datasetRepo.create({
+      data: {
+        name: 'Missing Dataset',
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
+      }
     });
     const missingDatasetId = String(missingDataset._id);
-    await MongoDataset.deleteOne({ _id: missingDataset._id });
+    await datasetRepo.deleteByIds({
+      teamId: missingDataset.teamId,
+      datasetIds: [missingDataset._id]
+    });
     const datasetSelectInput = {
       key: NodeInputKeyEnum.datasetSelectList,
       value: [

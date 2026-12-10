@@ -1,11 +1,33 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '../../../../common/mongo';
-import { MongoAppVersion } from '../../../../core/app/version/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import {
   clearChatItemResponseCollection,
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
+
+const { appVersionOverrides } = vi.hoisted(
+  (): { appVersionOverrides: Partial<AppVersionRepository> } => ({ appVersionOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionOverrides
+  });
+});
+
 import {
   computeAverageResponseTime,
   createAppVersionNameLoader,
@@ -14,6 +36,7 @@ import {
 
 describe('core/app/logs/entity helpers', () => {
   afterEach(() => {
+    resetDalRepoOverrides(appVersionOverrides);
     vi.restoreAllMocks();
   });
 
@@ -26,7 +49,7 @@ describe('core/app/logs/entity helpers', () => {
   it('recovers after multi-batch replica lag while throttling permanently missing version queries via backoff', async () => {
     const teamMemberId = new Types.ObjectId();
     const appId = new Types.ObjectId();
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: teamMemberId,
       appId,
       versionName: 'v-sync',
@@ -36,20 +59,18 @@ describe('core/app/logs/entity helpers', () => {
     const versionIdStr = String(version._id);
     const deletedVersionId = new Types.ObjectId();
 
-    const originalFind = MongoAppVersion.find.bind(MongoAppVersion);
+    const realFindNamesByIds = injectRepo(AppVersionRepoToken).findNamesByIds.bind(
+      injectRepo(AppVersionRepoToken)
+    );
     let callCount = 0;
-    vi.spyOn(MongoAppVersion, 'find').mockImplementation(((
-      filter: any,
-      projection: any,
-      options: any
-    ) => {
+    appVersionOverrides.findNamesByIds = async (params) => {
       callCount += 1;
       // 模拟前 2 次查从库均因滞后查空；第 3 次（第 4 批退避窗口到期）副本追平，仅命中真实版本
       if (callCount <= 2) {
-        return { lean: async () => [] } as any;
+        return [];
       }
-      return originalFind(filter, projection, options);
-    }) as any);
+      return realFindNamesByIds(params);
+    };
 
     const clock = 1000;
     const loader = createAppVersionNameLoader({
@@ -92,7 +113,7 @@ describe('core/app/logs/entity helpers', () => {
   });
 
   it('retries missed version IDs immediately once missRetryTtlMs expires', async () => {
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: new Types.ObjectId(),
       appId: new Types.ObjectId(),
       versionName: 'v-ttl-recover',
@@ -100,19 +121,17 @@ describe('core/app/logs/entity helpers', () => {
       edges: []
     });
 
-    const originalFind = MongoAppVersion.find.bind(MongoAppVersion);
+    const realFindNamesByIds = injectRepo(AppVersionRepoToken).findNamesByIds.bind(
+      injectRepo(AppVersionRepoToken)
+    );
     let callCount = 0;
-    vi.spyOn(MongoAppVersion, 'find').mockImplementation(((
-      filter: any,
-      projection: any,
-      options: any
-    ) => {
+    appVersionOverrides.findNamesByIds = async (params) => {
       callCount += 1;
       if (callCount <= 2) {
-        return { lean: async () => [] } as any;
+        return [];
       }
-      return originalFind(filter, projection, options);
-    }) as any);
+      return realFindNamesByIds(params);
+    };
 
     let clock = 1000;
     const loader = createAppVersionNameLoader({

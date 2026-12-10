@@ -8,7 +8,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -274,7 +274,7 @@ describe('support/mcp publish management', () => {
       name: 'legacy mcp app',
       type: AppTypeEnum.simple
     });
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: app._id,
       tmbId: owner.tmbId,
       nodes: [],

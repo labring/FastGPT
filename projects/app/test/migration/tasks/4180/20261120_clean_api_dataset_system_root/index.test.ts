@@ -7,7 +7,8 @@ import {
   OwnerRoleVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   countResourcePermissionDocs,
@@ -56,14 +57,17 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
 
+    const datasetRepo = injectRepo(DatasetRepoToken);
     // 知识库 1：开启集合级权限 + 独立权限哨兵（inheritPermission=false）
-    const datasetPerm = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'perm-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false,
-      collectionPermissionEnabled: true
+    const datasetPerm = await datasetRepo.create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'perm-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false,
+        collectionPermissionEnabled: true
+      }
     });
     const sentinelPerm = await MongoDatasetCollection.create({
       teamId: owner.teamId,
@@ -112,12 +116,14 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
     });
 
     // 知识库 2：普通知识库（无独立哨兵权限）
-    const datasetNormal = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'normal-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false
+    const datasetNormal = await datasetRepo.create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'normal-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false
+      }
     });
     const sentinelNormal = await MongoDatasetCollection.create({
       teamId: owner.teamId,
@@ -139,12 +145,14 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
     });
 
     // 知识库 3：局部导入（无哨兵），不应被置为 syncAll=true
-    const datasetPartial = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'partial-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false
+    const datasetPartial = await datasetRepo.create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'partial-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false
+      }
     });
     await MongoDatasetCollection.create({
       teamId: owner.teamId,
@@ -192,9 +200,9 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
     expect(savedNormalChild?.apiFileParentId).toBeUndefined();
 
     // syncAll 回填准确
-    expect((await MongoDataset.findById(datasetPerm._id).lean())?.syncAll).toBe(true);
-    expect((await MongoDataset.findById(datasetNormal._id).lean())?.syncAll).toBe(true);
-    expect((await MongoDataset.findById(datasetPartial._id).lean())?.syncAll).toBe(false);
+    expect((await datasetRepo.findById({ id: datasetPerm._id }))?.syncAll).toBe(true);
+    expect((await datasetRepo.findById({ id: datasetNormal._id }))?.syncAll).toBe(true);
+    expect((await datasetRepo.findById({ id: datasetPartial._id }))?.syncAll).toBe(false);
 
     // 幂等重跑
     const { context: retryContext } = createMigrationContext();
@@ -204,11 +212,13 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
 
   it('fails validation when a lingering SYSTEM_ROOT reference remains after cleanup', async () => {
     const { owner } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'lingering-dataset',
-      type: DatasetTypeEnum.apiDataset
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'lingering-dataset',
+        type: DatasetTypeEnum.apiDataset
+      }
     });
     const sentinel = await MongoDatasetCollection.create({
       teamId: owner.teamId,

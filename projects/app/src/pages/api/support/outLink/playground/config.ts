@@ -1,6 +1,6 @@
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -29,13 +29,9 @@ async function handler(
     per: WritePermissionVal
   });
 
-  const existingConfig = await MongoOutLink.findOne(
-    {
-      appId,
-      type: PublishChannelEnum.playground
-    },
-    'showRunningStatus showSkillReferences showCite showFullText canDownloadSource showWholeResponse'
-  ).lean();
+  const existingConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
+    appId
+  });
 
   return PlaygroundVisibilityConfigSchema.parse({
     showRunningStatus: existingConfig?.showRunningStatus ?? true,

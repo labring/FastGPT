@@ -1,11 +1,14 @@
-import type { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import type {
+  AgentSkillCategoryEnum,
+  AgentSkillCreationStatusEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 
 export type CreateSkillData = {
   skillId?: string;
   parentId?: string | null;
   name: string;
   description: string;
-  category: string[];
+  category: AgentSkillCategoryEnum[];
   avatar?: string;
   teamId: string;
   tmbId: string;

@@ -8,7 +8,8 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -31,12 +32,14 @@ describe('training error list test', () => {
 
   it('should return final error list in collection scope', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'test',

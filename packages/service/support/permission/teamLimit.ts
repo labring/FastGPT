@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { quotaLock, type QuotaLockResource } from '@fastgpt/dal/redis/lease/quotaLock';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { MongoApp } from '../../core/app/schema';
-import { MongoDataset } from '../../core/dataset/schema';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -95,8 +96,8 @@ export const checkTeamDatasetFolderLimit = async ({
   teamId: string;
   amount?: number;
 }) => {
-  const folderCount = await MongoDataset.countDocuments({
-    teamId,
+  const folderCount = await injectRepo(DatasetRepoToken).count({
+    teamId: String(teamId),
     type: DatasetTypeEnum.folder
   });
   const maxDatasetFolderAmount = getSystemInstanceConfig().resource.datasetFolderMaxAmount;
@@ -200,11 +201,12 @@ export const checkDatasetIndexLimit = async ({
 };
 
 export const checkTeamDatasetLimit = async (teamId: string) => {
+  const datasetRepo = injectRepo(DatasetRepoToken);
   const [{ standard }, datasetCount] = await Promise.all([
     getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
-    MongoDataset.countDocuments({
-      teamId,
-      type: { $ne: DatasetTypeEnum.folder }
+    datasetRepo.count({
+      teamId: String(teamId),
+      excludeFolder: true
     })
   ]);
 
@@ -216,8 +218,8 @@ export const checkTeamDatasetLimit = async (teamId: string) => {
   // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致。
   const maxDatasets = getSystemInstanceConfig().license.data?.maxDatasets;
   if (maxDatasets && typeof maxDatasets === 'number') {
-    const totalDatasets = await MongoDataset.countDocuments({
-      type: { $ne: DatasetTypeEnum.folder }
+    const totalDatasets = await datasetRepo.count({
+      excludeFolder: true
     });
     if (totalDatasets >= maxDatasets) {
       return Promise.reject(SystemErrEnum.licenseDatasetAmountLimit);

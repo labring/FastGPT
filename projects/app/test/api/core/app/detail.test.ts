@@ -18,8 +18,9 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { findOneAppVersionDoc, updateManyAppVersionDocs } from '@test/utils/appVersionFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -79,13 +80,16 @@ describe('get app detail api', () => {
     async ({ flowNodeType, inputKey }) => {
       const owner = await getUser(`detail-dataset-${getNanoid(6)}`);
       const embeddingModel = getModelTestDefaults().embedding;
-      const dataset = await MongoDataset.create({
-        name: 'Dataset before rename',
-        avatar: '/icon/old-dataset.svg',
-        vectorModelId: embeddingModel.modelId,
-        vectorModel: embeddingModel.model,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const dataset = await datasetRepo.create({
+        data: {
+          name: 'Dataset before rename',
+          avatar: '/icon/old-dataset.svg',
+          vectorModelId: embeddingModel.modelId,
+          vectorModel: embeddingModel.model,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       });
       const datasetId = String(dataset._id);
       const appId = await onCreateApp({
@@ -134,15 +138,15 @@ describe('get app detail api', () => {
       });
       expect(saved.code, JSON.stringify(saved)).toBe(200);
 
-      const version = await MongoAppVersion.findOne({ appId }).sort({ time: -1, _id: -1 }).lean();
+      const version = await findOneAppVersionDoc({ appId }, { sort: { time: -1, _id: -1 } });
       expect(version?.nodes[0].inputs.find((input) => input.key === inputKey)?.value).toEqual(
         isDatasetParams ? { datasets: [{ datasetId }], similarity: 0.5, limit: 5 } : [{ datasetId }]
       );
 
-      await MongoDataset.updateOne(
-        { _id: dataset._id },
-        { $set: { name: 'Current dataset name', avatar: '/icon/current-dataset.svg' } }
-      );
+      await datasetRepo.updateConfigById({
+        id: datasetId,
+        data: { name: 'Current dataset name', avatar: '/icon/current-dataset.svg' }
+      });
       const detail = await Call<
         Record<string, never>,
         GetAppDetailQueryType,
@@ -264,7 +268,7 @@ describe('get app detail api', () => {
       ],
       edges: []
     });
-    const updated = await MongoAppVersion.updateMany(
+    const updated = await updateManyAppVersionDocs(
       { appId },
       {
         $set: {
@@ -315,7 +319,7 @@ describe('get app detail api', () => {
     });
 
     expect(saveRes.code).toBe(200);
-    const draft = await MongoAppVersion.findOne({ appId, isAutoSave: true }).lean();
+    const draft = await findOneAppVersionDoc({ appId, isAutoSave: true });
     expect(draft?.nodes.find((node) => node.nodeId === 'tool-1')?.metadataLocale).toBe('en');
     const savedTools = draft?.nodes
       .find((node) => node.nodeId === 'agent-1')

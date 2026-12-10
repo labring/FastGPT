@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
@@ -13,7 +15,7 @@ import {
   getScopedTeamModelHandle,
   publishSystemModelHandle
 } from './cache';
-import { readModelCatalogRevision, readModelCatalogSnapshot } from './entity';
+import { readModelCatalogSnapshot } from './entity';
 import { createModelHandle, type ModelHandle } from './handle';
 
 /**
@@ -87,7 +89,9 @@ let modelRefresh: Promise<void> | undefined;
  */
 export const refreshModelHandle = async () => {
   const refresh = async () => {
-    const requiredRevision = await readModelCatalogRevision({ scope: ModelScopeEnum.system });
+    const requiredRevision = await injectRepo(AIModelCatalogRepoToken).readRevision({
+      scope: { scope: ModelScopeEnum.system }
+    });
     while (
       !getCachedSystemModelHandle() ||
       getCachedSystemModelHandle()!.revision < requiredRevision

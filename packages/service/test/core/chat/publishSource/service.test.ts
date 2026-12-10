@@ -8,7 +8,10 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { getOutLinkCollection } from '@test/utils/outLinkFixture';
+import { getChatPublishSourceNames } from '@fastgpt/service/core/chat/publishSource/entity';
 import {
   extendChatPublishSources,
   updateChatPublishSource
@@ -322,13 +325,15 @@ describe('extendChatPublishSources', () => {
         apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
       }
     });
-    const share = await MongoOutLink.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      appId: scope.sourceId,
-      type: 'share',
-      shareId: 'public',
-      name: '官网'
+    const share = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        appId: scope.sourceId,
+        type: PublishChannelEnum.share,
+        shareId: 'public',
+        name: '官网'
+      }
     });
     const list = [
       { publishSource: { type: ChatSourceEnum.api, id: String(key._id) }, sourceName: '旧后台' },
@@ -366,6 +371,39 @@ describe('extendChatPublishSources', () => {
     expect(
       await extendChatPublishSources({ list: [], teamId: scope.teamId, appId: scope.sourceId })
     ).toEqual([]);
+  });
+
+  it('忽略未知历史渠道类型的外链记录，不映射为 online 且回退历史 sourceName', async () => {
+    const legacyOutLinkId = new Types.ObjectId();
+    await getOutLinkCollection().insertOne({
+      _id: legacyOutLinkId,
+      teamId: new Types.ObjectId(scope.teamId),
+      tmbId: new Types.ObjectId(scope.tmbId),
+      appId: new Types.ObjectId(scope.sourceId),
+      type: 'legacy_custom_channel',
+      shareId: 'legacy-unknown-channel',
+      name: '不该误匹配为 online 的渠道'
+    });
+
+    const names = await getChatPublishSourceNames({
+      teamId: scope.teamId,
+      appId: scope.sourceId,
+      sources: [{ type: ChatSourceEnum.share, id: String(legacyOutLinkId) }]
+    });
+    expect(names.size).toBe(0);
+
+    const rows = await extendChatPublishSources({
+      list: [
+        {
+          publishSource: { type: ChatSourceEnum.share, id: String(legacyOutLinkId) },
+          sourceName: '保留历史名'
+        }
+      ],
+      teamId: scope.teamId,
+      appId: scope.sourceId
+    });
+
+    expect(rows[0].publishSource?.name).toBe('保留历史名');
   });
 });
 

@@ -13,8 +13,12 @@ import type {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import {
+  countAppVersionDocs,
+  findOneAppVersionDoc,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -70,14 +74,16 @@ describe('Transition workflow', () => {
       sourceHandle: 'start-1-source-right',
       targetHandle: 'answer-1-target-left'
     };
-    await MongoAppVersion.updateOne(
+    await updateOneAppVersionDoc(
       { appId: sourceAppId, isPublish: true },
       {
-        nodes: [
-          { nodeId: 'start-1', flowNodeType: 'workflowStart', inputs: [], outputs: [] },
-          { nodeId: 'answer-1', flowNodeType: 'answerNode', inputs: [], outputs: [] }
-        ],
-        edges: [liveEdge, { ...liveEdge, source: 'deleted-node' }]
+        $set: {
+          nodes: [
+            { nodeId: 'start-1', flowNodeType: 'workflowStart', inputs: [], outputs: [] },
+            { nodeId: 'answer-1', flowNodeType: 'answerNode', inputs: [], outputs: [] }
+          ],
+          edges: [liveEdge, { ...liveEdge, source: 'deleted-node' }]
+        }
       }
     );
 
@@ -86,15 +92,15 @@ describe('Transition workflow', () => {
       { auth: owner, body: { appId: sourceAppId, createNew } }
     );
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne(
+    const version = await findOneAppVersionDoc(
       createNew ? { appId: result.data?.id } : { appId: sourceAppId, isAutoSave: true }
-    ).lean();
+    );
     expect(version?.edges).toMatchObject([liveEdge]);
   });
 
   it.each([false, true])('writes canonical workflow when createNew is %s', async (createNew) => {
     const [user] = (await getFakeUsers(1)).members;
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Transition skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
@@ -119,15 +125,17 @@ describe('Transition workflow', () => {
     });
     const sourceAppId = createResult.data!;
     const copiedResources = [{ type: 'skill' as const, id: 'copied-skill' }];
-    await MongoAppVersion.updateOne(
+    await updateOneAppVersionDoc(
       { appId: sourceAppId, isPublish: true },
       {
-        nodes: createHistoricalModules(skillId),
-        referenceSnapshots: [
-          ...referenceSnapshots,
-          { reference: ['orphan', 'output'], sourceLabel: 'Orphaned snapshot' }
-        ],
-        resources: copiedResources
+        $set: {
+          nodes: createHistoricalModules(skillId),
+          referenceSnapshots: [
+            ...referenceSnapshots,
+            { reference: ['orphan', 'output'], sourceLabel: 'Orphaned snapshot' }
+          ],
+          resources: copiedResources
+        }
       }
     );
 
@@ -143,10 +151,10 @@ describe('Transition workflow', () => {
     const [app, version] = await Promise.all([
       MongoApp.findById(appId).lean(),
       createNew
-        ? MongoAppVersion.findOne({ appId }).lean()
-        : MongoAppVersion.findOne({ appId, isAutoSave: true }).lean()
+        ? findOneAppVersionDoc({ appId })
+        : findOneAppVersionDoc({ appId, isAutoSave: true })
     ]);
-    const input = version?.nodes[0]?.inputs[0];
+    const input = version?.nodes?.[0]?.inputs[0];
 
     expect(result.code).toBe(200);
     expect(app?.type).toBe(AppTypeEnum.workflow);
@@ -192,7 +200,7 @@ describe('Transition workflow', () => {
       body: { appId: sourceId, createNew: true }
     });
     expect(denied.error).toBe(TeamErrEnum.appAmountNotEnough);
-    expect(await MongoAppVersion.countDocuments()).toBe(1);
+    expect(await countAppVersionDocs()).toBe(1);
     expect(await imageRepo.deleteByTeam({ teamId: owner.teamId })).toBe(1);
 
     const converted = await Call<TransitionWorkflowBodyType>(transitionapi.default, {

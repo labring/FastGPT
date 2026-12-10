@@ -1,8 +1,9 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -37,11 +38,13 @@ type User = Awaited<ReturnType<typeof getFakeUsers>>['owner'];
 
 const createDataset = async (user: User) =>
   mongoSessionRun(async (session) => {
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'embedding-recall-recheck-dataset'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'embedding-recall-recheck-dataset'
+      }
     });
     await createResourceDefaultCollaborators({
       resource: {

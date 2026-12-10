@@ -16,7 +16,7 @@ async function handler(req: ApiRequestProps<WechatLogoutBodyType>): Promise<void
     bodySchema: WechatLogoutBodySchema
   }).body;
 
-  const { outLink } = await authOutLinkCrud({
+  const { teamId, outLink } = await authOutLinkCrud({
     req,
     authToken: true,
     outLinkId,
@@ -24,7 +24,7 @@ async function handler(req: ApiRequestProps<WechatLogoutBodyType>): Promise<void
   });
   await assertWechatOutLink(outLink);
 
-  await logoutWechatChannel(outLinkId);
+  await logoutWechatChannel({ outLinkId, teamId });
 }
 
 export default NextAPI(handler);

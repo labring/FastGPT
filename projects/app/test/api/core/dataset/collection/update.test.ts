@@ -17,7 +17,7 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   deleteResourcePermissionDocs,
@@ -45,11 +45,13 @@ beforeEach(async () => {
 const fixture = async () => {
   const users = await getFakeUsers(1);
   const actor = users.members[0];
-  const dataset = await MongoDataset.create({
-    teamId: actor.teamId,
-    tmbId: users.owner.tmbId,
-    name: 'update-test',
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId: String(actor.teamId),
+      tmbId: String(users.owner.tmbId),
+      name: 'update-test',
+      collectionPermissionEnabled: true
+    }
   });
   const datasetId = String(dataset._id);
   const source = await MongoDatasetCollection.create({
@@ -106,10 +108,12 @@ const fixture = async () => {
 describe('update collection', () => {
   it('scopes move ancestor lookups to the source dataset', async () => {
     const { owner, source, target, file } = await fixture();
-    const otherDataset = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'other-dataset'
+    const otherDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'other-dataset'
+      }
     });
     const foreignAncestor = await MongoDatasetCollection.create({
       teamId: owner.teamId,
@@ -825,7 +829,7 @@ describe('update collection syncChildren', () => {
     expect(denied.error).toBe(DatasetErrEnum.unAuthDatasetCollection);
     expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(true);
 
-    await MongoDataset.updateOne({ _id: datasetId }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId });
     await grant(String(apiFolder._id), ManageRoleVal);
     const allowed = await Call(updateHandler, {
       auth: actor,
@@ -833,7 +837,7 @@ describe('update collection syncChildren', () => {
     });
     expect(allowed.code).toBe(200);
     expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(false);
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(false);
   });
 
   it('rejects syncChildren updates on non-API folders and non-folder files', async () => {
@@ -902,6 +906,6 @@ describe('update collection syncChildren', () => {
     const savedSibling = await MongoDatasetCollection.findById(siblingFile._id).lean();
     expect(savedSibling?.parentId).toBeNull();
     expect(savedSibling?.apiFileParentId).toBeUndefined();
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(false);
   });
 });

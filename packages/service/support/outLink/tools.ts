@@ -1,5 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { axios } from '../../common/api/axios';
-import { MongoOutLink } from './schema';
 import { FastGPTProUrl } from '../../common/system/constants';
 import {
   type ChatHistoryItemResType,
@@ -177,22 +180,27 @@ export const uploadOutLinkFile = async ({
   }
 };
 
-export const addOutLinkUsage = ({
+export const addOutLinkUsage = async ({
   shareId,
-  totalPoints
+  totalPoints,
+  tx
 }: {
   shareId: string;
   totalPoints: number;
+  tx?: DbSession;
 }) => {
-  return MongoOutLink.findOneAndUpdate(
-    { shareId },
-    {
-      $inc: { usagePoints: totalPoints },
-      lastTime: new Date()
-    }
-  ).catch((err) => {
+  try {
+    await injectRepo(OutLinkRepoToken).incrementUsagePointsByShareId({
+      shareId,
+      delta: totalPoints,
+      tx
+    });
+  } catch (err) {
     logger.error('Failed to update outlink usage', { shareId, error: err });
-  });
+    if (tx !== undefined || isDbTransactionOutcomeUnknownError(err)) {
+      throw err;
+    }
+  }
 };
 
 export const pushResult2Remote = async ({
@@ -210,14 +218,14 @@ export const pushResult2Remote = async ({
 }) => {
   if (!shareId || !outLinkUid || !FastGPTProUrl) return;
   try {
-    const outLink = await MongoOutLink.findOne({
+    const hookUrl = await injectRepo(OutLinkRepoToken).findHookUrlByShareId({
       shareId
     });
-    if (!outLink?.limit?.hookUrl) return;
+    if (!hookUrl) return;
 
     axios({
       method: 'post',
-      baseURL: outLink.limit.hookUrl,
+      baseURL: hookUrl,
       url: '/shareAuth/finish',
       data: {
         token: outLinkUid,

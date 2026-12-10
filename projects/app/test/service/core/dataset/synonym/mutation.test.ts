@@ -44,13 +44,14 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   datasetSynonymService,
   getDatasetSynonymMatcher,
   invalidateDatasetSynonymMatcherCache
 } from '@fastgpt/service/core/dataset/synonym/service';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { serviceEnv } from '@fastgpt/service/env';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -138,10 +139,9 @@ describe('createDatasetSynonymMutation', () => {
   beforeAll(async () => {
     // 该套件执行真实事务，先等相关集合和索引建完，避免首个事务与后台建索引争锁。
     await Promise.all([
-      MongoDataset.init(),
+      injectRepo(DatasetRepoToken).findById({ id: String(datasetId) }),
       MongoDatasetCollection.init(),
       MongoDatasetData.init(),
-      MongoDatasetTraining.init(),
       datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) }),
       datasetSynonymService.countMappings({
         teamId: String(teamId),
@@ -162,13 +162,15 @@ describe('createDatasetSynonymMutation', () => {
     });
     mockCreateTrainingUsages.mockReset();
     mockCreateTrainingUsages.mockResolvedValue([trainingUsageId]);
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId,
-      name: 'Dataset',
-      vectorModel: 'embedding',
-      agentModel: 'agent-model'
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: String(datasetId),
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        name: 'Dataset',
+        vectorModel: 'embedding',
+        agentModel: 'agent-model'
+      }
     });
     await MongoDatasetCollection.create({
       _id: collectionId,
@@ -209,7 +211,7 @@ describe('createDatasetSynonymMutation', () => {
         indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending
       })
     ).toBe(6);
-    expect(await MongoDatasetTraining.countDocuments({ datasetId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId })).toBe(0);
     expect(mockEnqueue).toHaveBeenCalledOnce();
     expect(mockEnqueue).toHaveBeenCalledWith({
       teamId: String(teamId),
@@ -571,7 +573,7 @@ describe('createDatasetSynonymMutation', () => {
     await expect(
       datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
     ).resolves.toBe(0);
-    await expect(MongoDatasetTraining.countDocuments({ datasetId })).resolves.toBe(0);
+    await expect(countLegacyDatasetTrainingDocs({ datasetId })).resolves.toBe(0);
     expect(mockEnqueue).not.toHaveBeenCalled();
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.not.toHaveProperty(
       'indexStatus'

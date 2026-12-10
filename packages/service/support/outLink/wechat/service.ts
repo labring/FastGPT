@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { WECHAT_QR_LOGIN_TTL_SECONDS, wechatQrLoginCache } from '@fastgpt/dal/redis/caches';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { WechatAppSchema, type OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { ClientSession } from '../../../common/mongo';
-import { MongoOutLink } from '../schema';
 import { ILinkClient, type QRStatusResponse } from './ilinkClient';
 import { startWechatPolling } from './mq';
 import { getWechatBaseUrl, WechatRequestPolicyError } from './request';
@@ -18,17 +18,20 @@ const QrAttemptSchema = WechatAppSchema.pick({ qrAttemptId: true, bindingId: tru
 /** 先登记会话，再向微信取码。迟到的旧请求只能写入自己的缓存。 */
 export async function generateWechatQrCode({
   outLinkId,
+  teamId,
   tmbId
 }: {
   outLinkId: string;
+  teamId: string;
   tmbId: string;
 }) {
   const attemptId = randomUUID();
-  const result = await MongoOutLink.updateOne(
-    { _id: outLinkId, type: PublishChannelEnum.wechat },
-    { $set: { 'app.qrAttemptId': attemptId } }
-  );
-  if (!result.matchedCount) throw OutLinkErrEnum.unExist;
+  const matched = await injectRepo(OutLinkRepoToken).setWechatQrAttempt({
+    id: outLinkId,
+    teamId,
+    attemptId
+  });
+  if (!matched) throw OutLinkErrEnum.unExist;
 
   const qr = await (async () => {
     try {
@@ -64,14 +67,20 @@ export async function generateWechatQrCode({
 /** 只允许当前扫码会话生效，同一次确认重试只补调度，不重置已绑定的连接。 */
 export async function getWechatQrStatus({
   outLink,
+  teamId,
   tmbId,
   requestedAttemptId
 }: {
-  outLink: Pick<OutLinkSchemaType, '_id' | 'shareId'> & { app?: unknown };
+  outLink: Pick<OutLinkSchemaType, '_id' | 'shareId'> & { teamId?: string; app?: unknown };
+  teamId?: string;
   tmbId: string;
   requestedAttemptId?: string;
 }): Promise<QRStatusResponse['status']> {
   const outLinkId = String(outLink._id);
+  const resolvedTeamId = teamId ?? outLink.teamId;
+  if (!resolvedTeamId) {
+    throw OutLinkErrEnum.unExist;
+  }
   const { data: app } = QrAttemptSchema.safeParse(outLink.app);
   const attemptId = app?.qrAttemptId;
   // 旧版本在途二维码没有对应的绑定会话，升级后从生成二维码入口重新开始。
@@ -100,31 +109,19 @@ export async function getWechatQrStatus({
       throw new Error('iLink confirmed the QR code without binding credentials');
     }
 
-    const currentAttempt = {
-      _id: outLinkId,
-      type: PublishChannelEnum.wechat,
-      'app.qrAttemptId': attemptId
-    };
-    const result = await MongoOutLink.updateOne(
-      { ...currentAttempt, 'app.bindingId': { $ne: attemptId } },
-      {
-        $set: {
-          'app.token': confirmation.bot_token,
-          'app.baseUrl': getWechatBaseUrl(confirmation.baseurl),
-          'app.accountId': confirmation.ilink_bot_id,
-          'app.userId': confirmation.ilink_user_id ?? '',
-          'app.status': 'online',
-          'app.bindingId': attemptId,
-          'app.loginTime': new Date().toISOString(),
-          'app.syncBuf': '',
-          'app.lastError': ''
-        }
+    const bindResult = await injectRepo(OutLinkRepoToken).confirmWechatBinding({
+      id: outLinkId,
+      teamId: resolvedTeamId,
+      data: {
+        attemptId,
+        token: confirmation.bot_token,
+        baseUrl: getWechatBaseUrl(confirmation.baseurl),
+        accountId: confirmation.ilink_bot_id,
+        userId: confirmation.ilink_user_id ?? '',
+        loginTime: new Date().toISOString()
       }
-    );
-    if (
-      !result.modifiedCount &&
-      !(await MongoOutLink.exists({ ...currentAttempt, 'app.bindingId': attemptId }))
-    ) {
+    });
+    if (bindResult === 'expired') {
       return 'expired';
     }
   }
@@ -135,13 +132,18 @@ export async function getWechatQrStatus({
 }
 
 /** 下线同时撤销待确认的扫码会话，队列中的轮询会在读取状态后结束。 */
-export async function logoutWechatChannel(outLinkId: string, session?: ClientSession) {
-  await MongoOutLink.updateOne(
-    { _id: outLinkId, type: PublishChannelEnum.wechat },
-    {
-      $set: { 'app.status': 'offline', 'app.token': '', 'app.lastError': '' },
-      $unset: { 'app.qrAttemptId': 1 }
-    },
-    { session }
-  );
+export async function logoutWechatChannel({
+  outLinkId,
+  teamId,
+  tx
+}: {
+  outLinkId: string;
+  teamId: string;
+  tx?: DbSession;
+}) {
+  await injectRepo(OutLinkRepoToken).logoutWechatChannel({
+    id: outLinkId,
+    teamId,
+    tx
+  });
 }

@@ -5,7 +5,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import * as collectionController from '@fastgpt/service/core/dataset/collection/controller';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -86,7 +87,9 @@ describe('create dataset with files VLM selection', () => {
           body: { datasetParams: { name: 'create-files', avatar: '', vlmModelId }, files: [] }
         });
         expect(result.code).toBe(200);
-        const dataset = await MongoDataset.findById(result.data.datasetId).lean();
+        const dataset = await injectRepo(DatasetRepoToken).findById({
+          id: result.data.datasetId
+        });
         expect(dataset?.vlmModelId).toBe(
           vlmModelId === undefined ? previous.llm!.modelId : undefined
         );
@@ -124,7 +127,9 @@ describe('create dataset with files temp key ownership', () => {
 
     expect(result.code).toBe(500);
     expect(result.error).toBe(CommonErrEnum.unAuthFileKey);
-    await expect(MongoDataset.countDocuments({ teamId: owner.teamId })).resolves.toBe(0);
+    await expect(
+      injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })
+    ).resolves.toBe(0);
   });
 
   it('copies a temp key with temporary TTL before acquiring quota lock and preserves source file', async () => {
@@ -166,7 +171,9 @@ describe('create dataset with files temp key ownership', () => {
       expect(result.code).toBe(200);
       expect(events).toEqual(['copy:true', 'lock']);
       expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
-      const dataset = await MongoDataset.findById(result.data.datasetId).lean();
+      const dataset = await injectRepo(DatasetRepoToken).findById({
+        id: result.data.datasetId
+      });
       expect(dataset).toBeTruthy();
     } finally {
       copySpy.mockRestore();
@@ -201,7 +208,7 @@ describe('create dataset with files temp key ownership', () => {
 
       expect(result.code).toBe(500);
       expect(result.error).toBe(TeamErrEnum.datasetAmountNotEnough);
-      expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(0);
+      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
       expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
     } finally {
       limitSpy.mockRestore();
@@ -251,7 +258,7 @@ describe('create dataset with files temp key ownership', () => {
       });
 
       expect(failed.code).toBe(500);
-      expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(0);
+      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
       expect(copiedKeys).toHaveLength(1);
       expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
       await expect(
@@ -275,7 +282,9 @@ describe('create dataset with files temp key ownership', () => {
       });
 
       expect(retried.code).toBe(200);
-      const dataset = await MongoDataset.findById(retried.data.datasetId).lean();
+      const dataset = await injectRepo(DatasetRepoToken).findById({
+        id: retried.data.datasetId
+      });
       expect(dataset).toBeTruthy();
       expect(copiedKeys).toHaveLength(2);
       const collection = await MongoDatasetCollection.findOne({
@@ -298,11 +307,13 @@ describe('create dataset with files temp key ownership', () => {
 
 it('rejects a non-folder parent before creating a dataset with files', async () => {
   const { owner } = await getFakeUsers(1);
-  const parent = await MongoDataset.create({
-    name: 'leaf-parent',
-    type: DatasetTypeEnum.dataset,
-    teamId: owner.teamId,
-    tmbId: owner.tmbId
+  const parent = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'leaf-parent',
+      type: DatasetTypeEnum.dataset,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId)
+    }
   });
   const res = await Call(handler, {
     auth: owner,
@@ -312,5 +323,9 @@ it('rejects a non-folder parent before creating a dataset with files', async () 
     }
   });
   expect(res.error).toBe(CommonErrEnum.invalidParams);
-  expect(await MongoDataset.countDocuments({ parentId: parent._id })).toBe(0);
+  expect(
+    await connectionMongo.connection
+      .collection('datasets')
+      .countDocuments({ parentId: new Types.ObjectId(parent._id) })
+  ).toBe(0);
 });

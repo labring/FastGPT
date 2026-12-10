@@ -198,17 +198,18 @@ vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@fastgpt/service/core/dataset/schema')>();
-  return {
-    ...original,
-    MongoDataset: {
-      ...original.MongoDataset,
-      find: vi.fn(() => ({
-        lean: vi.fn(async () => [])
-      }))
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      listSummariesByIds: vi.fn(async () => [])
     }
-  };
+  });
 });
 
 vi.mock('@fastgpt/service/core/dataset/utils', async (importOriginal) => {

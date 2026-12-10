@@ -7,7 +7,7 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import type { CreateSkillBody, CreateSkillResponse } from '@fastgpt/global/core/ai/skill/api';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs
@@ -24,7 +24,7 @@ const setupParentFolder = async () => {
   const users = await getFakeUsers(2);
   const [owner, collaborator] = users.members;
   const teamId = users.owner.teamId;
-  const parent = await MongoAgentSkills.create({
+  const parent = await insertAgentSkillDoc({
     name: 'skill-permission-parent-folder',
     type: AgentSkillTypeEnum.folder,
     source: AgentSkillSourceEnum.personal,
@@ -85,7 +85,7 @@ describe('create skill inheritPermission', () => {
     const res = await createSkillChild({ owner, parentId: String(parent._id) });
 
     expect(res.code).toBe(200);
-    const skill = await MongoAgentSkills.findById(res.data).lean();
+    const skill = await findAgentSkillById(res.data);
     expect(skill?.inheritPermission).toBe(true);
     await expect(skillPermissions({ teamId, skillId: String(skill?._id) })).resolves.toEqual(
       [
@@ -105,7 +105,7 @@ describe('create skill inheritPermission', () => {
     });
 
     expect(res.code).toBe(200);
-    const skill = await MongoAgentSkills.findById(res.data).lean();
+    const skill = await findAgentSkillById(res.data);
     expect(skill?.inheritPermission).toBe(false);
     await expect(skillPermissions({ teamId, skillId: String(skill?._id) })).resolves.toEqual([
       `${String(owner.tmbId)}:${OwnerRoleVal}`
@@ -131,7 +131,7 @@ describe('create skill folder inheritPermission', () => {
 
     expect(res.code).toBe(200);
     const folderId = (res.data as { folderId: string }).folderId;
-    const folder = await MongoAgentSkills.findById(folderId).lean();
+    const folder = await findAgentSkillById(folderId);
     expect(folder?.inheritPermission).toBe(false);
     await expect(skillPermissions({ teamId, skillId: folderId })).resolves.toEqual([
       `${String(owner.tmbId)}:${OwnerRoleVal}`

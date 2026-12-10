@@ -25,7 +25,7 @@ import {
   PerResourceTypeEnum,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 
 type EmptyQuery = Record<string, never>;
@@ -187,7 +187,7 @@ describe('batchDelete api test', () => {
   });
 
   it('should batch delete skill edit chats without deleting app chat sandboxes', async () => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Batch Delete Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

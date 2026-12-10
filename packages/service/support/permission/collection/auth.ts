@@ -8,10 +8,10 @@ import {
 import { Permission } from '@fastgpt/global/support/permission/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoDataset } from '../../../core/dataset/schema';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
@@ -215,10 +215,9 @@ export async function canShortCircuitCollectionPermission({
 
   // 普通成员（含团队管理员）：全部 Dataset 均处于关闭态才短路。关闭态 ⇒ 不存在自定义
   // collection 权限，由「开关是唯一入口」保证：未启用时所有 collection 写路径都会拒绝。
-  const datasets = await MongoDataset.find(
-    { _id: { $in: datasetIds } },
-    'collectionPermissionEnabled'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
+    datasetIds: datasetIds.map(String)
+  });
   const flags = new Map<string, boolean | undefined>(
     datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
   );
@@ -277,10 +276,9 @@ export async function resolveReadableCollectionIds({
   ).lean<CollectionPermissionItemType[]>();
   if (collections.length === 0) return undefined;
 
-  const datasets = await MongoDataset.find(
-    { _id: { $in: datasetIds } },
-    'collectionPermissionEnabled'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
+    datasetIds: datasetIds.map(String)
+  });
   const flagMap = new Map<string, boolean | undefined>(
     datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
   );

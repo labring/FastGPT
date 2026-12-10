@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getUser } from '@test/datas/users';
 import { Call as callAPI } from '@test/utils/request';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { createAppVersionDoc, findOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   FlowNodeTypeEnum,
@@ -89,7 +89,7 @@ describe('legacy MCP resource compatibility after Version migration', () => {
           }
         }
       };
-      const publishedVersion = await MongoAppVersion.create({
+      const publishedVersion = await createAppVersionDoc({
         tmbId: auth.tmbId,
         appId: parent._id,
         nodes: [versionNode],
@@ -165,11 +165,12 @@ describe('legacy MCP resource compatibility after Version migration', () => {
         }
       });
       expect(created.error).toBeUndefined();
-      const stored = await MongoAppVersion.findOne({ appId: String(created.data) })
-        .sort({ time: -1 })
-        .lean();
+      const stored = await findOneAppVersionDoc(
+        { appId: String(created.data) },
+        { sort: { time: -1 } }
+      );
       expect(JSON.stringify(stored!.nodes)).not.toContain('inputSchema');
-      const nodes = storeNodes2RuntimeNodes(stored!.nodes, ['set-node', 'single-node']);
+      const nodes = storeNodes2RuntimeNodes(stored!.nodes ?? [], ['set-node', 'single-node']);
       await rewriteRuntimeWorkFlow({ teamId: auth.teamId, tmbId: auth.tmbId, nodes, edges: [] });
       expect(nodes).toHaveLength(2);
       nodes.forEach((node) =>

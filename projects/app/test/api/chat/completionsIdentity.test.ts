@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
@@ -10,7 +12,6 @@ import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
@@ -160,14 +161,16 @@ describe.each([
   it.each(['missing', 'type-only', 'id-only', 'same', 'other-channel', 'other-user'] as const)(
     'checks sharing by publishSource and UID without storing shareId: %s',
     async (scenario) => {
-      const link = await MongoOutLink.create({
-        teamId: auth.teamId,
-        tmbId: auth.tmbId,
-        appId,
-        shareId: 'current-share',
-        type: 'share',
-        name: 'Current share',
-        allowAnonymous: true
+      const link = await injectRepo(OutLinkRepoToken).create({
+        data: {
+          teamId: String(auth.teamId),
+          tmbId: String(auth.tmbId),
+          appId,
+          shareId: 'current-share',
+          type: PublishChannelEnum.share,
+          name: 'Current share',
+          allowAnonymous: true
+        }
       });
       const publishSource = (() => {
         if (scenario === 'missing') return undefined;
@@ -175,7 +178,7 @@ describe.each([
         if (scenario === 'id-only') return { id: new Types.ObjectId() };
         return {
           type: 'share',
-          id: scenario === 'other-channel' ? new Types.ObjectId() : link._id
+          id: scenario === 'other-channel' ? new Types.ObjectId() : new Types.ObjectId(link._id)
         };
       })();
       // 历史来源可缺 type/id；原生写入保留该形态，会话不再存储 shareId。

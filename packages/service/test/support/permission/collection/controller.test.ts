@@ -7,13 +7,15 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types, type Model } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   bulkMoveCollectionsParent,
@@ -22,7 +24,6 @@ import {
   createApiFileCollectionsBatch
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
@@ -43,7 +44,10 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  resourcePermissionService,
+  type WritableResourceTreePermissionAdapter
+} from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import {
@@ -52,38 +56,59 @@ import {
 } from '@test/utils/resourcePermissionFixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { usageItemRepoOverrides, resourcePermissionRepoOverrides, realResourcePermissionRepo } =
-  vi.hoisted(() => ({
-    usageItemRepoOverrides: {} as Partial<UsageItemRepository>,
-    resourcePermissionRepoOverrides: {} as Partial<ResourcePermissionRepository>,
-    realResourcePermissionRepo: {
-      current: undefined as ResourcePermissionRepository | undefined
-    }
-  }));
+const {
+  usageItemRepoOverrides,
+  resourcePermissionRepoOverrides,
+  realResourcePermissionRepo,
+  datasetRepoOverrides,
+  realDatasetRepo
+} = vi.hoisted(() => ({
+  usageItemRepoOverrides: {} as Partial<UsageItemRepository>,
+  resourcePermissionRepoOverrides: {} as Partial<ResourcePermissionRepository>,
+  realResourcePermissionRepo: {
+    current: undefined as ResourcePermissionRepository | undefined
+  },
+  datasetRepoOverrides: {} as Partial<DatasetRepository>,
+  realDatasetRepo: {
+    current: undefined as DatasetRepository | undefined
+  }
+}));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
-  const [{ createDalRepoContainerMock }, { ResourcePermissionRepoToken: permToken }, actual] =
-    await Promise.all([
-      import('@fastgpt/service/test/utils/dalRepoMock'),
-      import('@fastgpt/dal/db/repos/resourcePermission/repo'),
-      vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
-    ]);
+  const [
+    { createDalRepoContainerMock },
+    { ResourcePermissionRepoToken: permToken },
+    { DatasetRepoToken: datasetToken },
+    actual
+  ] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    import('@fastgpt/dal/db/repos/resourcePermission/repo'),
+    import('@fastgpt/dal/db/repos/dataset/repo'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
   realResourcePermissionRepo.current = actual.injectRepo(permToken);
+  realDatasetRepo.current = actual.injectRepo(datasetToken);
   const withUsage = createDalRepoContainerMock({
     actual,
     tokenName: 'UsageItemRepository',
     overrides: usageItemRepoOverrides
   });
-  return createDalRepoContainerMock({
+  const withPerm = createDalRepoContainerMock({
     actual: withUsage,
     tokenName: 'ResourcePermissionRepository',
     overrides: resourcePermissionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withPerm,
+    tokenName: 'DatasetRepository',
+    overrides: datasetRepoOverrides
   });
 });
 
 afterEach(() => {
   resetDalRepoOverrides(usageItemRepoOverrides);
   resetDalRepoOverrides(resourcePermissionRepoOverrides);
+  resetDalRepoOverrides(datasetRepoOverrides);
 });
 
 const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]) =>
@@ -94,11 +119,13 @@ type User = parseHeaderCertRet;
 /** 创建 dataset 并物化其 owner 快照（与生产 create 流程一致）。 */
 const createDataset = async ({ user }: { user: User }) =>
   mongoSessionRun(async (session) => {
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'test-dataset'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'test-dataset'
+      }
     });
     await createResourceDefaultCollaborators({
       resource: {
@@ -170,28 +197,43 @@ const createCollection = async ({
 const setCollaborators = async ({
   resource,
   resourceModel,
+  resourceTreeAdapter,
   resourceType,
   collaborators
 }: {
   resource: { _id: string; type: string; teamId: string };
-  resourceModel: Model<any>;
   resourceType: PerResourceTypeEnum;
   collaborators: { tmbId: string; permission: number }[];
-}) => {
+} & (
+  | { resourceTreeAdapter: WritableResourceTreePermissionAdapter; resourceModel?: never }
+  | { resourceModel: Model<any>; resourceTreeAdapter?: never }
+)) => {
   await mongoSessionRun(async (session) => {
-    await resourcePermissionService.updateResourceCollaborators({
-      resource,
-      resourceModel,
+    const oldCollaborators = await getResourceOwnedClbs({
+      teamId: resource.teamId,
+      resourceId: resource._id,
       resourceType,
-      oldCollaborators: await getResourceOwnedClbs({
-        teamId: resource.teamId,
-        resourceId: resource._id,
-        resourceType,
-        session
-      }),
-      newCollaborators: collaborators,
       session
     });
+    if (resourceTreeAdapter) {
+      await resourcePermissionService.updateResourceCollaborators({
+        resource,
+        resourceTreeAdapter,
+        resourceType,
+        oldCollaborators,
+        newCollaborators: collaborators,
+        session
+      });
+    } else {
+      await resourcePermissionService.updateResourceCollaborators({
+        resource,
+        resourceModel: resourceModel!,
+        resourceType,
+        oldCollaborators,
+        newCollaborators: collaborators,
+        session
+      });
+    }
   });
 };
 
@@ -231,7 +273,7 @@ const collectionClbs = (teamId: string, collectionId: string) =>
 
 /** 读取 dataset 的 collection 级权限开关（undefined = 旧数据，视为关闭）。 */
 const datasetSwitchState = async (datasetId: string) =>
-  (await MongoDataset.findById(datasetId).lean())?.collectionPermissionEnabled;
+  (await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.collectionPermissionEnabled;
 
 describe.sequential('createCollections / createCollectionPermission', () => {
   it.each(['enable', 'disable'])(
@@ -614,7 +656,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       await expect(
         runRealTransaction((session) =>
           createApiFileCollectionsBatch({
-            dataset: dataset.toObject(),
+            dataset,
             files: [
               { name: 'first', apiFileId: 'first' },
               { name: 'second', apiFileId: 'second' }
@@ -636,7 +678,11 @@ describe.sequential('createCollections / createCollectionPermission', () => {
           resourceType: PerResourceTypeEnum.collection
         })
       ).toBe(0);
-      expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(teamId) })
+      ).toBe(0);
       expect(
         await connectionMongo.connection.db
           ?.collection('usage_items')
@@ -682,15 +728,25 @@ describe.sequential('moveCollectionPermission', () => {
       { resource: target, reader: toRoot ? undefined : users.members[1] }
     ]) {
       const isDataset = String(resource._id) === datasetId;
-      await setCollaborators({
-        resource: { _id: String(resource._id), type: resource.type, teamId },
-        resourceModel: isDataset ? MongoDataset : MongoDatasetCollection,
-        resourceType: isDataset ? PerResourceTypeEnum.dataset : PerResourceTypeEnum.collection,
-        collaborators: [
-          { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
-          ...(reader ? [{ tmbId: String(reader.tmbId), permission: ReadRoleVal }] : [])
-        ]
-      });
+      const collaborators = [
+        { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
+        ...(reader ? [{ tmbId: String(reader.tmbId), permission: ReadRoleVal }] : [])
+      ];
+      if (isDataset) {
+        await setCollaborators({
+          resource: { _id: String(resource._id), type: resource.type, teamId },
+          resourceTreeAdapter: datasetResourceTreePermissionAdapter,
+          resourceType: PerResourceTypeEnum.dataset,
+          collaborators
+        });
+      } else {
+        await setCollaborators({
+          resource: { _id: String(resource._id), type: resource.type, teamId },
+          resourceModel: MongoDatasetCollection,
+          resourceType: PerResourceTypeEnum.collection,
+          collaborators
+        });
+      }
     }
     const child = await createCollection({
       legacySnapshot: true,
@@ -1550,12 +1606,14 @@ describe.sequential('syncDatasetToCollections', () => {
   it('removes old inherited access and preserves descendant-specific access', async () => {
     const users = await getFakeUsers(4);
     const dataset = await createDataset({ user: users.owner });
-    const childDataset = await MongoDataset.create({
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      parentId: dataset._id,
-      type: DatasetTypeEnum.dataset,
-      name: 'child-dataset'
+    const childDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        parentId: dataset._id,
+        type: DatasetTypeEnum.dataset,
+        name: 'child-dataset'
+      }
     });
 
     const oldRootClbs = [
@@ -1572,7 +1630,7 @@ describe.sequential('syncDatasetToCollections', () => {
         type: childDataset.type,
         teamId: String(childDataset.teamId)
       },
-      resourceModel: MongoDataset,
+      resourceTreeAdapter: datasetResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.dataset,
       collaborators: oldChildClbs
     });
@@ -1621,11 +1679,13 @@ describe.sequential('syncDatasetToCollections', () => {
 
     // folder 类型 dataset 永远不会开启 collection 权限开关
     const outerFolder = await mongoSessionRun(async (session) => {
-      const folder = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        type: DatasetTypeEnum.folder,
-        name: 'outer-folder'
+      const folder = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          type: DatasetTypeEnum.folder,
+          name: 'outer-folder'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(folder._id), type: folder.type, teamId },
@@ -1636,12 +1696,14 @@ describe.sequential('syncDatasetToCollections', () => {
       return folder;
     });
     const dataset = await mongoSessionRun(async (session) => {
-      const child = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        parentId: outerFolder._id,
-        type: DatasetTypeEnum.dataset,
-        name: 'child-dataset'
+      const child = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          parentId: outerFolder._id,
+          type: DatasetTypeEnum.dataset,
+          name: 'child-dataset'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(child._id), type: child.type, teamId },
@@ -1684,7 +1746,7 @@ describe.sequential('syncDatasetToCollections', () => {
       });
       await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: String(outerFolder._id), type: outerFolder.type, teamId },
-        resourceModel: MongoDataset,
+        resourceTreeAdapter: datasetResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.dataset,
         oldCollaborators: oldOuterClbs,
         newCollaborators: newOuterClbs,
@@ -1710,11 +1772,13 @@ describe.sequential('syncDatasetToCollections', () => {
     const memberTmbId = String(users.members[0].tmbId);
 
     const outerFolder = await mongoSessionRun(async (session) => {
-      const folder = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        type: DatasetTypeEnum.folder,
-        name: 'outer-folder'
+      const folder = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          type: DatasetTypeEnum.folder,
+          name: 'outer-folder'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(folder._id), type: folder.type, teamId },
@@ -1726,12 +1790,14 @@ describe.sequential('syncDatasetToCollections', () => {
     });
     const createChildDataset = (name: string) =>
       mongoSessionRun(async (session) => {
-        const child = await MongoDataset.create({
-          teamId,
-          tmbId: ownerTmbId,
-          parentId: outerFolder._id,
-          type: DatasetTypeEnum.dataset,
-          name
+        const child = await injectRepo(DatasetRepoToken).create({
+          data: {
+            teamId,
+            tmbId: ownerTmbId,
+            parentId: outerFolder._id,
+            type: DatasetTypeEnum.dataset,
+            name
+          }
         });
         await createResourceDefaultCollaborators({
           resource: { _id: String(child._id), type: child.type, teamId },
@@ -1794,24 +1860,32 @@ describe.sequential('syncDatasetToCollections', () => {
     const ownerTmbId = String(users.owner.tmbId);
 
     const root = await createDataset({ user: users.owner });
-    const independent = await MongoDataset.create({
-      teamId,
-      tmbId: ownerTmbId,
-      parentId: root._id,
-      type: DatasetTypeEnum.folder,
-      name: 'independent-folder',
-      inheritPermission: false
+    const independent = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: ownerTmbId,
+        parentId: root._id,
+        type: DatasetTypeEnum.folder,
+        name: 'independent-folder',
+        inheritPermission: false
+      }
     });
     // 独立子树内的后代即使开启继承，也不会受 root 授权变化影响
-    const independentGrandChild = await MongoDataset.create({
-      teamId,
-      tmbId: ownerTmbId,
-      parentId: independent._id,
-      type: DatasetTypeEnum.dataset,
-      name: 'independent-child'
+    const independentGrandChild = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: ownerTmbId,
+        parentId: independent._id,
+        type: DatasetTypeEnum.dataset,
+        name: 'independent-child'
+      }
     });
 
-    const findSpy = vi.spyOn(MongoDataset, 'find');
+    const childrenReadSpy = vi.fn(
+      (params: Parameters<DatasetRepository['listCollectionPermissionStatesByParents']>[0]) =>
+        realDatasetRepo.current!.listCollectionPermissionStatesByParents(params)
+    );
+    datasetRepoOverrides.listCollectionPermissionStatesByParents = childrenReadSpy;
     const aclReadSpy = vi.fn(
       (params: Parameters<ResourcePermissionRepository['findByResourceIds']>[0]) =>
         realResourcePermissionRepo.current!.findByResourceIds(params)
@@ -1830,10 +1904,9 @@ describe.sequential('syncDatasetToCollections', () => {
       );
 
       // 独立分支在收集阶段就被剪掉：只查询 root 这一层，不再以独立节点为父级继续下探
-      expect(findSpy).toHaveBeenCalledTimes(1);
-      expect(findSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ parentId: { $in: [String(root._id)] } }),
-        expect.any(String)
+      expect(childrenReadSpy).toHaveBeenCalledTimes(1);
+      expect(childrenReadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ teamId, parentIds: [String(root._id)] })
       );
       const loadedResourceIds = aclReadSpy.mock.calls.flatMap(([args]) =>
         args.resourceIds.map(String)
@@ -1841,7 +1914,7 @@ describe.sequential('syncDatasetToCollections', () => {
       expect(loadedResourceIds).not.toContain(String(independent._id));
       expect(loadedResourceIds).not.toContain(String(independentGrandChild._id));
     } finally {
-      findSpy.mockRestore();
+      childrenReadSpy.mockRestore();
       aclReadSpy.mockRestore();
     }
   });
@@ -1852,11 +1925,13 @@ describe.sequential('syncDatasetToCollections', () => {
     const memberTmbId = String(users.members[0].tmbId);
 
     const outerFolder = await mongoSessionRun(async (session) => {
-      const folder = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        type: DatasetTypeEnum.folder,
-        name: 'outer-folder'
+      const folder = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          type: DatasetTypeEnum.folder,
+          name: 'outer-folder'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(folder._id), type: folder.type, teamId },
@@ -1867,15 +1942,17 @@ describe.sequential('syncDatasetToCollections', () => {
       return folder;
     });
     const managedDataset = await mongoSessionRun(async (session) => {
-      const child = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        parentId: outerFolder._id,
-        type: DatasetTypeEnum.dataset,
-        name: 'managed-dataset',
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com' },
-          permissionSync: true
+      const child = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          parentId: outerFolder._id,
+          type: DatasetTypeEnum.dataset,
+          name: 'managed-dataset',
+          apiDatasetServer: {
+            apiServer: { baseUrl: 'https://example.com' },
+            permissionSync: true
+          }
         }
       });
       await createResourceDefaultCollaborators({
@@ -1924,14 +2001,16 @@ describe.sequential('syncDatasetToCollections', () => {
 
     // 存量脏数据：folder 不应持有该开关（写入侧已拒绝），读侧必须容忍并继续传播
     const outerFolder = await mongoSessionRun(async (session) => {
-      const folder = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        type: DatasetTypeEnum.folder,
-        name: 'legacy-managed-folder',
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com' },
-          permissionSync: true
+      const folder = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          type: DatasetTypeEnum.folder,
+          name: 'legacy-managed-folder',
+          apiDatasetServer: {
+            apiServer: { baseUrl: 'https://example.com' },
+            permissionSync: true
+          }
         }
       });
       await createResourceDefaultCollaborators({
@@ -1943,12 +2022,14 @@ describe.sequential('syncDatasetToCollections', () => {
       return folder;
     });
     const dataset = await mongoSessionRun(async (session) => {
-      const child = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        parentId: outerFolder._id,
-        type: DatasetTypeEnum.dataset,
-        name: 'child-dataset'
+      const child = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          parentId: outerFolder._id,
+          type: DatasetTypeEnum.dataset,
+          name: 'child-dataset'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(child._id), type: child.type, teamId },
@@ -2002,24 +2083,26 @@ describe.sequential('syncDatasetToCollections', () => {
       legacyManaged = false
     }: {
       name: string;
-      parentId?: Types.ObjectId;
+      parentId?: string;
       legacyManaged?: boolean;
     }) =>
       mongoSessionRun(async (session) => {
-        const folder = await MongoDataset.create({
-          teamId,
-          tmbId: ownerTmbId,
-          type: DatasetTypeEnum.folder,
-          name,
-          ...(parentId ? { parentId } : {}),
-          ...(legacyManaged
-            ? {
-                apiDatasetServer: {
-                  apiServer: { baseUrl: 'https://example.com' },
-                  permissionSync: true
+        const folder = await injectRepo(DatasetRepoToken).create({
+          data: {
+            teamId,
+            tmbId: ownerTmbId,
+            type: DatasetTypeEnum.folder,
+            name,
+            ...(parentId ? { parentId } : {}),
+            ...(legacyManaged
+              ? {
+                  apiDatasetServer: {
+                    apiServer: { baseUrl: 'https://example.com' },
+                    permissionSync: true
+                  }
                 }
-              }
-            : {})
+              : {})
+          }
         });
         await createResourceDefaultCollaborators({
           resource: { _id: String(folder._id), type: folder.type, teamId },
@@ -2038,12 +2121,14 @@ describe.sequential('syncDatasetToCollections', () => {
       legacyManaged: true
     });
     const dataset = await mongoSessionRun(async (session) => {
-      const child = await MongoDataset.create({
-        teamId,
-        tmbId: ownerTmbId,
-        parentId: middle._id,
-        type: DatasetTypeEnum.dataset,
-        name: 'grandchild-dataset'
+      const child = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId,
+          tmbId: ownerTmbId,
+          parentId: middle._id,
+          type: DatasetTypeEnum.dataset,
+          name: 'grandchild-dataset'
+        }
       });
       await createResourceDefaultCollaborators({
         resource: { _id: String(child._id), type: child.type, teamId },
@@ -2096,7 +2181,7 @@ describe.sequential('syncRootCollections', () => {
         type: dataset.type,
         teamId: String(dataset.teamId)
       },
-      resourceModel: MongoDataset,
+      resourceTreeAdapter: datasetResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.dataset,
       collaborators: [
         { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },

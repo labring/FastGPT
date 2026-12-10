@@ -1,10 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type {
+  CreateDatasetWriteInput,
+  DatasetRepository
+} from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { SystemMigrationProgressInputSchema } from '@fastgpt/global/migration/schema';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { initializeDatasetVectorIndexes } from '@/migration/tasks/4180/20261022_initialize_dataset_vector_indexes';
+
+const dalMockState = vi.hoisted(() => ({
+  overrides: {} as Partial<DatasetRepository>,
+  actualInjectRepo: undefined as typeof injectRepo | undefined
+}));
 
 const mocks = vi.hoisted(() => ({
   count: vi.fn(),
@@ -12,6 +23,18 @@ const mocks = vi.hoisted(() => ({
   removeLegacy: vi.fn(),
   provider: 'pg'
 }));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  dalMockState.actualInjectRepo = actual.injectRepo;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: dalMockState.overrides
+  });
+});
 vi.mock('@/migration/tasks/4180/20261022_initialize_dataset_vector_indexes/service', () => ({
   removeLegacyPgVectorIndex: mocks.removeLegacy
 }));
@@ -52,17 +75,20 @@ const createContext = (initialCheckpoint?: Record<string, unknown>) => {
 };
 const teamId = '507f1f77bcf86cd799439011';
 const id = (n: number) => n.toString(16).padStart(24, '0');
-const seed = (n: number, extra: Record<string, unknown> = {}) =>
-  MongoDataset.create({
-    _id: id(n),
-    teamId,
-    tmbId: new Types.ObjectId(),
-    type: DatasetTypeEnum.dataset,
-    name: 'vectors',
-    ...extra
+const seed = (n: number, extra: Partial<CreateDatasetWriteInput> = {}) =>
+  injectRepo(DatasetRepoToken).create({
+    data: {
+      _id: id(n),
+      teamId,
+      tmbId: new Types.ObjectId().toHexString(),
+      type: DatasetTypeEnum.dataset,
+      name: 'vectors',
+      ...extra
+    }
   });
 
 beforeEach(() => {
+  resetDalRepoOverrides(dalMockState.overrides);
   mocks.provider = 'pg';
   mocks.count.mockReset().mockResolvedValue(40000);
   mocks.counted.mockReset().mockResolvedValue(undefined);
@@ -126,7 +152,11 @@ describe('initializeDatasetVectorIndexes', () => {
     await seed(3);
     await seed(4);
     await seed(5);
-    const count = vi.spyOn(MongoDataset, 'countDocuments');
+    const realRepo = dalMockState.actualInjectRepo!(DatasetRepoToken);
+    const count = vi.fn<DatasetRepository['countActiveNonFolderInIdRange']>((params) =>
+      realRepo.countActiveNonFolderInIdRange(params)
+    );
+    dalMockState.overrides.countActiveNonFolderInIdRange = count;
     const { context, checkpoint } = createContext({
       endId: id(4),
       lastId: id(2),
@@ -160,10 +190,12 @@ describe('initializeDatasetVectorIndexes', () => {
       await seed(3, { deleteTime: change === 'restore' ? new Date() : null });
       await seed(4);
       mocks.counted.mockImplementationOnce(async () => {
-        await MongoDataset.updateOne(
-          { _id: id(3) },
-          { $set: { deleteTime: change === 'restore' ? null : new Date() } }
-        );
+        await connectionMongo.connection
+          .collection('datasets')
+          .updateOne(
+            { _id: new Types.ObjectId(id(3)) },
+            { $set: { deleteTime: change === 'restore' ? null : new Date() } }
+          );
       });
       const { context, checkpoint } = createContext();
       const total = change === 'restore' ? 4 : 3;
@@ -294,7 +326,7 @@ describe('initializeDatasetVectorIndexes', () => {
   });
 
   it('rejects invalid ownership without counting or enqueueing the record', async () => {
-    await MongoDataset.collection.insertOne({
+    await connectionMongo.connection.collection('datasets').insertOne({
       _id: new Types.ObjectId(id(1)),
       name: 'bad',
       type: 'dataset'

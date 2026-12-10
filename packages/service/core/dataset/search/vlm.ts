@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { getDatasetModelReference } from '../model';
-import { MongoDataset } from '../schema';
 
 /**
  * 搜索的视觉能力是可选增强：按知识库顺序选择第一个启用且支持视觉的模型。
@@ -33,10 +34,10 @@ export const getDatasetSearchVlmModel = async ({
   modelHandle?: ModelHandle;
 }) => {
   if (datasetIds.length === 0) return;
-  const datasets = await MongoDataset.find(
-    { teamId, _id: { $in: datasetIds } },
-    'vlmModelId vlmModel'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listVlmModelRefsByIds({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String)
+  });
   const datasetMap = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
   return findFirstDatasetSearchVlmModel(
     datasetIds.flatMap((id) => {

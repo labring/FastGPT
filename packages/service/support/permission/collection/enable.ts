@@ -3,9 +3,9 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { MongoDataset } from '../../../core/dataset/schema';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import type { ClientSession } from '../../../common/mongo';
 import { getResourceOwnedClbs } from '../controller';
@@ -146,12 +146,11 @@ const enableWithinSession = async ({
   session: ClientSession;
 }): Promise<number> => {
   // 每次事务重试都重读开关：并发启停会让本轮事务重试，重试后才看得到最新状态。
-  const dataset = await MongoDataset.findOne(
-    { _id: datasetId, teamId },
-    'teamId collectionPermissionEnabled'
-  )
-    .session(session)
-    .lean();
+  const dataset = await injectRepo(DatasetRepoToken).findCollectionPermissionFlag({
+    datasetId: String(datasetId),
+    teamId: String(teamId),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
   if (!dataset) {
     throw new Error(`Dataset ${datasetId} not found in team ${teamId}`);
   }
@@ -287,9 +286,11 @@ export const disableDatasetCollectionPermissions = async ({
   const collectionCount = await mongoSessionRun(async (session) => {
     // 外部权限同步托管时，关闭 collection 权限会让同步无处落 ACL，也会让读路径整体短路。
     // 且 permissionSync=true ⇒ collectionPermissionEnabled=true 是硬不变量，关闭必须先退出托管。
-    const datasetConfig = await MongoDataset.findOne({ _id: datasetId, teamId }, 'apiDatasetServer')
-      .session(session)
-      .lean();
+    const datasetConfig = await injectRepo(DatasetRepoToken).findApiServerById({
+      datasetId: String(datasetId),
+      teamId: String(teamId),
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
     if (datasetConfig && isPermissionSyncDataset(datasetConfig.apiDatasetServer)) {
       return Promise.reject(DatasetErrEnum.permissionSyncManaged);
     }

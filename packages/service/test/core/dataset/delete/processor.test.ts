@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -13,7 +15,6 @@ import {
   deleteTeamAllDatasets
 } from '@fastgpt/service/core/dataset/delete/processor';
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
 import {
   countResourcePermissionDocs,
@@ -95,7 +96,9 @@ describe('datasetDeleteProcessor', () => {
       )
     ).rejects.toBe(abort);
 
-    expect(await MongoDataset.exists({ _id: scope.datasetId, deleteTime: null })).toBeTruthy();
+    expect(
+      await injectRepo(DatasetRepoToken).existsActive({ id: scope.datasetId, teamId: scope.teamId })
+    ).toBe(true);
     expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
       training
     });
@@ -103,12 +106,14 @@ describe('datasetDeleteProcessor', () => {
 
   it('waits for index removal before deleting vectors or the dataset record', async () => {
     const user = await getUser('dataset-delete-index-order');
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'deleting',
-      type: DatasetTypeEnum.dataset,
-      deleteTime: new Date()
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'deleting',
+        type: DatasetTypeEnum.dataset,
+        deleteTime: new Date()
+      }
     });
     let release!: () => void;
     mocks.removeIndexes.mockReturnValueOnce(
@@ -124,34 +129,39 @@ describe('datasetDeleteProcessor', () => {
     );
     try {
       await vi.waitFor(() => expect(mocks.removeIndexes).toHaveBeenCalledOnce());
-      expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
+      expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).not.toBeNull();
       expect(mockVectorDelete).not.toHaveBeenCalled();
     } finally {
       release();
       await deleting;
     }
-    expect(await MongoDataset.findById(dataset._id).lean()).toBeNull();
+    expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).toBeNull();
   });
 
   it('retains all deletion records on DROP failure and can finish the next attempt', async () => {
     const user = await getUser('dataset-delete-index-retry');
-    const root = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'folder',
-      type: DatasetTypeEnum.folder,
-      deleteTime: new Date()
+    const root = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'folder',
+        type: DatasetTypeEnum.folder,
+        deleteTime: new Date()
+      }
     });
-    const child = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'child',
-      parentId: root._id,
-      type: DatasetTypeEnum.dataset,
-      deleteTime: new Date()
+    const child = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'child',
+        parentId: root._id,
+        type: DatasetTypeEnum.dataset,
+        deleteTime: new Date()
+      }
     });
     const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
     const rawTagV2Collection = getDatasetCollectionTagV2Collection();
+    const rawDatasetsCollection = connectionMongo.connection.collection('datasets');
     await tagV2Repo.create({
       teamId: user.teamId,
       datasetId: String(child._id),
@@ -161,21 +171,33 @@ describe('datasetDeleteProcessor', () => {
     const job = createDeleteJob({ teamId: user.teamId, datasetId: String(root._id) });
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
     await expect(datasetDeleteProcessor(job)).rejects.toThrow('DROP connection lost');
-    expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(2);
-    expect(await rawTagV2Collection.countDocuments({ datasetId: child._id })).toBe(1);
+    expect(
+      await rawDatasetsCollection.countDocuments({
+        _id: { $in: [new Types.ObjectId(root._id), new Types.ObjectId(child._id)] }
+      })
+    ).toBe(2);
+    expect(
+      await rawTagV2Collection.countDocuments({ datasetId: new Types.ObjectId(child._id) })
+    ).toBe(1);
     expect(mockVectorDelete).not.toHaveBeenCalled();
     await datasetDeleteProcessor(job);
-    expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(0);
+    expect(
+      await rawDatasetsCollection.countDocuments({
+        _id: { $in: [new Types.ObjectId(root._id), new Types.ObjectId(child._id)] }
+      })
+    ).toBe(0);
     expect(mocks.removeIndexes).toHaveBeenCalledTimes(2);
   });
 
   it('keeps unmarked datasets intact because the delete marker prevents later builds', async () => {
     const user = await getUser('dataset-delete-index-marker');
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'active',
-      type: DatasetTypeEnum.dataset
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'active',
+        type: DatasetTypeEnum.dataset
+      }
     });
     await expect(
       datasetDeleteProcessor(
@@ -186,29 +208,36 @@ describe('datasetDeleteProcessor', () => {
       )
     ).rejects.toThrow('marked for deletion');
     expect(mocks.removeIndexes).not.toHaveBeenCalled();
-    expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
+    expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).not.toBeNull();
   });
 
   it('routes a team and its nested datasets through the same index removal barrier', async () => {
     const user = await getUser('team-delete-indexes');
-    const root = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'folder',
-      type: DatasetTypeEnum.folder
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const root = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'folder',
+        type: DatasetTypeEnum.folder
+      }
     });
-    const child = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      parentId: root._id,
-      name: 'child',
-      type: DatasetTypeEnum.dataset
+    const child = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: root._id,
+        name: 'child',
+        type: DatasetTypeEnum.dataset
+      }
     });
-    const standalone = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'standalone',
-      type: DatasetTypeEnum.dataset
+    const standalone = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'standalone',
+        type: DatasetTypeEnum.dataset
+      }
     });
     await deleteTeamAllDatasets(user.teamId);
     const jobs = mocks.addDeleteJob.mock.calls.map(([data]) => data);
@@ -216,13 +245,15 @@ describe('datasetDeleteProcessor', () => {
       [String(root._id), String(standalone._id)].sort()
     );
     expect(
-      await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
+      await connectionMongo.connection
+        .collection('datasets')
+        .countDocuments({ teamId: new Types.ObjectId(user.teamId), deleteTime: { $ne: null } })
     ).toBe(3);
     for (const data of jobs) await datasetDeleteProcessor(createDeleteJob(data));
     expect(
       mocks.removeIndexes.mock.calls.flatMap(([scope]) => scope.datasetIds.map(String)).sort()
     ).toEqual([root, child, standalone].map((dataset) => String(dataset._id)).sort());
-    expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(0);
+    expect(await datasetRepo.count({ teamId: String(user.teamId) })).toBe(0);
   });
 
   it('deletes permissions for the dataset and all its children', async () => {
@@ -231,34 +262,47 @@ describe('datasetDeleteProcessor', () => {
     const otherTeamUser = await getUser('dataset-delete-permission-other-team');
     const deleteTime = new Date();
 
-    const rootDataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'root folder',
-      type: DatasetTypeEnum.folder,
-      deleteTime
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const rootDataset = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'root folder',
+        type: DatasetTypeEnum.folder,
+        deleteTime
+      }
     });
-    const childDataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      parentId: rootDataset._id,
-      name: 'child dataset',
-      type: DatasetTypeEnum.dataset,
-      deleteTime
+    const childDataset = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: rootDataset._id,
+        name: 'child dataset',
+        type: DatasetTypeEnum.dataset,
+        deleteTime
+      }
     });
-    const retainedDataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'retained dataset',
-      type: DatasetTypeEnum.dataset
+    const retainedDataset = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'retained dataset',
+        type: DatasetTypeEnum.dataset
+      }
     });
-    const otherTeamDataset = await MongoDataset.create({
-      teamId: otherTeamUser.teamId,
-      tmbId: otherTeamUser.tmbId,
-      name: 'other team dataset',
-      type: DatasetTypeEnum.dataset,
-      deleteTime
+    const otherTeamDataset = await datasetRepo.create({
+      data: {
+        teamId: String(otherTeamUser.teamId),
+        tmbId: String(otherTeamUser.tmbId),
+        name: 'other team dataset',
+        type: DatasetTypeEnum.dataset,
+        deleteTime
+      }
     });
+    const rootDatasetObjId = new Types.ObjectId(rootDataset._id);
+    const childDatasetObjId = new Types.ObjectId(childDataset._id);
+    const retainedDatasetObjId = new Types.ObjectId(retainedDataset._id);
+    const otherTeamDatasetObjId = new Types.ObjectId(otherTeamDataset._id);
     const synonym = await datasetSynonymService.createConfig({
       data: {
         teamId: String(user.teamId),
@@ -291,19 +335,19 @@ describe('datasetDeleteProcessor', () => {
       {
         _id: new Types.ObjectId(),
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: childDataset._id,
+        datasetId: childDatasetObjId,
         tag: 'legacy-child-tag'
       },
       {
         _id: new Types.ObjectId(),
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: retainedDataset._id,
+        datasetId: retainedDatasetObjId,
         tag: 'legacy-retained-tag'
       },
       {
         _id: new Types.ObjectId(),
         teamId: new Types.ObjectId(otherTeamUser.teamId),
-        datasetId: rootDataset._id,
+        datasetId: rootDatasetObjId,
         tag: 'legacy-other-team-same-dataset'
       }
     ]);
@@ -423,10 +467,13 @@ describe('datasetDeleteProcessor', () => {
       })
     ).toBe(1);
 
+    const rawDatasetsCollection = connectionMongo.connection.collection('datasets');
     expect(
-      await MongoDataset.countDocuments({ _id: { $in: [rootDataset._id, childDataset._id] } })
+      await rawDatasetsCollection.countDocuments({
+        _id: { $in: [rootDatasetObjId, childDatasetObjId] }
+      })
     ).toBe(0);
-    expect(await MongoDataset.countDocuments({ _id: retainedDataset._id })).toBe(1);
+    expect(await rawDatasetsCollection.countDocuments({ _id: retainedDatasetObjId })).toBe(1);
     expect(
       await datasetCollectionTagService.listLegacyTagNames({
         teamId: user.teamId,
@@ -436,44 +483,44 @@ describe('datasetDeleteProcessor', () => {
     expect(
       await legacyTagCollection.countDocuments({
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: childDataset._id
+        datasetId: childDatasetObjId
       })
     ).toBe(0);
     expect(
       await legacyTagCollection.countDocuments({
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: retainedDataset._id
+        datasetId: retainedDatasetObjId
       })
     ).toBe(1);
     expect(
       await legacyTagCollection.countDocuments({
         teamId: new Types.ObjectId(otherTeamUser.teamId),
-        datasetId: rootDataset._id
+        datasetId: rootDatasetObjId
       })
     ).toBe(1);
     const rawTagV2Collection = getDatasetCollectionTagV2Collection();
     expect(
       await rawTagV2Collection.countDocuments({
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: { $in: [rootDataset._id, childDataset._id] }
+        datasetId: { $in: [rootDatasetObjId, childDatasetObjId] }
       })
     ).toBe(0);
     expect(
       await rawTagV2Collection.countDocuments({
         teamId: new Types.ObjectId(user.teamId),
-        datasetId: retainedDataset._id
+        datasetId: retainedDatasetObjId
       })
     ).toBe(2);
     expect(
       await rawTagV2Collection.countDocuments({
         teamId: new Types.ObjectId(otherTeamUser.teamId),
-        datasetId: rootDataset._id
+        datasetId: rootDatasetObjId
       })
     ).toBe(1);
     expect(
       await rawTagV2Collection.countDocuments({
         teamId: new Types.ObjectId(otherTeamUser.teamId),
-        datasetId: otherTeamDataset._id
+        datasetId: otherTeamDatasetObjId
       })
     ).toBe(1);
     await expect(
@@ -493,13 +540,15 @@ describe('datasetDeleteProcessor', () => {
   it('defers dataset avatar deletion into the final hard-delete transaction with session', async () => {
     const user = await getUser('dataset-delete-avatar-tx');
     const avatar = `/api/system/img/avatar/${user.teamId}/ds-del.png`;
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'avatar-dataset',
-      avatar,
-      type: DatasetTypeEnum.dataset,
-      deleteTime: new Date()
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'avatar-dataset',
+        avatar,
+        type: DatasetTypeEnum.dataset,
+        deleteTime: new Date()
+      }
     });
     const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
     mocks.removeIndexes.mockRejectedValueOnce(new Error('vector offline'));
@@ -511,10 +560,107 @@ describe('datasetDeleteProcessor', () => {
 
       await datasetDeleteProcessor(job);
       expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
-      expect(await MongoDataset.findById(dataset._id).lean()).toBeNull();
+      expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).toBeNull();
     } finally {
       removeAvatarSpy.mockRestore();
     }
+  });
+
+  it('cleans 3-level subtree with BSON ObjectId avatar and fails fast without orphaning when a required cleanup field is unreadable', async () => {
+    const user = await getUser('dataset-delete-corrupted-branch');
+    const teamOid = new Types.ObjectId(user.teamId);
+    const tmbOid = new Types.ObjectId(user.tmbId);
+    const deletedAt = new Date();
+    const rawDatasets = connectionMongo.connection.collection('datasets');
+
+    // 1. 历史 BSON ObjectId avatar 正常归一化并清理整棵三级树
+    const bsonRootId = new Types.ObjectId();
+    const bsonMidId = new Types.ObjectId();
+    const bsonLeafId = new Types.ObjectId();
+    const legacyAvatarOid = new Types.ObjectId();
+    await rawDatasets.insertMany([
+      {
+        _id: bsonRootId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'bson-root',
+        deleteTime: deletedAt
+      },
+      {
+        _id: bsonMidId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: bsonRootId,
+        type: DatasetTypeEnum.folder,
+        name: 'bson-mid',
+        avatar: legacyAvatarOid,
+        deleteTime: deletedAt
+      },
+      {
+        _id: bsonLeafId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: bsonMidId,
+        type: DatasetTypeEnum.dataset,
+        name: 'bson-leaf',
+        deleteTime: deletedAt
+      }
+    ]);
+
+    await datasetDeleteProcessor(
+      createDeleteJob({ teamId: user.teamId, datasetId: bsonRootId.toHexString() })
+    );
+    expect(
+      await rawDatasets.countDocuments({ _id: { $in: [bsonRootId, bsonMidId, bsonLeafId] } })
+    ).toBe(0);
+
+    // 2. 物理删除必需字段无法解析时任务必须失败并保留全部记录，绝不删掉根节点留下孤儿后代
+    const corruptRootId = new Types.ObjectId();
+    const corruptMidId = new Types.ObjectId();
+    const corruptLeafId = new Types.ObjectId();
+    await rawDatasets.insertMany([
+      {
+        _id: corruptRootId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'corrupt-root',
+        deleteTime: deletedAt
+      },
+      {
+        _id: corruptMidId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: corruptRootId,
+        type: DatasetTypeEnum.folder,
+        name: 'corrupt-mid',
+        avatar: { invalid: true },
+        deleteTime: deletedAt
+      },
+      {
+        _id: corruptLeafId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: corruptMidId,
+        type: DatasetTypeEnum.dataset,
+        name: 'corrupt-leaf',
+        deleteTime: deletedAt
+      }
+    ]);
+
+    await expect(
+      datasetDeleteProcessor(
+        createDeleteJob({ teamId: user.teamId, datasetId: corruptRootId.toHexString() })
+      )
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    expect(
+      await rawDatasets.countDocuments({
+        _id: { $in: [corruptRootId, corruptMidId, corruptLeafId] }
+      })
+    ).toBe(3);
   });
 });
 
@@ -527,15 +673,18 @@ describe('deleteTeamAllDatasets', () => {
 
   it('queues every dataset tree and cleans images after the team record is gone', async () => {
     const user = await getUser('team-image-cleanup');
-    const folder = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      name: 'folder',
-      type: DatasetTypeEnum.folder
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const folder = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'folder',
+        type: DatasetTypeEnum.folder
+      }
     });
     const child = await createDatasetCollectionFixture({ user });
     const independent = await createDatasetCollectionFixture({ user });
-    await MongoDataset.updateOne({ _id: child.dataset._id }, { parentId: folder._id });
+    await datasetRepo.moveById({ id: child.dataset._id, parentId: folder._id });
     const contexts = [child, independent];
     const bucket = new S3PrivateBucket();
     const originalBuckets = global.s3BucketMap;
@@ -572,7 +721,9 @@ describe('deleteTeamAllDatasets', () => {
         [String(folder._id), independent.scope.datasetId].sort()
       );
       expect(
-        await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
+        await connectionMongo.connection
+          .collection('datasets')
+          .countDocuments({ teamId: new Types.ObjectId(user.teamId), deleteTime: { $ne: null } })
       ).toBe(3);
       expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
@@ -581,7 +732,7 @@ describe('deleteTeamAllDatasets', () => {
       // Redis/队列离线时，删除事务仍可原子提交并持久化 0s Outbox 前缀记录，不阻塞数据库清理。
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
-      expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(0);
+      expect(await datasetRepo.count({ teamId: String(user.teamId) })).toBe(0);
       expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
       const pendingOutbox = await connectionMongo.connection
         .db!.collection('s3_ttls')

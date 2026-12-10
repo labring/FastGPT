@@ -5,7 +5,8 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
@@ -19,12 +20,14 @@ describe('apiDataset syncState', () => {
   });
   it('returns dataset syncAll and local API collection sync states with derived sourceIds', async () => {
     const { owner } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'api-sync-state',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: true,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'api-sync-state',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: true,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
     const folder = await MongoDatasetCollection.create({
       name: 'folder-a',
@@ -107,13 +110,15 @@ describe('apiDataset syncState', () => {
   it('filters out unreadable collections when collection-level permissions are enabled', async () => {
     const { owner, members } = await getFakeUsers(2);
     const reader = members[0];
-    const dataset = await MongoDataset.create({
-      name: 'api-sync-state-acl',
-      type: DatasetTypeEnum.apiDataset,
-      collectionPermissionEnabled: true,
-      syncAll: false,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'api-sync-state-acl',
+        type: DatasetTypeEnum.apiDataset,
+        collectionPermissionEnabled: true,
+        syncAll: false,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
 
     // 授予 reader 知识库只读权限
@@ -192,12 +197,14 @@ describe('apiDataset syncState', () => {
 
   it('treats legacy SYSTEM_ROOT as syncAll=true and normalizes sentinel children parentId to null', async () => {
     const { owner } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'api-sync-state-legacy-root',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'api-sync-state-legacy-root',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
     const sentinel = await MongoDatasetCollection.create({
       name: 'ROOT_FOLDER',
@@ -241,16 +248,18 @@ describe('apiDataset syncState', () => {
   it('filters collections for team owner when DISABLE_APIDATASET_SUPER_ADMIN=true and short-circuits when false', async () => {
     const { owner, members } = await getFakeUsers(2);
     const datasetOwner = members[0];
-    const dataset = await MongoDataset.create({
-      name: 'api-sync-state-superadmin-guard',
-      type: DatasetTypeEnum.apiDataset,
-      collectionPermissionEnabled: true,
-      syncAll: false,
-      teamId: owner.teamId,
-      tmbId: datasetOwner.tmbId,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com' },
-        permissionSync: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'api-sync-state-superadmin-guard',
+        type: DatasetTypeEnum.apiDataset,
+        collectionPermissionEnabled: true,
+        syncAll: false,
+        teamId: String(owner.teamId),
+        tmbId: String(datasetOwner.tmbId),
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com' },
+          permissionSync: true
+        }
       }
     });
 

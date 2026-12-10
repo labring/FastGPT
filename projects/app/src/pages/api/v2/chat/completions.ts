@@ -608,10 +608,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
         chatId: saveChatId
       });
-      addOutLinkUsage({
-        shareId,
-        totalPoints
-      });
+      void Promise.resolve(
+        addOutLinkUsage({
+          shareId,
+          totalPoints
+        })
+      ).catch(() => undefined);
     }
     if (apikey) {
       updateApiKeyUsage({

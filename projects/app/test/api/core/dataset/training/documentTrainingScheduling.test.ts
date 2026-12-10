@@ -2,6 +2,8 @@ import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import {
   CollectionTrainingStatusEnum,
@@ -28,11 +30,21 @@ vi.mock('@fastgpt/service/core/dataset/collection/mq', async (importOriginal) =>
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 async function createIndexDocument() {
-  const { dataset, root, scope } = await createDatasetCollectionFixture();
+  const { root, scope } = await createDatasetCollectionFixture();
   const { embedding, llm } = getModelTestDefaults();
-  await dataset.updateOne({
-    $set: { vectorModelId: embedding?.modelId, agentModelId: llm?.modelId }
-  });
+  if (embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+  }
+  if (llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: llm.modelId }
+    });
+  }
   const { collectionId } = scope;
   return {
     collectionId,
@@ -60,11 +72,21 @@ it.skipIf(!redisUrl)('retries the same document job with bounded exponential bac
   const findIndexWork = vi.spyOn(MongoDatasetData, 'find');
 
   try {
-    const { dataset, root, scope } = await createDatasetCollectionFixture();
+    const { root, scope } = await createDatasetCollectionFixture();
     const models = getModelTestDefaults();
-    await dataset.updateOne({
-      $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-    });
+    if (models.embedding?.modelId) {
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: models.embedding.modelId
+      });
+    }
+    if (models.llm?.modelId) {
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: { agentModelId: models.llm.modelId }
+      });
+    }
     const queue = datasetTrainingMQService.getQueue();
     await queue.pause();
     expect(

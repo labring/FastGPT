@@ -18,7 +18,6 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
  * 新集合必须以完整域仓储形式接入 `coreMongoCollections`；只读跨集合聚合必须进入 CQRS 只读视图白名单。
  */
 const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set([
-  'dataset',
   'datasetCollection',
   'org',
   'teamMember',

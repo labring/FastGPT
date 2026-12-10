@@ -19,7 +19,8 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -37,13 +38,15 @@ describe('dataset training error list test', () => {
       owner,
       members: [reader]
     } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'Collection error permissions',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Collection error permissions',
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const datasetId = String(dataset._id);
     const scope = { teamId: owner.teamId, tmbId: owner.tmbId, datasetId };
@@ -161,12 +164,14 @@ describe('dataset training error list test', () => {
 
   it('should paginate error collections and load more chunks inside one collection', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const [fileCollection, linkCollection] = await MongoDatasetCollection.create([
       {
@@ -303,12 +308,14 @@ describe('dataset training error list test', () => {
 
   it('uses the common default and returns more than 20 collections when requested', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const collections = await MongoDatasetCollection.insertMany(
       Array.from({ length: 21 }, (_, index) => ({

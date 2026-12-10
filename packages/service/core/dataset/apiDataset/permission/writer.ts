@@ -1,5 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetPermissionLockDTO } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionTreeNodeDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
@@ -22,7 +22,7 @@ import { assertPermissionSyncActive, PermissionSyncStaleRoundError } from './uti
 import type { CollectionPermissionTargetState } from './types';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 
-const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+const datasetRepo = injectRepo(DatasetRepoToken);
 const datasetCollectionRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
 
 /** 协作者集合比较键：subject + role。ACL 行里存的就是这两项。 */

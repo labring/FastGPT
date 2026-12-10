@@ -4,8 +4,15 @@ import {
   DatasetCollectionTrainingSchema,
   type DatasetCollectionSchemaType
 } from '@fastgpt/global/core/dataset/type';
-import { DatasetCollectionTypeMap, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { ChunkSettings, DatasetCollectionName } from '../schema';
+import {
+  ChunkSettingModeEnum,
+  ChunkTriggerConfigTypeEnum,
+  DataChunkSplitModeEnum,
+  DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionTypeMap,
+  ParagraphChunkAIModeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import {
   TeamCollectionName,
   TeamMemberCollectionName
@@ -13,7 +20,42 @@ import {
 import { attachNameSortKeyHooks } from '../../../common/mongo/nameSortKeyHook';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
 
+const DatasetCollectionName = 'datasets';
 export const DatasetColCollectionName = 'dataset_collections';
+
+const ChunkSettings = {
+  trainingType: {
+    type: String,
+    enum: Object.values(DatasetCollectionDataProcessModeEnum)
+  },
+  chunkTriggerType: {
+    type: String,
+    enum: Object.values(ChunkTriggerConfigTypeEnum)
+  },
+  chunkTriggerMinSize: Number,
+  dataEnhanceCollectionName: Boolean,
+  imageIndex: Boolean,
+  autoIndexes: Boolean,
+  indexPrefixTitle: Boolean,
+  chunkSettingMode: {
+    type: String,
+    enum: Object.values(ChunkSettingModeEnum)
+  },
+  chunkSplitMode: {
+    type: String,
+    enum: Object.values(DataChunkSplitModeEnum)
+  },
+  paragraphChunkAIMode: {
+    type: String,
+    enum: Object.values(ParagraphChunkAIModeEnum)
+  },
+  paragraphChunkDeep: Number,
+  paragraphChunkMinSize: Number,
+  chunkSize: Number,
+  chunkSplitter: String,
+  indexSize: Number,
+  qaPrompt: String
+};
 
 /**
  * MongoDB 持久化层集合文档类型。
@@ -153,13 +195,6 @@ const DatasetCollectionSchema = new Schema({
 
   // Chunk settings
   ...ChunkSettings
-});
-
-DatasetCollectionSchema.virtual('dataset', {
-  ref: DatasetCollectionName,
-  localField: 'datasetId',
-  foreignField: '_id',
-  justOne: true
 });
 
 attachNameSortKeyHooks<DatasetCollectionMongoSchemaType>(

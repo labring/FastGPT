@@ -13,12 +13,14 @@ import type {
   GetRecordsV2BodyType,
   GetRecordsV2ResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -59,7 +61,7 @@ describe('getRecords_v2 skill edit target', () => {
 
   beforeEach(async () => {
     testUser = await getUser(`skill-records-v2-${getNanoid(6)}`);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Records Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -83,7 +85,7 @@ describe('getRecords_v2 skill edit target', () => {
     const keepId = getNanoid();
     const deletedId = getNanoid();
     const otherChatId = getNanoid();
-    const otherSkill = await MongoAgentSkills.create({
+    const otherSkill = await insertAgentSkillDoc({
       name: 'Other Records Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -300,14 +302,16 @@ describe('getRecords_v2 skill edit target', () => {
     const shareId = `share_${getNanoid(8)}`;
     const outLinkUid = `uid_${getNanoid(8)}`;
     const shareChatId = getNanoid();
-    const outLink = await MongoOutLink.create({
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      appId: app._id,
-      shareId,
-      type: 'share',
-      name: 'Share Error Test',
-      allowAnonymous: true
+    const outLink = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        appId: String(app._id),
+        shareId,
+        type: PublishChannelEnum.share,
+        name: 'Share Error Test',
+        allowAnonymous: true
+      }
     });
 
     const base = {

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMarketplacePageUrl,
   buildMarketplaceQueryString,
-  getMarketplaceDetailQueryFromSearch,
   getSingleQueryValue
 } from '../../src/web/query';
 
@@ -55,15 +54,5 @@ describe('marketplace page query helpers', () => {
     expect(getSingleQueryValue([' tool-a ', 'tool-b'])).toBe('tool-a');
     expect(getSingleQueryValue('')).toBeUndefined();
     expect(getSingleQueryValue(undefined)).toBeUndefined();
-  });
-
-  it('reads detail query from browser search string', () => {
-    expect(
-      getMarketplaceDetailQueryFromSearch('?search=tool&pluginId=tool%2Fset&version=1.0.0%20beta')
-    ).toEqual({
-      pluginId: 'tool/set',
-      version: '1.0.0 beta'
-    });
-    expect(getMarketplaceDetailQueryFromSearch('?version=1.0.0')).toEqual({});
   });
 });

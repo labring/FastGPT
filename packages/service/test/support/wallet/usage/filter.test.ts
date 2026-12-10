@@ -19,7 +19,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 import {
-  buildUsageMatch,
+  buildUsageTeamFilter,
   getUsageDepartmentSubtreeIds
 } from '@fastgpt/service/support/wallet/usage/filter/utils';
 import {
@@ -463,10 +463,10 @@ describe('usage scope resolution', () => {
   });
 });
 
-describe('usage common match', () => {
-  it('uses ObjectIds, closed date bounds, OR sources and escaped case insensitive name search', () => {
+describe('usage common filter', () => {
+  it('builds DB-agnostic filter with closed date bounds, legacy empty sources, and raw projectName', () => {
     const teamId = id();
-    const match = buildUsageMatch({
+    const filter = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'self', tmbId: aId },
       filters: {
@@ -475,21 +475,36 @@ describe('usage common match', () => {
         projectName: 'App.[a]'
       }
     });
-    expect(match.teamId).toBeInstanceOf(Types.ObjectId);
-    expect(match.tmbId).toBeInstanceOf(Types.ObjectId);
-    expect(match.time).toEqual({
-      $gte: new Date('2026-10-31T16:00:00Z'),
-      $lte: new Date('2026-11-01T15:59:59.999Z')
+    expect(filter).toEqual({
+      teamId,
+      scope: { kind: 'self', tmbId: aId },
+      dateStart: new Date('2026-10-31T16:00:00Z'),
+      dateEnd: new Date('2026-11-01T15:59:59.999Z'),
+      projectName: 'App.[a]'
     });
-    expect(match.appName?.$regex.test('APP.[a]')).toBe(true);
-    expect(match.appName?.$regex.test('Appxa')).toBe(false);
-    expect(match.source).toEqual({ $exists: true });
 
-    const unrestricted = buildUsageMatch({
+    const modernEmptySources = buildUsageTeamFilter({
+      teamId,
+      scope: { kind: 'all' },
+      filters: {
+        dateStart: '2026-11-01T00:00:00Z',
+        dateEnd: '2026-11-02T00:00:00Z',
+        sources: []
+      }
+    });
+    expect(modernEmptySources.sources).toBeUndefined();
+
+    const legacyEmptySources = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'none' },
-      filters: { dateStart: '2026-11-01T00:00:00Z', dateEnd: '2026-11-02T00:00:00Z' }
+      filters: {
+        dateStart: '2026-11-01T00:00:00Z',
+        dateEnd: '2026-11-02T00:00:00Z',
+        sources: []
+      },
+      legacy: true
     });
-    expect(unrestricted.tmbId).toEqual({ $in: [] });
+    expect(legacyEmptySources.scope).toEqual({ kind: 'none' });
+    expect(legacyEmptySources.sources).toEqual([]);
   });
 });

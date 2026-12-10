@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
+import {
+  findAIModelCatalogDocs,
+  getAIModelCollection,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import {
   backfillSTTPricingTypeRecord,
   backfillTTSPricingTypeRecord
@@ -22,7 +25,7 @@ const seed = async (overrides: Record<string, unknown> = {}) => {
     requestAuth: 'fixture-secret',
     ...overrides
   };
-  await MongoAIModel.collection.insertOne(raw as any);
+  await insertAIModelRawDoc(raw);
   return raw;
 };
 
@@ -38,28 +41,28 @@ describe('20261120_migrate_model_pricing service (STT backfill)', () => {
     ]) {
       const raw = await seed({ pricing });
       await expect(backfillSTTPricingTypeRecord(String(raw._id))).rejects.toThrow();
-      expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual(raw);
+      expect(await getAIModelCollection().findOne({ _id: raw._id })).toEqual(raw);
     }
   });
 
   it('rolls back pricing and catalog revisions together on write failure', async () => {
     const raw = await seed({ pricing: { unitPrice: 0.2 } });
-    const catalogs = await MongoAIModelCatalog.find({}).lean();
+    const catalogs = await findAIModelCatalogDocs({});
     const spy = vi
-      .spyOn(MongoAIModel.collection, 'updateOne')
+      .spyOn(getAIModelCollection(), 'updateOne')
       .mockRejectedValueOnce(new Error('write failed'));
     try {
       await expect(backfillSTTPricingTypeRecord(String(raw._id))).rejects.toThrow('write failed');
     } finally {
       spy.mockRestore();
     }
-    expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual(raw);
-    expect(await MongoAIModelCatalog.find({}).lean()).toEqual(catalogs);
+    expect(await getAIModelCollection().findOne({ _id: raw._id })).toEqual(raw);
+    expect(await findAIModelCatalogDocs({})).toEqual(catalogs);
   });
 
   it('preserves a concurrent explicit token configuration by re-reading inside the transaction', async () => {
     const raw = await seed({ pricing: { unitPrice: 0.2 } });
-    const collection = MongoAIModel.collection;
+    const collection = getAIModelCollection();
     const find = collection.findOne.bind(collection);
     const spy = vi.spyOn(collection, 'findOne').mockImplementationOnce(async (...args: any[]) => {
       const before = await find(...(args as Parameters<typeof find>));
@@ -108,20 +111,20 @@ describe('20261120_migrate_model_pricing service (TTS backfill)', () => {
     ]) {
       const raw = await seedTts({ pricing });
       await expect(backfillTTSPricingTypeRecord(String(raw._id))).rejects.toThrow();
-      expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual(raw);
+      expect(await getAIModelCollection().findOne({ _id: raw._id })).toEqual(raw);
     }
   });
 
   it('backfills legacy TTS pricing to characters and preserves concurrent explicit token pricing', async () => {
     const legacy = await seedTts({ pricing: { unitPrice: 15000 } });
     await backfillTTSPricingTypeRecord(String(legacy._id));
-    expect((await MongoAIModel.collection.findOne({ _id: legacy._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: legacy._id }))?.pricing).toEqual({
       type: 'characters',
       unitPrice: 15000
     });
 
     const concurrent = await seedTts({ pricing: { unitPrice: 15000 } });
-    const collection = MongoAIModel.collection;
+    const collection = getAIModelCollection();
     const find = collection.findOne.bind(collection);
     const spy = vi.spyOn(collection, 'findOne').mockImplementationOnce(async (...args: any[]) => {
       const before = await find(...(args as Parameters<typeof find>));

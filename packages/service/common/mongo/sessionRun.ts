@@ -102,6 +102,34 @@ export const bridgeDbSessionToClientSession = (
 };
 
 /**
+ * 渐进迁移双会话归一化工具：同时支持过渡期 `ClientSession` 与目标 `DbSession` 时，
+ * 若两者同时传入但底层会话不一致则立即 fail-closed 抛出 `DbConfigurationError`。
+ */
+export const resolveBridgedDbSession = ({
+  session,
+  tx,
+  datasource = 'main',
+  operationName = 'DB operation'
+}: {
+  session?: ClientSession | null;
+  tx?: DbSession;
+  datasource?: DbDatasource;
+  operationName?: string;
+}): DbSession | undefined => {
+  const normalizedSession = session ?? undefined;
+  if (normalizedSession !== undefined && tx !== undefined) {
+    const bridgedClientSession = bridgeDbSessionToClientSession(tx, datasource);
+    if (normalizedSession !== bridgedClientSession) {
+      throw new DbConfigurationError(
+        `${operationName} received mismatched ClientSession and DbSession`
+      );
+    }
+    return tx;
+  }
+  return tx ?? bridgeClientSessionToDbSession(normalizedSession, datasource);
+};
+
+/**
  * 在 Mongo session 中执行事务，并交给 Mongo driver 处理事务级重试。
  *
  * driver 会因 TransientTransactionError 重跑事务回调，并会单独处理

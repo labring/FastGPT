@@ -7,7 +7,8 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs
@@ -39,14 +40,16 @@ const setupCollection = async ({
   collaborator: parseHeaderCertRet;
   inheritPermission: boolean;
 }) => {
-  const dataset = await MongoDataset.create({
-    name: 'retrain-permission',
-    type: DatasetTypeEnum.dataset,
-    teamId,
-    tmbId: owner.tmbId,
-    agentModel: 'gpt-5',
-    vectorModel: 'text-embedding-ada-002',
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'retrain-permission',
+      type: DatasetTypeEnum.dataset,
+      teamId: String(teamId),
+      tmbId: String(owner.tmbId),
+      agentModel: 'gpt-5',
+      vectorModel: 'text-embedding-ada-002',
+      collectionPermissionEnabled: true
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'file',

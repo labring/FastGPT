@@ -5,7 +5,6 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { ClientSession } from '../../../common/mongo';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { MongoDataset } from '../../../core/dataset/schema';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
 import {
@@ -29,6 +28,7 @@ import {
   toInheritedCollaborators
 } from '../resourcePermissionPolicy';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type {
   ResourcePermissionDTO,
@@ -492,12 +492,13 @@ export async function syncDatasetToCollections({
   // 必须在收集阶段之前退出，避免对开启态的 dataset 产生任何 ACL 写。
   // folder 永远不是托管库：它只承载子知识库、没有自己的 collection，存量脏数据可能带着开关，
   // 不能因此剪掉整棵子树。
-  const datasetConfig = await MongoDataset.findOne(
-    { _id: datasetId, teamId },
-    'type apiDatasetServer'
-  )
-    .session(session)
-    .lean();
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const datasetConfig = await datasetRepo.findTypeAndApiServer({
+    datasetId: String(datasetId),
+    teamId: String(teamId),
+    tx
+  });
   if (
     datasetConfig?.type !== DatasetTypeEnum.folder &&
     isPermissionSyncDataset(datasetConfig?.apiDatasetServer)
@@ -512,12 +513,11 @@ export async function syncDatasetToCollections({
   const childIdsByParentId = new Map<string, string[]>();
   let pendingParentIds = [datasetId];
   while (pendingParentIds.length > 0) {
-    const children = await MongoDataset.find(
-      { teamId, parentId: { $in: pendingParentIds } },
-      '_id parentId type inheritPermission collectionPermissionEnabled apiDatasetServer'
-    )
-      .lean()
-      .session(session);
+    const children = await datasetRepo.listCollectionPermissionStatesByParents({
+      teamId: String(teamId),
+      parentIds: pendingParentIds.map(String),
+      tx
+    });
     const inheritingChildren = children.filter(
       (child) =>
         shouldInheritResourcePermission(child.inheritPermission) &&

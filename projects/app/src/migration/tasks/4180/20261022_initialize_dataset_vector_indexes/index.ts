@@ -1,9 +1,8 @@
 import z from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
 import { DATASET_VECTOR_INDEX_MIN_ROWS } from '@fastgpt/global/core/dataset/vectorData/constants';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getVectorCount } from '@fastgpt/service/common/vectorDB/controller';
 import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
 import { onDatasetVectorCounted } from '@fastgpt/service/core/dataset/vectorData/mq';
@@ -51,13 +50,13 @@ export const initializeDatasetVectorIndexes = async (context: SystemMigrationCon
     return { scannedCount: 0, eligibleCount: 0 };
   }
 
-  const filter = { deleteTime: null, type: { $ne: DatasetTypeEnum.folder } };
+  const datasetRepo = injectRepo(DatasetRepoToken);
   let checkpoint: z.infer<typeof CheckpointSchema> | undefined =
     await context.getCheckpoint(CheckpointSchema);
   if (!checkpoint) {
-    const end = await MongoDataset.findOne(filter, { _id: 1 }).sort({ _id: -1 }).lean();
+    const endId = await datasetRepo.findLatestActiveNonFolderId();
     checkpoint = {
-      endId: end ? String(end._id) : null,
+      endId,
       lastId: null,
       scannedCount: 0,
       eligibleCount: 0
@@ -68,12 +67,9 @@ export const initializeDatasetVectorIndexes = async (context: SystemMigrationCon
     await context.assertActive();
     // 仅统计尚未提交的游标范围，已处理记录即使被删除也不能从累计进度中扣除。
     const remaining = checkpoint.endId
-      ? await MongoDataset.countDocuments({
-          ...filter,
-          _id: {
-            $lte: checkpoint.endId,
-            ...(checkpoint.lastId ? { $gt: checkpoint.lastId } : {})
-          }
+      ? await datasetRepo.countActiveNonFolderInIdRange({
+          endId: checkpoint.endId,
+          afterId: checkpoint.lastId
         })
       : 0;
     checkpoint.total = checkpoint.scannedCount + remaining;
@@ -90,16 +86,11 @@ export const initializeDatasetVectorIndexes = async (context: SystemMigrationCon
   while (checkpoint.endId) {
     context.signal.throwIfAborted();
     await context.assertActive();
-    const datasets: Pick<DatasetSchemaType, '_id' | 'teamId'>[] = await MongoDataset.find(
-      {
-        ...filter,
-        _id: { $lte: checkpoint.endId, ...(checkpoint.lastId ? { $gt: checkpoint.lastId } : {}) }
-      },
-      { _id: 1, teamId: 1 }
-    )
-      .sort({ _id: 1 })
-      .limit(systemMigrationBatchSize)
-      .lean();
+    const datasets = await datasetRepo.listActiveNonFolderMigrationBatch({
+      endId: checkpoint.endId,
+      afterId: checkpoint.lastId,
+      limit: systemMigrationBatchSize
+    });
     // 读取空批次同时校验断点上界内已经没有尚未处理的有效知识库。
     if (datasets.length === 0) break;
 

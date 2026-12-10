@@ -1,5 +1,6 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { getRootUser } from './users';
 
@@ -8,8 +9,10 @@ export const createDatasetCollectionFixture = async ({
   user
 }: { user?: Awaited<ReturnType<typeof getRootUser>> } = {}) => {
   const root = user ?? (await getRootUser());
-  const owner = { teamId: root.teamId, tmbId: root.tmbId };
-  const dataset = await MongoDataset.create({ ...owner, name: 'test' });
+  const owner = { teamId: String(root.teamId), tmbId: String(root.tmbId) };
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: { ...owner, name: 'test' }
+  });
   const collection = await MongoDatasetCollection.create({
     ...owner,
     datasetId: dataset._id,

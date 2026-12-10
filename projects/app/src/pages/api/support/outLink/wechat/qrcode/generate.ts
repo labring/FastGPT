@@ -20,7 +20,7 @@ async function handler(
     bodySchema: WechatQrcodeGenerateBodySchema
   }).body;
 
-  const { tmbId, outLink } = await authOutLinkCrud({
+  const { teamId, tmbId, outLink } = await authOutLinkCrud({
     req,
     authToken: true,
     outLinkId,
@@ -28,7 +28,9 @@ async function handler(
   });
   await assertWechatOutLink(outLink);
 
-  return WechatQrcodeGenerateResponseSchema.parse(await generateWechatQrCode({ outLinkId, tmbId }));
+  return WechatQrcodeGenerateResponseSchema.parse(
+    await generateWechatQrCode({ outLinkId, teamId, tmbId })
+  );
 }
 
 export default NextAPI(handler);

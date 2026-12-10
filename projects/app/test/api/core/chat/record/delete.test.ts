@@ -13,14 +13,15 @@ import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -74,14 +75,16 @@ describe('delete chat record api', () => {
   it('deletes anonymous outlink messages through Body while rejecting another visitor', async () => {
     const shareId = getNanoid();
     const outLinkUid = 'current-visitor';
-    const link = await MongoOutLink.create({
-      shareId,
-      appId,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      type: PublishChannelEnum.share,
-      name: 'Anonymous chat',
-      allowAnonymous: true
+    const link = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId,
+        appId,
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        type: PublishChannelEnum.share,
+        name: 'Anonymous chat',
+        allowAnonymous: true
+      }
     });
     await MongoChat.updateOne(
       { appId, chatId },
@@ -289,7 +292,7 @@ describe('delete chat record api', () => {
   });
 
   it('should delete skill edit chat item by skillId without touching legacy skill debug rows', async () => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Delete Skill Chat Item',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -374,7 +377,7 @@ describe('delete chat record api', () => {
 
   it('should reject read-only skill collaborator when deleting skill edit chat item', async () => {
     const readonlyUser = await getUser(`readonly-record-delete-${getNanoid(6)}`, testUser.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Readonly Delete Skill Chat Item',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

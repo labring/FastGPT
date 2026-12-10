@@ -1,8 +1,9 @@
 import deleteDataHandler from '@/pages/api/core/dataset/data/delete';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import deleteTrainingDataHandler from '@/pages/api/core/dataset/training/deleteTrainingData';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
@@ -20,12 +21,22 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
 }));
 
 it('keeps the current round when QA or a failed chunk is removed while indexing work remains', async () => {
-  const { root, dataset, scope } = await createDatasetCollectionFixture();
+  const { root, scope } = await createDatasetCollectionFixture();
   const { collectionId } = scope;
   const { embedding, llm } = getModelTestDefaults();
-  await dataset.updateOne({
-    $set: { vectorModelId: embedding?.modelId, agentModelId: llm?.modelId }
-  });
+  if (embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+  }
+  if (llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: llm.modelId }
+    });
+  }
   const push = (texts: string[]) =>
     Call(pushHandler, {
       auth: root,

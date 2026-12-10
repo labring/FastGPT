@@ -35,9 +35,8 @@ import { joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { agentSkillsVersionCollectionName } from '@fastgpt/global/core/ai/skill/constants';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { clearAgentSkillCollection, findAgentSkillById } from '@test/utils/agentSkillFixture';
 import {
   EDIT_DEBUG_SANDBOX_CHAT_ID,
   getEditDebugSandboxId
@@ -263,10 +262,8 @@ describe
       await getSandboxInstanceCollection().deleteMany({});
       await getLegacySandboxInstanceCollection().deleteMany({});
       await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
-      await MongoAgentSkills.deleteMany({});
-      await connectionMongo.connection.db
-        ?.collection(agentSkillsVersionCollectionName)
-        .deleteMany({});
+      await clearAgentSkillCollection();
+      await connectionMongo.connection.db?.collection('agent_skills_versions').deleteMany({});
       await MongoApp.deleteMany({});
     });
 
@@ -556,7 +553,7 @@ describe
         packageStream: Readable.from(skillZipBuf),
         contentLength: skillZipBuf.length
       });
-      const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+      const importedSkill = await findAgentSkillById(skillId);
       expect(importedSkill?.currentVersionId).toBeTruthy();
       const v1 = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
         id: String(importedSkill!.currentVersionId),

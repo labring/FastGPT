@@ -33,7 +33,6 @@ const withoutIgnoredPaths = (files) =>
 
     return !(
       relativePath.startsWith('document/') ||
-      relativePath.startsWith('projects/marketplace/') ||
       relativePath.startsWith('deploy/') ||
       relativePath.includes('/scripts/') ||
       relativePath.endsWith('/next-env.d.ts')

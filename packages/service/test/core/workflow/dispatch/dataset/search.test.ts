@@ -20,7 +20,7 @@ import { runInTestWorkflowContext } from '../context/fixtures';
 const {
   defaultSearchDatasetDataMock,
   loadWorkflowDatasetResourceMock,
-  findDatasetMock,
+  listActiveDatasetsByIdsMock,
   getDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
   usagePushMock,
@@ -28,7 +28,7 @@ const {
 } = vi.hoisted(() => ({
   defaultSearchDatasetDataMock: vi.fn(),
   loadWorkflowDatasetResourceMock: vi.fn(),
-  findDatasetMock: vi.fn(),
+  listActiveDatasetsByIdsMock: vi.fn(),
   getDatasetSearchVlmModelMock: vi.fn(),
   formatModelChars2PointsMock: vi.fn(),
   usagePushMock: vi.fn(),
@@ -58,12 +58,19 @@ vi.mock('@fastgpt/service/core/workflow/resource/service', async (importOriginal
   loadWorkflowDatasetResource: loadWorkflowDatasetResourceMock
 }));
 
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/schema')>()),
-  MongoDataset: {
-    find: findDatasetMock
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      listActiveByIds: listActiveDatasetsByIdsMock
+    }
+  });
+});
 
 vi.mock('@fastgpt/service/core/dataset/utils', () => ({
   filterDatasetsByTmbId: vi.fn()
@@ -783,7 +790,7 @@ describe('dispatchDatasetSearch', () => {
   });
 
   it('downgrades log to warn when dataset is missing (unExistDataset)', async () => {
-    findDatasetMock.mockReturnValueOnce({ lean: vi.fn().mockResolvedValue([]) });
+    listActiveDatasetsByIdsMock.mockResolvedValueOnce([]);
     const result = await runSnapshotSearch();
     expect(result.rawError).toBeDefined();
     expect(mockLogger.warn).toHaveBeenCalledWith('Dataset search dispatch failed', {
@@ -794,7 +801,7 @@ describe('dispatchDatasetSearch', () => {
 
   it('retains logger.error when the dataset database query fails', async () => {
     const error = new Error('Mongo connection timed out');
-    findDatasetMock.mockReturnValueOnce({ lean: vi.fn().mockRejectedValue(error) });
+    listActiveDatasetsByIdsMock.mockRejectedValueOnce(error);
     const result = await runSnapshotSearch();
     expect(result.rawError).toBe(error);
     expect(result.error).toEqual({ [NodeOutputKeyEnum.errorText]: error.message });

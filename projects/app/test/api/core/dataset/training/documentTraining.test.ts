@@ -12,16 +12,17 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { mockVectorInsert } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -34,10 +35,20 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 const createPushContext = async () => {
   const fixture = await createDatasetCollectionFixture();
   const models = getModelTestDefaults();
-  await fixture.dataset.updateOne({
-    $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-  });
   const { root, scope } = fixture;
+  if (models.embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: models.embedding.modelId
+    });
+  }
+  if (models.llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: models.llm.modelId }
+    });
+  }
 
   const push = (
     q: string,
@@ -96,17 +107,19 @@ it('reports pending ordinary indexes without creating a legacy training task', a
     slowestTrainingStatus: CollectionTrainingStatusEnum.running,
     finalErrorAmount: 0
   });
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 it('honors the first training bill and rejects attempts to overwrite it', async () => {
   const { push, detail, scope } = await createPushContext();
   const createBill = async () =>
-    MongoUsage.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      totalPoints: 0,
-      source: UsageSourceEnum.training
+    injectRepo(UsageRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        totalPoints: 0,
+        source: UsageSourceEnum.training
+      }
     });
   const [first, other] = await Promise.all([createBill(), createBill()]);
   const billId = String(first._id);
@@ -178,10 +191,12 @@ it.skipIf(!redisUrl)(
           .filter((job) => job.data.collectionId.toLowerCase() === scope.collectionId)
           .map((job) => job.data)
       ).toEqual([{ collectionId: scope.collectionId }]);
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(
-        0
-      );
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
+      expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
       const pendingRows = await MongoDatasetData.find({ collectionId: scope.collectionId })
         .sort({ q: 1 })
         .lean();
