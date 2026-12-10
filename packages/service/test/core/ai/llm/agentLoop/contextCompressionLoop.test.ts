@@ -427,4 +427,107 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
     expect(capturedWithoutTools[0][1].reasoning_content).toBeUndefined();
     expect(capturedWithoutTools[0][3].reasoning_content).toBeUndefined();
   });
+
+  it('aligns team billing usagePush and node detail usages when failed L4 overflow attempt returns token usage', async () => {
+    const events: AgentLoopEvent[] = [];
+    const pushedUsages: Array<{
+      inputTokens?: number;
+      outputTokens?: number;
+      cacheReadTokens?: number;
+      cacheCreationTokens?: number;
+      totalPoints: number;
+    }> = [];
+
+    compressRequestMessagesMock.mockImplementationOnce(async ({ force }) => {
+      if (!force) return { messages: [] };
+      const checkpoint = '<context_checkpoint>L4 billed recovery</context_checkpoint>';
+      const tail: ChatCompletionMessageParam[] = [
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'overflow request' }
+      ];
+      return {
+        messages: [
+          { role: ChatCompletionRequestMessageRoleEnum.User, content: checkpoint, hideInUI: true },
+          ...tail
+        ],
+        messageTokens: 200,
+        requestIds: ['req_l4_compress_bill'],
+        contextCheckpoint: checkpoint,
+        contextCheckpointTail: tail
+      };
+    });
+
+    createLLMResponseMock
+      .mockResolvedValueOnce({
+        requestId: 'req_overflow_billed_fail',
+        isStreamResponse: false,
+        answerText: '',
+        reasoningText: '',
+        toolCalls: [],
+        finish_reason: 'error',
+        error: new Error('prompt is too long: 12000 tokens > 8192 maximum'),
+        usage: {
+          inputTokens: 1200,
+          outputTokens: 0,
+          cacheReadTokens: 200,
+          cacheCreationTokens: 50,
+          usedUserOpenAIKey: false
+        },
+        requestMessages: [],
+        completeMessages: []
+      })
+      .mockResolvedValueOnce({
+        requestId: 'req_overflow_billed_ok',
+        isStreamResponse: false,
+        answerText: 'Recovered after billed overflow',
+        reasoningText: '',
+        toolCalls: [],
+        finish_reason: 'stop',
+        assistantMessage: {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          content: 'Recovered after billed overflow'
+        },
+        usage: {
+          inputTokens: 320,
+          outputTokens: 25,
+          cacheReadTokens: 100,
+          cacheCreationTokens: 0,
+          usedUserOpenAIKey: false
+        },
+        requestMessages: [],
+        completeMessages: []
+      });
+
+    const result = await runFastAgentLoop({
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'overflow request' }]
+      },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: tightModel, stream: false },
+        toolCatalog: { runtimeTools: [] },
+        executeTool: vi.fn(),
+        usagePush: (usages) => pushedUsages.push(...usages),
+        emitEvent: (event) => events.push(event)
+      }
+    });
+
+    expect(result.status).toBe('done');
+    const endEvent = events.find((e) => e.type === 'llm_request_end');
+    expect(endEvent?.type).toBe('llm_request_end');
+    // Both team billing (usagePush), node running details (llm_request_end.usages), and result.usages
+    // consistently include failed attempt (1200 in, 1 pt) + retry (320 in / 25 out, 1 pt).
+    const expectedCombined = {
+      inputTokens: 1520,
+      outputTokens: 25,
+      cacheReadTokens: 300,
+      cacheCreationTokens: 50,
+      totalPoints: 2
+    };
+    expect(pushedUsages).toHaveLength(1);
+    expect(pushedUsages[0]).toMatchObject(expectedCombined);
+    expect(endEvent?.type === 'llm_request_end' ? endEvent.usages?.[0] : undefined).toMatchObject(
+      expectedCombined
+    );
+    expect(result.usages[0]).toMatchObject(expectedCombined);
+  });
 });

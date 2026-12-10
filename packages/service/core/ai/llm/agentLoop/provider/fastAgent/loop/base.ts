@@ -113,6 +113,14 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     afterTokens: number;
     prunedToolCalls?: Record<string, string>;
   }) => void;
+  // L4 溢出重试在未到达 onLLMRequestEnd 前被中止时，补推首次失败请求产生的真实上游计费
+  onOverflowRetryUsage?: (usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+    totalPoints: number;
+  }) => void;
   // 处理交互工具
   onRunInteractiveTool: (
     e: AgentLoopInteractiveToolExecuteParams
@@ -343,6 +351,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
   onAfterCompressContext,
   onAfterContextPrune,
+  onOverflowRetryUsage,
   toolOutputSpillStore,
   getToolVisibility,
   onPrimeSpillCache,
@@ -945,6 +954,15 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       let llmValue: Awaited<ReturnType<typeof createLLMResponse>> | undefined;
       let overflowRetried = false;
       let detachedDuringLLM = false;
+      let pendingOverflowRetryUsage:
+        | {
+            inputTokens: number;
+            outputTokens: number;
+            cacheReadTokens: number;
+            cacheCreationTokens: number;
+            totalPoints: number;
+          }
+        | undefined;
 
       while (true) {
         const llmRequestLocalTextTokens = requestMessagesTokenCount;
@@ -1022,6 +1040,15 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             cacheReadTokens += attempt.usage.cacheReadTokens ?? 0;
             cacheCreationTokens += attempt.usage.cacheCreationTokens ?? 0;
             llmTotalPoints += failedPoints;
+            // 详情与团队账单统一计入首次失败请求产生的真实上游用量：正常重试时合并到本次 onLLMRequestEnd，
+            // 若在重试完成前被中止则在退出前通过 onOverflowRetryUsage 补推账单。
+            pendingOverflowRetryUsage = {
+              inputTokens: attempt.usage.inputTokens,
+              outputTokens: attempt.usage.outputTokens,
+              cacheReadTokens: attempt.usage.cacheReadTokens ?? 0,
+              cacheCreationTokens: attempt.usage.cacheCreationTokens ?? 0,
+              totalPoints: failedPoints
+            };
           }
 
           // L4 静默恢复：先执行激进 L2 剪枝，再执行强制激进 L3（含零成本紧急兜底），然后复用同一 responseId 重试。
@@ -1120,6 +1147,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
 
       if (detachedDuringLLM || !llmValue) {
+        if (pendingOverflowRetryUsage) {
+          onOverflowRetryUsage?.(pendingOverflowRetryUsage);
+          pendingOverflowRetryUsage = undefined;
+        }
         finish_reason = 'close';
         break;
       }
@@ -1149,6 +1180,16 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             cacheReadTokens: usage.cacheReadTokens,
             cacheCreationTokens: usage.cacheCreationTokens
           }).totalPoints;
+      const combinedStepUsage = {
+        inputTokens: usage.inputTokens + (pendingOverflowRetryUsage?.inputTokens ?? 0),
+        outputTokens: usage.outputTokens + (pendingOverflowRetryUsage?.outputTokens ?? 0),
+        cacheReadTokens:
+          (usage.cacheReadTokens ?? 0) + (pendingOverflowRetryUsage?.cacheReadTokens ?? 0),
+        cacheCreationTokens:
+          (usage.cacheCreationTokens ?? 0) + (pendingOverflowRetryUsage?.cacheCreationTokens ?? 0),
+        totalPoints: totalPoints + (pendingOverflowRetryUsage?.totalPoints ?? 0)
+      };
+      pendingOverflowRetryUsage = undefined;
       onLLMRequestEnd?.({
         responseId,
         assistantMessage: llmAssistantMessage,
@@ -1159,13 +1200,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         answerText: answer,
         reasoningText: reasoning || llmAssistantMessage?.reasoning_content,
         toolCalls,
-        usage: {
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          cacheReadTokens: usage.cacheReadTokens,
-          cacheCreationTokens: usage.cacheCreationTokens,
-          totalPoints
-        },
+        usage: combinedStepUsage,
         seconds: +((Date.now() - requestStartTime) / 1000).toFixed(2),
         firstTokenTime:
           firstTokenTime === undefined

@@ -289,6 +289,19 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         prunedToolCalls
       });
     },
+    onOverflowRetryUsage: (usage) => {
+      pushAgentLoopUsages(runtime, [
+        {
+          moduleName: AgentUsageModuleName.agentCall,
+          modelId: runtime.model.modelId,
+          totalPoints: usage.totalPoints,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheCreationTokens: usage.cacheCreationTokens
+        }
+      ]);
+    },
     onLLMRequestStart: ({ requestIndex, modelName, responseId }) =>
       runtime.emitEvent?.({
         type: 'llm_request_start',

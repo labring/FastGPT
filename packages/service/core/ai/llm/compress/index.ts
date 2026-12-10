@@ -476,8 +476,18 @@ export const compressRequestMessages = async ({
     const latestUserMessage = [...otherMessages]
       .reverse()
       .find((msg) => msg.role === ChatCompletionRequestMessageRoleEnum.User && !msg.hideInUI);
-    const latestUserText =
-      typeof latestUserMessage?.content === 'string' ? latestUserMessage.content : undefined;
+    const latestUserText = (() => {
+      if (typeof latestUserMessage?.content === 'string') return latestUserMessage.content;
+      if (Array.isArray(latestUserMessage?.content)) {
+        const text = latestUserMessage.content
+          .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+          .map((part) => part.text)
+          .join('\n')
+          .trim();
+        return text || undefined;
+      }
+      return undefined;
+    })();
     const emergencyCheckpoint = buildEmergencyFallbackCheckpoint({
       activePlan,
       activeSpillRefs,
@@ -487,10 +497,39 @@ export const compressRequestMessages = async ({
       latestUserText
     });
     const emergencyMessage = createContextCheckpointMessage(emergencyCheckpoint);
-    const candidateTail = latestUserMessage ? [latestUserMessage] : [];
+    // 紧急兜底路径剥离全部大体积图片/音视频 part 并直接复用脱敏后的 sanitizedTail，
+    // 避免把未清理媒体的原消息发给上游导致 L4 唯一一次自愈重试再次超限失败。
+    const stripMediaForEmergencyRecovery = (
+      message: ChatCompletionMessageParam
+    ): ChatCompletionMessageParam => {
+      if (!('content' in message) || !Array.isArray(message.content)) {
+        return message;
+      }
+      const nextParts = message.content.map((part) => {
+        if (part.type === 'text') return part;
+        const mediaLabel =
+          part.type === 'image_url'
+            ? 'image'
+            : part.type === 'input_audio'
+              ? 'audio'
+              : part.type === 'video_url'
+                ? 'video'
+                : 'media';
+        return {
+          type: 'text' as const,
+          text: `[${mediaLabel} omitted during emergency overflow recovery]`
+        };
+      });
+      return {
+        ...message,
+        content: nextParts
+      } as ChatCompletionMessageParam;
+    };
+    const candidateTail = latestUserMessage
+      ? [stripMediaForEmergencyRecovery(latestUserMessage)]
+      : [];
     const sanitizedTail = sanitizeCheckpointTailForPersistence({ messages: candidateTail });
-    const retainedTail = sanitizedTail.length > 0 ? candidateTail : [];
-    const finalMessages = [...systemMessages, emergencyMessage, ...retainedTail];
+    const finalMessages = [...systemMessages, emergencyMessage, ...sanitizedTail];
     const compressedTokens = await countRequestMessagesTokens({
       messages: finalMessages,
       tools
