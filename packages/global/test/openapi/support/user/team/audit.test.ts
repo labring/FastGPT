@@ -1,10 +1,26 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { createSchema } from 'zod-openapi';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { openApiDocumentOptions } from '@fastgpt/global/openapi/generation';
 import {
+  AdminAuditExportBodySchema,
+  AdminAuditFilterSchema,
+  AdminAuditListBodySchema,
+  AdminAuditListItemSchema
+} from '@fastgpt/global/openapi/admin/system/audit/api';
+import {
+  AuditFilterSchema,
   AuditListBodySchema,
   AuditListItemSchema,
   AuditExportBodySchema
 } from '@fastgpt/global/openapi/support/user/team/audit/api';
-import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
+import { AdminAuditEventEnum, AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import {
+  AuditResourceTypeEnum,
+  normalizeAuditListResources,
+  normalizeStoredAuditResources
+} from '@fastgpt/global/support/user/audit/type';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const filters = {
   dateStart: '2026-03-07T00:00:00.000+08:00',
@@ -210,6 +226,250 @@ describe('team audit date contracts', () => {
       currentType: undefined,
       id: '68ad85a7463006c963799a05',
       name: 'Shared Folder'
+    });
+  });
+
+  it('filters unrecognized team event filter items without crashing or widening to all records', () => {
+    expect(
+      AuditListBodySchema.parse({
+        ...filters,
+        events: [AuditEventEnum.LOGIN, 'FUTURE_TEAM_EVENT']
+      }).events
+    ).toEqual([AuditEventEnum.LOGIN]);
+
+    // 全部未知事件时返回空数组而非 undefined，避免把精确筛选误放宽为查询全部团队日志。
+    expect(
+      AuditListBodySchema.parse({
+        ...filters,
+        events: ['FUTURE_TEAM_EVENT']
+      }).events
+    ).toEqual([]);
+
+    expect(
+      AuditExportBodySchema.parse({
+        ...filters,
+        locale: 'zh-CN',
+        events: ['FUTURE_TEAM_EVENT']
+      }).events
+    ).toEqual([]);
+
+    expect(AuditListBodySchema.safeParse({ ...filters, events: 'LOGIN' }).success).toBe(false);
+  });
+
+  it('degrades unknown scope, resource type, and collectionType on list read while stripping unknown extra fields', () => {
+    const objectId = '68ad85a7463006c963799a05';
+    const parsed = AuditListItemSchema.parse({
+      _id: '68ad85a7463006c963799a10',
+      sourceMember: { name: 'Alice', status: 'active' },
+      scope: 'future_scope',
+      event: 'FUTURE_EVENT',
+      timestamp: '2026-01-02T00:00:00.000Z',
+      resources: [
+        {
+          type: 'futureWidget',
+          id: objectId,
+          name: 'Widget A',
+          currentType: 'futureCurrent',
+          extraFutureField: 'ignored'
+        },
+        {
+          type: AuditResourceTypeEnum.collection,
+          id: objectId,
+          datasetId: objectId,
+          name: 'guide.pdf',
+          collectionType: 'future_collection_type',
+          datasetName: 'Docs',
+          extraFutureField: 'ignored'
+        }
+      ],
+      metadata: { note: 'kept' }
+    });
+
+    expect(parsed.scope).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsed.event).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsed.resources).toEqual([
+      {
+        type: UNKNOWN_ENUM_VALUE,
+        id: objectId,
+        name: 'Widget A',
+        currentType: undefined
+      },
+      {
+        type: AuditResourceTypeEnum.collection,
+        id: objectId,
+        datasetId: objectId,
+        name: 'guide.pdf',
+        collectionType: undefined,
+        currentType: undefined,
+        datasetName: 'Docs'
+      }
+    ]);
+    expect(parsed.resources?.[0]).not.toHaveProperty('extraFutureField');
+
+    // normalizeStoredAuditResources 保留未知 collectionType 集合记录，normalizeAuditListResources 保留未知资源类型快照
+    expect(
+      normalizeStoredAuditResources([
+        {
+          type: AuditResourceTypeEnum.collection,
+          id: objectId,
+          datasetId: objectId,
+          name: 'guide.pdf',
+          collectionType: 'future_collection_type'
+        }
+      ])
+    ).toEqual([
+      {
+        type: AuditResourceTypeEnum.collection,
+        id: objectId,
+        datasetId: objectId,
+        name: 'guide.pdf'
+      }
+    ]);
+    expect(
+      normalizeAuditListResources([
+        {
+          type: 'futureWidget',
+          id: objectId,
+          name: 'Widget A',
+          currentType: 'futureCurrent'
+        },
+        {
+          type: AuditResourceTypeEnum.collection,
+          id: objectId,
+          datasetId: objectId,
+          name: 'guide.pdf',
+          collectionType: DatasetCollectionTypeEnum.file
+        }
+      ])
+    ).toEqual([
+      {
+        type: UNKNOWN_ENUM_VALUE,
+        id: objectId,
+        name: 'Widget A'
+      },
+      {
+        type: AuditResourceTypeEnum.collection,
+        id: objectId,
+        datasetId: objectId,
+        name: 'guide.pdf',
+        collectionType: DatasetCollectionTypeEnum.file
+      }
+    ]);
+  });
+
+  it('validates admin audit filters strictly and degrades unknown admin list response enums', () => {
+    expect(
+      AdminAuditListBodySchema.parse({
+        events: [AdminAuditEventEnum.ADMIN_SWITCH_TEAM]
+      }).events
+    ).toEqual([AdminAuditEventEnum.ADMIN_SWITCH_TEAM]);
+
+    // 管理员筛选严格拒绝未知事件，避免 pro 侧将空数组归一化为全量管理员日志
+    expect(
+      AdminAuditListBodySchema.safeParse({
+        events: ['FUTURE_ADMIN_EVENT']
+      }).success
+    ).toBe(false);
+    expect(
+      AdminAuditExportBodySchema.safeParse({
+        ...filters,
+        locale: 'zh-CN',
+        events: ['FUTURE_ADMIN_EVENT']
+      }).success
+    ).toBe(false);
+
+    const parsedAdminItem = AdminAuditListItemSchema.parse({
+      _id: '68ad85a7463006c963799a10',
+      sourceMember: { name: 'Root', status: 'active' },
+      event: 'FUTURE_ADMIN_EVENT',
+      timestamp: '2026-01-02T00:00:00.000Z',
+      resources: [
+        {
+          type: 'futureAdminEntity',
+          id: '68ad85a7463006c963799a05',
+          name: 'Future Target',
+          extraField: true
+        }
+      ],
+      metadata: { detail: 'kept' }
+    });
+    expect(parsedAdminItem.event).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedAdminItem.resources).toEqual([
+      {
+        type: UNKNOWN_ENUM_VALUE,
+        id: '68ad85a7463006c963799a05',
+        name: 'Future Target',
+        currentType: undefined
+      }
+    ]);
+  });
+
+  it('generates clean OpenAPI schemas for team and admin audit request/response contracts', () => {
+    const teamReq = createSchema(AuditFilterSchema, {
+      io: 'input',
+      opts: openApiDocumentOptions
+    }).schema;
+    expect(teamReq).toMatchObject({
+      type: 'object',
+      required: ['dateStart', 'dateEnd'],
+      properties: {
+        events: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: expect.arrayContaining([AuditEventEnum.LOGIN])
+          }
+        }
+      }
+    });
+
+    const adminReq = createSchema(AdminAuditFilterSchema, {
+      io: 'input',
+      opts: openApiDocumentOptions
+    }).schema;
+    expect(adminReq).toMatchObject({
+      type: 'object',
+      properties: {
+        events: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: expect.arrayContaining([AdminAuditEventEnum.ADMIN_SWITCH_TEAM])
+          }
+        }
+      }
+    });
+
+    const teamRes = createSchema(AuditListItemSchema, {
+      io: 'output',
+      opts: openApiDocumentOptions
+    }).schema;
+    expect(teamRes).toMatchObject({
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          enum: ['member', 'system', UNKNOWN_ENUM_VALUE]
+        },
+        event: {
+          type: 'string',
+          enum: expect.arrayContaining([AuditEventEnum.LOGIN, UNKNOWN_ENUM_VALUE])
+        }
+      }
+    });
+
+    const adminRes = createSchema(AdminAuditListItemSchema, {
+      io: 'output',
+      opts: openApiDocumentOptions
+    }).schema;
+    expect(adminRes).toMatchObject({
+      type: 'object',
+      properties: {
+        event: {
+          type: 'string',
+          enum: expect.arrayContaining([AdminAuditEventEnum.ADMIN_SWITCH_TEAM, UNKNOWN_ENUM_VALUE])
+        }
+      }
     });
   });
 });

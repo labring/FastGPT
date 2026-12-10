@@ -9,6 +9,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { useMemo, useRef, useState } from 'react';
 import { getOperationLogs } from '@/web/admin/system/audit/api';
 import { adminAuditLogMap } from '@fastgpt/web/support/user/audit/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ActiveAdminAuditEventList,
   type AdminAuditEventEnum
@@ -211,7 +212,10 @@ const AuditTable = () => {
                 </Tr>
               )}
               {auditLogs.map((log) => {
-                const i18nData = log.event === 'unknown' ? undefined : adminAuditLogMap[log.event];
+                const i18nData =
+                  log.event !== UNKNOWN_ENUM_VALUE && Object.hasOwn(adminAuditLogMap, log.event)
+                    ? adminAuditLogMap[log.event]
+                    : undefined;
                 const resources = resolveAdminAuditResources({
                   event: log.event,
                   resources: log.resources,
@@ -235,7 +239,7 @@ const AuditTable = () => {
                         spacing={0.5}
                       />
                     </Td>
-                    <Td>{i18nData ? t(i18nData.typeLabel) : log.event}</Td>
+                    <Td>{i18nData ? t(i18nData.typeLabel) : t('common:UnKnow')}</Td>
                     <Td whiteSpace="normal" overflowWrap="anywhere">
                       {resources.length > 0 ? (
                         <Flex direction="column" align="flex-start" gap={1}>

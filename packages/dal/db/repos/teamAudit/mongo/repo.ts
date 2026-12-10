@@ -11,7 +11,8 @@ import {
 } from '@fastgpt/global/support/user/audit/constants';
 import {
   isCollectionAuditResource,
-  type AuditResourceType
+  type AuditResourceType,
+  type TeamAuditScope
 } from '@fastgpt/global/support/user/audit/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
@@ -41,8 +42,7 @@ import {
   type TeamAuditArchiveDTO,
   type TeamAuditDTO,
   type TeamAuditFilterParams,
-  type TeamAuditRepository,
-  type TeamAuditScope
+  type TeamAuditRepository
 } from '../repo.type';
 import {
   teamAuditMongoCollection,

@@ -528,5 +528,37 @@ describe('adminAudit presenter & event lists', () => {
         t
       })
     ).toBe('计划 ID：plan-1\n执行轮次：第 2 轮');
+
+    const unknownResources = resolveAdminAuditResources({
+      event: 'unknown',
+      resources: [
+        {
+          type: 'futureAdminResource',
+          id: '68ad85a7463006c963799a05',
+          name: 'Future Target'
+        },
+        {
+          type: 'futureAdminResource',
+          currentType: AuditResourceTypeEnum.team,
+          id: 'demo',
+          name: 'Future Team Snapshot',
+          avatar: '/future-team.png'
+        }
+      ]
+    });
+    expect(unknownResources).toEqual([
+      {
+        key: 'unknown:68ad85a7463006c963799a05:0',
+        type: 'unknown',
+        name: 'Future Target',
+        avatar: undefined
+      },
+      {
+        key: 'unknown:demo:1',
+        type: 'unknown',
+        name: 'Future Team Snapshot',
+        avatar: undefined
+      }
+    ]);
   });
 });

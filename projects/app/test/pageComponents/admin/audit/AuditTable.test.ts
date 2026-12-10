@@ -4,10 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MultiSelectFilterProps } from '@fastgpt/web/components/common/TagFilter/MultiSelectFilter';
 
+import type { AdminAuditListItemType } from '@fastgpt/global/openapi/admin/system/audit/api';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+
 const mocks = vi.hoisted(() => ({
   getTeamMembers: vi.fn(),
   downloadFetch: vi.fn(),
   total: 0,
+  logs: [] as AdminAuditListItemType[],
   auditParams: {} as { dateStart?: string; dateEnd?: string; tmbIds?: string[]; events?: string[] }
 }));
 
@@ -25,7 +29,13 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn(
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_api: unknown, options: { params: typeof mocks.auditParams }) => {
     mocks.auditParams = options.params;
-    return { data: [], isLoading: false, Pagination: () => null, total: mocks.total, pageSize: 20 };
+    return {
+      data: mocks.logs,
+      isLoading: false,
+      Pagination: () => null,
+      total: mocks.total,
+      pageSize: 20
+    };
   }
 }));
 
@@ -190,6 +200,7 @@ describe('AuditTable member pagination', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
     mocks.total = 0;
+    mocks.logs = [];
     mocks.downloadFetch.mockReset().mockResolvedValue(undefined);
     mocks.getTeamMembers.mockReset().mockImplementation(async (params) => {
       const filtered = members.filter(
@@ -426,5 +437,30 @@ describe('AuditTable member pagination', () => {
         url: '/api/proApi/admin/system/audit/export'
       })
     );
+  });
+
+  it('renders a localized unknown fallback label and preserves unknown resource snapshots', async () => {
+    mocks.total = 1;
+    mocks.logs = [
+      {
+        _id: '68ad85a7463006c963799a10',
+        sourceMember: { name: 'Root', status: TeamMemberStatusEnum.active },
+        event: 'unknown',
+        timestamp: new Date('2026-12-08T10:00:00.000Z'),
+        resources: [
+          {
+            type: 'unknown',
+            id: '68ad85a7463006c963799a05',
+            name: 'Future Admin Resource'
+          }
+        ],
+        metadata: { detail: 'kept' }
+      }
+    ];
+
+    await act(async () => root.render(React.createElement(AuditTable)));
+    expect(host.textContent).toContain('common:UnKnow');
+    expect(host.textContent).toContain('Future Admin Resource');
+    expect(host.textContent).toContain('{"detail":"kept"}');
   });
 });

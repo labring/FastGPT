@@ -1,11 +1,22 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { SourceMemberSchema } from '../../../../../support/user/type';
-import { AuditEventEnum, TeamAuditEventList } from '../../../../../support/user/audit/constants';
+import {
+  AuditEventEnum,
+  TeamAuditEventList,
+  type TeamAuditEvent
+} from '../../../../../support/user/audit/constants';
 import { createPaginationSchema } from '../../../../api';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import { DateSchema } from '../../../../../common/zod';
-import { AuditListResourcesSchema } from '../../../../../support/user/audit/type';
+import { optionalFallbackEnum } from '../../../../../common/zod/enum';
+import {
+  AuditListResourcesSchema,
+  TeamAuditEventReadSchema,
+  TeamAuditScopeReadSchema
+} from '../../../../../support/user/audit/type';
+
+const TeamAuditFilterEventSchema = optionalFallbackEnum(TeamAuditEventList);
 
 /* ============================================================================
  * API: 获取团队操作日志
@@ -33,11 +44,12 @@ export const AuditFilterSchema = z
         description: '按团队成员 ID 筛选'
       }),
     events: z
-      .array(z.enum(TeamAuditEventList))
+      .array(TeamAuditFilterEventSchema)
+      .transform((items) => items.filter((event): event is TeamAuditEvent => event !== undefined))
       .optional()
       .meta({
         example: [AuditEventEnum.UPDATE_APP_INFO],
-        description: '按操作事件类型筛选'
+        description: '按操作事件类型筛选；忽略无法识别的跨版本事件名'
       })
   })
   .meta({
@@ -71,16 +83,14 @@ export const AuditListItemSchema = z
     sourceMember: SourceMemberSchema.meta({
       description: '发起操作的团队成员或系统操作者'
     }),
-    scope: z.enum(['member', 'system']).optional().meta({
-      description: '审计操作来源作用域；system 表示由系统自动触发（如外部成员同步）'
+    scope: TeamAuditScopeReadSchema.optional().meta({
+      description:
+        '审计操作来源作用域；system 表示由系统自动触发（如外部成员同步），未识别作用域回退为 unknown'
     }),
-    event: z
-      .enum([...TeamAuditEventList, 'unknown'] as const)
-      .catch('unknown')
-      .meta({
-        example: AuditEventEnum.UPDATE_APP_INFO,
-        description: '操作事件类型；未识别的历史事件回退为 unknown'
-      }),
+    event: TeamAuditEventReadSchema.meta({
+      example: AuditEventEnum.UPDATE_APP_INFO,
+      description: '操作事件类型；未识别的历史事件回退为 unknown'
+    }),
     timestamp: z.coerce.date().meta({
       example: '2026-01-02T00:00:00.000Z',
       description: '操作发生时间'
