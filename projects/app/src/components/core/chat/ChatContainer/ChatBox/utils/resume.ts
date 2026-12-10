@@ -323,19 +323,17 @@ export const shouldAppendResumeInteractive = ({
   return !isSubmittedFormInteractive(matchedExistingCard);
 };
 
-/** 判断两个扁平交互卡片是否属于同一交互中断（优先比较 interruptId，直调 Ask/Preview 补充比较 toolCallId）。 */
+/** 判断两个扁平交互卡片是否属于同一交互中断（优先比较 interruptId，Ask/Preview 补充比较 toolCallId）。 */
 const areSameInteractive = (a: ClientInteractiveCard, b: ClientInteractiveCard) => {
   if (a.type !== b.type) return false;
   if (a.interruptId === b.interruptId) return true;
 
-  // 直调 Ask / Preview 在本地与服务端对账前可按同一 toolCallId 去重。
-  if (!a.parentToolCallId && !b.parentToolCallId) {
-    if (isAgentAskInteractive(a) && isAgentAskInteractive(b)) {
-      return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
-    }
-    if (a.type === 'workflowBuilderPreview' && b.type === 'workflowBuilderPreview') {
-      return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
-    }
+  // Ask / Preview 在本地与服务端对账前可按同一 toolCallId 去重。
+  if (isAgentAskInteractive(a) && isAgentAskInteractive(b)) {
+    return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
+  }
+  if (a.type === 'workflowBuilderPreview' && b.type === 'workflowBuilderPreview') {
+    return Boolean(a.params.toolCallId) && a.params.toolCallId === b.params.toolCallId;
   }
 
   return false;
@@ -345,10 +343,7 @@ const areSameInteractive = (a: ClientInteractiveCard, b: ClientInteractiveCard) 
 const isSubmittedFormInteractive = (
   interactive: ClientInteractiveCard
 ): interactive is Extract<ClientInteractiveCard, { type: 'userInput' }> =>
-  interactive.type === 'userInput' &&
-  interactive.status !== 'expired' &&
-  interactive.status !== 'cancelled' &&
-  (interactive.status === 'submitted' || Boolean(interactive.params.submitted));
+  interactive.type === 'userInput' && interactive.status === 'submitted';
 
 /**
  * 将 current 侧已提交的表单交互写回 completed 侧同身份交互节点。

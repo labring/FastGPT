@@ -11,10 +11,10 @@ import {
 } from '../../../api';
 import {
   ChatHistoryItemResSchema,
-  ChatItemMiniSchema,
+  ClientAIChatItemSchema,
+  ClientChatItemMiniSchema,
   UserChatItemReadSchema,
   SystemChatItemSchema,
-  AIChatItemSchema,
   ResponseTagItemSchema
 } from '../../../../core/chat/type';
 import { AppTTSConfigInputSchema } from '../../app/common/api';
@@ -61,7 +61,7 @@ export type GetResDataResponseType = z.infer<typeof GetResDataResponseSchema>;
  * API: 删除对话消息
  * Route: DELETE /api/core/chat/record/delete
  * Method: DELETE
- * Description: 软删除指定消息；Ask/Preview 的待回答状态由剩余消息推导
+ * Description: 软删除指定消息，同事务清空活跃断点并定格末尾未闭环交互卡片为 expired
  * Tags: ['Chat', 'Delete']
  * ============================================================================ */
 
@@ -238,14 +238,15 @@ const ChatRecordListItemShape = {
     .meta({ deprecated: true, description: '兼容旧客户端的 dataId 别名；已弃用，请使用 dataId' }),
   time: z.coerce.date().optional()
 };
-// 各角色直接扩展展示字段并保留额外元数据，让附件转换只执行一次，避免 intersection 合并原值时冲突。
+// 各角色直接扩展展示字段并保留额外元数据，让附件转换只执行一次，避免 intersection 合并原值时冲突；
+// 出站 interactive 使用公开 ClientInteractiveCardSchema，彻底剥离服务端内部持久化字段（如 parentToolCallId）。
 const ChatRecordListItemSchema = z.union([
   UserChatItemReadSchema.extend(ChatRecordListItemShape).loose(),
   SystemChatItemSchema.extend(ChatRecordListItemShape).loose(),
-  AIChatItemSchema.extend(ChatRecordListItemShape).loose()
+  ClientAIChatItemSchema.extend(ChatRecordListItemShape).loose()
 ]);
 
-export const GetRecordsV2ResponseSchema = LinkedListResponseSchema(ChatItemMiniSchema)
+export const GetRecordsV2ResponseSchema = LinkedListResponseSchema(ClientChatItemMiniSchema)
   .omit({ list: true })
   .extend({
     list: z

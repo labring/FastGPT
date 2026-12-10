@@ -529,7 +529,6 @@ describe('runToolCall compression node responses', () => {
         rootEntryNodeId: 'toolcall_node',
         sourceNodeId: 'search',
         priority: 1 as const,
-        continuationMode: 'submit' as const,
         prompt: {
           type: 'userSelect' as const,
           params: { description: 'Choose', userSelectOptions: [] }

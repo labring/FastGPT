@@ -1,11 +1,11 @@
 import { cloneDeep } from 'lodash-es';
 import type z from 'zod';
-import {
-  encodeScopeSegment,
-  type DagCursor,
-  type PendingInterruptEntry,
-  type ScopeCheckpoint
+import type {
+  DagCursor,
+  PendingInterruptEntry,
+  ScopeCheckpoint
 } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { encodeScopeSegment } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { WorkflowCheckpointContext } from './type';
 
@@ -19,7 +19,7 @@ export type WorkflowCheckpointInput = {
 };
 
 export type CreateWorkflowCheckpointContextParams = {
-  /** 待恢复断点（来自 WorkflowCheckpointDomainDTO 或 DebugCheckpoint）；全新执行省略。 */
+  /** 待恢复断点（来自 ChatCheckpointDomainDTO 或 DebugCheckpoint）；全新执行省略。 */
   checkpoint?: WorkflowCheckpointInput;
   /** 本轮正在回答的目标中断项；缺省时默认取 checkpoint.pendingInterrupts[0]，显式传 null 表示仅保留 carryover 不触发恢复。 */
   answeringInterrupt?: PendingInterruptEntry | null;

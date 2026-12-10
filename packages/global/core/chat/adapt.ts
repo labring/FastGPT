@@ -35,9 +35,9 @@ import {
   ChatCompletionUserMessageParamSchema
 } from '../ai/llm/type';
 import { AgentAskInteractiveSchema } from '../ai/agent/type';
-import {
-  ClientInteractiveCardSchema,
-  type ClientInteractiveCard
+import type {
+  InteractiveCardStatus,
+  PersistedInteractiveCard
 } from '../workflow/template/system/interactive/type';
 import {
   formatAgentAskAnswers,
@@ -557,18 +557,17 @@ export const chats2GPTMessages = ({
         });
     });
 
-  const EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE = 'Prompt expired or cancelled by user.';
-  const isClosedInteractiveCard = (status: ClientInteractiveCard['status']) =>
-    status === 'expired' || status === 'cancelled';
+  const EXPIRED_INTERACTIVE_RESPONSE = 'Prompt expired before user replied.';
+  const isClosedInteractiveCard = (status: InteractiveCardStatus) => status === 'expired';
 
   const getLatestInteractiveCard = (
     item?: HistoricalChatItemType
-  ): ClientInteractiveCard | undefined => {
+  ): PersistedInteractiveCard | undefined => {
     if (item?.obj !== ChatRoleEnum.AI) return;
     return item.value.findLast((value) => !value.displayOnly && value.interactive)?.interactive;
   };
 
-  /** 新 Ask 只从扁平直调 ClientInteractiveCard 读取；带 parentToolCallId 属于父工具续跑，不伪造为父模型的 ask_user 调用。 */
+  /** 新 Ask 只从扁平直调 PersistedInteractiveCard 读取；带 parentToolCallId 属于父工具续跑，不伪造为父模型的 ask_user 调用。 */
   const getAsk = (item?: HistoricalChatItemType) => {
     const interactive = getLatestInteractiveCard(item);
     if (!interactive || interactive.parentToolCallId || interactive.type !== 'agentAsk') return;
@@ -871,7 +870,7 @@ export const chats2GPTMessages = ({
                   role: ChatCompletionRequestMessageRoleEnum.Tool,
                   tool_call_id: previewContext.toolCallId,
                   content: previewClosed
-                    ? EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE
+                    ? EXPIRED_INTERACTIVE_RESPONSE
                     : JSON.stringify(
                         previewDecision
                           ? getWorkflowBuilderPreviewToolResponse(previewDecision)
@@ -894,7 +893,7 @@ export const chats2GPTMessages = ({
           if (previewToolContext) contexts.push(previewToolContext);
           if (reserveTool && currentAsk) {
             const response = isClosedInteractiveCard(currentAsk.status)
-              ? EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE
+              ? EXPIRED_INTERACTIVE_RESPONSE
               : getAskResponse(currentAsk, next);
             if (response !== undefined)
               contexts.push({
@@ -934,7 +933,7 @@ export const chats2GPTMessages = ({
           contexts.forEach(({ toolCall, toolResponse }) => {
             if (toolCall.id === previewContext?.toolCallId) {
               if (previewClosed) {
-                toolResponse.content = EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE;
+                toolResponse.content = EXPIRED_INTERACTIVE_RESPONSE;
               } else if (previewDecision) {
                 // 与续跑执行器使用相同的完整结果，避免合并等待占位改变 JSON 字段顺序。
                 toolResponse.content = JSON.stringify(
@@ -1006,7 +1005,7 @@ export const chats2GPTMessages = ({
           const ask = getAsk({ ...item, value: [value] });
           const response = ask
             ? isClosedInteractiveCard(ask.status)
-              ? EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE
+              ? EXPIRED_INTERACTIVE_RESPONSE
               : getAskResponse(ask, next)
             : undefined;
           if (ask && response !== undefined) {
@@ -1052,7 +1051,7 @@ export const chats2GPTMessages = ({
               if (previewClosed) {
                 return {
                   ...toolResponse,
-                  content: EXPIRED_OR_CANCELLED_INTERACTIVE_RESPONSE
+                  content: EXPIRED_INTERACTIVE_RESPONSE
                 };
               }
               if (!previewDecision) return toolResponse;
@@ -1115,14 +1114,11 @@ export const GPTMessages2Chats = ({
   messages,
   reserveTool = true,
   reserveReason = true,
-  allowInteractive = false,
   getToolInfo
 }: {
   messages: ChatCompletionMessageParam[];
   reserveTool?: boolean;
   reserveReason?: boolean;
-  /** 默认拒绝入站 messages[].interactive，防止外部调用方伪造断点或交互卡片；仅受控内部场景显式开启。 */
-  allowInteractive?: boolean;
   getToolInfo?: (name: string) => { name: string; avatar?: string } | undefined;
 }): ChatItemMiniType[] => {
   const normalizedMessages = mergeAssistantFieldMessages(messages);
@@ -1302,16 +1298,6 @@ export const GPTMessages2Chats = ({
             ...valueVisibility,
             ...reasoning
           });
-        }
-
-        if (allowInteractive && item.interactive) {
-          const parsedInteractive = ClientInteractiveCardSchema.safeParse(item.interactive);
-          if (parsedInteractive.success) {
-            value.push({
-              interactive: parsedInteractive.data,
-              ...valueVisibility
-            });
-          }
         }
 
         return {

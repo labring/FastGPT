@@ -24,6 +24,11 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
   } = props;
   const contentBlocks: React.ReactNode[] = [];
   let processingGroup: IndexedAIChatValue[] = [];
+  // 同条 AI 消息含多张 userInput 表单时，响应树无法在无 nodeId 下唯一归属单卡，关闭 responseData 兜底回填。
+  const formFallbackResponseData =
+    chatValue.filter((item) => item.interactive?.type === 'userInput').length > 1
+      ? undefined
+      : responseData;
 
   /** 在正文、交互或独立过程内容之前收束连续的思考和工具调用。 */
   const flushProcessingGroup = () => {
@@ -79,7 +84,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
         <AIResponseBox
           chatItemDataId={dataId}
           value={value}
-          responseData={responseData}
+          responseData={formFallbackResponseData}
           isLastResponseValue={isLastChild && index === chatValue.length - 1}
           isLastChild={isLastChild}
           isChatting={isChatting}

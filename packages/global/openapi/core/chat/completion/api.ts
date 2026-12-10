@@ -22,7 +22,6 @@ import {
 import { AppChatConfigInputSchema } from '../../app/common/api';
 import { optionalNullToUndefined } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
-import { InteractiveActionSchema } from '../../../../core/workflow/template/system/interactive/type';
 
 /** 带默认值的字段仅归一空值，保留原 Schema 的必填输出类型和默认值。 */
 const nullishToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
@@ -107,9 +106,6 @@ const CompletionsBodySchema = WebCompletionsSchema.extend({
   }),
   interruptId: optionalNullToUndefined(z.string().min(1)).meta({
     description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
-  }),
-  interruptAction: optionalNullToUndefined(InteractiveActionSchema).meta({
-    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）'
   })
 });
 
@@ -306,9 +302,6 @@ export const ChatTestPropsSchema = z.object({
   }),
   interruptId: optionalNullToUndefined(z.string().min(1)).meta({
     description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
-  }),
-  interruptAction: optionalNullToUndefined(InteractiveActionSchema).meta({
-    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）'
   })
 });
 export type ChatTestPropsType = z.infer<typeof ChatTestPropsSchema>;

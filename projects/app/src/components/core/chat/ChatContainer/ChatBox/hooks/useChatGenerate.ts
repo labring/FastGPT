@@ -881,8 +881,7 @@ export const useChatGenerate = ({
               const { interactive: lastInteractive } = getInteractiveByHistories(state);
               if (
                 lastInteractive?.type === 'paymentPause' &&
-                lastInteractive.status === 'pending' &&
-                !lastInteractive.params.continue
+                lastInteractive.status === 'pending'
               ) {
                 setNotSufficientModalType(TeamErrEnum.aiPointsNotEnough);
               }

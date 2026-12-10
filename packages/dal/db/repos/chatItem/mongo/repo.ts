@@ -365,7 +365,8 @@ export class MongoChatItemRepository
         {
           ...sourceFilter,
           chatId,
-          dataId: buildEqOrInFilter(chunk)
+          dataId: buildEqOrInFilter(chunk),
+          deleteTime: null
         },
         {
           $set: { deleteTime: validDeleteTime }
@@ -1421,21 +1422,18 @@ export class MongoChatItemRepository
     interruptIds,
     fromStatus,
     toStatus,
-    pendingInterruptCount,
     tx
   }: ChatItemChatScope & {
     aiChatItemDataId: string;
     interruptIds: readonly string[];
     fromStatus: InteractiveCardStatus;
     toStatus: InteractiveCardStatus;
-    pendingInterruptCount?: number;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateInteractiveCardStatusWriteSchema.parse({
       interruptIds,
       fromStatus,
-      toStatus,
-      pendingInterruptCount
+      toStatus
     });
     const scopeFilter = this.buildChatScopeFilter({
       sourceType,
@@ -1448,26 +1446,15 @@ export class MongoChatItemRepository
       return false;
     }
 
-    const update =
-      parsed.pendingInterruptCount !== undefined && parsed.pendingInterruptCount > 1
-        ? {
-            $set: {
-              'value.$[card].interactive.status': parsed.toStatus,
-              'value.$[card].interactive.pendingInterruptCount': parsed.pendingInterruptCount
-            }
-          }
-        : {
-            $set: { 'value.$[card].interactive.status': parsed.toStatus },
-            $unset: { 'value.$[card].interactive.pendingInterruptCount': '' }
-          };
-
     const res = await this.model.updateOne(
       {
         ...scopeFilter,
         dataId: aiChatItemDataId,
         obj: ChatRoleEnum.AI
       },
-      update,
+      {
+        $set: { 'value.$[card].interactive.status': parsed.toStatus }
+      },
       {
         ...txOpts,
         arrayFilters: [

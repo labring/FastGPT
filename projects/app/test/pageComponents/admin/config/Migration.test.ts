@@ -390,4 +390,54 @@ describe('migration stage progress', () => {
       dom.window.close();
     }
   });
+
+  it('renders chat interactive checkpoints migration result summary with scalar counts', () => {
+    mocks.data = {
+      serverTime: new Date('2026-12-10T05:00:00.000Z'),
+      migrations: [
+        {
+          id: '20261210_migrate_chat_interactive_checkpoints',
+          version: '4.19.0',
+          order: 15,
+          nameKey: 'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name',
+          descriptionKey:
+            'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.description',
+          blockStartup: false,
+          independent: false,
+          status: SystemMigrationStatusEnum.succeeded,
+          failedRecordCount: 0,
+          result: {
+            key: 'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.result',
+            params: {
+              scannedItems: 120,
+              migratedCheckpoints: 7,
+              expiredTails: 3,
+              shrunkItems: 42,
+              prunedMemoryItems: 15
+            }
+          },
+          progress: []
+        }
+      ]
+    };
+
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      )
+    );
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      expect(text).toContain(
+        zhMigration['migrations.20261210_migrate_chat_interactive_checkpoints.name']
+      );
+      expect(text).toContain('已扫描 120 条消息');
+      expect(text).toContain('迁移活跃断点 7 条');
+      expect(text).toContain('过期归档末尾交互 3 条');
+      expect(text).toContain('瘦身交互卡片消息 42 条');
+      expect(text).toContain('清理旧断点记忆 15 条');
+    } finally {
+      dom.window.close();
+    }
+  });
 });

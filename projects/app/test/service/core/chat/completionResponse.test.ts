@@ -101,7 +101,6 @@ describe('formatCompletionResponseContent', () => {
     const interactive: NonNullable<AIChatItemValueItemType['interactive']> = {
       type: 'userSelect',
       interruptId: 'int-v1-select',
-      continuationMode: 'submit',
       status: 'pending',
       params: {
         description: '请选择',
@@ -211,15 +210,12 @@ describe('formatCompletionResponseContent', () => {
     ]);
   });
 
-  it('returns only public { type, params } fields from flat ClientInteractiveCard', () => {
+  it('returns only public { type, params } fields from flat PersistedInteractiveCard', () => {
     const interactive: AIChatItemValueItemType['interactive'] = {
       type: 'userInput',
       interruptId: 'int-card-1',
-      continuationMode: 'submit',
       status: 'pending',
-      sourceNodeId: 'form_node_1',
       parentToolCallId: 'tool_call_1',
-      pendingInterruptCount: 2,
       params: {
         description: '填写信息',
         inputForm: []
@@ -253,7 +249,6 @@ describe('formatCompletionResponseContent', () => {
     const interactive: AIChatItemValueItemType['interactive'] = {
       type: 'agentAsk',
       interruptId: 'call_ask_silent',
-      continuationMode: 'query',
       status: 'pending',
       params: {
         toolCallId: 'call_ask_silent',

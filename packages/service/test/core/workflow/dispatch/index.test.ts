@@ -384,9 +384,9 @@ describe('runWorkflow single-step debug', () => {
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
     expect(paused.workflowInteractiveResponse).toMatchObject({
       type: 'userSelect',
-      sourceNodeId: 'select',
       status: 'pending'
     });
+    expect(paused.workflowSuspendResult?.pendingInterrupts[0]?.sourceNodeId).toBe('select');
     expect(paused.debugResponse.memoryEdges).toEqual(result.debugResponse.memoryEdges);
     const suspendResult = paused.workflowSuspendResult!;
     const resumed = await nextStep(paused.debugResponse, {
@@ -563,7 +563,11 @@ describe('runWorkflow single-step debug', () => {
     const initialBranch = await nextStep(start.debugResponse);
     expect(initialBranch.debugResponse.entryNodeIds.toSorted()).toEqual(['loop', 'select']);
     const paused = await nextStep(initialBranch.debugResponse);
-    expect(paused.workflowInteractiveResponse?.sourceNodeId).toBe('select');
+    expect(paused.workflowInteractiveResponse).toMatchObject({
+      type: 'userSelect',
+      status: 'pending'
+    });
+    expect(paused.workflowSuspendResult?.pendingInterrupts[0]?.sourceNodeId).toBe('select');
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
     expect(paused.debugResponse.memoryEdges.find(({ target }) => target === 'select')?.status).toBe(
       'skipped'

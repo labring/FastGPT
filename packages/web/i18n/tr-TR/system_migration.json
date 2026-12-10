@@ -53,5 +53,10 @@
   "migrations.20261025_token_prices_per_million.name": "Sistem modeli fiyatlarını milyon birimine taşıma",
   "migrations.20261025_token_prices_per_million.description": "Arka planda sistem modellerini bir kerede okur ve pricing alanına toplu yazar. Token/TTS birim fiyatları 1000 ile çarpılır, STT fiyatları olduğu gibi kopyalanır; kök düzeydeki özgün değerler korunur, geçerli pricing değeri olanlar atlanır. Ekip modelleri ücretlendirilmez. Bu görev başlangıcı engellemez; başarısız olursa verileri düzeltip yeniden dene.",
   "migrations.20261025_token_prices_per_million.models": "Sistem modeli birim fiyatlarını güncelle",
-  "migrations.20261025_token_prices_per_million.result": "{{migratedCount}} sistem modeli pricing alanına taşındı; eski fiyatlar ve ekip modelleri değişmedi."
+  "migrations.20261025_token_prices_per_million.result": "{{migratedCount}} sistem modeli pricing alanına taşındı; eski fiyatlar ve ekip modelleri değişmedi.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.name": "Sohbet etkileşimli kontrol noktalarını taşı ve geçmiş mesajları küçült",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.description": "Arka planda sohbet mesajlarını gruplar halinde otomatik olarak tarar, kurtarılabilir etkin son etkileşimli kontrol noktalarını chat_checkpoints tablosuna taşır, kurtarılamayan eski iç içe istemleri süresi dolmuş olarak işaretler ve depolama alanını geri kazanmak için eski çalışma zamanı alanlarını ve kontrol noktası belleklerini temizler.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.result": "{{scannedItems}} mesaj tarandı: {{migratedCheckpoints}} etkin kontrol noktası taşındı, {{expiredTails}} son istemin süresi dolmuş olarak işaretlendi, {{shrunkItems}} etkileşimli mesaj küçültüldü ve {{prunedMemoryItems}} mesajdaki eski bellekler temizlendi.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "Etkin kontrol noktalarını taşı ve eski çalışma zamanı verilerini temizle",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "Sohbet kontrol noktalarını ve küçültme sonuçlarını doğrula"
 }

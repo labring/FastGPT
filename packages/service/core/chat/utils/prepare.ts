@@ -3,7 +3,6 @@ import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSou
 import { updateChatPublishSource } from '../publishSource/service';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
@@ -14,18 +13,15 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
-import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
-import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
+import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
-import type {
-  InteractiveAction,
-  InteractiveCardStatus
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { ClientSession } from '../../../common/mongo';
 import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun,
+  bridgeDbSessionToClientSession,
   resolveBridgedDbSession
 } from '../../../common/mongo/sessionRun';
 import { validateChatRoundDataIds } from './dataIdValidation';
@@ -35,11 +31,10 @@ import { tryStartChatGenerationLease } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { persistChatFiles } from './persistChatFiles';
-import { normalizeChatItemsInteractive } from '../interactiveCard';
+import { buildTailInteractiveSealPatches } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
-  workflowCheckpointService,
-  type WorkflowCheckpointService
+  chatCheckpointService
 } from '../../workflow/checkpoint/service';
 
 export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
@@ -82,23 +77,35 @@ export type PrepareChatRoundParams = ChatSourceParams & {
   outLinkUid?: string;
   userContent: UserChatItemType & { dataId?: string };
   responseChatItemId: string;
+  /** 新开普通轮次时同事务清理任何陈旧断点。 */
+  clearStaleCheckpoint?: boolean;
+  /** query 模式续跑在创建新 Human/AI 占位时原子消费的原活跃断点，避免执行抛错或进程崩溃留下悬挂断点。 */
+  consumedQueryCheckpoint?: {
+    aiChatItemDataId: string;
+    answeredInterruptId: string;
+    remainingInterruptIds: string[];
+  };
 };
 
 export type PrepareChatRoundResult = {
   shouldGenerateTitle: boolean;
 };
 
-export type PreChatRoundParams = Omit<PrepareChatRoundParams, 'chatId' | 'responseChatItemId'> & {
+export type PreChatRoundParams = Omit<
+  PrepareChatRoundParams,
+  'chatId' | 'responseChatItemId' | 'clearStaleCheckpoint' | 'consumedQueryCheckpoint'
+> & {
   chatId?: string;
   responseChatItemId?: string;
   /** 可选：客户端显式提交的目标中断 ID；过期或不匹配时抛 UserError，不静默降级。 */
   interruptId?: string;
-  /** 可选：显式放弃当前挂起交互断点（'cancel'），删除断点后按普通新轮次执行。 */
-  interruptAction?: InteractiveAction;
   /** 可选：是否从持久化断点表解析活跃交互断点，默认 true；单轮无交互入口可传 false 跳过点查。 */
   resolveInteractiveCheckpoint?: boolean;
-  /** 可选：注入自定义断点服务实例（供单测隔离使用）。 */
-  checkpointService?: WorkflowCheckpointService;
+  /** 可选：持锁解析断点后、执行任何持久化消费/写入前的业务语义校验；抛错时释放租约并保留原断点。 */
+  validateResolvedCheckpoint?: (resolved: {
+    activeCheckpoint?: ChatCheckpointDomainDTO;
+    answeringInterrupt?: PendingInterruptEntry;
+  }) => void;
   variables?: Record<string, any>;
   requestId?: string;
   fixedTitle?: string;
@@ -121,8 +128,8 @@ export type PreChatRoundResult = {
   /** 入口审核等待期间已被主动停止，本轮未写入任何持久化记录且租约已释放。 */
   stopped?: boolean;
   titleGeneration?: Promise<string | undefined>;
-  /** 持锁后从 workflow_checkpoints 解析出的权威活跃断点（仅恢复轮次返回）。 */
-  activeCheckpoint?: WorkflowCheckpointDomainDTO;
+  /** 持锁后从 chat_checkpoints 解析出的权威活跃断点（仅恢复轮次返回）。 */
+  activeCheckpoint?: ChatCheckpointDomainDTO;
   /** 本轮正在回答的队首或指定待处理中断项（仅恢复轮次返回）。 */
   answeringInterrupt?: PendingInterruptEntry;
 };
@@ -196,64 +203,118 @@ export const prepareChatRound = async (
 
   const chatRepo = injectRepo(ChatRepoToken);
 
-  await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const previousChat = await chatRepo.findTitleStateBySourceChatId({
-      ...chatSource,
-      chatId,
-      tx
-    });
-    if (!previousChat) throw new Error(`Chat was not initialized by preChatRound: ${chatId}`);
+  await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
+      const previousChat = await chatRepo.findTitleStateBySourceChatId({
+        ...chatSource,
+        chatId,
+        tx
+      });
+      if (!previousChat) throw new Error(`Chat was not initialized by preChatRound: ${chatId}`);
 
-    shouldGenerateTitle = canWriteGeneratedTitle(previousChat);
+      shouldGenerateTitle = canWriteGeneratedTitle(previousChat);
 
-    await sealLegacyTailInteractiveInTx({
-      ...chatSource,
-      chatId,
-      tx
-    });
-
-    await chatItemRepo.createMany({
-      items: [
-        {
-          teamId: String(teamId),
-          tmbId: String(tmbId),
-          chatId,
+      if (params.consumedQueryCheckpoint) {
+        const { aiChatItemDataId, answeredInterruptId, remainingInterruptIds } =
+          params.consumedQueryCheckpoint;
+        // query 模式单条原子 DB CAS 消费原断点：若审核窗口软删或并发双消已令断点失效，立即抛错回滚事务，不建占位。
+        const deletedCount = await chatCheckpointService.deleteByChat({
           ...chatSource,
-          ...userPayload
-        },
-        {
-          teamId: String(teamId),
-          tmbId: String(tmbId),
           chatId,
-          ...chatSource,
-          ...aiPlaceholder
+          aiChatItemDataId,
+          interruptId: answeredInterruptId,
+          tx
+        });
+        if (deletedCount === 0) {
+          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
         }
-      ],
-      tx
-    });
+        await updateChatItemInteractiveCardStatus({
+          ...chatSource,
+          chatId,
+          aiChatItemDataId,
+          interruptIds: [answeredInterruptId],
+          fromStatus: 'pending',
+          toStatus: 'submitted',
+          tx
+        });
+        if (remainingInterruptIds.length > 0) {
+          await updateChatItemInteractiveCardStatus({
+            ...chatSource,
+            chatId,
+            aiChatItemDataId,
+            interruptIds: remainingInterruptIds,
+            fromStatus: 'pending',
+            toStatus: 'expired',
+            tx
+          });
+        }
+      } else {
+        await sealLegacyTailInteractiveInTx({
+          ...chatSource,
+          chatId,
+          tx,
+          expirePendingCards: Boolean(params.clearStaleCheckpoint)
+        });
 
-    // Human 消息已在此事务内首次持久化，必须同事务转正其携带的附件：
-    // 若附件已被 Cron 认领待删则中止提交，避免后续工作流执行期/失败后留下指向已删对象的消息引用。
-    await persistChatFiles({
-      contents: [userPayload],
-      session
-    });
-  });
+        if (params.clearStaleCheckpoint) {
+          await chatCheckpointService.deleteByChat({
+            ...chatSource,
+            chatId,
+            tx
+          });
+        }
+      }
+
+      await chatItemRepo.createMany({
+        items: [
+          {
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            chatId,
+            ...chatSource,
+            ...userPayload
+          },
+          {
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            chatId,
+            ...chatSource,
+            ...aiPlaceholder
+          }
+        ],
+        tx
+      });
+
+      // Human 消息已在此事务内首次持久化，必须同事务转正其携带的附件：
+      // 若附件已被 Cron 认领待删则中止提交，避免后续工作流执行期/失败后留下指向已删对象的消息引用。
+      await persistChatFiles({
+        contents: [userPayload],
+        session: session!
+      });
+    },
+    { dialect: 'mongo' }
+  );
 
   return {
     shouldGenerateTitle
   };
 };
 
-/** 追加新普通轮次前仅投影交互子字段定格尾部升级前无 status 旧卡，按下标更新以保留兄弟字段并避免大字段回传。 */
+/** 追加新普通轮次前仅投影交互子字段定格尾部升级前无 status 旧卡（并清理损坏非对象值），按下标更新以保留兄弟字段并避免大字段回传。 */
 export const sealLegacyTailInteractiveInTx = async ({
   sourceType,
   sourceId,
   chatId,
   session,
-  tx
-}: ChatSourceParams & { chatId: string; session?: ClientSession; tx?: DbSession }) => {
+  tx,
+  expirePendingCards = false
+}: ChatSourceParams & {
+  chatId: string;
+  session?: ClientSession;
+  tx?: DbSession;
+  expirePendingCards?: boolean;
+}) => {
   const resolvedTx = resolveBridgedDbSession({
     session,
     tx,
@@ -267,35 +328,12 @@ export const sealLegacyTailInteractiveInTx = async ({
     chatId,
     tx: resolvedTx
   });
-  if (
-    tailItem?.obj !== ChatRoleEnum.AI ||
-    !Array.isArray(tailItem.value) ||
-    !tailItem.value.some(
-      (item) => isPlainRecord(item.interactive) && typeof item.interactive.status !== 'string'
-    )
-  ) {
-    return;
-  }
+  if (!tailItem) return;
 
-  const [sealed] = normalizeChatItemsInteractive({
-    histories: [
-      {
-        ...(tailItem.dataId !== undefined ? { dataId: tailItem.dataId } : {}),
-        obj: ChatRoleEnum.AI,
-        value: tailItem.value
-      }
-    ],
-    hasMoreNext: false
-  });
-  if (sealed?.obj !== ChatRoleEnum.AI) return;
-
-  const updates: ChatItemInteractiveEntryPatch[] = [];
-  tailItem.value.forEach((item, index) => {
-    if (!isPlainRecord(item.interactive) || typeof item.interactive.status === 'string') return;
-    updates.push({
-      index,
-      interactive: sealed.value[index]?.interactive ?? null
-    });
+  const updates = buildTailInteractiveSealPatches({
+    tailItem,
+    expireOpenCards: false,
+    expirePendingCards
   });
   if (updates.length > 0) {
     await chatItemRepo.patchValueInteractiveEntries({
@@ -315,7 +353,6 @@ export const updateChatItemInteractiveCardStatus = async ({
   interruptIds,
   fromStatus,
   toStatus,
-  pendingInterruptCount,
   session,
   tx
 }: ChatSourceParams & {
@@ -324,7 +361,6 @@ export const updateChatItemInteractiveCardStatus = async ({
   interruptIds: readonly string[];
   fromStatus: InteractiveCardStatus;
   toStatus: InteractiveCardStatus;
-  pendingInterruptCount?: number;
   session?: ClientSession;
   tx?: DbSession;
 }) => {
@@ -343,7 +379,6 @@ export const updateChatItemInteractiveCardStatus = async ({
     interruptIds,
     fromStatus,
     toStatus,
-    pendingInterruptCount,
     tx: resolvedTx
   });
 };
@@ -351,8 +386,8 @@ export const updateChatItemInteractiveCardStatus = async ({
 /**
  * 业务入口进入 workflow 前的唯一准备方法。
  *
- * 先抢占 Redis 生成租约，持锁后再从 workflow_checkpoints 解析权威活跃断点：
- * - 显式传入已过期或不匹配的 interruptId 时立即抛 UserError 并释放租约，绝不静默降级为普通对话；
+ * 先抢占 Redis 生成租约，持锁后再从 chat_checkpoints 解析权威活跃断点：
+ * - 显式传入已失效或不匹配的 interruptId 时立即抛 UserError 并释放租约，绝不静默降级为普通对话；
  * - submit 续跑先校验承载 AI 消息（deleteTime: null）存在，再通过租约句柄原子更新 recovery 为 reusePreviousAi；
  * - query 续跑与普通新轮次预创建 Human/AI 占位记录，准备失败立即释放已获取的租约。
  */
@@ -361,7 +396,6 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const responseChatItemId = params.responseChatItemId || getNanoid(24);
   const shouldPersistChatRound = !isSkipSaveChatId(chatId);
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
-  const checkpointService = params.checkpointService ?? workflowCheckpointService;
 
   const runEntryModerationWithStop = async (
     moderationResponseChatItemId: string
@@ -415,7 +449,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   };
 
   if (!shouldPersistChatRound) {
-    if (params.interruptId?.trim() && params.interruptAction !== 'cancel') {
+    if (params.interruptId?.trim()) {
       throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     }
     // 不落库的入口没有 lease，先在入口审核前重置上一轮遗留信号，再监听本轮审核期间的停止请求。
@@ -446,21 +480,57 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   if (!lease) throw ChatErrEnum.chatIsGenerating;
 
   try {
-    // 2. 持锁后读取权威断点（interruptAction === 'cancel' 留待入口审核通过后再删除，避免审核拦截误删断点）。
-    const resolvedCheckpoint =
-      shouldResolveCheckpoint && params.interruptAction !== 'cancel'
-        ? await checkpointService.resolveActiveForResume({
+    const resolvedCheckpoint = shouldResolveCheckpoint
+      ? await chatCheckpointService.resolveForResume({
+          sourceType: params.sourceType,
+          sourceId: params.sourceId,
+          chatId,
+          teamId: params.teamId,
+          interruptId: params.interruptId
+        })
+      : ({ kind: 'none' } as const);
+
+    params.validateResolvedCheckpoint?.(
+      resolvedCheckpoint.kind === 'resume'
+        ? {
+            activeCheckpoint: resolvedCheckpoint.checkpoint,
+            answeringInterrupt: resolvedCheckpoint.answeringInterrupt
+          }
+        : {}
+    );
+
+    /** 入口审核期间收到主动停止时，在释放租约前同事务将未答卡片置为 expired 并删除断点，不落库未审输入。 */
+    const closeStoppedCheckpointInTx = async () => {
+      if (resolvedCheckpoint.kind !== 'resume') return;
+      const { checkpoint } = resolvedCheckpoint;
+      await runInTransaction(
+        async (tx) => {
+          const deletedCount = await chatCheckpointService.deleteByChat({
             sourceType: params.sourceType,
             sourceId: params.sourceId,
             chatId,
-            teamId: params.teamId,
-            interruptId: params.interruptId
-          })
-        : ({ kind: 'none' } as const);
+            aiChatItemDataId: checkpoint.aiChatItemDataId,
+            tx
+          });
+          if (deletedCount === 0) return;
+          await updateChatItemInteractiveCardStatus({
+            sourceType: params.sourceType,
+            sourceId: params.sourceId,
+            chatId,
+            aiChatItemDataId: checkpoint.aiChatItemDataId,
+            interruptIds: checkpoint.pendingInterrupts.map((entry) => entry.interruptId),
+            fromStatus: 'pending',
+            toStatus: 'expired',
+            tx
+          });
+        },
+        { dialect: 'mongo' }
+      );
+    };
 
     if (
       resolvedCheckpoint.kind === 'resume' &&
-      resolvedCheckpoint.answeringInterrupt.continuationMode === 'submit'
+      getInteractiveContinuationMode(resolvedCheckpoint.answeringInterrupt.prompt.type) === 'submit'
     ) {
       const { checkpoint, answeringInterrupt } = resolvedCheckpoint;
       const previousAiItem = await injectRepo(ChatItemRepoToken).findActiveRefByDataId({
@@ -482,6 +552,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         previousAiItem.dataId
       );
       if (stoppedDuringEntryModeration) {
+        await closeStoppedCheckpointInTx();
         await lease.release();
         return {
           chatId,
@@ -511,6 +582,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     const { stopped: stoppedDuringEntryModeration } =
       await runEntryModerationWithStop(responseChatItemId);
     if (stoppedDuringEntryModeration) {
+      await closeStoppedCheckpointInTx();
       await lease.release();
       return {
         chatId,
@@ -519,30 +591,6 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         shouldFinalizePreparedRound: false,
         stopped: true
       };
-    }
-
-    if (shouldResolveCheckpoint && params.interruptAction === 'cancel') {
-      const cancelResult = await checkpointService.resolveActiveForResume({
-        sourceType: params.sourceType,
-        sourceId: params.sourceId,
-        chatId,
-        teamId: params.teamId,
-        interruptId: params.interruptId,
-        interruptAction: 'cancel'
-      });
-      if (cancelResult.kind === 'cancelled' && cancelResult.cancelledCheckpoint) {
-        await updateChatItemInteractiveCardStatus({
-          sourceType: params.sourceType,
-          sourceId: params.sourceId,
-          chatId,
-          aiChatItemDataId: cancelResult.cancelledCheckpoint.aiChatItemDataId,
-          interruptIds: cancelResult.cancelledCheckpoint.pendingInterrupts.map(
-            (entry) => entry.interruptId
-          ),
-          fromStatus: 'pending',
-          toStatus: 'cancelled'
-        });
-      }
     }
 
     await validateChatRoundDataIds({
@@ -558,7 +606,20 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     const preparedChatRound = await prepareChatRound({
       ...params,
       chatId,
-      responseChatItemId
+      responseChatItemId,
+      ...(resolvedCheckpoint.kind === 'resume'
+        ? {
+            consumedQueryCheckpoint: {
+              aiChatItemDataId: resolvedCheckpoint.checkpoint.aiChatItemDataId,
+              answeredInterruptId: resolvedCheckpoint.answeringInterrupt.interruptId,
+              remainingInterruptIds: resolvedCheckpoint.checkpoint.pendingInterrupts
+                .map((entry) => entry.interruptId)
+                .filter((id) => id !== resolvedCheckpoint.answeringInterrupt.interruptId)
+            }
+          }
+        : {
+            clearStaleCheckpoint: true
+          })
     });
 
     const titleGeneration = (() => {

@@ -3,29 +3,49 @@ import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
 import { WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
 import { normalizeUserInputFormItem } from '../../../core/workflow/template/system/interactive/constants';
 import {
+  FormInputConfigItemSchema,
   UserInputFormItemSchema,
   UserInputInteractiveSchema,
   UserSelectInteractiveSchema
 } from '../../../core/workflow/template/system/interactive/type';
 
-describe('UserInputFormItemSchema', () => {
-  it('preserves file upload method configuration', () => {
-    expect(
-      UserInputFormItemSchema.parse({
-        type: FlowNodeInputTypeEnum.fileSelect,
-        key: 'attachment',
-        label: 'Attachment',
-        value: [],
-        valueType: WorkflowIOValueTypeEnum.arrayString,
-        required: false,
-        canSelectFile: true,
-        canLocalUpload: false,
-        canUrlUpload: true
-      })
-    ).toMatchObject({
+describe('UserInputFormItemSchema & FormInputConfigItemSchema', () => {
+  it('preserves file upload method configuration and strips editor-only fields from runtime UserInputFormItemSchema', () => {
+    const parsedRuntime = UserInputFormItemSchema.parse({
+      type: FlowNodeInputTypeEnum.fileSelect,
+      key: 'attachment',
+      label: 'Attachment',
+      value: [],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      listInputType: FlowNodeInputTypeEnum.input,
+      listReference: ['node-1', 'out'],
+      required: false,
       canSelectFile: true,
       canLocalUpload: false,
       canUrlUpload: true
+    });
+    expect(parsedRuntime).toMatchObject({
+      canSelectFile: true,
+      canLocalUpload: false,
+      canUrlUpload: true
+    });
+    expect(parsedRuntime).not.toHaveProperty('valueType');
+    expect(parsedRuntime).not.toHaveProperty('listInputType');
+    expect(parsedRuntime).not.toHaveProperty('listReference');
+
+    const parsedConfig = FormInputConfigItemSchema.parse({
+      type: FlowNodeInputTypeEnum.select,
+      key: 'choice',
+      label: 'Choice',
+      valueType: WorkflowIOValueTypeEnum.string,
+      listInputType: FlowNodeInputTypeEnum.reference,
+      listReference: [['node-1', 'options']],
+      required: true
+    });
+    expect(parsedConfig).toMatchObject({
+      valueType: WorkflowIOValueTypeEnum.string,
+      listInputType: FlowNodeInputTypeEnum.reference,
+      listReference: [['node-1', 'options']]
     });
   });
 
@@ -34,7 +54,6 @@ describe('UserInputFormItemSchema', () => {
       type: FlowNodeInputTypeEnum.input,
       key: 'name',
       label: 'Name',
-      valueType: WorkflowIOValueTypeEnum.string,
       required: false,
       defaultValue: 'Alice'
     });
@@ -53,13 +72,12 @@ describe('UserInputFormItemSchema', () => {
       minLength: null
     });
 
-    expect(normalized.valueType).toBe(WorkflowIOValueTypeEnum.number);
-    expect(normalized.min).toBeUndefined();
+    expect(Object.hasOwn(normalized, 'valueType')).toBe(false);
+    expect(Object.hasOwn(normalized, 'min')).toBe(false);
     expect(normalized.max).toBe(0);
-    expect(normalized.minLength).toBeUndefined();
+    expect(Object.hasOwn(normalized, 'minLength')).toBe(false);
     expect(Object.hasOwn(normalized, 'maxLength')).toBe(false);
     expect(UserInputFormItemSchema.parse(normalized)).toMatchObject({
-      valueType: WorkflowIOValueTypeEnum.number,
       max: 0
     });
 

@@ -141,7 +141,6 @@ export const confirmedPreview: AIChatItemValueItemType = {
   interactive: {
     type: 'workflowBuilderPreview',
     interruptId: 'int-preview-1',
-    continuationMode: 'query',
     status: 'submitted',
     params: {
       toolCallId: 'preview-1',

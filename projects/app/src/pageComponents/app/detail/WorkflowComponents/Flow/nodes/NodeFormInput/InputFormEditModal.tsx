@@ -5,7 +5,7 @@ import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/consta
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'next-i18next';
-import { type UserInputFormItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { type FormInputConfigItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
   isReferenceOptionFormItem,
   resolveUserInputFormItemValueType
@@ -22,7 +22,7 @@ import {
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { useWorkflowRuntime } from '@/web/core/workflow/editor/session/workflowSession';
 
-export const defaultFormInput: UserInputFormItemType = {
+export const defaultFormInput: FormInputConfigItemType = {
   type: FlowNodeInputTypeEnum.input,
   key: '',
   label: '',
@@ -46,9 +46,9 @@ const InputFormEditModal = ({
   keys
 }: {
   nodeId: string;
-  defaultValue: UserInputFormItemType;
+  defaultValue: FormInputConfigItemType;
   onClose: () => void;
-  onSubmit: (data: UserInputFormItemType) => void;
+  onSubmit: (data: FormInputConfigItemType) => void;
   keys: string[];
 }) => {
   const isEdit = !!defaultValue.key;
@@ -76,7 +76,7 @@ const InputFormEditModal = ({
   );
 
   const onSubmitSuccess = useCallback(
-    (data: UserInputFormItemType, action: 'confirm' | 'continue') => {
+    (data: FormInputConfigItemType, action: 'confirm' | 'continue') => {
       const isChangeKey = defaultValue.key !== data.key;
       const isValid = validateFieldName(data.label, {
         existingKeys: isEdit && !isChangeKey ? keys.filter((k) => k !== defaultValue.key) : keys,

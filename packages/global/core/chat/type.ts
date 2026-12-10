@@ -13,7 +13,10 @@ import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
 import { VariableItemTypeSchema } from '../app/variable/type';
 import { DispatchNodeResponseSchema } from '../workflow/runtime/type';
-import { ClientInteractiveCardSchema } from '../workflow/template/system/interactive/type';
+import {
+  ClientInteractiveCardSchema,
+  PersistedInteractiveCardSchema
+} from '../workflow/template/system/interactive/type';
 import { FlowNodeInputItemTypeSchema } from '../workflow/type/io';
 import z from 'zod';
 import {
@@ -307,7 +310,7 @@ export const AIChatItemValueSchema = z.object({
     .nullish(),
   tools: z.array(ToolModuleResponseItemSchema).nullish(),
   skills: z.array(SkillModuleResponseItemSchema).nullish(),
-  interactive: ClientInteractiveCardSchema.optional(),
+  interactive: PersistedInteractiveCardSchema.optional(),
   plan: AgentPlanReadSchema.nullish(),
   planStatus: AgentPlanStatusSchema.nullish().meta({
     deprecated: true,
@@ -328,6 +331,12 @@ export const AIChatItemValueSchema = z.object({
 
 export type AIChatItemValueItemType = z.infer<typeof AIChatItemValueSchema>;
 
+/** 面向客户端公开 API 的 AI 消息片段（interactive 使用公开 ClientInteractiveCardSchema，不含服务端内部 parentToolCallId）。 */
+export const ClientAIChatItemValueSchema = AIChatItemValueSchema.extend({
+  interactive: ClientInteractiveCardSchema.optional()
+});
+export type ClientAIChatItemValueItemType = z.infer<typeof ClientAIChatItemValueSchema>;
+
 export const AIChatItemSchema = z.object({
   obj: z.literal(ChatRoleEnum.AI),
   value: z.array(AIChatItemValueSchema),
@@ -345,6 +354,12 @@ export const AIChatItemSchema = z.object({
   })
 });
 export type AIChatItemType = z.infer<typeof AIChatItemSchema>;
+
+/** 面向客户端公开 API 的 AI 聊天项（不含服务端内部 parentToolCallId）。 */
+export const ClientAIChatItemSchema = AIChatItemSchema.extend({
+  value: z.array(ClientAIChatItemValueSchema)
+});
+export type ClientAIChatItemType = z.infer<typeof ClientAIChatItemSchema>;
 
 export const ChatItemValueItemSchema = z.union([
   UserChatItemValueItemSchema,
@@ -534,3 +549,14 @@ export type HistoricalChatItemWithResponsesType =
   | HistoricalUserChatItemType
   | HistoricalSystemChatItemType
   | HistoricalAIChatItemWithResponsesType;
+
+/** 面向客户端公开 API 的精简历史消息项（出站与入站均剥离服务端内部 parentToolCallId）。 */
+export const ClientChatItemMiniSchema = z
+  .union([UserChatItemSchema, SystemChatItemSchema, ClientAIChatItemSchema])
+  .and(
+    z.object({
+      dataId: z.string().optional()
+    })
+  )
+  .and(ResponseTagItemSchema);
+export type ClientChatItemMiniType = z.infer<typeof ClientChatItemMiniSchema>;

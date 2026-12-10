@@ -31,19 +31,27 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { hasVisibleAIChatValueContent } from '@fastgpt/global/core/chat/adapt';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
+import type {
+  DagCursor,
+  PausedNodeCursor,
+  PendingInterruptEntry,
+  SparseEdgeStateMap
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   encodeEdgeStateKey,
-  encodeScopeSegment,
-  type DagCursor,
-  type PausedNodeCursor,
-  type PendingInterruptEntry,
-  type SparseEdgeStateMap
-} from '@fastgpt/global/core/workflow/checkpoint/type';
+  encodeScopeSegment
+} from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
-import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  PersistedInteractiveCard
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { WorkflowCheckpointContext, WorkflowSuspendResult } from '../checkpoint/type';
 import { sortPendingInterrupts } from '../checkpoint/context';
-import { buildClientInteractiveCardFromInterrupt } from '../../chat/interactiveCard';
+import {
+  buildClientInteractiveCardFromInterrupt,
+  buildPersistedInteractiveCardFromInterrupt
+} from '../../chat/interactiveCard';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -451,8 +459,7 @@ export class WorkflowQueue {
           nodeId,
           type: 'run',
           interactiveResponse: buildClientInteractiveCardFromInterrupt({
-            entry: sortedNodeInterrupts[0],
-            pendingInterruptCount: sortedNodeInterrupts.length
+            entry: sortedNodeInterrupts[0]
           })
         };
       }
@@ -997,9 +1004,11 @@ export class WorkflowQueue {
 
     const executeNode = async (stepSpan?: Span): Promise<WorkflowObservedStepResult> => {
       const priorPaused = this.dispatchedPausedNodes.get(node.nodeId);
+      const answeringPromptType = this.checkpointContext.answeringInterrupt?.prompt.type;
       const isSubmitResume =
         this.checkpointContext.isResuming &&
-        this.checkpointContext.answeringInterrupt?.continuationMode === 'submit';
+        answeringPromptType !== undefined &&
+        getInteractiveContinuationMode(answeringPromptType) === 'submit';
       const nodeResponseId =
         isSubmitResume && priorPaused?.nodeResponseId ? priorPaused.nodeResponseId : getNanoid();
       // push run status messages
@@ -1936,7 +1945,6 @@ export class WorkflowQueue {
           const paymentInterrupt: PendingInterruptEntry = {
             interruptId: this.getPreExecutePaymentInterruptId(),
             scopePath: this.checkpointContext.scopePath,
-            continuationMode: 'submit',
             priority: 0,
             rootEntryNodeId: node.nodeId,
             sourceNodeId: node.nodeId,
@@ -1971,7 +1979,6 @@ export class WorkflowQueue {
         const entry: PendingInterruptEntry = {
           interruptId: getNanoid(),
           scopePath: `${this.checkpointContext.scopePath}/${encodeScopeSegment(node.nodeId)}`,
-          continuationMode: getInteractiveContinuationMode(interactiveResponse.type),
           priority: interactiveResponse.type === 'paymentPause' ? 0 : 1,
           rootEntryNodeId: node.nodeId,
           sourceNodeId: node.nodeId,
@@ -1990,8 +1997,7 @@ export class WorkflowQueue {
         if (sortedNodeInterrupts[0] && this.debugNodeResponses[node.nodeId]) {
           this.debugNodeResponses[node.nodeId].interactiveResponse =
             buildClientInteractiveCardFromInterrupt({
-              entry: sortedNodeInterrupts[0],
-              pendingInterruptCount: sortedNodeInterrupts.length
+              entry: sortedNodeInterrupts[0]
             });
         }
       }
@@ -2081,7 +2087,6 @@ export class WorkflowQueue {
         existingSelfPaymentCarryover ?? {
           interruptId: this.getPreExecutePaymentInterruptId(),
           scopePath: currentScope,
-          continuationMode: 'submit',
           priority: 0,
           rootEntryNodeId: primaryNodeId,
           sourceNodeId: primaryNodeId,
@@ -2152,16 +2157,18 @@ export class WorkflowQueue {
     }
 
     const clientCard: ClientInteractiveCard = buildClientInteractiveCardFromInterrupt({
-      entry: finalInterrupts[0],
-      pendingInterruptCount: finalInterrupts.length
+      entry: finalInterrupts[0]
+    });
+    const persistedCard: PersistedInteractiveCard = buildPersistedInteractiveCardFromInterrupt({
+      entry: finalInterrupts[0]
     });
 
     if (this.isRootRuntime) {
-      this.stripProvisionalInteractiveCards(clientCard);
+      this.stripProvisionalInteractiveCards(persistedCard);
       if (!this.runtimeControl.isToolCall) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.interactive(clientCard));
       }
-      attachClientInteractiveCard(this.chatAssistantResponse, clientCard);
+      attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);
     }
 
     return {
@@ -2178,7 +2185,7 @@ export class WorkflowQueue {
    * - 其余未胜出的临时卡片连同其悬挂 toolCallId 一并剔除，若分组已无有效载荷则整条移除；
    * - 全程浅拷贝不原地修改对象，避免污染已写入 checkpoint nodeState 的 Agent transcript 引用。
    */
-  private stripProvisionalInteractiveCards(clientCard: ClientInteractiveCard) {
+  private stripProvisionalInteractiveCards(persistedCard: PersistedInteractiveCard) {
     const hasAssistantValuePayload = (value: AIChatItemValueItemType): boolean =>
       Boolean(
         value.text ||
@@ -2199,9 +2206,9 @@ export class WorkflowQueue {
         value.chatAgentBuilderVersion
       );
     const winningDirectAskToolCallId =
-      !clientCard.parentToolCallId &&
-      (clientCard.type === 'agentAsk' || clientCard.type === 'workflowBuilderPreview')
-        ? clientCard.params.toolCallId
+      !persistedCard.parentToolCallId &&
+      (persistedCard.type === 'agentAsk' || persistedCard.type === 'workflowBuilderPreview')
+        ? persistedCard.params.toolCallId
         : undefined;
 
     const cleaned: AIChatItemValueItemType[] = [];

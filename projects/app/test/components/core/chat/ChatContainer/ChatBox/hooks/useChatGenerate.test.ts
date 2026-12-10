@@ -594,7 +594,6 @@ describe('useChatGenerate.sendPrompt', () => {
           ? {
               type: 'agentAsk',
               interruptId: 'int-ask-1',
-              continuationMode: 'query',
               status: 'pending',
               params: {
                 toolCallId: 'ask-1',
@@ -616,7 +615,6 @@ describe('useChatGenerate.sendPrompt', () => {
           : {
               type: 'workflowBuilderPreview',
               interruptId: 'int-preview-1',
-              continuationMode: 'query',
               status: 'pending',
               params: {
                 toolCallId: 'preview-1',
@@ -677,14 +675,6 @@ describe('useChatGenerate.sendPrompt', () => {
           .filter((message: { role: string }) => message.role === 'user')
           .at(-1)
       ).toMatchObject({ content: [{ type: 'select', select }] });
-      if (!paginated && retried) {
-        await act(async () => recordActions.delOneMessage(retried.dataId)());
-        expect(records).toEqual([originalAi]);
-        expect(getInteractiveByHistories(records)).toEqual({
-          interactive,
-          canSendQuery: action === 'agentAsk'
-        });
-      }
     }
   );
 

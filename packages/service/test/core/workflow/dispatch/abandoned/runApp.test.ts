@@ -138,7 +138,6 @@ describe('abandoned dispatchAppRequest', () => {
       rootEntryNodeId: 'parent-input',
       sourceNodeId: 'parent-input',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: '', inputForm: [] }

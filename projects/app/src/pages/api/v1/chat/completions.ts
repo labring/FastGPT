@@ -20,7 +20,6 @@ import {
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
@@ -113,8 +112,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     responseChatItemId = getNanoid(),
     metadata,
     authProxy,
-    interruptId,
-    interruptAction
+    interruptId
   } = completionProps;
   const { retainDatasetCite } = completionProps;
   let { detail, variables = {} } = completionProps;
@@ -336,7 +334,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
       interruptId,
-      interruptAction,
       fixedTitle: pluginFixedTitle,
       locale: getLocale(req)
     });
@@ -406,13 +403,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           }
         : undefined
     );
-    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted，
-    // 避免 getInteractiveChainStartIndex 误裁历史或 chats2GPTMessages 误把新消息当成过期 agentAsk 的回复。
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: newHistories,
-      hasMoreNext: false,
-      activeCheckpoint: preparedRound.activeCheckpoint ?? null
-    });
 
     /* start flow controller */
     const {
@@ -465,7 +455,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         resources,
         teamId
       }),
-      histories: reconciledHistories,
+      histories: newHistories,
       stream,
       retainDatasetCite: workflowRetainDatasetCite,
       workflowStreamResponse: workflowResponseWrite,

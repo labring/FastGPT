@@ -1,9 +1,9 @@
 import type { NextApiResponse } from 'next';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { ClearChatHistoriesSchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
@@ -33,14 +33,14 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
   await runInTransaction(
     async (tx) => {
       await chatRepo.softDeleteByHistoryScope({ scope: match, chatIds, tx });
-      await workflowCheckpointService.deleteByChats({
+      await chatCheckpointService.deleteByChats({
         sourceType: match.sourceType,
         sourceId: match.sourceId,
         chatIds,
         tx
       });
     },
-    { repos: [ChatRepoToken, WorkflowCheckpointRepoToken] }
+    { repos: [ChatRepoToken, ChatCheckpointRepoToken] }
   );
 }
 

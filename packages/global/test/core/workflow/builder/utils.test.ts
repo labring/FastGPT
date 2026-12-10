@@ -138,7 +138,6 @@ describe('getWorkflowBuilderPreview', () => {
   const previewCard = {
     ...preview,
     interruptId: 'int-preview-1',
-    continuationMode: 'query' as const,
     status: 'pending' as const
   };
 
@@ -156,7 +155,6 @@ describe('getWorkflowBuilderPreview', () => {
           interactive: {
             type: 'agentAsk',
             interruptId: 'int-ask-1',
-            continuationMode: 'query',
             status: 'pending',
             params: {
               toolCallId: 'ask',
