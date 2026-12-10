@@ -11,6 +11,8 @@
 | `20261208_cleanup_invalid_models_and_init_issues` | 独立执行 | 修复存量模型引用并初始化问题标记，失效索引模型统一指向已软删除的占位模型 |
 | `20261209_cleanup_mongo_indexes` | 启动阻塞 | 补建未删除模型的唯一索引，退役两条旧唯一索引 |
 
+App 等待索引切换完成，重新加载模型并启动业务服务。随后，存量模型引用回填进入独立后台队列。
+
 ## 废弃 MongoDB 索引按版本清理约定
 
 - 后续任意版本需要退役 MongoDB 索引时，统一按 Expand-Contract 两版本收缩：N 版移除 Schema/DAL 索引声明与查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增独立迁移任务并追加至 `systemMigrations` 末尾。

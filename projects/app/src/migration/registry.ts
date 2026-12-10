@@ -6,8 +6,8 @@ import type {
 } from '@fastgpt/global/migration/schema';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ZodType } from 'zod';
-import { cleanupInvalidModelsAndInitIssues } from './tasks/4180/20261208_cleanup_invalid_models_and_init_issues';
-import { cleanupLegacyModelIndexes } from './tasks/4180/20261209_cleanup_mongo_indexes';
+import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
+import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -98,7 +98,7 @@ export type SystemMigration = {
 export const systemMigrations = [
   {
     id: '20261208_cleanup_invalid_models_and_init_issues',
-    version: '4.18.0',
+    version: '4.19.0',
     requiresLegacyMongo: true,
     blockStartup: false,
     independent: true,
@@ -147,7 +147,7 @@ export const systemMigrations = [
   },
   {
     id: '20261209_cleanup_mongo_indexes',
-    version: '4.18.0',
+    version: '4.19.0',
     requiresLegacyMongo: true,
     // 模型软删除保留原名，必须在业务开始写入前完成旧唯一索引切换。
     blockStartup: true,

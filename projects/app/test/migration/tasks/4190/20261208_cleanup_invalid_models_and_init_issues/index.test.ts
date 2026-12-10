@@ -37,9 +37,9 @@ import {
 import arabicMessages from '@fastgpt/web/i18n/ar/system_migration.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemMigrationContext } from '@/migration/registry';
-import { cleanupInvalidModelsAndInitIssues } from '@/migration/tasks/4180/20261208_cleanup_invalid_models_and_init_issues';
-import { loadModelMigrationErrorTranslations } from '@/migration/tasks/4180/20261208_cleanup_invalid_models_and_init_issues/errors';
-import { createBatchWriter } from '@/migration/tasks/4180/20261208_cleanup_invalid_models_and_init_issues/service';
+import { cleanupInvalidModelsAndInitIssues } from '@/migration/tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
+import { loadModelMigrationErrorTranslations } from '@/migration/tasks/4190/20261208_cleanup_invalid_models_and_init_issues/errors';
+import { createBatchWriter } from '@/migration/tasks/4190/20261208_cleanup_invalid_models_and_init_issues/service';
 import { getTeamModelImpactSummary } from '@/service/core/ai/model/references/impact';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
