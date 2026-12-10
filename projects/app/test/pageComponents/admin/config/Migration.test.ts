@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { createInstance } from 'i18next';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { theme } from '@fastgpt/web/styles/theme';
 import zhCommon from '@fastgpt/web/i18n/zh-CN/common.json';
 import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
@@ -13,11 +13,20 @@ import type {
   SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 
-const mocks = vi.hoisted(() => ({ data: undefined as SystemMigrationListResponse | undefined }));
+const mocks = vi.hoisted(() => ({
+  data: undefined as SystemMigrationListResponse | undefined,
+  get: vi.fn(),
+  queryFn: undefined as (() => Promise<SystemMigrationListResponse>) | undefined
+}));
 const i18n = createInstance();
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mocks.data, isFetching: false, isError: false, refetch: vi.fn() })
+  useQuery: (queryKey: unknown, queryFn?: () => Promise<SystemMigrationListResponse>) => {
+    if (Array.isArray(queryKey) && queryKey[0] === 'systemMigrationList' && queryFn) {
+      mocks.queryFn = queryFn;
+    }
+    return { data: mocks.data, isFetching: false, isError: false, refetch: vi.fn() };
+  }
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: i18n.t.bind(i18n) })
@@ -29,11 +38,9 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn(
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Textarea/JsonEditor', () => ({ default: () => null }));
-vi.mock('@/web/common/system/migrations/api', () => ({
-  getSystemMigrationList: vi.fn(),
-  getSystemMigrationFailedRecords: vi.fn(),
-  retrySystemMigration: vi.fn(),
-  startSystemMigration: vi.fn()
+vi.mock('@/web/common/api/request', () => ({
+  GET: mocks.get,
+  POST: vi.fn()
 }));
 
 import SystemMigrationsPage from '@/pageComponents/admin/config/Migration';
@@ -44,6 +51,11 @@ beforeAll(async () => {
     lng: 'zh-CN',
     resources: { 'zh-CN': { common: zhCommon, system_migration: zhMigration } }
   });
+});
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.data = undefined;
+  mocks.queryFn = undefined;
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -266,10 +278,10 @@ describe('migration stage progress', () => {
     }
   });
 
-  it('renders raw cross-version task and stage statuses as unknown badges without crashing or exposing write actions', () => {
+  it('renders raw cross-version task and stage statuses from the real list query boundary as unknown badges without crashing or exposing write actions', async () => {
     const serverTime = new Date('2026-12-10T04:00:00.000Z');
-    // 模拟旧版管理页直接收到新版后端 JSON 响应（含未识别任务态、阶段态及 ISO 时间字符串）。
-    const rawPayload: SystemMigrationListResponse = JSON.parse(
+    // 模拟旧版管理页经真实 HTTP 列表读取边界收到新版后端 JSON 响应（含未识别任务态、阶段态及 ISO 时间字符串）。
+    const rawPayload = JSON.parse(
       JSON.stringify({
         serverTime,
         migrations: [
@@ -329,7 +341,15 @@ describe('migration stage progress', () => {
         ]
       })
     );
-    mocks.data = rawPayload;
+    mocks.get.mockResolvedValueOnce(rawPayload);
+
+    // 捕获页面实际传给 useQuery 的列表读取函数，再将真实边界归一化后的结果交回页面渲染。
+    renderToStaticMarkup(
+      React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+    );
+    expect(mocks.queryFn).toBeDefined();
+    mocks.data = await mocks.queryFn!();
+    expect(mocks.get).toHaveBeenCalledWith({ url: '/admin/migrations/list' });
 
     let markup = '';
     expect(() => {
@@ -345,6 +365,9 @@ describe('migration stage progress', () => {
       expect(text.match(new RegExp(zhCommon.UnKnow, 'g'))).toHaveLength(2);
       expect(text).not.toContain(zhMigration.start_migration);
       expect(text).not.toContain(zhMigration.retry_migration);
+      expect(
+        dom.window.document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')
+      ).toBe('20');
       expect(
         text.indexOf(zhMigration['migrations.20261116_migrate_system_configs.name'])
       ).toBeLessThan(text.indexOf(zhMigration['migrations.20261110_migrate_sql_fulltext.name']));

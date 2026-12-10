@@ -3,9 +3,7 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   SystemMigrationDependencyErrorResponseSchema,
-  SystemMigrationStatusSchema,
   type SystemMigrationListItem,
-  type SystemMigrationListResponse,
   type SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 
@@ -36,26 +34,6 @@ const displayStatusPriority: Record<SystemMigrationDisplayStatus, number> = {
   [UNKNOWN_ENUM_VALUE]: 6
 };
 
-/** 将跨版本或非法状态字符串统一归一化为合法枚举或 unknown，避免前端查表越界。 */
-export const normalizeSystemMigrationStatus = (
-  status: unknown
-): SystemMigrationListItem['status'] => SystemMigrationStatusSchema.parse(status);
-
-/** 列表响应读边界归一化：保留 JSON 时间字段原样，仅归一化任务与阶段状态枚举。 */
-export const normalizeSystemMigrationListResponse = (
-  response: SystemMigrationListResponse
-): SystemMigrationListResponse => ({
-  ...response,
-  migrations: response.migrations.map((migration) => ({
-    ...migration,
-    status: normalizeSystemMigrationStatus(migration.status),
-    progress: migration.progress.map((progress) => ({
-      ...progress,
-      status: normalizeSystemMigrationStatus(progress.status)
-    }))
-  }))
-});
-
 /** 将过期 running 映射为等待接管态，避免页面仍把失联节点展示为正常执行中。 */
 export const getSystemMigrationDisplayStatus = ({
   migration,
@@ -64,15 +42,14 @@ export const getSystemMigrationDisplayStatus = ({
   migration: SystemMigrationListItem;
   serverTime: Date | string;
 }): SystemMigrationDisplayStatus => {
-  const status = normalizeSystemMigrationStatus(migration.status);
   if (
-    status === SystemMigrationStatusEnum.running &&
+    migration.status === SystemMigrationStatusEnum.running &&
     (!migration.leaseExpireAt ||
       new Date(migration.leaseExpireAt).getTime() <= new Date(serverTime).getTime())
   ) {
     return 'reclaiming';
   }
-  return status;
+  return migration.status;
 };
 
 /**
@@ -98,10 +75,9 @@ export const sortSystemMigrationsForDisplay = ({
 
 /** 未提供完整计数时不计算百分比；已处理数由页面单独展示，显式空任务完成后为 100%。 */
 export const getSystemMigrationProgressPercent = (progress: SystemMigrationProgressListItem) => {
-  const status = normalizeSystemMigrationStatus(progress.status);
   const current = progress.current;
   const total = progress.total;
   if (current === undefined || total === undefined) return undefined;
-  if (total === 0) return status === SystemMigrationStatusEnum.succeeded ? 100 : 0;
+  if (total === 0) return progress.status === SystemMigrationStatusEnum.succeeded ? 100 : 0;
   return Math.min(100, Math.round((current / total) * 100));
 };

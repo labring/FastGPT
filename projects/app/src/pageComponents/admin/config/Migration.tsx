@@ -36,7 +36,6 @@ import {
   getSystemMigrationErrorText,
   getSystemMigrationDisplayStatus,
   getSystemMigrationProgressPercent,
-  normalizeSystemMigrationStatus,
   sortSystemMigrationsForDisplay,
   type SystemMigrationDisplayStatus
 } from '@/web/common/system/migrations/utils';
@@ -100,8 +99,8 @@ const MigrationProgressStage = ({
   onViewFailedRecords: (progress: SystemMigrationProgressListItem) => void;
 }) => {
   const { t } = useSafeTranslation();
-  // lease 是否过期属于任务执行权状态；阶段仍保持其真实的 running 状态，并在展示前兜底未知枚举。
-  const displayStatus = normalizeSystemMigrationStatus(progress.status);
+  // lease 是否过期属于任务执行权状态；阶段仍保持其真实的 running 状态。
+  const displayStatus = progress.status;
   const visual = statusVisual[displayStatus];
   const percent = getSystemMigrationProgressPercent(progress);
   const errorText = progress.error?.message;

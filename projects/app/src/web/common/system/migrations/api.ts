@@ -1,20 +1,31 @@
-import type {
-  GetSystemMigrationFailedRecordsQuery,
-  RetrySystemMigrationBody,
-  StartSystemMigrationBody,
-  SystemMigrationFailedRecordsResponse,
-  SystemMigrationListResponse
+import {
+  SystemMigrationStatusSchema,
+  type GetSystemMigrationFailedRecordsQuery,
+  type RetrySystemMigrationBody,
+  type StartSystemMigrationBody,
+  type SystemMigrationFailedRecordsResponse,
+  type SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
-import { normalizeSystemMigrationListResponse } from './utils';
 
 const systemMigrationPath = '/admin/migrations';
 
 /** 获取用于轮询的轻量任务列表，不包含 failedRecords 正文，并在读边界归一化跨版本状态。 */
-export const getSystemMigrationList = async () =>
-  normalizeSystemMigrationListResponse(
-    await GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` })
-  );
+export const getSystemMigrationList = async (): Promise<SystemMigrationListResponse> => {
+  const response = await GET<SystemMigrationListResponse>({ url: `${systemMigrationPath}/list` });
+  // 保留 JSON 时间字段原样，仅在读边界把任务与阶段跨版本状态归一化为合法枚举或 unknown。
+  return {
+    ...response,
+    migrations: response.migrations.map((migration) => ({
+      ...migration,
+      status: SystemMigrationStatusSchema.parse(migration.status),
+      progress: migration.progress.map((progress) => ({
+        ...progress,
+        status: SystemMigrationStatusSchema.parse(progress.status)
+      }))
+    }))
+  };
+};
 
 /** 仅请求把failed 重置为 pending，任务仍由 runner 获取 lease 后执行。 */
 export const retrySystemMigration = (body: RetrySystemMigrationBody) =>
