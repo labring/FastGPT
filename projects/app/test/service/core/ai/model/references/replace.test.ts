@@ -262,7 +262,7 @@ describe('replace personal model references', () => {
     const owner = await getUser('personal-replace-app-owner');
     const member = await getUser('personal-replace-app-member', owner.teamId);
     actor = { teamId: owner.teamId, tmbId: owner.tmbId, isRoot: owner.isRoot };
-    const { disabledLlm, activeLlm } = createModels();
+    const { disabledLlm, upcomingLlm } = createModels();
     const deletedSource = await insertAIModelRawDoc({
       ...disabledLlm,
       name: 'Retired original',
@@ -302,7 +302,7 @@ describe('replace personal model references', () => {
       resourceType: 'app',
       items: [valid.appId, denied.appId, missing].map((appId) => ({
         appId,
-        replacements: [{ from, to: activeLlm.modelId }]
+        replacements: [{ from, to: upcomingLlm.modelId }]
       }))
     };
     const result = await Call(replacePersonal, { auth: member, method: 'POST', body });
@@ -313,9 +313,11 @@ describe('replace personal model references', () => {
       failedItems: [{ id: denied.appId }, { id: missing }]
     });
     const { app, version } = await readPublished(valid.appId);
-    expect(version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(version.nodes[0].inputs[0].value).toBe(upcomingLlm.modelId);
     expect(String(version._id)).not.toBe(String(valid.published._id));
-    expect(app.modelIssues).toBeUndefined();
+    expect(app.modelIssues).toEqual([
+      { modelId: upcomingLlm.modelId, status: 'upcoming_deprecation' }
+    ]);
     expect(String((await readPublished(denied.appId)).version._id)).toBe(
       String(denied.published._id)
     );
@@ -328,7 +330,7 @@ describe('replace personal model references', () => {
     ).resolves.toMatchObject({
       metadata: {
         result: 'partial',
-        replacements: [`Retired original (${from}) → ${activeLlm.name} (${activeLlm.modelId})`]
+        replacements: [`Retired original (${from}) → ${upcomingLlm.name} (${upcomingLlm.modelId})`]
       }
     });
   });
@@ -364,10 +366,54 @@ describe('replace personal model references', () => {
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
   });
 
+  it.each(['app', 'dataset'] as const)(
+    'rejects a retiring target for a retiring source before replacing any %s references',
+    async (resourceType) => {
+      const auth = await getUser(`personal-retiring-${resourceType}`);
+      actor = { teamId: auth.teamId, tmbId: auth.tmbId, isRoot: auth.isRoot };
+      const { disabledLlm, upcomingLlm } = createModels();
+      const target = { ...upcomingLlm, ...modelFields('upcoming-personal-target') };
+      addModelTestModel(target);
+      // 同一目标也被允许的停用源引用时，仍需要拦截前一条即将下架的源。
+      const replacements = [upcomingLlm, disabledLlm].map(({ modelId }) => ({
+        from: modelId,
+        to: target.modelId
+      }));
+
+      if (resourceType === 'app') {
+        const { appId, published } = await createPublishedApp({
+          nodes: replacements.map(({ from }) => chatNode(from, from)),
+          modelIds: replacements.map(({ from }) => from)
+        });
+        const result = await Call(replacePersonal, {
+          auth,
+          method: 'POST',
+          body: { resourceType, items: [{ appId, replacements }] }
+        });
+        expect(result.error?.message).toBe(i18nT('config_model:replace_target_upcoming'));
+        expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+      } else {
+        const modelSlots = { agentModelId: upcomingLlm.modelId, vlmModelId: disabledLlm.modelId };
+        const dataset = await datasetRepo.create({
+          data: { teamId: auth.teamId, tmbId: auth.tmbId, name: 'Retiring model', ...modelSlots }
+        });
+        const result = await Call(replacePersonal, {
+          auth,
+          method: 'POST',
+          body: { resourceType, items: [{ datasetId: String(dataset._id), replacements }] }
+        });
+        expect(result.error?.message).toBe(i18nT('config_model:replace_target_upcoming'));
+        await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
+      }
+    }
+  );
+
   it('applies a distinct mapping to each language slot, validates vision and reuses an owner-only rebuild', async () => {
     const owner = await getUser('personal-replace-dataset-owner');
     const manager = await getUser('personal-replace-dataset-manager', owner.teamId);
-    const { disabledLlm, disabledEmbedding, activeLlm, textLlm, activeEmbedding } = createModels();
+    const { disabledLlm, disabledEmbedding, activeLlm, textLlm, activeEmbedding, upcomingLlm } =
+      createModels();
+    addModelTestModel({ ...disabledLlm, isUpcomingDeprecation: true });
     const dataset = await datasetRepo.create({
       data: {
         teamId: owner.teamId,
@@ -420,18 +466,28 @@ describe('replace personal model references', () => {
     await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
 
     expect(
-      (await send(manager, [agent, { from: disabledLlm.modelId, to: activeLlm.modelId }])).data
+      (
+        await send(manager, [
+          { ...agent, to: upcomingLlm.modelId },
+          { from: disabledLlm.modelId, to: activeLlm.modelId }
+        ])
+      ).data
     ).toEqual({ completed: true });
     await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
-      agentModelId: textLlm.modelId,
+      agentModelId: upcomingLlm.modelId,
       vlmModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId,
-      modelIssues: [{ modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }]
+      modelIssues: [
+        { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' },
+        { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
+      ]
     });
     expect((await send(owner, [index])).data).toEqual({ completed: true });
     const rebuilt = await findDatasetRawDoc(dataset._id);
     expect(rebuilt?.vectorModelId).toBe(activeEmbedding.modelId);
-    expect(rebuilt?.modelIssues).toBeUndefined();
+    expect(rebuilt?.modelIssues).toEqual([
+      { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' }
+    ]);
   });
 });
 

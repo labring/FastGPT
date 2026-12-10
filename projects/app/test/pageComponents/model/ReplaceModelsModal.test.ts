@@ -366,10 +366,28 @@ describe('ReplaceModelsModal', () => {
   it('excludes deprecated targets only on the upcoming tab', async () => {
     await render();
     expect(targets()).toEqual(['', 'active-llm']);
+    expect(container.textContent).not.toContain('common:model.upcoming_deprecation');
     expect(findButton('config_model:replace_dataset_count')).toBeUndefined();
     await click('config_model:replace_all_tab');
     await select('source', 'upcoming-1');
     expect(targets()).toEqual(['', 'upcoming-2', 'active-llm']);
+  });
+
+  it('localizes the migrated source and omits the status tag on the disabled tab', async () => {
+    const placeholderId = '0000000000000000000000e1';
+    const sources = makeSources([
+      { modelId: placeholderId, isActive: false, type: ModelTypeEnum.embedding }
+    ]);
+    sources.models[0].name = 'Unavailable embedding model';
+    vi.mocked(getModelReferenceSources).mockResolvedValue(sources);
+    vi.mocked(getModelImpactSummary).mockResolvedValue(
+      getSummary([placeholderId], { status: 'disabled' })
+    );
+    await render();
+
+    expect(container.textContent).toContain('config_model:personal_model_deleted');
+    expect(container.textContent).not.toContain('Unavailable embedding model');
+    expect(container.textContent).not.toContain('config_model:replace_inactive');
   });
 
   it('keeps affected resources accessible when the impact status is unknown', async () => {

@@ -33,7 +33,9 @@ const SaveButton = ({
   isLoading: boolean;
   isDisabled?: boolean;
   onClickSave: (options: { isPublish?: boolean; versionName?: string }) => Promise<boolean | void>;
-  checkPublish: () => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
+  checkPublish: (
+    onUnavailableModel?: () => void
+  ) => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
   onEditIssues?: () => void;
 }) => {
   const { t } = useTranslation();
@@ -50,7 +52,7 @@ const SaveButton = ({
   const closePublishDialog = () => setPublishDialog(undefined);
   const startPublish = useLockFn(async () => {
     try {
-      const checked = await checkPublish();
+      const checked = await checkPublish(onEditIssues);
       if (checked) setPublishDialog(checked.hasUpcomingModelDeprecation ? 'warning' : 'name');
     } catch {
       toast({ status: 'error', title: t('common:model_catalog_load_failed') });

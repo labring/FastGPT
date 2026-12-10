@@ -114,7 +114,7 @@ export const serializeWorkflowData = ({
  * 运行与发布共用的校验 gate：Core 完整检查结构、IO、模型和绑定，Runtime 补充编辑期引用与资源问题。
  * 模型权限按应用基线回查；异步检查期间文档或 Session 变化时丢弃结果，避免放行未检查的数据。
  * 普通保存直接使用 serializeWorkflowData。校验失败时标红并提示，拒绝运行或发布。
- * hideTip 同时抑制标红与提示。
+ * 发布方可在模型不可用时打开异常清单；hideTip 抑制全部错误反馈。
  */
 export const prepareWorkflowForRunOrPublish = async ({
   runtimeRef,
@@ -123,13 +123,15 @@ export const prepareWorkflowForRunOrPublish = async ({
   toast,
   t,
   appId,
-  focusIssueNode
+  focusIssueNode,
+  onUnavailableModel
 }: WorkflowPersistenceArgs & {
   hideTip?: boolean;
   toast: (options?: UseToastOptions) => void;
   t: TFunction;
   appId?: string;
   focusIssueNode: (nodeId?: string) => void;
+  onUnavailableModel?: () => void;
 }): Promise<{ data: StoreWorkflow; hasUpcomingModelDeprecation: boolean } | undefined> => {
   const current = runtimeRef.current;
   if (!current || current.isDisposed()) return undefined;
@@ -216,6 +218,13 @@ export const prepareWorkflowForRunOrPublish = async ({
         .slice(0, 3)
         .join('\n')
     });
+    if (
+      checked.errorIssueMessages.some(
+        ({ issue }) => issue.code === WorkflowIssueCode.modelUnavailable
+      )
+    ) {
+      onUnavailableModel?.();
+    }
   }
   return undefined;
 };

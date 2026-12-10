@@ -353,7 +353,6 @@
   "personal_view_dataset": "Bilgi tabanını görüntüle",
   "personal_publish": "Değiştir ve yayınla",
   "personal_publish_tip": "Değiştirme sonrasında yeni sürüm hemen yayınlanır.",
-  "personal_model_deleted_label": "Silindi",
   "personal_model_deleted": "Model silindi",
   "personal_agent_slot": "Belge işleme",
   "personal_vlm_slot": "Görüntü anlama",

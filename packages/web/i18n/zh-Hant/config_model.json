@@ -353,7 +353,6 @@
   "personal_view_dataset": "查看知識庫",
   "personal_publish": "替換並發佈",
   "personal_publish_tip": "替換後，該版本將立即發佈並生效。",
-  "personal_model_deleted_label": "已刪除",
   "personal_model_deleted": "模型已被刪除",
   "personal_agent_slot": "文件處理",
   "personal_vlm_slot": "圖片理解",

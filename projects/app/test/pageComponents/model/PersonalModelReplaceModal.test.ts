@@ -5,7 +5,10 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { MyModelItemSchema, type MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
+import { getModelTestDefaults } from '@test/modelCache';
 import PersonalModelReplaceModal from '@/pageComponents/model/PersonalModelReplaceModal';
 import type {
   GetModelIssuesResponse,
@@ -25,17 +28,38 @@ vi.mock('@/components/Select/AIModelSelector', () => ({
   default: ({
     value,
     isDisabled,
+    modelType,
+    filterModel,
     onChange
   }: {
     value?: string;
     isDisabled?: boolean;
+    modelType: ModelTypeEnum;
+    filterModel: (model: MyModelItemType) => boolean;
     onChange: (to: string) => void;
-  }) =>
-    React.createElement(
+  }) => {
+    const { llm, embedding } = getModelTestDefaults();
+    const model = modelType === ModelTypeEnum.embedding ? embedding : llm;
+    const offersUpcoming =
+      model &&
+      filterModel(
+        MyModelItemSchema.parse({
+          ...model,
+          tmbId: undefined,
+          modelId: `retiring-${modelType}`,
+          isUpcomingDeprecation: true
+        })
+      );
+    return React.createElement(
       'button',
-      { disabled: isDisabled, onClick: () => onChange('replacement') },
+      {
+        disabled: isDisabled,
+        'data-offers-upcoming': String(Boolean(offersUpcoming)),
+        onClick: () => onChange('replacement')
+      },
       value ?? 'Select target'
-    )
+    );
+  }
 }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
@@ -234,6 +258,44 @@ const issuePage = ({
 
 const submitLabel = 'config_model:replace_action';
 const selectLabel = 'Select target';
+
+it('shows migrated deleted sources as disabled and offers retiring targets only for unusable sources', async () => {
+  vi.mocked(getModelIssues).mockResolvedValue(
+    issuePage({
+      id: firstId,
+      issues: [
+        {
+          modelId: '0000000000000000000000e1',
+          name: 'Unavailable embedding model',
+          slot: 'embedding',
+          status: 'invalid'
+        },
+        { ...agentIssue, name: 'Disabled model' },
+        {
+          modelId: 'retiring-source',
+          name: 'Retiring model',
+          slot: 'vlm',
+          status: 'upcoming_deprecation'
+        }
+      ]
+    })
+  );
+  vi.mocked(getDatasetsV2, { partial: true, deep: true }).mockResolvedValue({ list: [], total: 0 });
+
+  await renderModal();
+  await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+
+  const table = dom.window.document.querySelector('section');
+  expect(table?.textContent).toContain('config_model:personal_model_deleted');
+  expect(table?.textContent).not.toContain('Unavailable embedding model');
+  expect(table?.textContent?.match(/config_model:replace_inactive/g)).toHaveLength(2);
+  expect(table?.textContent).not.toContain('config_model:personal_model_deleted_label');
+  expect(
+    Array.from(table?.querySelectorAll('[data-offers-upcoming]') ?? [], (button) =>
+      button.getAttribute('data-offers-upcoming')
+    )
+  ).toEqual(['true', 'true', 'false']);
+});
 
 it.each([false, true])(
   'cancels an open embedding replacement when total reaches zero (reuse empty page: %s)',

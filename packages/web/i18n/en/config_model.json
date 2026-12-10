@@ -353,7 +353,6 @@
   "personal_view_dataset": "View knowledge base",
   "personal_publish": "Replace and publish",
   "personal_publish_tip": "The new version will go live immediately after replacement.",
-  "personal_model_deleted_label": "Deleted",
   "personal_model_deleted": "Model has been deleted",
   "personal_agent_slot": "Document processing",
   "personal_vlm_slot": "Image understanding",

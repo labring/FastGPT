@@ -380,7 +380,6 @@
   "personal_view_dataset": "عرض قاعدة المعرفة",
   "personal_publish": "استبدال ونشر",
   "personal_publish_tip": "سيُنشر الإصدار الجديد فور الاستبدال.",
-  "personal_model_deleted_label": "محذوف",
   "personal_model_deleted": "حُذف النموذج",
   "personal_agent_slot": "معالجة المستندات",
   "personal_vlm_slot": "فهم الصور",

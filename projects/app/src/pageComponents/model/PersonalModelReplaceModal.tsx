@@ -31,6 +31,7 @@ import {
   selectPersonalReplacement,
   type PersonalReplacementSelection
 } from './personalReplacement';
+import { getReplacementSourceDisplay } from './replacementSourceDisplay';
 
 const pageSize = 30;
 const columns = 'minmax(0, 44%) minmax(0, 1fr)';
@@ -45,7 +46,7 @@ const slotText = {
   embedding: i18nT('config_model:personal_embedding_slot')
 };
 const statusText = {
-  invalid: i18nT('config_model:personal_model_deleted_label'),
+  invalid: i18nT('config_model:replace_inactive'),
   disabled: i18nT('config_model:replace_inactive'),
   upcoming_deprecation: i18nT('config_model:replace_upcoming_tab')
 };
@@ -354,7 +355,12 @@ const ModelIssueResource = ({
     relatedCount === undefined
       ? undefined
       : t('config_model:personal_related_app_count', { count: relatedCount });
-  const sourceIds = new Set(resource.issues.map(({ modelId }) => modelId));
+  const selectedSources = new Set<string>();
+  const selectedTargets = new Set<string>();
+  for (const { from, to } of selection?.values() ?? []) {
+    selectedSources.add(from);
+    selectedTargets.add(to);
+  }
   const orderedIssues = [...resource.issues].sort(
     (a, b) => statusOrder[a.status] - statusOrder[b.status]
   );
@@ -461,11 +467,17 @@ const ModelIssueResource = ({
           const modelType = getPersonalReplacementModelType(category, issue);
           const hasUnknownStatusOrSlot =
             issue.status === UNKNOWN_ENUM_VALUE || (isDataset && !issue.slot);
-          const name =
-            issue.name ??
-            (issue.status === 'invalid' && !hasUnknownStatusOrSlot
-              ? t('config_model:personal_model_deleted')
-              : issue.modelId);
+          const { name, color } = getReplacementSourceDisplay(
+            {
+              modelId: issue.modelId,
+              name:
+                issue.name ??
+                (issue.status === 'invalid' && !hasUnknownStatusOrSlot
+                  ? t('config_model:personal_model_deleted')
+                  : issue.modelId)
+            },
+            t
+          );
           const slot = issue.slot && t(slotText[issue.slot]);
           return (
             <Grid
@@ -480,29 +492,28 @@ const ModelIssueResource = ({
                     isTruncated
                     fontSize={'md'}
                     minW={0}
-                    color={'myGray.900'}
+                    color={color ?? 'myGray.900'}
                     fontWeight={'medium'}
                   >
                     {name}
                   </Text>
                 </MyTooltip>
-                {issue.status !== UNKNOWN_ENUM_VALUE &&
-                  (issue.status !== 'invalid' || issue.name) && (
-                    <Box
-                      as={'span'}
-                      px={2}
-                      py={1}
-                      borderRadius={'sm'}
-                      fontSize={'10px'}
-                      lineHeight={'14px'}
-                      color={'red.600'}
-                      bg={'red.50'}
-                      flexShrink={0}
-                      whiteSpace={'nowrap'}
-                    >
-                      {t(statusText[issue.status])}
-                    </Box>
-                  )}
+                {issue.status !== UNKNOWN_ENUM_VALUE && (
+                  <Box
+                    as={'span'}
+                    px={2}
+                    py={1}
+                    borderRadius={'sm'}
+                    fontSize={'10px'}
+                    lineHeight={'14px'}
+                    color={'red.600'}
+                    bg={'red.50'}
+                    flexShrink={0}
+                    whiteSpace={'nowrap'}
+                  >
+                    {t(statusText[issue.status])}
+                  </Box>
+                )}
               </Flex>
               {modelType ? (
                 <AIModelSelector
@@ -522,9 +533,11 @@ const ModelIssueResource = ({
                   requireTtsVoice={modelType === ModelTypeEnum.tts}
                   singleColumn={modelType === ModelTypeEnum.embedding}
                   filterModel={(model) =>
-                    !model.isUpcomingDeprecation && !sourceIds.has(model.modelId)
+                    model.modelId !== issue.modelId &&
+                    !selectedSources.has(model.modelId) &&
+                    (issue.status !== 'upcoming_deprecation' || !model.isUpcomingDeprecation)
                   }
-                  isDisabled={disabled}
+                  isDisabled={disabled || selectedTargets.has(issue.modelId)}
                   onChange={(to) => onSelect(issue, String(to))}
                 />
               ) : !hasUnknownStatusOrSlot ? (

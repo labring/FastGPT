@@ -83,7 +83,9 @@ export type WorkflowPersistenceState = {
   isSaved: boolean;
   serializeWorkflow: () => StoreWorkflow | undefined;
   serializeWorkflowAndCheck: (hideTip?: boolean) => Promise<StoreWorkflow | undefined>;
-  checkWorkflowForPublish: () => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
+  checkWorkflowForPublish: (
+    onUnavailableModel?: () => void
+  ) => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
   markSaved: (request: WorkflowSaveRequest) => boolean;
   createSaveRequest: (
     appId: string,
@@ -650,22 +652,23 @@ export const WorkflowSessionProvider = ({
     })
   );
 
-  const prepareWorkflow = useMemoizedFn((hideTip = false) =>
-    prepareWorkflowForRunOrPublish({
-      runtimeRef,
-      appId,
-      pendingSaveRevisionRef: pendingSaveRevision,
-      hideTip,
-      toast,
-      t,
-      focusIssueNode
-    })
+  const prepareWorkflow = useMemoizedFn(
+    (options?: { hideTip?: boolean; onUnavailableModel?: () => void }) =>
+      prepareWorkflowForRunOrPublish({
+        runtimeRef,
+        appId,
+        pendingSaveRevisionRef: pendingSaveRevision,
+        toast,
+        t,
+        focusIssueNode,
+        ...options
+      })
   );
   const serializeWorkflowAndCheck = useMemoizedFn(
-    async (hideTip = false) => (await prepareWorkflow(hideTip))?.data
+    async (hideTip = false) => (await prepareWorkflow({ hideTip }))?.data
   );
-  const checkWorkflowForPublish = useMemoizedFn(async () => {
-    const checked = await prepareWorkflow();
+  const checkWorkflowForPublish = useMemoizedFn(async (onUnavailableModel?: () => void) => {
+    const checked = await prepareWorkflow({ onUnavailableModel });
     if (!checked) return undefined;
     if (hasDebugToolInNodes(checked.data.nodes)) {
       toast({ status: 'warning', title: t('app:publish_remove_debug_tool_tip') });

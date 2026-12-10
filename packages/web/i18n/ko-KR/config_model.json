@@ -353,7 +353,6 @@
   "personal_view_dataset": "지식 베이스 보기",
   "personal_publish": "교체 및 게시",
   "personal_publish_tip": "교체 후 새 버전이 즉시 게시됩니다.",
-  "personal_model_deleted_label": "삭제됨",
   "personal_model_deleted": "모델이 삭제되었습니다",
   "personal_agent_slot": "문서 처리",
   "personal_vlm_slot": "이미지 이해",
