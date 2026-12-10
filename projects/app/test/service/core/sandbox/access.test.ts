@@ -1,5 +1,6 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import {
   APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
   SandboxUnavailableReasonEnum
@@ -244,6 +245,40 @@ describe('authSandboxRuntimeSession', () => {
         chatId: 'chat_1'
       })
     ).rejects.toThrow('sandbox denied');
+  });
+
+  it('rejects missing uid with sandbox denied when unavailable and unAuthChat when available', async () => {
+    mocks.authSandboxSession.mockResolvedValue({
+      ...appSession,
+      uid: undefined,
+      chat: {
+        source: ChatSourceEnum.test,
+        metadata: { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: true }
+      }
+    });
+
+    mocks.resolveAppSandboxAvailability.mockResolvedValueOnce({
+      available: false,
+      reason: SandboxUnavailableReasonEnum.appDisabled
+    });
+    await expect(
+      authSandboxRuntimeSession({
+        req: {} as any,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app_1',
+        chatId: 'chat_1'
+      })
+    ).rejects.toThrow('sandbox denied');
+
+    mocks.resolveAppSandboxAvailability.mockResolvedValueOnce({ available: true });
+    await expect(
+      authSandboxRuntimeSession({
+        req: {} as any,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app_1',
+        chatId: 'chat_1'
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
   });
 
   it('follows Chat Test metadata across ready streaming and immediately blocks when Round 2 toggles sandbox off', async () => {

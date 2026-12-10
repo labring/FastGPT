@@ -3,7 +3,6 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import {
   AGENT_SANDBOX_PROXY_HEADER,
@@ -142,7 +141,7 @@ describe('authSandboxSession', () => {
     );
   });
 
-  it('rejects existing app chats with missing identity when authChatTargetCrud returns undefined uid', async () => {
+  it('preserves undefined uid for existing app chats with missing identity', async () => {
     vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
@@ -158,13 +157,20 @@ describe('authSandboxSession', () => {
       canDownloadSource: false
     });
 
-    await expect(
-      authSandboxSession({
-        req: {} as any,
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app-1',
-        chatId: 'legacy-chat'
-      })
-    ).rejects.toBe(ChatErrEnum.unAuthChat);
+    const result = await authSandboxSession({
+      req: {} as any,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: 'legacy-chat'
+    });
+
+    expect(result).toEqual({
+      uid: undefined,
+      teamId: 'team-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chat: undefined
+    });
+    expect(result.uid).toBeUndefined();
   });
 });

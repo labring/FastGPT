@@ -861,7 +861,7 @@ export class MongoChatRepository
 
     return docs
       .map((doc) => doc.chatId)
-      .filter((chatId): chatId is string => typeof chatId === 'string' && chatId.length > 0);
+      .filter((chatId): chatId is string => typeof chatId === 'string');
   }
 
   async softDeleteByHistoryScope({
@@ -897,7 +897,8 @@ export class MongoChatRepository
     }
 
     if (chatIds !== undefined) {
-      const uniqueChatIds = dedupeNonEmptyStrings(chatIds);
+      // 保留空字符串 chatId 的精确匹配，与基线 `{ chatId: { $in: chatIds } }` 等价，仅空数组返回 0。
+      const uniqueChatIds = Array.from(new Set(chatIds));
       if (uniqueChatIds.length === 0) {
         return 0;
       }

@@ -381,7 +381,9 @@ describe('pushChatRecords', () => {
       await pushChatRecords(props);
 
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
-      expect(chat?.variableList?.[0].valueType).toBe(WorkflowIOValueTypeEnum.string);
+      expect(chat?.variableList).toEqual([
+        expect.objectContaining({ valueType: WorkflowIOValueTypeEnum.string })
+      ]);
     });
 
     it('should prevent malformed variableList from being saved', async () => {

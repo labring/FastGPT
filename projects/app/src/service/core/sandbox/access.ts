@@ -1,4 +1,5 @@
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
 import {
   APP_SANDBOX_ENABLED_CHAT_METADATA_KEY,
@@ -68,14 +69,23 @@ export async function resolveSandboxSessionAvailability(
  *
  * 普通 App 的三种产品态关闭统一在创建或连接 Sandbox 前拒绝；Skill Edit 保留强阻断语义。
  */
+export type SandboxRuntimeSessionAuthResult = SandboxSessionAuthResult & { uid: string };
+
 export async function authSandboxRuntimeSession(
   authParams: AuthSandboxSessionParams
-): Promise<SandboxSessionAuthResult> {
+): Promise<SandboxRuntimeSessionAuthResult> {
   const session = await authSandboxSession(authParams);
   const availability = await resolveSandboxSessionAvailability(session);
   if (!availability.available) {
     throw createAgentSandboxPermissionDeniedError();
   }
+  // 仅在进入沙盒实例访问边界时要求可信 UID，避免在系统/应用关闭态掩盖不可用原因。
+  if (!session.uid) {
+    throw ChatErrEnum.unAuthChat;
+  }
 
-  return session;
+  return {
+    ...session,
+    uid: session.uid
+  };
 }

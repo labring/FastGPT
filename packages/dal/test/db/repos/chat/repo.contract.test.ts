@@ -1010,6 +1010,65 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBe(1);
         expect(await repo.listExpiredForCleanup({ teamId: emptyIdTeam, before: now })).toEqual([]);
+
+        // 可见的 chatId: '' 旧会话（含成员与 online 渠道 scope）：清空历史不得遗漏空 ID
+        const emptyHistoryTeam = createEntityId();
+        const emptyHistoryMember = createEntityId();
+        const emptyHistoryOtherMember = createEntityId();
+        const emptyHistoryApp = createEntityId();
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(emptyHistoryTeam),
+            tmbId: new Types.ObjectId(emptyHistoryMember),
+            appId: new Types.ObjectId(emptyHistoryApp),
+            chatId: '',
+            source: ChatSourceEnum.online,
+            title: 'Legacy empty chatId',
+            createTime: now,
+            updateTime: now,
+            deleteTime: null
+          }
+        });
+        const emptyHistoryScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: emptyHistoryApp,
+          teamId: emptyHistoryTeam,
+          tmbId: emptyHistoryMember,
+          sources: [ChatSourceEnum.online]
+        };
+        const emptyPageBefore = await repo.listHistoryPage({ scope: emptyHistoryScope });
+        expect(emptyPageBefore.total).toBe(1);
+        expect(emptyPageBefore.list[0].chatId).toBe('');
+        expect(await repo.listActiveChatIdsByHistoryScope({ scope: emptyHistoryScope })).toEqual([
+          ''
+        ]);
+        expect(await repo.softDeleteByHistoryScope({ scope: emptyHistoryScope, chatIds: [] })).toBe(
+          0
+        );
+        expect(
+          await repo.softDeleteByHistoryScope({
+            scope: { ...emptyHistoryScope, tmbId: emptyHistoryOtherMember },
+            chatIds: ['']
+          })
+        ).toBe(0);
+        expect(
+          await repo.softDeleteByHistoryScope({
+            scope: { ...emptyHistoryScope, sources: [ChatSourceEnum.api] },
+            chatIds: ['']
+          })
+        ).toBe(0);
+        expect(
+          await repo.softDeleteByHistoryScope({ scope: emptyHistoryScope, chatIds: [''] })
+        ).toBe(1);
+        expect(await repo.listHistoryPage({ scope: emptyHistoryScope })).toEqual({
+          list: [],
+          total: 0
+        });
+        expect(await repo.listActiveChatIdsByHistoryScope({ scope: emptyHistoryScope })).toEqual(
+          []
+        );
       });
 
       it('streams app logs with readReplica local readConcern and verifies index explain plans with zero COLLSCAN', async () => {

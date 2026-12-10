@@ -6,7 +6,6 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { getAgentSandboxProxyConfig } from '@fastgpt/service/core/ai/sandbox/config';
 import { timingSafeEqual } from 'crypto';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { EDIT_DEBUG_SANDBOX_CHAT_ID } from '@fastgpt/service/core/ai/skill/edit/config';
 import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -23,7 +22,7 @@ export type AuthSandboxSessionParams = {
 };
 
 export type SandboxSessionAuthResult = {
-  uid: string;
+  uid?: string;
   teamId: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -62,9 +61,6 @@ export async function authSandboxSession({
     outLinkAuthData,
     per
   });
-  if (!authResult.uid) {
-    throw ChatErrEnum.unAuthChat;
-  }
 
   // 普通 Chat 鉴权只证明会话可访问；写入沙盒文件时还需要显式校验 App 写权限。
   if (sourceType === ChatSourceTypeEnum.app && per !== ReadPermissionVal && !authResult.isProxy) {

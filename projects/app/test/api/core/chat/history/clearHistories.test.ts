@@ -1,4 +1,6 @@
 import handler from '@/pages/api/core/chat/history/clearHistories';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -196,5 +198,69 @@ describe('clearHistories api test', () => {
     });
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
+  });
+
+  it('should soft delete visible legacy chat with empty chatId without breaking checkpoint cleanup', async () => {
+    const legacyEmptyApp = await MongoApp.create({
+      name: 'Legacy Empty ChatId App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const legacyEmptyAppId = String(legacyEmptyApp._id);
+    const otherUser = await getUser('other-user-empty-chat-id');
+    const otherUserChatId = getNanoid();
+
+    await Promise.all([
+      insertChatDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        appId: legacyEmptyAppId,
+        chatId: '',
+        source: ChatSourceEnum.online
+      }),
+      insertChatDoc({
+        teamId: otherUser.teamId,
+        tmbId: otherUser.tmbId,
+        appId: legacyEmptyAppId,
+        chatId: otherUserChatId,
+        source: ChatSourceEnum.online
+      })
+    ]);
+
+    const historyScope = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: legacyEmptyAppId,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sources: [ChatSourceEnum.online]
+    };
+    const chatRepo = injectRepo(ChatRepoToken);
+    const beforePage = await chatRepo.listHistoryPage({ scope: historyScope });
+    expect(beforePage.total).toBe(1);
+    expect(beforePage.list[0].chatId).toBe('');
+
+    const res = await Call<any, any, any>(handler, {
+      auth: testUser,
+      query: { appId: legacyEmptyAppId }
+    });
+    expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
+
+    const [deletedOwnChat, preservedOtherChat, afterPage] = await Promise.all([
+      findOneChatDoc(
+        { appId: legacyEmptyAppId, tmbId: testUser.tmbId, chatId: '' },
+        { projection: { deleteTime: 1 } }
+      ),
+      findOneChatDoc(
+        { appId: legacyEmptyAppId, tmbId: otherUser.tmbId, chatId: otherUserChatId },
+        { projection: { deleteTime: 1 } }
+      ),
+      chatRepo.listHistoryPage({ scope: historyScope })
+    ]);
+    expect(deletedOwnChat?.deleteTime).toBeInstanceOf(Date);
+    expect(preservedOtherChat?.deleteTime).toBeNull();
+    expect(afterPage).toEqual({ list: [], total: 0 });
   });
 });
