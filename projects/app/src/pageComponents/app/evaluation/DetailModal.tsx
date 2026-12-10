@@ -40,7 +40,10 @@ import { type TFunction } from 'i18next';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useForm } from 'react-hook-form';
 
-const formatEvaluationStatus = (item: { status: number; errorMessage?: string }, t: TFunction) => {
+const formatEvaluationStatus = (
+  item: { status?: EvaluationStatusEnum; errorMessage?: string },
+  t: TFunction
+) => {
   if (item.errorMessage) {
     return (
       <Box color="red.600" fontWeight={'medium'}>
@@ -64,8 +67,14 @@ const formatEvaluationStatus = (item: { status: number; errorMessage?: string },
     }
   };
 
-  const config = statusConfig[item.status as keyof typeof statusConfig] || null;
-  if (!config) return null;
+  const config = item.status !== undefined ? statusConfig[item.status] : undefined;
+  if (!config) {
+    return (
+      <Box color="myGray.500" fontWeight={'medium'}>
+        {t('common:UnKnow')}
+      </Box>
+    );
+  }
 
   return (
     <Box color={config.color} fontWeight={'medium'}>

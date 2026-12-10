@@ -23,7 +23,7 @@ import AdminCompositeSearch, {
   useAdminCompositeSearch,
   useAdminTeamSearchOptions
 } from '@/components/admin/CompositeSearch';
-import type { InvoiceSchemaType } from '@fastgpt/global/support/wallet/bill/type';
+import type { InvoiceItemType } from '@fastgpt/global/openapi/admin/wallet/bill/invoice/api';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -41,8 +41,8 @@ const InvoiceManageTable = () => {
   const { t } = useSafeTranslation();
   const invoiceSearchOptions = useAdminTeamSearchOptions();
   // 保存选中记录的快照，避免列表刷新、排序或翻页后查找不到弹窗数据。
-  const [uploadInvoiceData, setUploadInvoiceData] = useState<InvoiceSchemaType>();
-  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceSchemaType>();
+  const [uploadInvoiceData, setUploadInvoiceData] = useState<InvoiceItemType>();
+  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceItemType>();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { searchField, inputValue, isInvalid, searchParams, onFieldChange, onInputChange } =
     useAdminCompositeSearch({ options: invoiceSearchOptions });
@@ -118,15 +118,19 @@ const InvoiceManageTable = () => {
             {invoices.map((item) => (
               <Tr key={item._id}>
                 <Td
-                  {...(item.status === InvoiceStatusEnum.submitted
-                    ? {
-                        color: 'red.600'
-                      }
-                    : {
-                        color: 'primary.600'
-                      })}
+                  color={
+                    item.status === InvoiceStatusEnum.submitted
+                      ? 'red.600'
+                      : item.status === InvoiceStatusEnum.completed
+                        ? 'primary.600'
+                        : 'myGray.500'
+                  }
                 >
-                  {item.status === InvoiceStatusEnum.submitted ? '等待开票' : '已完成'}
+                  {item.status === InvoiceStatusEnum.submitted
+                    ? '等待开票'
+                    : item.status === InvoiceStatusEnum.completed
+                      ? '已完成'
+                      : t('common:UnKnow')}
                 </Td>
                 <Td>
                   {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
@@ -145,7 +149,7 @@ const InvoiceManageTable = () => {
                     >
                       {'确认开票'}
                     </Button>
-                  ) : (
+                  ) : item.status === InvoiceStatusEnum.completed ? (
                     <Button
                       variant={'whiteBase'}
                       size={'sm'}
@@ -153,6 +157,8 @@ const InvoiceManageTable = () => {
                     >
                       {t('admin:details')}
                     </Button>
+                  ) : (
+                    '-'
                   )}
                 </Td>
                 <Td>{item.teamId}</Td>
@@ -198,7 +204,7 @@ function InvoiceDetailModal({
   onClose,
   flashData
 }: {
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceItemType;
   onClose: () => void;
   flashData: () => void;
 }) {
@@ -305,7 +311,7 @@ function InvoiceFinishModal({
 }: {
   onClose: () => void;
   flashData: () => void;
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceItemType;
 }) {
   const { t } = useSafeTranslation();
   const [selectedFile, setSelectedFile] = useState<File>();

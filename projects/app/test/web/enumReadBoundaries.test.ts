@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
+import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  adminPost: vi.fn()
+}));
+
+vi.mock('@/web/common/api/request', () => ({
+  GET: mocks.get,
+  POST: mocks.post,
+  PUT: vi.fn(),
+  DELETE: vi.fn()
+}));
+
+vi.mock('@/web/admin/common/request', () => ({
+  GET: vi.fn(),
+  POST: mocks.adminPost,
+  PUT: vi.fn(),
+  DELETE: vi.fn()
+}));
+
+import { getEvalItemsList } from '@/web/core/app/api/evaluation';
+import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
+import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
+import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+
+describe('frontend HTTP read boundary enum normalization', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('normalizes unknown numeric evaluation item status to undefined while preserving valid states', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { evalItemId: '1', evalId: 'e1', status: EvaluationStatusEnum.completed },
+        { evalItemId: '2', evalId: 'e1', status: 99 }
+      ]
+    });
+
+    const res = await getEvalItemsList({ evalId: 'e1', pageNum: 1, pageSize: 20 });
+    expect(res.list.map((item) => item.status)).toEqual([
+      EvaluationStatusEnum.completed,
+      undefined
+    ]);
+  });
+
+  it('normalizes unknown model status probe values across getModelStatus and postModelStatusProbe', async () => {
+    mocks.get.mockResolvedValueOnce({
+      config: { enabled: true, intervalMinutes: 5, webhookTokenConfigured: false },
+      summary: { enabledModels: 1, green: 0, yellow: 0, red: 0, unknown: 1 },
+      lastProbeTime: null,
+      models: [
+        {
+          modelId: 'm1',
+          name: 'GPT',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'degraded',
+          latest: { status: 'degraded', attempts: 1 },
+          points: [
+            { status: 'green', totalChecks: 1, failedChecks: 0 },
+            { status: 'degraded', totalChecks: 1, failedChecks: 0 }
+          ],
+          stabilityPercent: 50,
+          totalChecks: 2
+        }
+      ]
+    });
+
+    const statusRes = await getModelStatus();
+    expect(statusRes.models[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(statusRes.models[0]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(statusRes.models[0]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      skipped: false,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      records: [{ modelId: 'm1', status: 'future_state' }]
+    });
+    const probeRes = await postModelStatusProbe();
+    expect(probeRes.records[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('normalizes unknown invoice statuses and uninvoiced bill types at admin and account boundaries', async () => {
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'inv-1', status: InvoiceStatusEnum.submitted, createTime: '2026-01-01T00:00:00Z' },
+        { _id: 'inv-2', status: 99, createTime: '2026-01-01T00:00:00Z' }
+      ]
+    });
+    const adminRes = await getInvoiceList({ pageNum: 1, pageSize: 20 });
+    expect(adminRes.list.map((item) => item.status)).toEqual([
+      InvoiceStatusEnum.submitted,
+      undefined
+    ]);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'inv-1', status: InvoiceStatusEnum.completed, createTime: '2026-01-01T00:00:00Z' },
+        { _id: 'inv-2', status: 'completed', createTime: '2026-01-01T00:00:00Z' }
+      ]
+    });
+    const accountRes = await getInvoiceRecords({ pageNum: 1, pageSize: 20 });
+    expect(accountRes.list.map((item) => item.status)).toEqual([
+      InvoiceStatusEnum.completed,
+      undefined
+    ]);
+
+    mocks.get.mockResolvedValueOnce([
+      { _id: 'b1', price: 100, type: BillTypeEnum.extraPoints, orderId: 'o1' },
+      { _id: 'b2', price: 200, type: 'futureBillType', orderId: 'o2' }
+    ]);
+    const bills = await getInvoiceBillsList();
+    expect(bills.map((bill) => bill.type)).toEqual([BillTypeEnum.extraPoints, UNKNOWN_ENUM_VALUE]);
+  });
+});

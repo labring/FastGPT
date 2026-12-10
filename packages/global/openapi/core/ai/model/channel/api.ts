@@ -1,10 +1,12 @@
 import z from 'zod';
 import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
 import { IntSchema, NumSchema, queryArrayParam } from '../../../../../common/zod';
+import { optionalFallbackEnum, strictEnum } from '../../../../../common/zod/enum';
 import {
   ChannelConfigSchema,
   ChannelInfoSchema,
-  ChannelManualStatusSchema
+  ChannelManualStatusSchema,
+  ChannelStatusReadSchema
 } from '../../../../../core/ai/model/channel';
 import { ChannelTypeSchema } from '../../../../../core/ai/model/scope';
 import { I18nStringSchema } from '../../../../../common/i18n/type';
@@ -201,7 +203,9 @@ export const ChannelListItemSchema = z.object({
   id: z.number().int().meta({ example: 12, description: 'aiproxy 渠道 ID' }),
   name: z.string(),
   type: z.number().int().meta({ description: '提供商类型' }),
-  status: z.number().int().meta({ description: '1=启用 / 2=禁用' }),
+  status: ChannelStatusReadSchema.meta({
+    description: '渠道运行状态：0=未知 / 1=启用 / 2=手动禁用 / 3=自动禁用'
+  }),
   keyConfigured: ChannelInfoSchema.shape.keyConfigured,
   models: z.array(z.string()).meta({ description: '上游模型名列表' }),
   model_mapping: z.record(z.string(), z.string()).optional(),
@@ -282,7 +286,7 @@ export const GetChannelLogsQuerySchema = z.object({
   requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
   channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
   modelName: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-  codeType: z.enum(['all', 'success', 'error']).optional().meta({
+  codeType: optionalFallbackEnum(['all', 'success', 'error']).meta({
     example: 'all',
     description: '响应状态分类'
   }),
@@ -385,7 +389,9 @@ export const GetChannelDashboardQuerySchema = z.object({
     description: '查询结束时间（Unix 毫秒）'
   }),
   timezone: z.string().meta({ example: 'Asia/Shanghai', description: 'IANA 时区名' }),
-  timespan: z.enum(['day', 'hour', 'minute']).meta({
+  timespan: strictEnum(['day', 'hour', 'minute'], {
+    reason: '渠道监控聚合粒度直接透传 AI Proxy 时序查询，拒绝非法粒度并由 parseApiInput 返回 400'
+  }).meta({
     example: 'hour',
     description: '统计粒度'
   })

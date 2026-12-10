@@ -2,10 +2,10 @@ import React, { act, type ReactNode } from 'react';
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InvoiceSchemaType } from '@fastgpt/global/support/wallet/bill/type';
+import type { InvoiceItemType } from '@fastgpt/global/openapi/admin/wallet/bill/invoice/api';
 
 const mocks = vi.hoisted(() => ({
-  invoices: [] as InvoiceSchemaType[],
+  invoices: [] as InvoiceItemType[],
   getData: vi.fn(),
   finishInvoice: vi.fn(),
   toast: vi.fn()
@@ -95,7 +95,7 @@ describe('InvoiceManageTable', () => {
   let InvoiceManageTable: typeof import('@/pageComponents/admin/invoice').default;
   let root: Root;
   let container: HTMLDivElement;
-  const invoice: InvoiceSchemaType = {
+  const invoice: InvoiceItemType = {
     _id: 'invoice-1',
     teamId: 'team-1',
     teamName: '原始开票抬头',
@@ -191,5 +191,15 @@ describe('InvoiceManageTable', () => {
     await act(async () => button('admin:confirm_submit').click());
     expect(mocks.finishInvoice).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[data-testid="invoice-modal"]')).toBeNull();
+  });
+
+  it('renders unknown invoice status neutrally without exposing finish or details actions', async () => {
+    mocks.invoices = [{ ...invoice, status: undefined }];
+    await render();
+
+    expect(container.textContent).toContain('common:UnKnow');
+    expect(container.textContent).not.toContain('等待开票');
+    expect(container.textContent).not.toContain('已完成');
+    expect(container.querySelectorAll('button')).toHaveLength(0);
   });
 });

@@ -1,7 +1,7 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import {
-  ChannelInfoSchema,
-  ChannelStatusEnum,
+  ChannelStatusReadSchema,
+  ChatUpstreamProtocolSchema,
   defaultChannel,
   type ChannelInfoType,
   type ChannelStatusType
@@ -31,13 +31,12 @@ const channelBasePath = '/core/ai/model/channel';
 
 /** 将列表接口返回的渠道项规范化为编辑表单状态，剥离列表统计与分组等只读字段。 */
 export const channelListItemToChannelInfo = (item: ChannelListItem): ChannelInfoType => {
-  const parsedStatus = ChannelInfoSchema.shape.status.safeParse(item.status);
   return {
     ...defaultChannel,
     id: item.id,
     name: item.name,
     type: item.type,
-    status: parsedStatus.success ? parsedStatus.data : ChannelStatusEnum.ChannelStatusUnknown,
+    status: ChannelStatusReadSchema.parse(item.status),
     key: '',
     keyConfigured: item.keyConfigured,
     models: item.models,
@@ -51,12 +50,30 @@ export const channelListItemToChannelInfo = (item: ChannelListItem): ChannelInfo
 };
 
 /**
- * 获取渠道分页列表。强制显式传递 channelType 作用域。
+ * 获取渠道分页列表。强制显式传递 channelType 作用域，并在读边界归一化跨版本渠道状态与已配置协议。
  */
-export const getChannelPageList = (
+export const getChannelPageList = async (
   params: ListChannelsQuery & { channelType: ChannelType }
 ): Promise<ListChannelsResponse> => {
-  return GET<ListChannelsResponse>({ url: `${channelBasePath}/list`, params });
+  const response = await GET<ListChannelsResponse>({ url: `${channelBasePath}/list`, params });
+  return {
+    ...response,
+    list: response.list.map((item) => ({
+      ...item,
+      status: ChannelStatusReadSchema.parse(item.status),
+      // 仅在服务端已返回协议配置时归一化，未配置时保持原样避免局部编辑回写默认值。
+      ...(item.configs?.chat_upstream_protocol !== undefined
+        ? {
+            configs: {
+              ...item.configs,
+              chat_upstream_protocol: ChatUpstreamProtocolSchema.parse(
+                item.configs.chat_upstream_protocol
+              )
+            }
+          }
+        : {})
+    }))
+  };
 };
 
 /**

@@ -5,7 +5,8 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRef, useState } from 'react';
 import { Box, Button, Flex, FormLabel, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { type InvoiceSchemaType } from '@fastgpt/global/support/wallet/bill/type';
+import { type InvoiceRecordType } from '@fastgpt/global/openapi/support/wallet/bill/invoice/api';
+import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import dayjs from 'dayjs';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
@@ -16,7 +17,7 @@ import { accountContentScrollStyles, accountPageRootStyles } from '@/pageCompone
 
 const InvoiceTable = () => {
   const { t } = useSafeTranslation();
-  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceSchemaType | ''>('');
+  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceRecordType | ''>('');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const {
     data: invoices,
@@ -81,17 +82,31 @@ const InvoiceTable = () => {
                     w={'fit-content'}
                     whiteSpace={'nowrap'}
                     h={'1.75rem'}
-                    bg={item.status === 1 ? 'blue.50' : 'green.50'}
+                    bg={
+                      item.status === InvoiceStatusEnum.submitted
+                        ? 'blue.50'
+                        : item.status === InvoiceStatusEnum.completed
+                          ? 'green.50'
+                          : 'myGray.100'
+                    }
                     rounded={'md'}
                     justify={'center'}
                     align={'center'}
-                    color={item.status === 1 ? 'blue.600' : 'green.600'}
+                    color={
+                      item.status === InvoiceStatusEnum.submitted
+                        ? 'blue.600'
+                        : item.status === InvoiceStatusEnum.completed
+                          ? 'green.600'
+                          : 'myGray.600'
+                    }
                   >
                     <MyIcon name="point" w={'6px'} h={'6px'} flexShrink={0} />
                     <Box ml={'0.25rem'}>
-                      {item.status === 1
+                      {item.status === InvoiceStatusEnum.submitted
                         ? t('account_bill:submitted')
-                        : t('account_bill:completed')}
+                        : item.status === InvoiceStatusEnum.completed
+                          ? t('account_bill:completed')
+                          : t('common:UnKnow')}
                     </Box>
                   </Flex>
                 </Td>
@@ -146,7 +161,7 @@ function InvoiceDetailModal({
   invoice,
   onClose
 }: {
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceRecordType;
   onClose: () => void;
 }) {
   const { t } = useSafeTranslation();
@@ -182,7 +197,7 @@ function InvoiceDetailModal({
       />
       <LabelItem label={t('account_bill:contact_phone')} value={invoice.contactPhone} />
       <LabelItem label={t('account_bill:email_address')} value={invoice.emailAddress} />
-      {invoice.status === 2 && (
+      {invoice.status === InvoiceStatusEnum.completed && (
         <Flex alignItems={'center'} justify={'space-between'}>
           <FormLabel flex={'0 0 120px'}>{t('account_bill:Invoice_document')}</FormLabel>
           <Box cursor={'pointer'} onClick={() => handleDownloadInvoice(invoice._id)}>
