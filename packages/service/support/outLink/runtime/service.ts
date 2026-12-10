@@ -13,7 +13,7 @@ import type {
   WorkflowResponseItemType,
   WorkflowResponseType
 } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getErrResponse, getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrResponse, getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { getUsageSourceByPublishChannel } from '@fastgpt/global/support/wallet/usage/tools';
 import {
   getChatSourceByPublishChannel,
@@ -101,6 +101,32 @@ export const resetChat = ({
       { session }
     );
   });
+};
+
+const logResponderFailure = ({
+  message,
+  shareId,
+  chatId,
+  messageId,
+  error
+}: {
+  message: string;
+  shareId: string;
+  chatId: string;
+  messageId: string;
+  error: unknown;
+}) => {
+  const payload = {
+    shareId,
+    chatId,
+    messageId,
+    error: getErrResponse(error)
+  };
+  if (error instanceof UserError) {
+    logger.warn(message, payload);
+  } else {
+    logger.error(message, payload);
+  }
 };
 
 type RespondResult = { success: true } | { success: false; error: unknown };
@@ -293,11 +319,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       responseController.push({ type: 'done', content: RESET_CHAT_REPLY });
       const result = await responseController.result;
       if (!result.success) {
-        logger.error('Outlink reset responder failed', {
+        logResponderFailure({
+          message: 'Outlink reset responder failed',
           shareId: outLinkConfig.shareId,
           chatId,
           messageId,
-          error: getErrResponse(result.error)
+          error: result.error
         });
       }
       return { status: 'handled' };
@@ -455,11 +482,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     // Wait for delivery so responder failures can be persisted with the final chat round.
     const respondResult = await responseController.result;
     if (!respondResult.success) {
-      logger.error('Outlink responder failed', {
+      logResponderFailure({
+        message: 'Outlink responder failed',
         shareId: outLinkConfig.shareId,
         chatId,
         messageId,
-        error: getErrResponse(respondResult.error)
+        error: respondResult.error
       });
     }
 
@@ -530,11 +558,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     }
     const result = await responseController.result;
     if (!result.success) {
-      logger.error('Outlink error responder failed', {
+      logResponderFailure({
+        message: 'Outlink error responder failed',
         shareId: outLinkConfig.shareId,
         chatId,
         messageId,
-        error: getErrResponse(result.error)
+        error: result.error
       });
     }
     return { status: 'handled' };

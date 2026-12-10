@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import z from 'zod';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fetchWechat, getWechatBaseUrl, WechatRequestPolicyError } from './request';
@@ -107,6 +109,8 @@ export type MessageItem = {
   ref_msg?: RefMessage;
 };
 
+export const WECHAT_SESSION_EXPIRED_ERRCODE = -14;
+
 export type GetUpdatesResponse = {
   ret?: number;
   errcode?: number;
@@ -118,6 +122,22 @@ export type GetUpdatesResponse = {
 const optStringOrNumber = optionalNullToUndefined(
   z.union([z.string(), z.number()]).transform((val) => String(val))
 );
+
+export const isWechatSessionExpiredResponse = (resp: Pick<GetUpdatesResponse, 'ret' | 'errcode'>) =>
+  resp.errcode === WECHAT_SESSION_EXPIRED_ERRCODE || resp.ret === WECHAT_SESSION_EXPIRED_ERRCODE;
+
+/** 表示微信 iLink 登录会话已过期或失效，需停止轮询/重试并重新扫码登录。 */
+export class WechatSessionExpiredError extends UserError {
+  constructor(
+    public readonly details: Pick<GetUpdatesResponse, 'ret' | 'errcode' | 'errmsg'> = {}
+  ) {
+    super(
+      `iLink session expired: ret=${details.ret} errcode=${details.errcode} errmsg=${details.errmsg ?? '(none)'}`,
+      i18nT('publish:wechat.error.session_expired')
+    );
+    this.name = 'WechatSessionExpiredError';
+  }
+}
 
 const CDNMediaSchema = z.object({
   encrypt_query_param: optionalNullToUndefined(z.string()),
@@ -390,15 +410,25 @@ export class ILinkClient {
     const send = async () => {
       const raw = await this.post('ilink/bot/sendmessage', body, SEND_TIMEOUT_MS);
       const resp = this.parseJson('sendmessage', raw, SendMessageResponseSchema);
-      if (resp.ret && resp.ret !== 0) {
-        throw new Error(`sendMessage ret=${resp.ret} errmsg=${resp.errmsg ?? '(none)'}`);
+      if (isWechatSessionExpiredResponse(resp)) {
+        throw new WechatSessionExpiredError(resp);
+      }
+      if (
+        (resp.ret !== undefined && resp.ret !== 0) ||
+        (resp.errcode !== undefined && resp.errcode !== 0)
+      ) {
+        throw new Error(
+          `sendMessage ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? '(none)'}`
+        );
       }
     };
 
     try {
       await send();
     } catch (error) {
-      if (error instanceof WechatRequestPolicyError) throw error;
+      if (error instanceof WechatRequestPolicyError || error instanceof WechatSessionExpiredError) {
+        throw error;
+      }
       await delay(500);
       await send();
     }

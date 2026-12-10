@@ -17,13 +17,28 @@ const mocks = vi.hoisted(() => ({
   existsWechatCursorBinding: vi.fn<OutLinkRepository['existsWechatCursorBinding']>(),
   advanceWechatSyncBuf: vi.fn<OutLinkRepository['advanceWechatSyncBuf']>(),
   markWechatPollingError: vi.fn<OutLinkRepository['markWechatPollingError']>(),
+  wechatOutlinkProvider: vi.fn(),
   increment: vi.fn(),
   clear: vi.fn(),
   queueAdd: vi.fn(),
   setCron: vi.fn(),
   checkTimerLock: vi.fn(),
-  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn()
+  }
 }));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -38,7 +53,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 });
 
 vi.mock('@fastgpt/service/support/outLink/wechat/provider', () => ({
-  wechatOutlinkProvider: vi.fn()
+  wechatOutlinkProvider: mocks.wechatOutlinkProvider
 }));
 
 vi.mock('@fastgpt/service/common/system/cron', () => ({
@@ -72,7 +87,10 @@ import {
   initWechatPollWorker,
   wechatPollingReconcileCron
 } from '@fastgpt/service/support/outLink/wechat/mq';
-import { ILinkClient } from '@fastgpt/service/support/outLink/wechat/ilinkClient';
+import {
+  ILinkClient,
+  WechatSessionExpiredError
+} from '@fastgpt/service/support/outLink/wechat/ilinkClient';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
 import { getWechatBindingKey } from '@fastgpt/service/support/outLink/wechat/utils';
 
@@ -240,6 +258,11 @@ describe('Wechat polling worker and reconcile cron', () => {
       binding: { ...currentBinding, baseUrl },
       lastError: 'invalid_url'
     });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Wechat getUpdates blocked by policy, stop polling',
+      expect.objectContaining({ shareId: outLink.shareId, reason: 'invalid_url' })
+    );
   });
 
   it('pauses polling immediately for an address policy rejection', async () => {
@@ -254,6 +277,33 @@ describe('Wechat polling worker and reconcile cron', () => {
       binding: currentBinding,
       lastError: 'private_address'
     });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Wechat getUpdates blocked by policy, stop polling',
+      expect.objectContaining({ shareId: outLink.shareId, reason: 'private_address' })
+    );
+  });
+
+  it.each([
+    { errcode: -14, errmsg: 'session timeout' },
+    { ret: -14, errmsg: 'session timeout' }
+  ])('stops polling immediately as warn when session is expired (%j)', async (resp) => {
+    mocks.getUpdates.mockResolvedValue(resp);
+    const processor = await getPollProcessor();
+
+    await expect(processor?.(job)).resolves.toBe('stopped');
+    expect(mocks.increment).not.toHaveBeenCalled();
+    expect(mocks.markWechatPollingError).toHaveBeenCalledWith({
+      shareId: outLink.shareId,
+      binding: currentBinding,
+      lastError: 'session_expired'
+    });
+    expect(mocks.clear).toHaveBeenCalledWith('share-1', bindingKey);
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Wechat session expired, stop polling',
+      expect.objectContaining({ shareId: 'share-1', ...resp })
+    );
   });
 
   it.each([1, 5])(
@@ -268,17 +318,27 @@ describe('Wechat polling worker and reconcile cron', () => {
       expect(mocks.increment).toHaveBeenCalledWith(outLink.shareId, bindingKey);
       if (count < 5) {
         expect(mocks.markWechatPollingError).not.toHaveBeenCalled();
+        expect(mocks.logger.error).not.toHaveBeenCalled();
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          'Wechat getUpdates polling failed, will retry',
+          expect.objectContaining({ shareId: outLink.shareId, failures: count })
+        );
       } else {
         expect(mocks.markWechatPollingError).toHaveBeenCalledWith({
           shareId: outLink.shareId,
           binding: currentBinding,
           lastError: 'request_failed'
         });
+        expect(mocks.logger.error).toHaveBeenCalledTimes(1);
+        expect(mocks.logger.error).toHaveBeenCalledWith(
+          'Too many failures, stop polling',
+          expect.objectContaining({ shareId: outLink.shareId, failures: 5 })
+        );
       }
     }
   );
 
-  it('uses the atomic cache increment for API failures', async () => {
+  it('uses the atomic cache increment for API failures without error alert before threshold', async () => {
     mocks.getUpdates.mockResolvedValue({ ret: 500, errmsg: 'upstream failed' });
     mocks.increment.mockResolvedValue(2);
     const processor = await getPollProcessor();
@@ -286,6 +346,11 @@ describe('Wechat polling worker and reconcile cron', () => {
     await expect(processor?.(job)).rejects.toThrow('getUpdates API error: ret=500');
     expect(mocks.increment).toHaveBeenCalledWith('share-1', bindingKey);
     expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Wechat getUpdates polling failed, will retry',
+      expect.objectContaining({ shareId: 'share-1', failures: 2, ret: 500 })
+    );
   });
 
   it('clears the failure window after a successful poll', async () => {
@@ -499,5 +564,30 @@ describe('Wechat polling worker and reconcile cron', () => {
     });
     expect(mocks.queueAdd).not.toHaveBeenCalled();
     expect(mocks.advanceWechatSyncBuf).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new WechatSessionExpiredError({ errcode: -14 }),
+    new WechatRequestPolicyError('invalid_url')
+  ])('skips reply job error logging and retries when channel is invalid (%s)', async (error) => {
+    mocks.wechatOutlinkProvider.mockRejectedValueOnce(error);
+    await initWechatPollWorker();
+    const replyProcessor = workers[1]?.processor;
+    const replyJob = {
+      id: 'reply-1',
+      data: {
+        shareId: 'share-1',
+        userId: 'user-1',
+        contextToken: 'context-1',
+        lastMsgId: 'msg-1'
+      }
+    };
+
+    await expect(replyProcessor?.(replyJob)).resolves.toBeUndefined();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Wechat reply job skipped due to invalid channel session or policy',
+      expect.objectContaining({ shareId: 'share-1', userId: 'user-1', lastMsgId: 'msg-1' })
+    );
   });
 });

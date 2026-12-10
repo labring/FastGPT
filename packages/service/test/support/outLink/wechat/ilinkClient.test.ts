@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ILinkClient } from '@fastgpt/service/support/outLink/wechat/ilinkClient';
+import {
+  ILinkClient,
+  isWechatSessionExpiredResponse,
+  WechatSessionExpiredError
+} from '@fastgpt/service/support/outLink/wechat/ilinkClient';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
 
 describe('ILinkClient', () => {
@@ -138,6 +142,49 @@ describe('ILinkClient', () => {
       expect(text).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('detects session expiration responses from either errcode or ret', () => {
+    expect(isWechatSessionExpiredResponse({ errcode: -14 })).toBe(true);
+    expect(isWechatSessionExpiredResponse({ ret: -14 })).toBe(true);
+    expect(isWechatSessionExpiredResponse({ ret: 0, errcode: 0 })).toBe(false);
+    expect(isWechatSessionExpiredResponse({ ret: 500 })).toBe(false);
+  });
+
+  it.each(['{"errcode":-14,"errmsg":"session timeout"}', '{"ret":-14,"errmsg":"session timeout"}'])(
+    'does not retry sending when session is expired (%s)',
+    async (payload) => {
+      const client = new ILinkClient();
+      const post = vi.spyOn(client as any, 'post').mockResolvedValue(payload);
+
+      await expect(
+        client.sendMessage({ to_user_id: 'user-1', text: 'hello', context_token: 'context-1' })
+      ).rejects.toBeInstanceOf(WechatSessionExpiredError);
+      expect(post).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('retries when Wechat returns a non-zero errcode without ret', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new ILinkClient();
+      const post = vi
+        .spyOn(client as any, 'post')
+        .mockResolvedValueOnce('{"errcode":-1,"errmsg":"busy"}')
+        .mockResolvedValueOnce('{"ret":0}');
+
+      const sending = client.sendMessage({
+        to_user_id: 'user-1',
+        text: 'hello',
+        context_token: 'context-1'
+      });
+      await vi.advanceTimersByTimeAsync(500);
+
+      await expect(sending).resolves.toBeUndefined();
+      expect(post).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

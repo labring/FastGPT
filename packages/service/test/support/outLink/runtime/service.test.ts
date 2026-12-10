@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -28,6 +29,21 @@ import { getWorkflowFileLimits } from '@fastgpt/service/core/workflow/utils/file
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
+
+const mockLogger = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mockLogger
+  };
+});
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   AppCollectionName: 'apps',
@@ -484,6 +500,34 @@ describe('runOutlinkRuntime', () => {
       responseChatItemId: message.messageId,
       error
     });
+  });
+
+  it('logs expected UserError responder failures as warn while preserving chat errorMsg', async () => {
+    const respond = vi.fn(async (stream: AsyncIterable<OutlinkResponseEvent>) => {
+      for await (const event of stream) {
+        if (event.type === 'done') {
+          throw new UserError('session expired', 'WeChat session expired');
+        }
+      }
+    });
+
+    await expect(runOutlinkRuntime({ outLinkConfig, message, respond })).resolves.toEqual({
+      status: 'handled'
+    });
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Outlink responder failed',
+      expect.objectContaining({
+        shareId: outLinkConfig.shareId,
+        chatId: message.chatId,
+        messageId: message.messageId
+      })
+    );
+    expect(finalizeChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorMsg: 'WeChat session expired'
+      })
+    );
   });
 });
 

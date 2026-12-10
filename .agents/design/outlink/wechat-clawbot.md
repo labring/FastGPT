@@ -61,7 +61,7 @@ wechatPoll Queue ---- getUpdates ---- groupMessagesByUser
 ```text
 offline --扫码确认--> online --主动登出/停用--> offline
                          |
-                         +--连续失败达到阈值--> error
+                         +--连续失败达到阈值 / 策略拒绝 / 会话过期--> error
 
 offline/error --重新扫码--> 清空 syncBuf --> online
 ```
@@ -147,9 +147,11 @@ poll processor 本身不续链。续链统一由 Worker 的 completed/failed lis
 失败计数使用 `INCRBY + EXPIRE NX`，从首次失败开始计时，后续失败保留原有 TTL。收到成功响应删除计数键。收到响应头前达到长轮询时限时继续轮询，保留已有计数。连续失败达到 5 次时：
 
 1. 将 Mongo `app.status` 设为 `error`。
-2. 写入 `app.lastError` 受控错误码，上游详情保留在日志。
-3. 删除失败计数 key。
+2. 写入 `app.lastError` 受控错误码（`request_failed`），上游详情保留在日志。
+3. 删除失败计数 key，并记录 `Too many failures, stop polling` (`error`)。
 4. 抛错进入 failed listener；listener 因渠道已非 online 不再续链。
+
+遇到不可恢复的特定错误（策略拒绝 `invalid_url` / `private_address`、微信登录态过期 `ret/errcode = -14` 即 `session_expired`）时，不累加失败计数，立即将 `app.status` 设为 `error` 并写入对应 `app.lastError`，记录 `warn` 日志后停止轮询（会话过期直接返回 `stopped`，不触发 `error` 告警与退避重试）。
 
 固定窗口与旧版每次失败刷新 TTL 的滑动窗口不同，属于明确业务语义，发布时必须保留对应测试和说明。
 
@@ -168,7 +170,8 @@ poll processor 本身不续链。续链统一由 Worker 的 completed/failed lis
 
 | 故障 | 结果 |
 | --- | --- |
-| getUpdates 网络/API 错误 | 增加失败计数，job failed，10 秒退避 |
+| getUpdates 会话过期（`-14`）或策略拒绝 | 立即停用（`session_expired` / 策略原因），记录 `warn`，不计数、不重试 |
+| getUpdates 瞬时网络/API 错误 | 前 4 次记录 `warn` 并 10 秒退避；连续 5 次后停用（`request_failed`）并记录 1 条 `error` |
 | Reply enqueue 失败 | 不推进 syncBuf，下次 poll 重拉 |
 | Mongo syncBuf 更新失败 | job failed，下次重拉，replyJobId 去重 |
 | provider adapter、runOutlinkRuntime 或 sendMessage 失败 | reply job failed，保留失败记录 |

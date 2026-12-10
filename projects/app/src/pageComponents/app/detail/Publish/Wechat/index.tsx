@@ -77,7 +77,8 @@ const Wechat = ({
   const connectionErrors: Record<WechatConnectionErrorType, string> = {
     invalid_url: t('publish:wechat.error.invalid_url'),
     private_address: t('publish:wechat.error.private_address'),
-    request_failed: t('publish:wechat.error.request_failed')
+    request_failed: t('publish:wechat.error.request_failed'),
+    session_expired: t('publish:wechat.error.session_expired')
   };
 
   const renderStatus = (app: WechatOutLinkListItemType['app']) => {

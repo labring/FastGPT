@@ -130,6 +130,7 @@ describe('list outlink anonymous access', () => {
 
   it.each([
     ['private_address', 'private_address'],
+    ['session_expired', 'session_expired'],
     ['raw upstream failure', undefined],
     [{ detail: 'legacy failure' }, undefined]
   ])('only exposes a known WeChat error reason (%s)', async (lastError, errorReason) => {

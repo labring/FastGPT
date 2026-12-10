@@ -104,9 +104,11 @@ describe('WechatAppSchema and connection error read/write separation', () => {
 
   it('keeps strict write validation for WechatConnectionErrorSchema and optional fallback on read', () => {
     expect(WechatConnectionErrorSchema.parse('private_address')).toBe('private_address');
+    expect(WechatConnectionErrorSchema.parse('session_expired')).toBe('session_expired');
     expect(WechatConnectionErrorSchema.safeParse('future_error').success).toBe(false);
 
     expect(WechatConnectionErrorReadSchema.parse('request_failed')).toBe('request_failed');
+    expect(WechatConnectionErrorReadSchema.parse('session_expired')).toBe('session_expired');
     expect(WechatConnectionErrorReadSchema.parse(undefined)).toBeUndefined();
     expect(WechatConnectionErrorReadSchema.parse('future_error')).toBeUndefined();
   });
