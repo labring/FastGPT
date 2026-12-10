@@ -38,7 +38,10 @@ export async function handler(
   });
 
   if (props.type === PublishChannelEnum.mcp) {
-    if (!McpPublishAppTypes.includes(app.type)) throw CommonErrEnum.invalidResource;
+    // MCP 的发布身份、执行和清理都以应用所属团队为边界。
+    if (String(app.teamId) !== teamId || !McpPublishAppTypes.includes(app.type)) {
+      throw CommonErrEnum.invalidResource;
+    }
     if (props.app.authProxy) {
       await assertCanEnableOutLinkMcpAuthProxy({
         tmbId,

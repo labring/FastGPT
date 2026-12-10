@@ -24,7 +24,7 @@
 OutLink 通用管理接口复用于 `PublishChannelEnum.mcp`：
 
 - `GET /api/support/outLink/list?appId=...&type=mcp`：按应用查询单应用 MCP 发布列表。
-- `POST /api/support/outLink/create` 校验应用类型和 `McpOutLinkAppSchema`，MCP 渠道只接受工具、代理与渠道限额配置。
+- `POST /api/support/outLink/create` 校验应用类型和 `McpOutLinkAppSchema`。MCP 渠道与应用须属于调用方的会话团队，配置包含工具、代理与渠道限额。
 - `PUT /api/support/outLink/update` 按字段更新 MCP 渠道的 `name`、`limit` 和 `app`。创建和更新均校验开启身份代理所需的应用 Owner 或团队 Owner 权限，并在团队发布渠道审计中记录开关状态。
 - `DELETE /api/support/outLink/delete`、`GET /api/support/outLink/count`：直接复用并在 `count` 返回体中增加 `[PublishChannelEnum.mcp]`。
 

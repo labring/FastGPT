@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type {
@@ -140,7 +141,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     expect(rawFeishu?.app).toBeNull();
   });
 
-  it('preserves baseline cross-team ownership and query scopes across create, list, and count when managed by root', async () => {
+  it('preserves cross-team share management for root and scopes MCP creation to the app team', async () => {
     const rootUser = await getRootUser();
     const otherOwner = await getUser('outlink-cross-team-list-owner');
     const foreignApp = await MongoApp.create({
@@ -256,6 +257,23 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       expect(ownerCountRes.code).toBe(200);
       expect(rootCountRes.data?.share).toBe(1);
       expect(ownerCountRes.data?.share).toBe(1);
+
+      const createMcpByRoot = await Call(createApi.default, {
+        auth: rootUser,
+        body: {
+          appId: String(foreignApp._id),
+          name: 'Root Added MCP',
+          type: PublishChannelEnum.mcp,
+          app: { toolName: 'foreign_app', description: 'Foreign team tool' }
+        }
+      });
+      expect(createMcpByRoot.error).toBe(CommonErrEnum.invalidResource);
+      expect(
+        await injectRepo(OutLinkRepoToken).listByAppAndType({
+          appId: String(foreignApp._id),
+          type: PublishChannelEnum.mcp
+        })
+      ).toEqual([]);
     } finally {
       await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
         teamId: String(otherOwner.teamId),
