@@ -6,7 +6,7 @@ import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enu
 import {
   DatasetModelIssueSchema,
   datasetModelSlotValues,
-  modelIssueStatuses
+  ModelIssueStatusWriteSchema
 } from '@fastgpt/global/core/ai/model/issue';
 import {
   APIFileServerSchema,
@@ -210,7 +210,7 @@ export const DatasetReadSchema = z.object({
 export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
 
 const DatasetModelIssueWriteSchema = DatasetModelIssueSchema.extend({
-  status: strictEnum(modelIssueStatuses, { reason: '禁止持久化未知模型问题状态' }),
+  status: ModelIssueStatusWriteSchema,
   slot: strictEnum(datasetModelSlotValues, { reason: '禁止持久化未知模型槽位' })
 });
 export type DatasetModelIssueWriteInput = z.input<typeof DatasetModelIssueWriteSchema>;

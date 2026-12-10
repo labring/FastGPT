@@ -17,7 +17,7 @@ export const teamModelImpactStatuses = [...modelAvailabilityIssueStatuses, 'acti
 export type ModelIssueStatus = (typeof modelIssueStatuses)[number];
 export const ModelIssueStatusReadSchema = requiredFallbackEnum(modelIssueStatuses);
 export const ModelIssueStatusWriteSchema = strictEnum(modelIssueStatuses, {
-  reason: '问题状态筛选决定返回范围，必须拒绝未知状态'
+  reason: '模型问题状态用于查询筛选和持久化，必须拒绝未知值'
 });
 
 export const datasetModelSlotValues = ['agent', 'vlm', 'embedding'] as const;
