@@ -334,6 +334,7 @@ export const parseDomainOverrides = <T extends SystemInstanceConfigDomainKey>({
 /**
  * 合成单个 Domain 的生效配置：
  * - strict: false（启动/轮询/读取）：剥离未知字段并合并默认值（含数组元素默认字段），保留损坏根值；
+ * - skipConsistencyCheck: true（defaultConfig.json 初始化）：严格校验字段类型、数组结构与未知键，但跳过跨字段/启用态必填一致性的 `.superRefine` 校验；
  * - 默认 strict（保存边界）：严格校验 overrides 形态及合并后的完整 DomainSchema。
  */
 export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomainKey>({
@@ -343,7 +344,7 @@ export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomai
 }: {
   domain: T;
   overrides?: unknown;
-  options?: { strict?: boolean };
+  options?: { strict?: boolean; skipConsistencyCheck?: boolean };
 }): SystemInstanceConfigDomainMap[T] => {
   const defaultValues = getDomainDefaultConfig(domain);
   const parsedOverrides = parseDomainOverrides({ domain, overrides, options });
@@ -355,9 +356,10 @@ export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomai
         : merged
     ) as SystemInstanceConfigDomainMap[T];
   }
-  return systemInstanceConfigDomainSchemaMap[domain].parse(
-    merged
-  ) as SystemInstanceConfigDomainMap[T];
+  const domainSchema = options?.skipConsistencyCheck
+    ? systemInstanceConfigDomainBaseSchemaMap[domain]
+    : systemInstanceConfigDomainSchemaMap[domain];
+  return domainSchema.parse(merged) as SystemInstanceConfigDomainMap[T];
 };
 
 /**

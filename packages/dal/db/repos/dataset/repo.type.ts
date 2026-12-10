@@ -462,21 +462,6 @@ export const DatasetAuditDisplayReadSchema = z.object({
 export type DatasetAuditDisplayDTO = z.infer<typeof DatasetAuditDisplayReadSchema>;
 
 /**
- * 向量局部索引初始化迁移行窄 Read Schema：
- * 保留缺失或非法的历史 `teamId` 原始字符串，交由迁移任务显式校验并报错，避免被静默过滤。
- */
-export const DatasetVectorIndexMigrationRowReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: z
-    .unknown()
-    .optional()
-    .transform((value) => (value === null || value === undefined ? undefined : String(value)))
-});
-export type DatasetVectorIndexMigrationRowDTO = z.infer<
-  typeof DatasetVectorIndexMigrationRowReadSchema
->;
-
-/**
  * 模型引用字段的数据库无关 CAS 预期态，用于在不泄露底层驱动类型的前提下精确匹配历史异构存储值
  * （缺失字段 / 显式 null / 原样大小写字符串 / 实体 ID 原始二进制类型）。
  */
@@ -950,19 +935,6 @@ export type DatasetRepository = {
       checkedAt?: Date;
     } & DbWriteOptions
   ) => Promise<boolean>;
-
-  /** 查询全库最新一条活跃非目录知识库的 `_id`（供向量局部索引迁移确定游标上界）。 */
-  findLatestActiveNonFolderId: (params?: DbReadOptions) => Promise<string | null>;
-
-  /** 统计游标区间 `(afterId, endId]` 内活跃非目录知识库数量。 */
-  countActiveNonFolderInIdRange: (
-    params: { endId: string; afterId?: string | null } & DbReadOptions
-  ) => Promise<number>;
-
-  /** 按 `_id` 升序分批读取游标区间 `(afterId, endId]` 内活跃非目录知识库（保留原始 `teamId` 供迁移校验）。 */
-  listActiveNonFolderMigrationBatch: (
-    params: { endId: string; afterId?: string | null; limit: number } & DbReadOptions
-  ) => Promise<DatasetVectorIndexMigrationRowDTO[]>;
 
   /** 创建知识库或目录，返回完整归一化 DTO。 */
   create: (params: { data: CreateDatasetWriteInput } & DbWriteOptions) => Promise<DatasetDTO>;

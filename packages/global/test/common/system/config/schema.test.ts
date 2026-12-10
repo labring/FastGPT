@@ -340,6 +340,45 @@ describe('resolveDomainEffectiveConfig (Two-Phase Validation & Merge)', () => {
     expect(valid.workflow.parallelMaxConcurrency).toBe(5);
   });
 
+  it('supports skipConsistencyCheck to enforce strict types while skipping cross-field superRefine rules', () => {
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'performance',
+        overrides: { workflow: { parallelMaxConcurrency: 10000 } },
+        options: { skipConsistencyCheck: true }
+      }).workflow.parallelMaxConcurrency
+    ).toBe(10000);
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'providers',
+        overrides: { documentParse: { provider: 'customPdf' } },
+        options: { skipConsistencyCheck: true }
+      }).documentParse.provider
+    ).toBe('customPdf');
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: { agentSandbox: { enabled: true } },
+        options: { skipConsistencyCheck: true }
+      }).agentSandbox.enabled
+    ).toBe(true);
+
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'feature',
+        overrides: { unknownFeatureFlag: true } as any,
+        options: { skipConsistencyCheck: true }
+      })
+    ).toThrow();
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'site',
+        overrides: { navbarItems: [{}] as any },
+        options: { skipConsistencyCheck: true }
+      })
+    ).toThrow();
+  });
+
   it('requires evaluation concurrency to be an integer of at least one', () => {
     for (const evalConcurrency of [0, -1, 1.5]) {
       expect(() =>

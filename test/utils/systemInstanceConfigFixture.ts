@@ -130,12 +130,7 @@ const createIsolatedStubRepo = (): SystemInstanceConfigRepository => {
     upsertDomainOverrides: unmocked('upsertDomainOverrides'),
     ensureFixedFieldIfMissing: unmocked('ensureFixedFieldIfMissing'),
     compareAndSetOverridesByRevision: unmocked('compareAndSetOverridesByRevision'),
-    listRawDocuments: unmocked('listRawDocuments'),
     findRawByDomain: unmocked('findRawByDomain'),
-    findRawById: unmocked('findRawById'),
-    updateRawByCas: unmocked('updateRawByCas'),
-    upsertRawDomainIfMissing: unmocked('upsertRawDomainIfMissing'),
-    deleteRawByCas: unmocked('deleteRawByCas'),
     ensureDomainUniqueIndex: unmocked('ensureDomainUniqueIndex'),
     hasDomainUniqueIndex: unmocked('hasDomainUniqueIndex')
   };

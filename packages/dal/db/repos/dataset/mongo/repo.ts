@@ -52,7 +52,6 @@ import {
   DatasetTypeApiServerReadSchema,
   DatasetVectorDataRowReadSchema,
   DatasetVectorIndexFieldSchema,
-  DatasetVectorIndexMigrationRowReadSchema,
   DatasetVectorIndexStateStrictSchema,
   DatasetVlmModelRefReadSchema,
   UpdateDatasetConfigWriteSchema,
@@ -96,7 +95,6 @@ import {
   type DatasetTypeApiServerDTO,
   type DatasetVectorDataRowDTO,
   type DatasetVectorIndexField,
-  type DatasetVectorIndexMigrationRowDTO,
   type DatasetVectorIndexState,
   type DatasetVlmModelRefDTO,
   type UpdateDatasetConfigWriteInput
@@ -251,7 +249,6 @@ const EMBEDDING_SWITCH_PROJECTION_BATCH = {
   vlmModelId: 1
 } as const;
 const VECTOR_DATA_PROJECTION = { _id: 1, vectorData: 1 } as const;
-const VECTOR_INDEX_MIGRATION_PROJECTION = { _id: 1, teamId: 1 } as const;
 const MODEL_REFERENCE_PROJECTION = {
   _id: 1,
   agentModelId: 1,
@@ -2439,94 +2436,6 @@ export class MongoDatasetRepository
       txOpts
     );
     return (res.matchedCount ?? 0) > 0;
-  }
-
-  async findLatestActiveNonFolderId({ tx, useReadReplica }: DbReadOptions = {}): Promise<
-    string | null
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const doc = await this.model
-      .findOne({ deleteTime: null, type: { $ne: DatasetTypeEnum.folder } }, ID_PROJECTION, {
-        ...readOpts,
-        sort: { _id: -1 }
-      })
-      .lean();
-    return this.parseNullable(doc, DatasetIdReadSchema)?._id ?? null;
-  }
-
-  async countActiveNonFolderInIdRange({
-    endId,
-    afterId,
-    tx,
-    useReadReplica
-  }: { endId: string; afterId?: string | null } & DbReadOptions): Promise<number> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    if (endOid === null) {
-      return 0;
-    }
-    const afterOid = afterId !== undefined && afterId !== null ? this.tryOid(afterId) : undefined;
-    if (afterOid === null) {
-      return 0;
-    }
-
-    return this.model.countDocuments(
-      {
-        deleteTime: null,
-        type: { $ne: DatasetTypeEnum.folder },
-        _id: {
-          $lte: endOid,
-          ...(afterOid !== undefined ? { $gt: afterOid } : {})
-        }
-      },
-      readOpts
-    );
-  }
-
-  async listActiveNonFolderMigrationBatch({
-    endId,
-    afterId,
-    limit,
-    tx,
-    useReadReplica
-  }: {
-    endId: string;
-    afterId?: string | null;
-    limit: number;
-  } & DbReadOptions): Promise<DatasetVectorIndexMigrationRowDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    if (endOid === null) {
-      return [];
-    }
-    const afterOid = afterId !== undefined && afterId !== null ? this.tryOid(afterId) : undefined;
-    if (afterOid === null) {
-      return [];
-    }
-    const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
-    if (safeLimit <= 0) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find(
-        {
-          deleteTime: null,
-          type: { $ne: DatasetTypeEnum.folder },
-          _id: {
-            $lte: endOid,
-            ...(afterOid !== undefined ? { $gt: afterOid } : {})
-          }
-        },
-        VECTOR_INDEX_MIGRATION_PROJECTION,
-        {
-          ...readOpts,
-          sort: { _id: 1 },
-          limit: safeLimit
-        }
-      )
-      .lean();
-    return this.parseList(docs, DatasetVectorIndexMigrationRowReadSchema);
   }
 
   async create({

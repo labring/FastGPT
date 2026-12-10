@@ -5,7 +5,6 @@ import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { axios } from '@fastgpt/service/common/api/axios';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { logInstanceConfigRead } from '@fastgpt/service/common/system/migrationCoverageLog';
 import {
   CheckThirdPartyUsageQuerySchema,
   CheckThirdPartyUsageResponseSchema,
@@ -32,16 +31,6 @@ async function handler(
 
       const externalProviderWorkflowVariables =
         getSystemInstanceConfig().providers.externalProviderWorkflowVariables;
-      logInstanceConfigRead({
-        callsite: 'runtime.app.team.checkThirdPartyUsage',
-        source: 'bridged-fe',
-        fields: [
-          {
-            path: 'providers.externalProviderWorkflowVariables',
-            value: externalProviderWorkflowVariables
-          }
-        ]
-      });
       const url = externalProviderWorkflowVariables?.find((item) => item.key === key)?.url;
       if (!url || !tmb.externalWorkflowVariables?.[key]) return undefined;
 
