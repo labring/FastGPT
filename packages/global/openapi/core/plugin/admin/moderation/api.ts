@@ -89,8 +89,9 @@ export const RawModerationCheckBodySchema = z.object({
 export type RawModerationCheckBodyType = z.infer<typeof RawModerationCheckBodySchema>;
 
 export type RawModerationCheckResponseType = z.infer<typeof ModerationResultSchema>;
-/** 客户端读边界派生契约：由 SDK 严格响应 Schema 扩展宽松裁决枚举，兼容滚动升级期新裁决值。 */
-export const RawModerationCheckReadResponseSchema = ModerationResultSchema.extend({
+/** 客户端读边界派生契约：复用 SDK 响应字段并将裁决扩展为宽松读枚举，兼容滚动升级期新裁决值。 */
+export const RawModerationCheckReadResponseSchema = z.object({
+  ...ModerationResultSchema.shape,
   verdict: ModerationVerdictReadSchema
 });
 export type RawModerationCheckReadResponseType = z.infer<
