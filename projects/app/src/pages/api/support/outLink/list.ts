@@ -12,13 +12,16 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { normalizeShareOutLinkAllowAnonymous } from '@fastgpt/service/support/outLink/compatibility';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { WechatAppSchema, WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  WechatAppSchema,
+  WechatConnectionErrorReadSchema
+} from '@fastgpt/global/support/outLink/type';
 
-// 历史连接记录逐字段降级，读取不到 token 时仍保留可识别的状态和错误原因。
+// 历史连接记录逐字段降级，读取不到 token 时仍保留可识别的状态和错误原因；显式未知状态保持为 'unknown'。
 const StoredWechatListAppSchema = WechatAppSchema.pick({ status: true, token: true }).extend({
-  status: WechatAppSchema.shape.status.catch('offline'),
   token: WechatAppSchema.shape.token.catch(''),
-  lastError: WechatConnectionErrorSchema.optional().catch(undefined)
+  lastError: WechatConnectionErrorReadSchema
 });
 
 // 查询应用的所有 OutLink
@@ -33,6 +36,11 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     appId,
     per: ManagePermissionVal
   });
+
+  // 跨版本查询未注册渠道类型时，在完成鉴权后返回空列表，避免非预期 400/500。
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return [];
+  }
 
   const result = await injectRepo(OutLinkRepoToken).listByAppAndType({
     appId,

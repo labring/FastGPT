@@ -1,13 +1,18 @@
 import { z } from 'zod';
 import { BoolSchema } from '../../common/zod';
+import { strictEnum } from '../../common/zod/enum';
 import { TrackEnum } from '../../common/middle/tracks/constants';
 
-export const OutLinkBrandTrackEventSchema = z
-  .enum([TrackEnum.shareBrandExposure, TrackEnum.shareBrandClick])
-  .meta({
-    description: '分享链接品牌事件，仅接受品牌曝光和品牌点击',
-    example: TrackEnum.shareBrandExposure
-  });
+export const OutLinkBrandTrackEventSchema = strictEnum(
+  [TrackEnum.shareBrandExposure, TrackEnum.shareBrandClick],
+  {
+    reason:
+      '外链品牌埋点写接口入参及 discriminatedUnion 判别键，拒绝非法事件并由 parseApiInput 返回 400'
+  }
+).meta({
+  description: '分享链接品牌事件，仅接受品牌曝光和品牌点击',
+  example: TrackEnum.shareBrandExposure
+});
 export type OutLinkBrandTrackEventType = z.infer<typeof OutLinkBrandTrackEventSchema>;
 
 /** 分享链接品牌偏好；缺失代表历史豁免，不能在校验时补默认值。 */

@@ -2,6 +2,7 @@ import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -210,5 +211,42 @@ describe('list outlink anonymous access', () => {
         maxUsagePoints: -1
       }
     });
+  });
+
+  it('distinguishes missing WeChat status (offline) from explicit unknown status (unknown)', async () => {
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.wechat,
+        app: undefined
+      },
+      {
+        ...baseOutLink,
+        _id: '68ad85a7463006c963799a06',
+        type: PublishChannelEnum.wechat,
+        app: {}
+      },
+      {
+        ...baseOutLink,
+        _id: '68ad85a7463006c963799a07',
+        type: PublishChannelEnum.wechat,
+        app: { status: 'reconnecting', token: 'stored-token' }
+      }
+    ]);
+
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
+
+    expect(result[0].app).toEqual({ status: 'offline', isBound: false });
+    expect(result[1].app).toEqual({ status: 'offline', isBound: false });
+    expect(result[2].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
+  });
+
+  it('returns an empty list after auth when querying an unknown future channel type and rejects missing type', async () => {
+    await expect(invokeList({ appId: id, type: 'future_channel' })).resolves.toEqual([]);
+    expect(mocks.authApp).toHaveBeenCalledTimes(1);
+    expect(mocks.listByAppAndType).not.toHaveBeenCalled();
+
+    await expect(invokeList({ appId: id })).rejects.toBeDefined();
+    await expect(invokeList({ appId: id, type: '' })).rejects.toBeDefined();
   });
 });

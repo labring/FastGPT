@@ -1,6 +1,7 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -118,6 +119,17 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
     await expect(invokeStatus({ outLinkId }).promise).resolves.toEqual({ status: 'scaned' });
 
     expect(mocks.getQRCodeStatus).toHaveBeenCalledWith('qr-id');
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
+    expect(mocks.startWechatPolling).not.toHaveBeenCalled();
+  });
+
+  it('degrades unrecognized upstream QR status values to unknown instead of throwing 500', async () => {
+    mocks.getQRCodeStatus.mockResolvedValue({ status: 'future_wechat_status' });
+
+    await expect(invokeStatus({ outLinkId }).promise).resolves.toEqual({
+      status: UNKNOWN_ENUM_VALUE
+    });
+
     expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
