@@ -12,7 +12,7 @@ import {
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
-import type { MongoReadOpts } from '../../../mongo/session';
+import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -2012,10 +2012,6 @@ export class MongoChatItemRepository
     chatIds: readonly string[];
   } & DbReadOptions): Promise<Map<string, ChatItemAppLogPageStatsDTO>> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const aggregateOpts: MongoReadOpts & { readConcern?: { level: 'local' } } =
-      useReadReplica === true && readOpts.session === undefined
-        ? { ...readOpts, readConcern: { level: 'local' } }
-        : readOpts;
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return new Map();
@@ -2064,7 +2060,7 @@ export class MongoChatItemRepository
               }
             }
           ],
-          aggregateOpts
+          withLocalReplicaReadOpts(readOpts, useReadReplica)
         )
         .exec();
 
@@ -2108,13 +2104,10 @@ export class MongoChatItemRepository
     needAnnotated: boolean;
   } & DbReadOptions): Promise<Map<string, ChatItemAppLogExportStatsDTO>> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const aggregateOpts: MongoReadOpts & {
-      readConcern?: { level: 'local' };
-      allowDiskUse: true;
-    } =
-      useReadReplica === true && readOpts.session === undefined
-        ? { ...readOpts, readConcern: { level: 'local' }, allowDiskUse: true }
-        : { ...readOpts, allowDiskUse: true };
+    const aggregateOpts: MongoReadOpts & { allowDiskUse: true } = {
+      ...withLocalReplicaReadOpts(readOpts, useReadReplica),
+      allowDiskUse: true
+    };
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return new Map();

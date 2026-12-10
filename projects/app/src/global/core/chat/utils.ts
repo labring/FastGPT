@@ -35,7 +35,17 @@ const isSandboxToolId = (toolId?: string) =>
 const isSandboxChatTool = (tool?: { functionName?: string } | null) =>
   isSandboxToolId(tool?.functionName);
 
-const hasSandboxToolInChatValue = (historyItem: ChatItemMiniType) => {
+type ChatItemPreviewInput =
+  | Exclude<ChatItemMiniType, { obj: ChatRoleEnum.AI }>
+  | (Omit<
+      Extract<ChatItemMiniType, { obj: ChatRoleEnum.AI }>,
+      'userGoodFeedback' | 'userBadFeedback'
+    > & {
+      userGoodFeedback?: string | null;
+      userBadFeedback?: string | null;
+    });
+
+const hasSandboxToolInChatValue = (historyItem: ChatItemPreviewInput) => {
   if (historyItem.obj !== ChatRoleEnum.AI) return false;
 
   return historyItem.value.some((item) => {
@@ -46,7 +56,10 @@ const hasSandboxToolInChatValue = (historyItem: ChatItemMiniType) => {
   });
 };
 
-const withUseAgentSandbox = (historyItem: ChatItemMiniType, useAgentSandbox: boolean) => {
+const withUseAgentSandbox = <T extends ChatItemPreviewInput>(
+  historyItem: T,
+  useAgentSandbox: boolean
+): T => {
   if (!useAgentSandbox || historyItem.useAgentSandbox === true) return historyItem;
 
   return {
@@ -105,7 +118,7 @@ export const getPublicChatItemErrorText = (
  * 先按完整响应关系提取并脱敏公开错误摘要，再执行 `filterPublicNodeResponseData` 裁剪节点详情，
  * 返回新记录对象而不修改入参。
  */
-export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemMiniType>(
+export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemPreviewInput>(
   item: T,
   showCite: boolean
 ): T => {
@@ -129,10 +142,10 @@ export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemMiniType>(
   };
 };
 
-export function transformPreviewHistories(
-  histories: ChatItemMiniType[],
+export function transformPreviewHistories<T extends ChatItemPreviewInput>(
+  histories: T[],
   responseDetail: boolean
-): ChatItemMiniType[] {
+): T[] {
   return histories.map((item) => {
     return {
       ...addStatisticalDataToHistoryItem(item),
@@ -163,7 +176,7 @@ const extractCitationIdsFromText = (text: string): string[] => {
   return Array.from(new Set(ids));
 };
 
-export function addStatisticalDataToHistoryItem(historyItem: ChatItemMiniType) {
+export function addStatisticalDataToHistoryItem<T extends ChatItemPreviewInput>(historyItem: T): T {
   if (historyItem.obj !== ChatRoleEnum.AI) return historyItem;
   const useAgentSandbox =
     historyItem.useAgentSandbox === true || hasSandboxToolInChatValue(historyItem);

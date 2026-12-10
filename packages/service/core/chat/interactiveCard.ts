@@ -1,7 +1,21 @@
+import z from 'zod';
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import {
+  AIChatItemSchema,
+  AIChatItemValueSchema,
+  ResponseTagItemSchema,
+  SystemChatItemSchema,
+  SystemChatItemValueItemSchema,
+  ToolModuleResponseItemSchema,
+  UserChatItemFileItemSchema,
+  UserChatItemSchema,
+  UserChatItemValueItemSchema,
+  type AIChatItemValueItemType,
+  type ChatItemMiniType
+} from '@fastgpt/global/core/chat/type';
+import { getLogger, LogCategories } from '../../common/logger';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getInteractiveContinuationMode,
@@ -15,6 +29,7 @@ import {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 const MAX_LEGACY_INTERACTIVE_DEPTH = 100;
+const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 
 const LEGACY_CHILD_WRAPPER_TYPES = new Set([
   'childrenInteractive',
@@ -214,18 +229,115 @@ export type RawChatItemForInteractiveNormalization =
       value: RawAIChatItemValueForNormalization[];
     });
 
-export type CompleteProjectedChatItem = ChatItemMiniType &
-  Omit<ChatItemProjectedDTO, 'obj' | 'value' | 'responseData'>;
+/** 投影用户反馈字段的完整消息契约（保留合法持久化的 `null` 反馈三态）。 */
+export type PersistedChatItemMini =
+  | Exclude<ChatItemMiniType, { obj: ChatRoleEnum.AI }>
+  | (Omit<
+      Extract<ChatItemMiniType, { obj: ChatRoleEnum.AI }>,
+      'userGoodFeedback' | 'userBadFeedback'
+    > & {
+      userGoodFeedback?: string | null;
+      userBadFeedback?: string | null;
+    });
+
+type CompleteProjectedExtraFields = Omit<
+  ChatItemProjectedDTO,
+  | '_id'
+  | 'obj'
+  | 'value'
+  | 'responseData'
+  | 'userGoodFeedback'
+  | 'userBadFeedback'
+  | 'adminFeedback'
+> & {
+  _id?: string;
+};
+
+export type CompleteProjectedChatItem = ChatItemMiniType & CompleteProjectedExtraFields;
+export type PersistedCompleteChatItem = PersistedChatItemMini & CompleteProjectedExtraFields;
 
 type NormalizableChatItem =
   | ChatItemMiniType
+  | PersistedChatItemMini
   | RawChatItemForInteractiveNormalization
   | ChatItemProjectedDTO;
 
 type NormalizedChatItem =
   | ChatItemMiniType
+  | PersistedChatItemMini
   | ChatItemProjectedDTO
   | (Omit<ChatItemMiniType, 'value'> & { value: Record<string, unknown>[] });
+
+// 与 packages/global/core/chat/adapt.ts normalizeChatToolContext 及 ChatFileStoreValue 保持 1:1 历史兼容：
+// 数据库存量 Human 附件可能仅含 { key, name, type }（待 addPreviewUrlToChatItems 回填 url），
+// 存量 AI tool/tools 可能缺省工具展示字段且 responseData 可为 null。
+const PersistedUserChatItemFileSchema = UserChatItemFileItemSchema.extend({
+  url: z.string().nullish()
+});
+
+const HistoricalUserChatItemValueItemSchema = UserChatItemValueItemSchema.extend({
+  text: UserChatItemValueItemSchema.shape.text.nullish(),
+  file: PersistedUserChatItemFileSchema.nullish()
+}).loose();
+
+const HistoricalSystemChatItemValueItemSchema = SystemChatItemValueItemSchema.loose();
+
+const LegacyCompatibleToolModuleResponseItemSchema = ToolModuleResponseItemSchema.partial();
+
+const HistoricalAIChatItemValueItemSchema = AIChatItemValueSchema.extend({
+  tool: LegacyCompatibleToolModuleResponseItemSchema.nullish(),
+  tools: z.array(LegacyCompatibleToolModuleResponseItemSchema).nullish()
+}).loose();
+
+const HistoricalUserChatItemSchema = UserChatItemSchema.extend({
+  _id: z.string().optional(),
+  dataId: z.string().optional(),
+  value: z.array(HistoricalUserChatItemValueItemSchema),
+  ...ResponseTagItemSchema.shape
+}).loose();
+
+const HistoricalSystemChatItemSchema = SystemChatItemSchema.extend({
+  _id: z.string().optional(),
+  dataId: z.string().optional(),
+  value: z.array(HistoricalSystemChatItemValueItemSchema),
+  ...ResponseTagItemSchema.shape
+}).loose();
+
+const createHistoricalChatItemSchema = ({
+  allowNullFeedback = false
+}: {
+  allowNullFeedback?: boolean;
+} = {}) => {
+  const baseAiSchema = AIChatItemSchema.extend({
+    _id: z.string().optional(),
+    dataId: z.string().optional(),
+    value: z.array(HistoricalAIChatItemValueItemSchema),
+    // getChatItems 需兼容分表前遗留无 nodeId 的旧 responseData、显式 null 与 preview 轻量响应行。
+    responseData: z.array(z.unknown()).nullish(),
+    ...ResponseTagItemSchema.shape
+  });
+
+  const aiSchema = (
+    allowNullFeedback
+      ? baseAiSchema.extend({
+          userGoodFeedback: z.string().nullish(),
+          userBadFeedback: z.string().nullish()
+        })
+      : baseAiSchema
+  ).loose();
+
+  return z.discriminatedUnion('obj', [
+    HistoricalUserChatItemSchema,
+    HistoricalSystemChatItemSchema,
+    aiSchema
+  ]);
+};
+
+const HistoricalCompleteChatItemSchema = createHistoricalChatItemSchema();
+
+const HistoricalPersistedChatItemSchema = createHistoricalChatItemSchema({
+  allowNullFeedback: true
+});
 
 const normalizeLegacyValueEntry = (
   value: unknown,
@@ -242,9 +354,16 @@ const normalizeLegacyValueEntry = (
   return record;
 };
 
-const isCompleteChatItemFields = (
-  item: NormalizableChatItem | NormalizedChatItem
-): item is ChatItemMiniType => {
+const isCompleteChatItemShell = (
+  item: NormalizableChatItem | NormalizedChatItem,
+  requireId: boolean
+): item is NormalizedChatItem & {
+  obj: ChatRoleEnum;
+  value: Record<string, unknown>[];
+} => {
+  if (requireId && (!('_id' in item) || typeof item._id !== 'string')) {
+    return false;
+  }
   if (
     item.obj !== ChatRoleEnum.Human &&
     item.obj !== ChatRoleEnum.System &&
@@ -266,32 +385,127 @@ const isCompleteChatItemFields = (
   return true;
 };
 
-const isCompleteProjectedChatItemInternal = (
-  item: NormalizableChatItem | NormalizedChatItem
-): item is CompleteProjectedChatItem =>
-  '_id' in item && typeof item._id === 'string' && isCompleteChatItemFields(item);
+const getHistoricalEntrySchemaByRole = (obj: ChatRoleEnum) => {
+  if (obj === ChatRoleEnum.Human) return HistoricalUserChatItemValueItemSchema;
+  if (obj === ChatRoleEnum.System) return HistoricalSystemChatItemValueItemSchema;
+  return HistoricalAIChatItemValueItemSchema;
+};
 
-/**
- * 判断投影读模型是否包含消费完整消息所需的全部已归一化核心字段（`_id`、`obj`、纯对象数组 `value` 及合法 `ClientInteractiveCard`），
- * 不修改或丢弃任何已投影字段，且拒绝未经读边界归一化的原始字符串、`null` 或旧格式嵌套 `interactive`。
- */
-export const isCompleteProjectedChatItem = (
-  item: ChatItemProjectedDTO
-): item is CompleteProjectedChatItem => isCompleteProjectedChatItemInternal(item);
+const sanitizeHistoricalValueEntries = (
+  entries: readonly Record<string, unknown>[],
+  entrySchema: z.ZodType<Record<string, unknown>>,
+  context: { chatItemId?: unknown; obj: ChatRoleEnum }
+): Record<string, unknown>[] =>
+  entries.map((entry, entryIndex) => {
+    const parsed = entrySchema.safeParse(entry);
+    if (parsed.success) {
+      return entry;
+    }
 
-/**
- * 在消费完整消息的入口校验并收窄投影读模型，保留全部已投影字段（含 Human 反馈等稀疏扩展字段）。
- */
-export const assertCompleteProjectedChatItem = (
-  item: ChatItemProjectedDTO
-): CompleteProjectedChatItem => {
-  if (!isCompleteProjectedChatItem(item)) {
+    // 与 normalizePersistedAgentData 保持同一降级不变量：剥离损坏子字段，保留合法内容，不阻断整页历史读取。
+    const sanitized: Record<string, unknown> = { ...entry };
+    const strippedKeys: string[] = [];
+    for (const issue of parsed.error.issues) {
+      const topKey = issue.path[0];
+      if (typeof topKey === 'string' && Object.prototype.hasOwnProperty.call(sanitized, topKey)) {
+        delete sanitized[topKey];
+        strippedKeys.push(topKey);
+      }
+    }
+    logger.warn('Stripped malformed persisted chat item value fields', {
+      chatItemId: context.chatItemId,
+      obj: context.obj,
+      entryIndex,
+      strippedKeys,
+      issues: parsed.error.issues
+    });
+
+    if (entrySchema.safeParse(sanitized).success) {
+      return sanitized;
+    }
+    return {};
+  });
+
+const normalizeHistoricalProjectedItemForConsumer = (
+  item: NormalizableChatItem | NormalizedChatItem,
+  options: { requireId: boolean; allowNullFeedback: boolean }
+): CompleteProjectedChatItem | PersistedCompleteChatItem => {
+  if (!isCompleteChatItemShell(item, options.requireId)) {
+    const itemId = '_id' in item && item._id !== undefined ? String(item._id) : item.dataId;
     throw new Error(
-      `Projected chat item ${item._id} is missing required complete-message fields (obj, value)`
+      `Projected chat item ${String(itemId ?? 'unknown')} is missing required normalized fields (obj, value)`
     );
   }
-  return item;
+
+  const itemSchema = options.allowNullFeedback
+    ? HistoricalPersistedChatItemSchema
+    : HistoricalCompleteChatItemSchema;
+  const parsed = itemSchema.safeParse(item);
+  if (parsed.success) {
+    return item as CompleteProjectedChatItem | PersistedCompleteChatItem;
+  }
+
+  const chatItemId = '_id' in item && item._id !== undefined ? item._id : item.dataId;
+  const entrySchema = getHistoricalEntrySchemaByRole(item.obj);
+  const nextItem: Record<string, unknown> = {
+    ...item,
+    value: sanitizeHistoricalValueEntries(item.value, entrySchema, {
+      chatItemId,
+      obj: item.obj
+    })
+  };
+
+  const reParsed = itemSchema.safeParse(nextItem);
+  if (reParsed.success) {
+    return nextItem as CompleteProjectedChatItem | PersistedCompleteChatItem;
+  }
+
+  const strippedTopKeys: string[] = [];
+  for (const issue of reParsed.error.issues) {
+    const topKey = issue.path[0];
+    if (
+      typeof topKey === 'string' &&
+      topKey !== 'obj' &&
+      topKey !== 'value' &&
+      topKey !== '_id' &&
+      Object.prototype.hasOwnProperty.call(nextItem, topKey)
+    ) {
+      delete nextItem[topKey];
+      strippedTopKeys.push(topKey);
+    }
+  }
+  logger.warn('Stripped malformed persisted chat item metadata fields', {
+    chatItemId,
+    obj: item.obj,
+    strippedTopKeys,
+    issues: reParsed.error.issues
+  });
+
+  itemSchema.parse(nextItem);
+  return nextItem as CompleteProjectedChatItem | PersistedCompleteChatItem;
 };
+
+/**
+ * 专供 `getChatItems` 历史读出口使用：校验并原样保持合法历史文档键序（兼容 `Human.file` 缺省 `url`、`responseData: null`、
+ * 旧版 `tool`/`tools` 与合法 `null` 反馈），遇到坏子字段时按降级原则剥离而不阻断整页历史读取。
+ */
+export function parseHistoricalCompleteChatItem(
+  item: ChatItemProjectedDTO,
+  options: { allowNullFeedback: true }
+): PersistedCompleteChatItem;
+export function parseHistoricalCompleteChatItem(
+  item: ChatItemProjectedDTO,
+  options?: { allowNullFeedback?: false }
+): CompleteProjectedChatItem;
+export function parseHistoricalCompleteChatItem(
+  item: ChatItemProjectedDTO,
+  options?: { allowNullFeedback?: boolean }
+): CompleteProjectedChatItem | PersistedCompleteChatItem {
+  return normalizeHistoricalProjectedItemForConsumer(item, {
+    requireId: true,
+    allowNullFeedback: Boolean(options?.allowNullFeedback)
+  });
+}
 
 const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
   value: TValue,
@@ -389,9 +603,14 @@ const normalizeChatItemsList = ({
  * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象，原样保留全部投影键），
  * 适用于 getChatItems 以及绕过 getChatItems 直查 ChatItem 仓储的历史读取路径。
  */
-export function normalizeChatItemsInteractive<
-  T extends ChatItemMiniType | RawChatItemForInteractiveNormalization
->(params: { histories: readonly T[]; hasMoreNext?: boolean }): ChatItemMiniType[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly (ChatItemMiniType | RawChatItemForInteractiveNormalization)[];
+  hasMoreNext?: boolean;
+}): ChatItemMiniType[];
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly PersistedChatItemMini[];
+  hasMoreNext?: boolean;
+}): PersistedChatItemMini[];
 export function normalizeChatItemsInteractive(params: {
   histories: readonly ChatItemProjectedDTO[];
   hasMoreNext?: boolean;
@@ -404,8 +623,8 @@ export function normalizeChatItemsInteractive(params: {
 }
 
 /**
- * 对已包含完整消息字段的投影历史统一执行只读归一化并校验收窄为完整消息数组，
- * 供直查 ChatItem 仓储的读取链路复用（确保先归一化再校验，避免半截收窄或旧字符串元素透传）。
+ * 对已包含完整消息字段的投影历史统一执行只读归一化，并在历史读边界兼容/非阻断降级收窄为 `ChatItemMiniType` 兼容数组，
+ * 供直查 ChatItem 仓储的完整消息消费链路复用。
  */
 export function normalizeCompleteProjectedChatItems(params: {
   histories: readonly ChatItemProjectedDTO[];
@@ -423,22 +642,11 @@ export function normalizeCompleteProjectedChatItems({
   hasMoreNext?: boolean;
 }): (CompleteProjectedChatItem | ChatItemMiniType)[] {
   return normalizeChatItemsList({ histories, hasMoreNext }).map(
-    (item): CompleteProjectedChatItem | ChatItemMiniType => {
-      if ('_id' in item && item._id !== undefined) {
-        if (!isCompleteProjectedChatItemInternal(item)) {
-          throw new Error(
-            `Projected chat item ${String(item._id)} is missing required complete-message fields (obj, value)`
-          );
-        }
-        return item;
-      }
-      if (!isCompleteChatItemFields(item)) {
-        throw new Error(
-          `Projected chat item ${item.dataId ?? 'unknown'} is missing required complete-message fields (obj, value)`
-        );
-      }
-      return item;
-    }
+    (item) =>
+      normalizeHistoricalProjectedItemForConsumer(item, {
+        requireId: '_id' in item && item._id !== undefined,
+        allowNullFeedback: false
+      }) as CompleteProjectedChatItem
   );
 }
 
@@ -452,7 +660,7 @@ export type ActiveCheckpointSummary = {
  * - 真实回答与显式取消已持久化为 'submitted' / 'cancelled'，旧格式存量卡已在 toClientInteractiveCard 完成推导；
  * - 因此剩余 status === 'pending' 的卡片仅在与尾页活跃断点队首 interruptId 匹配时维持 'pending'，其余一律投影为 'expired'。
  */
-export const reconcilePendingInteractiveCards = async <T extends ChatItemMiniType>({
+export const reconcilePendingInteractiveCards = async <T extends PersistedChatItemMini>({
   histories,
   hasMoreNext,
   activeCheckpoint,

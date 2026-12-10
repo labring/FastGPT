@@ -786,6 +786,97 @@ describe('getChatItems', () => {
         ]
       });
     });
+
+    it('preserves persisted null userGoodFeedback/userBadFeedback, responseData: null, and legacy tool/file fields while degrading malformed inner value shapes without throwing', async () => {
+      await insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        dataId: 'ai-null-feedback-row',
+        obj: ChatRoleEnum.AI,
+        value: [
+          { text: { content: 'cleared feedback' } },
+          { tool: { id: 'legacy-single-tool', hideDetails: true } }
+        ],
+        responseData: null,
+        userGoodFeedback: null,
+        userBadFeedback: null
+      });
+
+      const result = await getChatItems({
+        ...chatSource(),
+        chatId,
+        offset: 0,
+        limit: 5,
+        field: 'obj value responseData userGoodFeedback userBadFeedback'
+      });
+
+      const aiHistory = result.histories.find((h) => h.dataId === 'ai-null-feedback-row');
+      expect(aiHistory?.obj).toBe(ChatRoleEnum.AI);
+      if (aiHistory?.obj === ChatRoleEnum.AI) {
+        const good: string | null | undefined = aiHistory.userGoodFeedback;
+        const bad: string | null | undefined = aiHistory.userBadFeedback;
+        expect(good).toBeNull();
+        expect(bad).toBeNull();
+        expect(aiHistory.responseData).toBeNull();
+        expect(aiHistory.value[1]).toEqual({
+          tool: { id: 'legacy-single-tool', hideDetails: true }
+        });
+      }
+
+      const legacyAndDirtyChatId = getNanoid();
+      await Promise.all([
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
+          dataId: 'human-file-without-url',
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              type: 'file',
+              file: { type: 'file', key: 'chat/files/doc.pdf', name: 'doc.pdf' }
+            }
+          ]
+        }),
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
+          dataId: 'ai-invalid-inner-value',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 12 } }, { text: { content: 'Kept valid text' } }]
+        })
+      ]);
+
+      const mixedResult = await getChatItems({
+        ...chatSource(),
+        chatId: legacyAndDirtyChatId,
+        offset: 0,
+        limit: 10,
+        field: 'obj value'
+      });
+
+      const humanRow = mixedResult.histories.find((h) => h.dataId === 'human-file-without-url');
+      expect(humanRow?.value[0]).toEqual({
+        type: 'file',
+        file: { type: 'file', key: 'chat/files/doc.pdf', name: 'doc.pdf' }
+      });
+
+      const dirtyAiRow = mixedResult.histories.find((h) => h.dataId === 'ai-invalid-inner-value');
+      expect(dirtyAiRow?.obj).toBe(ChatRoleEnum.AI);
+      expect(dirtyAiRow?.value[0]).not.toHaveProperty('text');
+      expect(dirtyAiRow?.value[1]).toEqual({ text: { content: 'Kept valid text' } });
+    });
   });
 
   describe('Edge Cases', () => {

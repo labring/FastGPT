@@ -8,7 +8,7 @@ import {
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { AdminFbkSchema } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -23,7 +23,12 @@ import {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
-import { assertCompleteProjectedChatItem, normalizeChatItemsInteractive } from './interactiveCard';
+import {
+  normalizeChatItemsInteractive,
+  parseHistoricalCompleteChatItem,
+  type CompleteProjectedChatItem,
+  type PersistedCompleteChatItem
+} from './interactiveCard';
 
 const SELECTABLE_FIELD_MAP = new Map<string, ChatItemSelectableField>(
   CHAT_ITEM_SELECTABLE_FIELDS.map((field) => [field, field])
@@ -88,15 +93,23 @@ export type GetChatItemsResult<THistory> = {
   hasMoreNext: boolean;
 };
 
+type CompleteChatItemFieldPattern =
+  | `${string}obj${string}value${string}`
+  | `${string}value${string}obj${string}`;
+type FeedbackChatItemFieldPattern =
+  | `${string}userGoodFeedback${string}`
+  | `${string}userBadFeedback${string}`;
+
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
  * 恢复模式读取压缩点之后的完整历史，普通分页始终按消息 _id 排序。
  */
 export async function getChatItems(
-  params: GetChatItemsParams<
-    `${string}obj${string}value${string}` | `${string}value${string}obj${string}`
-  >
-): Promise<GetChatItemsResult<ChatItemMiniType>>;
+  params: GetChatItemsParams<CompleteChatItemFieldPattern & FeedbackChatItemFieldPattern>
+): Promise<GetChatItemsResult<PersistedCompleteChatItem>>;
+export async function getChatItems(
+  params: GetChatItemsParams<CompleteChatItemFieldPattern>
+): Promise<GetChatItemsResult<CompleteProjectedChatItem>>;
 export async function getChatItems(
   params: GetChatItemsParams
 ): Promise<GetChatItemsResult<ChatItemProjectedDTO>>;
@@ -116,7 +129,9 @@ export async function getChatItems({
   completeRound = false,
   includeInternalContext = offset === 0 && limit === 0
 }: GetChatItemsParams): Promise<
-  GetChatItemsResult<ChatItemMiniType> | GetChatItemsResult<ChatItemProjectedDTO>
+  | GetChatItemsResult<CompleteProjectedChatItem>
+  | GetChatItemsResult<PersistedCompleteChatItem>
+  | GetChatItemsResult<ChatItemProjectedDTO>
 > {
   /**
    * 归一化历史持久化的管理员标注数据：兼容旧字段名（dataId/kbId/content）与缺失 collectionId，
@@ -522,77 +537,96 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
-  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段并保留全部投影键）。
+  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，避免合成 preview responseData 误触发库 ID 格式约束。
   const normalizedHistories = normalizeChatItemsInteractive({
     histories,
     hasMoreNext
   });
+  const attachNodeResponses = async <
+    THistory extends ChatItemProjectedDTO | CompleteProjectedChatItem | PersistedCompleteChatItem
+  >(
+    targetHistories: THistory[]
+  ): Promise<GetChatItemsResult<THistory>> => {
+    if (shouldReadNodeResponse !== 'none' && targetHistories.length > 0) {
+      const chatItemDataIds = targetHistories.flatMap((item) =>
+        item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
+      );
 
-  if (shouldReadNodeResponse !== 'none' && normalizedHistories.length > 0) {
-    const chatItemDataIds = normalizedHistories.flatMap((item) =>
-      item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
-    );
-
-    if (chatItemDataIds.length > 0) {
-      const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {
-        const map = new Map<string, T[]>();
-        rows.forEach((row) => {
-          const val = map.get(row.chatItemDataId) || [];
-          val.push(row);
-          map.set(row.chatItemDataId, val);
-        });
-        return map;
-      };
-
-      const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
-      if (shouldReadNodeResponse === 'preview') {
-        const rows = await chatItemResponseRepo.listByChatItemDataIds({
-          sourceType,
-          sourceId,
-          chatId,
-          chatItemDataIds,
-          mode: 'preview'
-        });
-        const previewResponsesMap = groupByChatItemDataId(rows);
-
-        normalizedHistories.forEach((item) => {
-          if (item.obj !== ChatRoleEnum.AI) return;
-
-          item.responseData = previewResponsesMap
-            .get(String(item.dataId))
-            ?.flatMap((row) => (row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []));
-        });
-      } else {
-        const rows = await chatItemResponseRepo.listByChatItemDataIds({
-          sourceType,
-          sourceId,
-          chatId,
-          chatItemDataIds,
-          mode: 'full'
-        });
-        const fullResponsesMap = groupByChatItemDataId(rows);
-
-        normalizedHistories.forEach((item) => {
-          if (item.obj !== ChatRoleEnum.AI) return;
-
-          item.responseData = composeChatItemResponseData({
-            rows: fullResponsesMap.get(String(item.dataId)) || []
+      if (chatItemDataIds.length > 0) {
+        const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {
+          const map = new Map<string, T[]>();
+          rows.forEach((row) => {
+            const val = map.get(row.chatItemDataId) || [];
+            val.push(row);
+            map.set(row.chatItemDataId, val);
           });
-        });
+          return map;
+        };
+
+        const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
+        if (shouldReadNodeResponse === 'preview') {
+          const rows = await chatItemResponseRepo.listByChatItemDataIds({
+            sourceType,
+            sourceId,
+            chatId,
+            chatItemDataIds,
+            mode: 'preview'
+          });
+          const previewResponsesMap = groupByChatItemDataId(rows);
+
+          targetHistories.forEach((item) => {
+            if (item.obj !== ChatRoleEnum.AI) return;
+
+            item.responseData = previewResponsesMap
+              .get(String(item.dataId))
+              ?.flatMap((row) =>
+                row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
+              );
+          });
+        } else {
+          const rows = await chatItemResponseRepo.listByChatItemDataIds({
+            sourceType,
+            sourceId,
+            chatId,
+            chatItemDataIds,
+            mode: 'full'
+          });
+          const fullResponsesMap = groupByChatItemDataId(rows);
+
+          targetHistories.forEach((item) => {
+            if (item.obj !== ChatRoleEnum.AI) return;
+
+            item.responseData = composeChatItemResponseData({
+              rows: fullResponsesMap.get(String(item.dataId)) || []
+            });
+          });
+        }
       }
     }
-  }
+
+    return {
+      histories: targetHistories,
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
+  };
 
   const hasCompleteMessageFields =
     selectableFields.includes('obj') && selectableFields.includes('value');
-  return {
-    histories: hasCompleteMessageFields
-      ? normalizedHistories.map(assertCompleteProjectedChatItem)
-      : normalizedHistories,
-    total,
-    hasMorePrev,
-    hasMoreNext
-  };
+  if (!hasCompleteMessageFields) {
+    return attachNodeResponses(normalizedHistories);
+  }
+
+  const projectsFeedbackFields =
+    selectableFields.includes('userGoodFeedback') || selectableFields.includes('userBadFeedback');
+  return projectsFeedbackFields
+    ? attachNodeResponses(
+        normalizedHistories.map((item) =>
+          parseHistoricalCompleteChatItem(item, { allowNullFeedback: true })
+        )
+      )
+    : attachNodeResponses(normalizedHistories.map((item) => parseHistoricalCompleteChatItem(item)));
 }
 
 /**

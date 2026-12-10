@@ -739,4 +739,52 @@ describe('getRecords_v2 skill edit target', () => {
       ])
     );
   });
+
+  it('preserves persisted null userGoodFeedback/userBadFeedback in getPaginationRecords', async () => {
+    const app = await MongoApp.create({
+      name: 'Nullable Feedback Records App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const fbChatId = getNanoid();
+
+    await Promise.all([
+      MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fbChatId,
+        source: ChatSourceEnum.online,
+        title: 'Nullable Feedback Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fbChatId,
+        dataId: 'ai-null-fb-paginated',
+        obj: ChatRoleEnum.AI,
+        value: [{ type: 'text', text: { content: 'Feedback cleared answer' } }],
+        userGoodFeedback: null,
+        userBadFeedback: null
+      })
+    ]);
+
+    const res = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: fbChatId, offset: 0, pageSize: 10 }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0].dataId).toBe('ai-null-fb-paginated');
+    expect(res.data.list[0].userGoodFeedback).toBeNull();
+    expect(res.data.list[0].userBadFeedback).toBeNull();
+  });
 });
