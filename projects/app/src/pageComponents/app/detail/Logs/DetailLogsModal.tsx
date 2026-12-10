@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useMemo, useState, useCallback, useRef } from 'react';
 import { Flex, Box, IconButton } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import { HUMAN_ICON } from '@fastgpt/global/common/system/constants';
@@ -25,8 +25,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getAppChatSourceKey } from '@/web/core/chat/utils';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import type { LogFeedbackActions } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
-import type { ChatFeedbackPatch } from '@/components/core/chat/ChatContainer/ChatBox/type';
+import type { LogFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
 
 const PluginRunBox = dynamic(() => import('@/components/core/chat/ChatContainer/PluginRunBox'));
 const ChatBox = dynamic(() => import('@/components/core/chat/ChatContainer/ChatBox'));
@@ -35,17 +34,13 @@ type Props = {
   appId: string;
   chatId: string;
   feedbackUserName?: string;
-  feedbackChanges: ReadonlyMap<string, ChatFeedbackPatch>;
-  logFeedback: LogFeedbackActions;
-  onClose: () => void;
+  onClose: (changes?: LogFeedbackChange[]) => void;
 };
 
 const DetailLogsModal = ({
   appId,
   chatId,
   feedbackUserName,
-  feedbackChanges,
-  logFeedback,
   onClose,
 
   feedbackRecordId,
@@ -57,6 +52,16 @@ const DetailLogsModal = ({
   const { t } = useTranslation();
   const { isPc } = useSystem();
 
+  const saves = useRef<Promise<LogFeedbackChange | undefined>[]>([]);
+  const { run: close, loading: closing } = useRequest(async () => {
+    const changes: LogFeedbackChange[] = [];
+    // 先等本次详情的保存确认，再一次性更新列表。
+    for (const save of saves.current) {
+      const change = await save;
+      if (change) changes.push(change);
+    }
+    onClose(changes);
+  });
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
 
@@ -106,6 +111,7 @@ const DetailLogsModal = ({
   return (
     <>
       <MyBox
+        isLoading={closing}
         display={'flex'}
         flexDirection={'column'}
         zIndex={1000}
@@ -158,7 +164,7 @@ const DetailLogsModal = ({
                 borderRadius={'md'}
                 _hover={{ bg: 'myGray.05' }}
                 aria-label={t('common:Close')}
-                onClick={onClose}
+                onClick={close}
               />
             </MyTooltip>
           </Flex>
@@ -193,7 +199,7 @@ const DetailLogsModal = ({
                 borderRadius={'md'}
                 _hover={{ bg: 'myGray.05' }}
                 aria-label={t('common:Close')}
-                onClick={onClose}
+                onClick={close}
               />
             </MyTooltip>
           </Flex>
@@ -216,7 +222,7 @@ const DetailLogsModal = ({
                 >
                   <PluginRunBox appId={appId} chatId={chatId} />
                 </Box>
-              ) : chat ? (
+              ) : (
                 <ChatBox
                   isReady
                   sourceTarget={{ sourceType: ChatSourceTypeEnum.app, sourceId: appId }}
@@ -232,9 +238,9 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  logFeedback={logFeedback}
+                  trackLogFeedback={(save) => saves.current.push(save)}
                 />
-              ) : null}
+              )}
             </Box>
 
             {datasetCiteData && (
@@ -275,7 +281,6 @@ const DetailLogsModal = ({
                 feedbackType={feedbackType}
                 setFeedbackType={setFeedbackType}
                 unreadOnly={unreadOnly}
-                feedbackChanges={feedbackChanges}
                 setUnreadOnly={setUnreadOnly}
                 appId={appId}
                 chatId={chatId}
@@ -291,7 +296,7 @@ const DetailLogsModal = ({
         </Flex>
       </MyBox>
 
-      <Box zIndex={2} position={'fixed'} top={0} left={0} bottom={0} right={0} onClick={onClose} />
+      <Box zIndex={2} position={'fixed'} top={0} left={0} bottom={0} right={0} onClick={close} />
       <SandboxEditorModal />
     </>
   );
@@ -328,7 +333,6 @@ const Render = (props: Props) => {
       <ChatRecordContextProvider
         params={params}
         feedbackRecordId={feedbackRecordId}
-        feedbackChanges={props.feedbackChanges}
         showPrevLoading={false}
       >
         <DetailLogsModal

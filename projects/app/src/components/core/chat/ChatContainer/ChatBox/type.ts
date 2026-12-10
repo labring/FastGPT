@@ -1,7 +1,6 @@
 import type {
   ChatFileTypeEnum,
   ChatGenerateStatusEnum,
-  ChatRoleEnum,
   ChatStatusEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceTarget } from '@/web/core/chat/utils';
@@ -12,11 +11,6 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
-
-export type ChatFeedbackPatch = Pick<
-  Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }>,
-  'isFeedbackRead' | 'adminFeedback' | 'customFeedbacks'
->;
 
 export type UserInputFileItemType = {
   id: string;

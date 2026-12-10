@@ -8,10 +8,7 @@ import ChatRecordContextProvider, {
 } from '@/web/core/chat/context/chatRecordContext';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
 import { useChatRecordActions } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useChatRecordActions';
-import type {
-  ChatFeedbackPatch,
-  ChatSiteItemType
-} from '@/components/core/chat/ChatContainer/ChatBox/type';
+import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import {
   ChatRoleEnum,
   ChatSourceTypeEnum,
@@ -75,13 +72,8 @@ describe('chat record truncation with real pagination and record actions', () =>
   };
   const render = async ({
     feedbackRecordId,
-    feedbackChanges,
     withScroll = false
-  }: {
-    feedbackRecordId?: string;
-    feedbackChanges?: ReadonlyMap<string, ChatFeedbackPatch>;
-    withScroll?: boolean;
-  } = {}) => {
+  }: { feedbackRecordId?: string; withScroll?: boolean } = {}) => {
     const runtime = {
       sourceTarget: { sourceType: params.sourceType, sourceId: params.appId },
       sourceKey: `app:${params.appId}`,
@@ -98,7 +90,6 @@ describe('chat record truncation with real pagination and record actions', () =>
           children: React.createElement(ChatRecordContextProvider, {
             params,
             feedbackRecordId,
-            feedbackChanges,
             children: React.createElement(Harness, { withScroll })
           })
         })
@@ -130,24 +121,6 @@ describe('chat record truncation with real pagination and record actions', () =>
     dom.window.close();
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
-
-  it('projects confirmed feedback changes onto paginated AI messages without refetching', async () => {
-    const feedbackChanges = new Map([
-      ['round', { isFeedbackRead: true, customFeedbacks: ['remaining'] }]
-    ]);
-    mocks.get.mockResolvedValue(page([human('round'), ai('round')]));
-    await render();
-    await render({ feedbackChanges });
-    expect(records.chatRecords).toMatchObject([
-      { obj: ChatRoleEnum.Human },
-      { obj: ChatRoleEnum.AI, isFeedbackRead: true, customFeedbacks: ['remaining'] }
-    ]);
-    expect(records.chatRecords[0]).not.toHaveProperty('isFeedbackRead');
-
-    await render({ feedbackChanges: new Map([['round', { isFeedbackRead: false }]]) });
-    expect(records.chatRecords[1]).toMatchObject({ isFeedbackRead: false });
-    expect(mocks.get).toHaveBeenCalledTimes(1);
   });
 
   it('locates feedback and paginates complete rounds by dataId without passing roles', async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import type { ButtonProps, PlacementWithLogical } from '@chakra-ui/react';
 import {
   Checkbox,
@@ -16,7 +16,7 @@ import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
-import type { ChatFeedbackPatch } from '@/components/core/chat/ChatContainer/ChatBox/type';
+import { eventBus, EventNameEnum } from '@/web/common/utils/eventbus';
 
 type FilterProps = {
   feedbackType: 'all' | 'has_feedback' | 'good' | 'bad';
@@ -174,7 +174,7 @@ const FeedbackTypeFilter = ({
 
 export default FeedbackTypeFilter;
 
-/** 日志详情使用同一份反馈记录计算位置并定位消息。 */
+// Enhanced FeedbackTypeFilter with navigation for DetailLogsModal
 export const DetailLogsModalFeedbackTypeFilter = ({
   feedbackType,
   setFeedbackType,
@@ -184,84 +184,114 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   appId,
   chatId,
   currentRecordId,
-  onRecordChange,
-  feedbackChanges
+  onRecordChange
 }: FilterProps & {
-  appId: string;
-  chatId: string;
+  appId?: string;
+  chatId?: string;
   currentRecordId?: string;
-  onRecordChange: (recordId: string | undefined) => void;
-  feedbackChanges: ReadonlyMap<string, ChatFeedbackPatch>;
+  onRecordChange?: (recordId: string | undefined) => void;
 }) => {
   const { t } = useTranslation();
 
-  const { data: records, run: loadFeedbackRecords } = useRequest(
-    async (type: FilterProps['feedbackType'], onlyUnread: boolean) => {
-      if (type === 'all') return null;
-      const params = { appId, chatId, feedbackType: type };
-      const [matching, all] = await Promise.all([
-        getFeedbackRecordIds({ ...params, unreadOnly: onlyUnread }),
-        onlyUnread && getFeedbackRecordIds(params)
-      ]);
-      return { ...matching, orderedIds: all ? all.dataIds : undefined };
+  // Get feedback record IDs when in feedback mode
+  const { data: feedbackRecords, runAsync: loadFeedbackRecords } = useRequest(
+    async (_feedbackType = feedbackType, _unreadOnly = unreadOnly) => {
+      if (!appId || !chatId || _feedbackType === 'all') return null;
+      return await getFeedbackRecordIds({
+        appId,
+        chatId,
+        feedbackType: _feedbackType,
+        unreadOnly: _unreadOnly
+      });
+    },
+    {
+      manual: false,
+      refreshDeps: [appId, chatId]
     }
   );
 
-  const feedbackRecords = useMemo(() => {
-    if (!records?.orderedIds) return records;
-    const unreadIds = new Set(records.dataIds);
-    const dataIds = records.orderedIds.filter(
-      (id) => !(feedbackChanges.get(id)?.isFeedbackRead ?? !unreadIds.has(id))
-    );
-    return { dataIds, total: dataIds.length };
-  }, [records, feedbackChanges]);
-
+  // Calculate current position
   const currentIndex = feedbackRecords?.dataIds.findIndex((id) => id === currentRecordId) ?? -1;
-  const latestRecordId = feedbackRecords?.dataIds.at(-1);
-  const lastRecords = useRef<typeof records>();
-  useEffect(() => {
-    // 新查询定位到最新匹配项。保存后若当前项被筛掉，且还有未读，则定位到其中最新一条。
-    if (
-      records &&
-      feedbackType !== 'all' &&
-      (records !== lastRecords.current || (currentIndex < 0 && latestRecordId))
-    ) {
-      onRecordChange(latestRecordId);
-    }
-    lastRecords.current = records;
-  }, [records, feedbackType, currentIndex, latestRecordId, onRecordChange]);
+  const currentPosition = currentIndex >= 0 ? currentIndex + 1 : 0;
+  const totalCount = feedbackRecords?.total ?? 0;
 
-  const handlePrev = () => {
+  // Handle feedback type change
+  const handleFeedbackTypeChange = useCallback(
+    (type: 'all' | 'has_feedback' | 'good' | 'bad') => {
+      setFeedbackType(type);
+
+      if (type === 'all') {
+        // Switch to all records - no feedbackRecordId
+        loadFeedbackRecords(type);
+      } else {
+        loadFeedbackRecords(type).then((records) => {
+          if (!records) return;
+          // Select the last (latest) feedback record
+          const lastRecordId = records.dataIds[records.dataIds.length - 1];
+          onRecordChange?.(lastRecordId);
+        });
+      }
+    },
+    [setFeedbackType, onRecordChange, loadFeedbackRecords]
+  );
+  const handleUnreadOnlyChange = useCallback(
+    (unreadOnly: boolean) => {
+      setUnreadOnly(unreadOnly);
+      loadFeedbackRecords(feedbackType, unreadOnly).then((records) => {
+        if (!records) return;
+        // Select the last (latest) feedback record
+        const lastRecordId = records.dataIds[records.dataIds.length - 1];
+        onRecordChange?.(lastRecordId);
+      });
+    },
+    [setUnreadOnly, loadFeedbackRecords, feedbackType, onRecordChange]
+  );
+
+  // Navigation handlers
+  const handlePrev = useCallback(() => {
     if (!feedbackRecords) return;
-    onRecordChange(feedbackRecords.dataIds.at(currentIndex > 0 ? currentIndex - 1 : -1));
-  };
-  const handleNext = () => {
+    if (currentIndex > 0) {
+      onRecordChange?.(feedbackRecords.dataIds[currentIndex - 1]);
+    } else {
+      onRecordChange?.(feedbackRecords.dataIds[feedbackRecords.dataIds.length - 1]);
+    }
+  }, [feedbackRecords, currentIndex, onRecordChange]);
+
+  const handleNext = useCallback(() => {
     if (!feedbackRecords) return;
-    const { dataIds } = feedbackRecords;
-    onRecordChange(dataIds[currentIndex + 1] ?? dataIds[0]);
-  };
+    if (currentIndex < (feedbackRecords?.dataIds.length ?? 0) - 1) {
+      onRecordChange?.(feedbackRecords.dataIds[currentIndex + 1]);
+    } else {
+      onRecordChange?.(feedbackRecords.dataIds[0]);
+    }
+  }, [feedbackRecords, currentIndex, onRecordChange]);
+
+  const showNavigation = appId && chatId && feedbackType !== 'all';
+
+  useEffect(() => {
+    eventBus.on(EventNameEnum.refreshFeedback, () => {
+      loadFeedbackRecords();
+    });
+    return () => {
+      eventBus.off(EventNameEnum.refreshFeedback);
+    };
+  }, [loadFeedbackRecords]);
 
   return (
     <Flex alignItems={'center'} gap={3} w={'100%'}>
       <FeedbackTypeFilter
         feedbackType={feedbackType}
-        setFeedbackType={(type) => {
-          setFeedbackType(type);
-          loadFeedbackRecords(type, unreadOnly);
-        }}
+        setFeedbackType={handleFeedbackTypeChange}
         unreadOnly={unreadOnly}
-        setUnreadOnly={(value) => {
-          setUnreadOnly(value);
-          loadFeedbackRecords(feedbackType, value);
-        }}
+        setUnreadOnly={handleUnreadOnlyChange}
         menuButtonProps={menuButtonProps}
       />
 
-      {feedbackType !== 'all' && (
+      {showNavigation && (
         <>
           {/* Current position indicator */}
           <Box fontSize={'sm'} color={'myGray.600'} whiteSpace={'nowrap'}>
-            {currentIndex + 1}/{feedbackRecords?.total ?? 0}
+            {currentPosition}/{totalCount}
           </Box>
 
           <Flex flex={1} gap={3} minW={0}>

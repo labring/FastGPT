@@ -71,7 +71,7 @@ import { createCapturedStopHandlers, requestStopAndAbortClient } from './utils/s
 import { getLastAiDataId } from './utils/resume';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import { ChatInstanceActionsContext } from '../context/chatInstanceActionsContext';
-import { ChatFeedbackProvider, type LogFeedbackActions } from '../context/chatFeedbackContext';
+import { ChatFeedbackProvider, type TrackLogFeedback } from '../context/chatFeedbackContext';
 import type { FeedbackTypeEnum } from './constants';
 import {
   registerChatInstanceActions,
@@ -102,7 +102,7 @@ type Props = ChatProviderProps &
     >;
     /** 普通生成和刷新续流共用的业务事件回调，在聊天消息合并前调用。 */
     onGeneratingMessage?: (message: generatingMessageProps) => void;
-    logFeedback?: LogFeedbackActions;
+    trackLogFeedback?: TrackLogFeedback;
     /** 已读标记由外部页面注入，ChatBox 不直接耦合普通 App history 接口。 */
     onMarkChatRead?: (data: MarkChatReadBodyType) => Promise<unknown>;
     /** 生成状态变化只通过 props 通知外部，ChatBox 不直接同步侧栏历史或最近使用。 */
@@ -161,7 +161,7 @@ const ChatBox = ({
   onStartChat,
   onGeneratingMessage,
   chatType,
-  logFeedback,
+  trackLogFeedback,
   onMarkChatRead,
   onChatGenerateStatusChange,
   boxBodyProps,
@@ -747,7 +747,7 @@ const ChatBox = ({
       chatId={chatId}
       chatAuthTarget={chatAuthTarget}
       setChatRecords={setChatRecords}
-      logFeedback={logFeedback}
+      trackLogFeedback={trackLogFeedback}
     >
       <ChatInstanceActionsContext.Provider value={instanceActions}>
         <MyBox

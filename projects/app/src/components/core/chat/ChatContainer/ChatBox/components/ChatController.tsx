@@ -11,6 +11,8 @@ import { ChatBoxContext } from '../Provider';
 import { useContextSelector } from 'use-context-selector';
 import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
+import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { eventBus, EventNameEnum } from '@/web/common/utils/eventbus';
 import LikeFeedbackButton from './LikeFeedbackButton';
 import { ChatFeedbackContext } from '../../context/chatFeedbackContext';
 import { FeedbackTypeEnum } from '../constants';
@@ -151,6 +153,16 @@ const ChatController = ({
         border={'1px solid white'}
       />
     ) : null;
+
+  const {
+    runAsync: requestOnToggleFeedbackReadStatus,
+    loading: isLoadingOnToggleFeedbackReadStatus
+  } = useRequest(async () => onToggleFeedbackReadStatus?.(), {
+    manual: true,
+    onSuccess: () => {
+      eventBus.emit(EventNameEnum.refreshFeedback);
+    }
+  });
 
   return (
     <>
@@ -328,8 +340,8 @@ const ChatController = ({
                     color={'primary.600'}
                     borderRadius={'sm'}
                     _hover={{ bg: 'rgba(17, 24, 36, 0.05)' }}
-                    isLoading={isFeedbackPending}
-                    onClick={onToggleFeedbackReadStatus}
+                    isLoading={isLoadingOnToggleFeedbackReadStatus}
+                    onClick={requestOnToggleFeedbackReadStatus}
                   >
                     {t('chat:log.feedback.read')}
                   </Button>
@@ -340,8 +352,8 @@ const ChatController = ({
                     color={'myGray.600'}
                     fontSize={'11px'}
                     h={'22px'}
-                    isLoading={isFeedbackPending}
-                    onClick={onToggleFeedbackReadStatus}
+                    isLoading={isLoadingOnToggleFeedbackReadStatus}
+                    onClick={requestOnToggleFeedbackReadStatus}
                   >
                     {t('chat:log.feedback.mark_as_read')}
                   </Button>

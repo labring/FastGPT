@@ -80,7 +80,10 @@ const ChatRecordsList = ({
     ChatFeedbackContext,
     (value) => value?.onCloseCustomFeedback
   );
-  const pendingFeedbackIds = useContextSelector(ChatFeedbackContext, (v) => v?.pendingFeedbackIds);
+  const pendingFeedbackIds = useContextSelector(
+    ChatFeedbackContext,
+    (value) => value?.pendingFeedbackIds
+  );
 
   const canMergeAiProcessingRecord = useCallback((item: ChatSiteItemType) => {
     if (item.obj !== ChatRoleEnum.AI || item.hideInUI || item.deleteTime) return false;
