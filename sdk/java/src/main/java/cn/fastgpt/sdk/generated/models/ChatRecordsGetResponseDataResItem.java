@@ -1251,7 +1251,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)
-     * Allowed values: "entry", "model_input", "output".
+     * Allowed values: "entry", "model_input", "output", "unknown".
      */
     @JsonProperty("stage")
     public String stage() {
@@ -1268,7 +1268,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 裁决结果
-     * Allowed values: "pass", "suspected", "block", "error".
+     * Allowed values: "pass", "suspected", "block", "error", "unknown".
      */
     @JsonProperty("verdict")
     public String verdict() {
@@ -1277,7 +1277,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 执行动作
-     * Allowed values: "pass", "block", "replace".
+     * Allowed values: "pass", "block", "replace", "unknown".
      */
     @JsonProperty("actionTaken")
     public String actionTaken() {
@@ -1595,7 +1595,7 @@ public final class ChatRecordsGetResponseDataResItem {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem {
+  public static final class ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScorePartsItem {
     @JsonProperty("type")
     private String type;
 
@@ -1607,7 +1607,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem() {}
+    private ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScorePartsItem() {}
 
     /**
      * 评分类型
@@ -1648,6 +1648,54 @@ public final class ChatRecordsGetResponseDataResItem {
   }
 
   /**
+   * 评分列表（兼容历史数值评分）
+   */
+  public static final class ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score fromJson(JsonNode rawJson) {
+      return new ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isParts() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScorePartsItem>> asParts() {
+      if (!isParts()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScorePartsItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScorePartsItem> parts() {
+      return asParts().orElse(null);
+    }
+
+    public boolean isNumber() {
+      return rawJson != null && rawJson.isNumber();
+    }
+
+    public Optional<Double> asNumber() {
+      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
+    }
+  }
+
+  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -1670,11 +1718,11 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    @JsonProperty("score")
+    private ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score score;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -1729,19 +1777,19 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonProperty("score")
+    public ChatRecordsGetResponseDataResItemQuoteListItemVariant2Score score() {
+      return score;
     }
 
     @JsonAnySetter
@@ -2118,7 +2166,7 @@ public final class ChatRecordsGetResponseDataResItem {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem {
+  public static final class ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScorePartsItem {
     @JsonProperty("type")
     private String type;
 
@@ -2130,7 +2178,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem() {}
+    private ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScorePartsItem() {}
 
     /**
      * 评分类型
@@ -2171,6 +2219,54 @@ public final class ChatRecordsGetResponseDataResItem {
   }
 
   /**
+   * 评分列表（兼容历史数值评分）
+   */
+  public static final class ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score fromJson(JsonNode rawJson) {
+      return new ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isParts() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScorePartsItem>> asParts() {
+      if (!isParts()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScorePartsItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScorePartsItem> parts() {
+      return asParts().orElse(null);
+    }
+
+    public boolean isNumber() {
+      return rawJson != null && rawJson.isNumber();
+    }
+
+    public Optional<Double> asNumber() {
+      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
+    }
+  }
+
+  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -2193,11 +2289,11 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    @JsonProperty("score")
+    private ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score score;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -2252,19 +2348,19 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonProperty("score")
+    public ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2Score score() {
+      return score;
     }
 
     @JsonAnySetter

@@ -52,6 +52,12 @@ public final class ChatCompletionsV2Params {
   @JsonProperty("showSkillReferences")
   private final JsonField<Boolean> showSkillReferences;
 
+  @JsonProperty("interruptId")
+  private final JsonField<String> interruptId;
+
+  @JsonProperty("interruptAction")
+  private final JsonField<String> interruptAction;
+
   @JsonProperty("customUid")
   private final JsonField<String> customUid;
 
@@ -68,6 +74,8 @@ public final class ChatCompletionsV2Params {
     this.detail = builder.detail;
     this.retainDatasetCite = builder.retainDatasetCite;
     this.showSkillReferences = builder.showSkillReferences;
+    this.interruptId = builder.interruptId;
+    this.interruptAction = builder.interruptAction;
     this.customUid = builder.customUid;
     this.authProxy = builder.authProxy;
   }
@@ -87,6 +95,8 @@ public final class ChatCompletionsV2Params {
     b.detail = this.detail;
     b.retainDatasetCite = this.retainDatasetCite;
     b.showSkillReferences = this.showSkillReferences;
+    b.interruptId = this.interruptId;
+    b.interruptAction = this.interruptAction;
     b.customUid = this.customUid;
     b.authProxy = this.authProxy;
     return b;
@@ -165,6 +175,23 @@ public final class ChatCompletionsV2Params {
   }
 
   /**
+   * 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
+   */
+  @JsonProperty("interruptId")
+  public JsonField<String> interruptId() {
+    return interruptId;
+  }
+
+  /**
+   * 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）
+   * Fixed value: "cancel".
+   */
+  @JsonProperty("interruptAction")
+  public JsonField<String> interruptAction() {
+    return interruptAction;
+  }
+
+  /**
    * API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
    */
   @JsonProperty("customUid")
@@ -187,6 +214,8 @@ public final class ChatCompletionsV2Params {
     private JsonField<Boolean> detail = JsonField.ofMissing();
     private JsonField<Boolean> retainDatasetCite = JsonField.ofMissing();
     private JsonField<Boolean> showSkillReferences = JsonField.ofMissing();
+    private JsonField<String> interruptId = JsonField.ofMissing();
+    private JsonField<String> interruptAction = JsonField.ofMissing();
     private JsonField<String> customUid = JsonField.ofMissing();
     private JsonField<AuthProxy> authProxy = JsonField.ofMissing();
 
@@ -396,6 +425,53 @@ public final class ChatCompletionsV2Params {
 
     public Builder omitShowSkillReferences() {
       this.showSkillReferences = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
+     */
+    public Builder interruptId(String value) {
+      this.interruptId = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder interruptIdField(JsonField<String> field) {
+      this.interruptId = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder interruptIdNull() {
+      this.interruptId = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitInterruptId() {
+      this.interruptId = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）
+     * Fixed value: "cancel".
+     */
+    public Builder interruptAction(String value) {
+      this.interruptAction = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder interruptActionField(JsonField<String> field) {
+      this.interruptAction = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder interruptActionNull() {
+      this.interruptAction = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitInterruptAction() {
+      this.interruptAction = JsonField.ofMissing();
       return this;
     }
 
