@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -21,7 +23,6 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { documentIndexTrainingModes } from '@fastgpt/service/core/dataset/data/query';
@@ -55,11 +56,18 @@ export const findDocumentTrainingTask = async (id: string, scope?: TrainingScope
         : undefined
     }),
     !scope || scope.collectionId.toLowerCase() === id.toLowerCase()
-      ? MongoDatasetCollection.findOne({
-          _id: id,
-          ...(scope && { teamId: scope.teamId, datasetId: scope.datasetId }),
-          'training.parse': { $exists: true }
-        }).lean()
+      ? injectRepo(DatasetCollectionRepoToken).findTrainingParseTaskById({
+          id: String(id),
+          ...(scope
+            ? {
+                scope: {
+                  teamId: String(scope.teamId),
+                  datasetId: String(scope.datasetId),
+                  collectionId: String(scope.collectionId)
+                }
+              }
+            : {})
+        })
       : undefined
   ]);
   if (data?.indexStatus) {
@@ -112,31 +120,28 @@ const retryDocumentTrainingItems = async ({
   const { collectionId, teamId, datasetId } = scope;
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return mongoSessionRun(async (session) => {
-    const collection = await MongoDatasetCollection.findOneAndUpdate(
-      {
-        _id: collectionId,
-        teamId,
-        datasetId,
-        // 非编辑重试仅处理已恢复为 active 的轮次，避免清空仍暂停集合的业务报错。
-        ...(editFields ? { training: { $exists: true } } : { 'training.status': 'active' })
-      },
-      { $inc: { 'training.revision': 1 } },
-      { session }
-    ).lean();
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const tx = bridgeClientSessionToDbSession(session);
+    const collection = await datasetCollectionRepo.lockTrainingForRetry({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      collectionId: String(collectionId),
+      // 非编辑重试仅处理已恢复为 active 的轮次，避免清空仍暂停集合的业务报错。
+      allowPaused: Boolean(editFields),
+      tx
+    });
     if (!collection?.training) return false;
 
     const retryParse =
       (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
       collection.training.parse?.status === 'error';
     if (retryParse) {
-      await MongoDatasetCollection.updateOne(
-        { _id: collectionId, teamId, datasetId },
-        {
-          $set: { 'training.parse.status': 'active' },
-          $unset: { 'training.parse.errorMsg': '' }
-        },
-        { session }
-      );
+      await datasetCollectionRepo.retryTrainingParse({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        collectionId: String(collectionId),
+        tx
+      });
     }
 
     const match = { ...scope, ...(taskId && { _id: taskId }) };
@@ -289,21 +294,13 @@ export const retryDatasetDocumentTrainingWork = async ({
   // 混合暂停原因时先按各自配额唤醒已恢复的集合，再仅对 active 集合重试显式失败项，仍受限集合保持暂停。
   await resumeUnpaidDatasetTraining({ teamId, datasetId, collectionIds });
 
-  const collections = MongoDatasetCollection.find(
-    {
-      teamId,
-      datasetId,
-      ...(collectionIds !== undefined && { _id: { $in: collectionIds } }),
-      'training.status': 'active'
-    },
-    { _id: 1 }
-  )
-    .read('primary')
-    .lean()
-    .cursor();
+  const activeCollectionIds = injectRepo(DatasetCollectionRepoToken).iterateActiveTrainingIds({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    ...(collectionIds !== undefined ? { collectionIds: collectionIds.map(String) } : {})
+  });
   const enqueueIds: string[] = [];
-  for await (const { _id } of collections) {
-    const collectionId = String(_id);
+  for await (const collectionId of activeCollectionIds) {
     if (await retryDocumentTrainingItems({ scope: { teamId, datasetId, collectionId } })) {
       enqueueIds.push(collectionId);
     }
@@ -351,25 +348,14 @@ export const cancelDocumentTrainingTask = async (
     return false;
   }
 
-  const updated = await MongoDatasetCollection.updateOne(
-    {
-      _id: collectionId,
-      teamId,
-      datasetId,
-      training: { $exists: true },
-      ...(cancelParse && { 'training.parse': { $exists: true } })
-    },
-    {
-      $inc: { 'training.revision': 1 },
-      $unset: {
-        'training.runId': '',
-        'training.runningItems': '',
-        ...(cancelParse && { 'training.parse': '' })
-      }
-    },
-    { session }
-  );
-  if (!updated.matchedCount) return false;
+  const updated = await injectRepo(DatasetCollectionRepoToken).cancelTrainingTask({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    cancelParse,
+    tx
+  });
+  if (!updated) return false;
 
   if (cancelIndex) {
     if (isInitialIndex) {

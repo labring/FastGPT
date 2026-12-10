@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/dataset/detail';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
@@ -189,13 +190,18 @@ describe('GET /api/core/dataset/detail', () => {
         }
       }
     });
-    await MongoDatasetCollection.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      datasetId: dataset._id,
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          datasetId: dataset._id,
+          name: 'ROOT_FOLDER',
+          nameSortKey: buildDatasetCollectionNameSortKey('ROOT_FOLDER'),
+          type: DatasetCollectionTypeEnum.folder,
+          apiFileId: 'SYSTEM_ROOT'
+        }
+      ]
     });
 
     const result = await Call<

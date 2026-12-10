@@ -4,8 +4,10 @@ import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/consta
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   clearTeamAuditCollection,
   countTeamAuditDocs,
@@ -16,6 +18,15 @@ import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@fastgpt/service/support/user/audit/util');
+
+const createCollectionDoc = async (
+  item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>
+) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
 
 describe('resume collection inherit permission api', () => {
   it('does not restore permissions or write audit logs without manage permission', async () => {
@@ -30,11 +41,11 @@ describe('resume collection inherit permission api', () => {
         collectionPermissionEnabled: true
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'denied-audit-collection',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id,
       inheritPermission: false
     });
@@ -45,7 +56,9 @@ describe('resume collection inherit permission api', () => {
     });
 
     expect(res.code).not.toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).resolves.toMatchObject({
       inheritPermission: false
     });
     await expect(countTeamAuditDocs({ teamId: users.owner.teamId })).resolves.toBe(0);
@@ -67,11 +80,11 @@ describe('resume collection inherit permission api', () => {
         collectionPermissionEnabled: true
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'audit-collection',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id,
       inheritPermission: false
     });
@@ -82,7 +95,9 @@ describe('resume collection inherit permission api', () => {
     });
 
     expect(res.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).resolves.toMatchObject({
       inheritPermission: true
     });
 
@@ -132,11 +147,11 @@ describe('resume collection inherit permission api', () => {
         }
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'managed-resume-collection',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id,
       inheritPermission: false
     });
@@ -147,7 +162,9 @@ describe('resume collection inherit permission api', () => {
     });
 
     expect(res.code).not.toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).resolves.toMatchObject({
       inheritPermission: false
     });
   });
@@ -164,26 +181,26 @@ describe('resume collection inherit permission api', () => {
         collectionPermissionEnabled: true
       }
     });
-    const parent = await MongoDatasetCollection.create({
+    const parent = await createCollectionDoc({
       name: 'audit-folder',
       type: DatasetCollectionTypeEnum.folder,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id,
       inheritPermission: true
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'nested-audit-collection',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id,
       parentId: parent._id,
       inheritPermission: false
     });
 
     if (!parentExists) {
-      await MongoDatasetCollection.deleteOne({ _id: parent._id });
+      await injectRepo(DatasetCollectionRepoToken).deleteByIds({ collectionIds: [parent._id] });
     }
 
     const res = await Call(handler, {

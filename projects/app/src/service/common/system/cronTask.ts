@@ -1,10 +1,11 @@
 import { retryFn } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   deleteDatasetDataVector,
   getVectorDataByTime
 } from '@fastgpt/service/common/vectorDB/controller';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
@@ -49,11 +50,10 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
   for await (const item of list) {
     try {
       // 3. 查看该collection是否存在，不存在，则删除对应的数据
-      const collection = await MongoDatasetCollection.findOne(
-        { _id: item.collectionId },
-        '_id'
-      ).lean();
-      if (!collection) {
+      const exists = await injectRepo(DatasetCollectionRepoToken).existsById({
+        id: String(item.collectionId)
+      });
+      if (!exists) {
         logger.warn('Dataset collection not found, cleaning related records', { ...item });
 
         await retryFn(async () => {

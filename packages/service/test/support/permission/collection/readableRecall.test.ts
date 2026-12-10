@@ -2,8 +2,9 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
@@ -59,12 +60,17 @@ const createCollection = async ({
   type?: DatasetCollectionTypeEnum;
 }) =>
   mongoSessionRun(async (session) => {
-    const collection = await MongoDatasetCollection.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      datasetId,
-      type,
-      name
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId,
+          type,
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name)
+        }
+      ]
     });
     await createCollectionPermission({
       resource: {

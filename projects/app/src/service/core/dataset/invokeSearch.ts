@@ -2,8 +2,8 @@ import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { DatasetCollectionSearchRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -35,7 +35,7 @@ import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 const defaultDatasetRepo = injectRepo(DatasetRepoToken);
-const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken);
+const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 
 /**
  * 组装反向调用场景的知识库检索运行时适配：
@@ -59,7 +59,7 @@ export const createInvokeDatasetSearchRuntime = ({
   isAnonymousVisitor?: boolean;
   modelHandle?: ModelHandle;
   datasetRepo?: Pick<DatasetRepository, 'findActiveSearchTargetById'>;
-  datasetCollectionRepo?: DatasetCollectionSearchRepository;
+  datasetCollectionRepo?: Pick<DatasetCollectionRepository, 'findNonFolderIdsByDatasetIds'>;
 }): DatasetSearchRuntime => {
   const allowMemberAclFallback = hasVerifiedMember && !isAnonymousVisitor;
   const authorizedDatasetIdSet = new Set(

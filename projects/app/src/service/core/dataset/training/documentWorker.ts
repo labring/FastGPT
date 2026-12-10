@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   datasetTrainingMQService,
   type DatasetTrainingJobData
@@ -40,7 +41,7 @@ import {
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { isEmbeddingRequestError } from '@fastgpt/service/core/ai/embedding/error';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { getRunnableDatasetIndexMatch } from '@fastgpt/service/core/dataset/data/query';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
@@ -55,7 +56,6 @@ import {
   claimDatasetTrainingRun,
   clearDatasetTrainingProgress,
   datasetTrainingIndexWorkProjection,
-  getMongoTrainingRunMatch,
   hasActiveDatasetTrainingParse,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
@@ -113,15 +113,10 @@ const getRunnableIndexWork = (scope: ReturnType<typeof getWorkScope>) => ({
 
 /** Job 完成和周期对账共用。补投仍可执行的工作，或在集合事务锁保护下结束空训练轮次。 */
 export const reconcileDatasetTraining = async (collectionId: string): Promise<void> => {
-  const activeCollection = { _id: collectionId, 'training.status': 'active' };
-  const collection = await MongoDatasetCollection.findOne(activeCollection, {
-    _id: 1,
-    teamId: 1,
-    datasetId: 1,
-    training: 1
-  })
-    .read('primary')
-    .lean();
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const collection = await datasetCollectionRepo.findActiveTrainingForReconcile({
+    collectionId: String(collectionId)
+  });
   if (!collection?.training) return;
 
   const scope = getWorkScope(collection);
@@ -151,11 +146,10 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
     (await hasRunnableWork(getRunnableIndexWork(scope))) ||
     (await mongoSessionRun(async (session) => {
       // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
-      const locked = await MongoDatasetCollection.findOneAndUpdate(
-        activeCollection,
-        { $inc: { 'training.revision': 1 } },
-        { new: true, session }
-      ).lean();
+      const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
+        collectionId: String(collectionId),
+        tx: bridgeClientSessionToDbSession(session)
+      });
       if (!locked?.training) return false;
 
       const indexWork = getRunnableIndexWork(scope);
@@ -290,19 +284,18 @@ async function processParse(context: DocumentTrainingContext) {
   // 解析前置同时校验知识库容量与 AI 积分，额度耗尽时先收敛整队待解析任务，避免批量文件继续读 S3/分块。
   if (!(await canStartWork(context, { checkDatasetCapacity: true }))) return false;
   const tmbId = String(collection.tmbId);
-  const parseMatch = { ...getMongoTrainingRunMatch(ownership), 'training.parse.status': 'active' };
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const prepared = await runItem(context, {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
     run: () => prepareDatasetCollectionParse({ collection, dataset, teamId, tmbId, usageId }),
-    markFailed: async (errorMsg, session) => {
-      const { matchedCount } = await MongoDatasetCollection.updateOne(
-        parseMatch,
-        { $set: { 'training.parse': { status: 'error', errorMsg } } },
-        { session }
-      );
-      return matchedCount > 0;
-    }
+    markFailed: async (errorMsg, session) =>
+      datasetCollectionRepo.failTrainingParse({
+        collectionId: String(ownership.collectionId),
+        runId: ownership.runId,
+        errorMsg,
+        tx: bridgeClientSessionToDbSession(session)
+      })
   });
   if (prepared !== undefined) {
     const synonymVersion =
@@ -311,15 +304,35 @@ async function processParse(context: DocumentTrainingContext) {
         : undefined;
     const committed = await writeWhileOwned(ownership, async (session) => {
       const tx = bridgeClientSessionToDbSession(session);
-      const { matchedCount } = await MongoDatasetCollection.updateOne(
-        parseMatch,
-        {
-          ...(prepared && { $set: prepared.collectionUpdate }),
-          $unset: { 'training.parse': '' }
-        },
-        { session }
-      );
-      if (!matchedCount) return false;
+      const parseUpdate = prepared?.collectionUpdate;
+      const parseCollectionUpdate = parseUpdate
+        ? parseUpdate.name !== undefined
+          ? {
+              name: parseUpdate.name,
+              nameSortKey: buildDatasetCollectionNameSortKey(parseUpdate.name),
+              ...(parseUpdate.rawTextLength !== undefined
+                ? { rawTextLength: parseUpdate.rawTextLength }
+                : {}),
+              ...(parseUpdate.hashRawText !== undefined
+                ? { hashRawText: parseUpdate.hashRawText }
+                : {})
+            }
+          : {
+              ...(parseUpdate.rawTextLength !== undefined
+                ? { rawTextLength: parseUpdate.rawTextLength }
+                : {}),
+              ...(parseUpdate.hashRawText !== undefined
+                ? { hashRawText: parseUpdate.hashRawText }
+                : {})
+            }
+        : undefined;
+      const completed = await datasetCollectionRepo.completeTrainingParse({
+        collectionId: String(ownership.collectionId),
+        runId: ownership.runId,
+        ...(parseCollectionUpdate ? { update: parseCollectionUpdate } : {}),
+        tx
+      });
+      if (!completed) return false;
       if (!prepared) return true;
 
       if (prepared.trainingMode === TrainingModeEnum.qa) {
@@ -861,7 +874,10 @@ async function canStartWork(
 }
 
 function stillOwnsRun(ownership: DatasetTrainingRun) {
-  return MongoDatasetCollection.exists(getMongoTrainingRunMatch(ownership)).read('primary');
+  return injectRepo(DatasetCollectionRepoToken).existsOwnedTrainingRun({
+    collectionId: String(ownership.collectionId),
+    runId: ownership.runId
+  });
 }
 
 function writeWhileOwned<T>(

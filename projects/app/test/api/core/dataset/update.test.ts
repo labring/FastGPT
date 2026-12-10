@@ -21,10 +21,12 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
 import {
@@ -42,6 +44,15 @@ import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const createCollectionDoc = async (
+  item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>
+) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
 
 const { enqueueDatasetPermissionSync } = vi.hoisted(() => ({
   enqueueDatasetPermissionSync: vi.fn()
@@ -701,7 +712,7 @@ describe('update dataset', () => {
       id: dataset._id,
       inheritPermission: false
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: String(dataset._id),
@@ -768,7 +779,7 @@ describe('update dataset', () => {
       name: 'dataset',
       type: DatasetTypeEnum.dataset
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: String(dataset._id),
@@ -956,17 +967,17 @@ describe('update dataset', () => {
         }
       }
     });
-    const sentinel = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+    const sentinel = await createCollectionDoc({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id,
       name: 'ROOT_FOLDER',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'SYSTEM_ROOT'
     });
-    const child = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+    const child = await createCollectionDoc({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id,
       name: 'top-doc',
       type: DatasetCollectionTypeEnum.apiFile,
@@ -982,8 +993,10 @@ describe('update dataset', () => {
 
     expect(res.code).toBe(200);
     expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
-    await expect(MongoDatasetCollection.findById(sentinel._id).lean()).resolves.toBeNull();
-    const savedChild = await MongoDatasetCollection.findById(child._id).lean();
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: sentinel._id })
+    ).resolves.toBeNull();
+    const savedChild = await injectRepo(DatasetCollectionRepoToken).findById({ id: child._id });
     expect(savedChild?.parentId).toBeNull();
     expect(savedChild?.apiFileParentId).toBeUndefined();
   });
@@ -1011,7 +1024,7 @@ describe('dataset permission sync switch', () => {
       name: 'permission-sync-dataset',
       type: DatasetTypeEnum.dataset
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: String(dataset._id),
@@ -1085,7 +1098,7 @@ describe('dataset permission sync switch', () => {
       name: 'stale-switch-dataset',
       type: DatasetTypeEnum.dataset
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: String(dataset._id),
@@ -1132,7 +1145,7 @@ describe('dataset permission sync switch', () => {
       name: 'empty-patch-race',
       type: DatasetTypeEnum.dataset
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: String(dataset._id),
@@ -1187,7 +1200,7 @@ describe('dataset permission sync switch', () => {
       name: 'cross-team-dataset',
       type: DatasetTypeEnum.dataset
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       teamId,
       tmbId: String(otherTeamOwner.tmbId),
       datasetId: String(dataset._id),
@@ -1195,7 +1208,7 @@ describe('dataset permission sync switch', () => {
       type: DatasetCollectionTypeEnum.file
     });
 
-    const pausedFolder = await MongoDatasetCollection.create({
+    const pausedFolder = await createCollectionDoc({
       teamId,
       tmbId: String(otherTeamOwner.tmbId),
       datasetId: String(dataset._id),
@@ -1217,7 +1230,9 @@ describe('dataset permission sync switch', () => {
     expect(updated?.name).toBe('renamed');
     expect(updated?.syncAll).toBe(true);
     expect(updated?.collectionPermissionEnabled).toBe(true);
-    const resumedFolder = await MongoDatasetCollection.findById(pausedFolder._id).lean();
+    const resumedFolder = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: pausedFolder._id
+    });
     expect(resumedFolder?.syncChildren).toBe(true);
     await expect(
       getResourceOwnedClbs({
@@ -1898,7 +1913,7 @@ describe('update dataset syncAll', () => {
       false
     );
 
-    const pausedFolder = await MongoDatasetCollection.create({
+    const pausedFolder = await createCollectionDoc({
       teamId,
       tmbId: String(owner.tmbId),
       datasetId: apiDataset._id,
@@ -1920,9 +1935,10 @@ describe('update dataset syncAll', () => {
       true
     );
     // 开启全量同步时，本知识库内已暂停的子目录会一并恢复自动同步
-    expect((await MongoDatasetCollection.findById(pausedFolder._id).lean())?.syncChildren).toBe(
-      true
-    );
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedFolder._id }))
+        ?.syncChildren
+    ).toBe(true);
   });
 });
 

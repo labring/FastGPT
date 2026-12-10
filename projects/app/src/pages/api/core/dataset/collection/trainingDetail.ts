@@ -1,4 +1,5 @@
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
@@ -55,17 +56,12 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionTrainingDetai
   };
 
   const [document, [dataStatus], [qaCounts]] = await Promise.all([
-    MongoDatasetCollection.findOne(
-      { _id: match.collectionId, teamId: match.teamId, datasetId: match.datasetId },
-      {
-        'training.status': 1,
-        'training.parse.status': 1,
-        'training.runId': 1,
-        'training.runningItems': 1
-      }
-    )
-      .read('primary')
-      .lean(),
+    injectRepo(DatasetCollectionRepoToken).findTrainingStatusById({
+      id: String(collection._id),
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      includeRunning: true
+    }),
     MongoDatasetData.aggregate<
       DatasetDataStatusCounts & {
         rebuildIndexRunningCount: number;

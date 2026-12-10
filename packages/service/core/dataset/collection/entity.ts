@@ -1,8 +1,6 @@
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { Types } from '../../../common/mongo';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import { MongoDatasetCollection } from './schema';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 /**
@@ -16,28 +14,11 @@ export const countDatasetCollectionsByDatasetIds = async ({
 }: {
   teamId: string;
   datasetIds: string[];
-}): Promise<Map<string, number>> => {
-  const counts = new Map<string, number>();
-  datasetIds.forEach((id) => counts.set(id, 0));
-
-  const validIds = datasetIds.filter((id) => Types.ObjectId.isValid(id));
-  if (validIds.length === 0) return counts;
-
-  // Mongo 聚合不会执行 Mongoose 的自动转型，teamId 和 datasetId 必须显式转 ObjectId。
-  const rows = await MongoDatasetCollection.aggregate<{ _id: Types.ObjectId; count: number }>([
-    {
-      $match: {
-        teamId: new Types.ObjectId(teamId),
-        datasetId: { $in: validIds.map((id) => new Types.ObjectId(id)) },
-        type: { $ne: DatasetCollectionTypeEnum.folder }
-      }
-    },
-    { $group: { _id: '$datasetId', count: { $sum: 1 } } }
-  ]);
-
-  rows.forEach((row) => counts.set(String(row._id), row.count));
-  return counts;
-};
+}): Promise<Map<string, number>> =>
+  injectRepo(DatasetCollectionRepoToken).countNonFolderByDatasetIds({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String)
+  });
 
 /** 首次直接上传时原子初始化稳定图片目录；重训继承该值，不依赖当前集合 _id 清理旧目录。 */
 export const getOrCreateChunkImagePrefixId = async ({
@@ -51,19 +32,14 @@ export const getOrCreateChunkImagePrefixId = async ({
   collectionId: string;
   tx?: DbSession;
 }) => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const filter = { _id: collectionId, teamId, datasetId };
-  await MongoDatasetCollection.updateOne(
-    { ...filter, chunkImagePrefixId: { $exists: false } },
-    // 从 Mongo 的 _id 生成规范值，避免合法的大写 ObjectId 入参形成另一条目录。
-    [{ $set: { chunkImagePrefixId: { $toString: '$_id' } } }],
-    session ? { session } : undefined
-  );
-  const query = MongoDatasetCollection.findOne(filter).select('chunkImagePrefixId');
-  if (session) query.session(session);
-  const collection = await query.lean();
-  if (!collection?.chunkImagePrefixId) throw new UserError('Collection no longer exists');
-  return collection.chunkImagePrefixId;
+  const prefixId = await injectRepo(DatasetCollectionRepoToken).ensureChunkImagePrefixId({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    tx
+  });
+  if (!prefixId) throw new UserError('Collection no longer exists');
+  return prefixId;
 };
 
 /** 校验指定集合是否持有给定的正文图片目录标识；用于同事务内联图片归属核验。 */
@@ -79,17 +55,14 @@ export const hasCollectionChunkImagePrefix = async ({
   collectionId: string;
   chunkImagePrefixId: string;
   tx?: DbSession;
-}): Promise<boolean> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const query = MongoDatasetCollection.findOne({
-    _id: collectionId,
-    teamId,
-    datasetId,
-    chunkImagePrefixId
-  }).select('_id');
-  if (session) query.session(session);
-  return Boolean(await query.lean());
-};
+}): Promise<boolean> =>
+  injectRepo(DatasetCollectionRepoToken).hasChunkImagePrefixId({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    chunkImagePrefixId,
+    tx
+  });
 
 /** 重建前从删除事务读取最新目录；鉴权或远端拉取期间可能刚发生首次上传，不能沿用旧快照。 */
 export const readChunkImagePrefixIdForRebuild = async ({
@@ -103,12 +76,12 @@ export const readChunkImagePrefixIdForRebuild = async ({
   collectionId: string;
   tx?: DbSession;
 }) => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const query = MongoDatasetCollection.findOne({ _id: collectionId, teamId, datasetId }).select(
-    'chunkImagePrefixId'
-  );
-  if (session) query.session(session);
-  const collection = await query.lean();
-  if (!collection) throw new UserError('Collection no longer exists');
-  return collection.chunkImagePrefixId;
+  const res = await injectRepo(DatasetCollectionRepoToken).findChunkImagePrefixId({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    tx
+  });
+  if (!res.exists) throw new UserError('Collection no longer exists');
+  return res.chunkImagePrefixId;
 };

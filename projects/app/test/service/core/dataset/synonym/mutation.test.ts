@@ -42,10 +42,11 @@ import {
   type NormalizedSynonymMappingType
 } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   datasetSynonymService,
   getDatasetSynonymMatcher,
@@ -140,7 +141,7 @@ describe('createDatasetSynonymMutation', () => {
     // 该套件执行真实事务，先等相关集合和索引建完，避免首个事务与后台建索引争锁。
     await Promise.all([
       injectRepo(DatasetRepoToken).findById({ id: String(datasetId) }),
-      MongoDatasetCollection.init(),
+      injectRepo(DatasetCollectionRepoToken).findById({ id: String(collectionId) }),
       MongoDatasetData.init(),
       datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) }),
       datasetSynonymService.countMappings({
@@ -172,13 +173,18 @@ describe('createDatasetSynonymMutation', () => {
         agentModel: 'agent-model'
       }
     });
-    await MongoDatasetCollection.create({
-      _id: collectionId,
-      teamId,
-      tmbId,
-      datasetId,
-      name: 'Collection',
-      type: DatasetCollectionTypeEnum.file
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: String(collectionId),
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          datasetId: String(datasetId),
+          name: 'Collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('Collection'),
+          type: DatasetCollectionTypeEnum.file
+        }
+      ]
     });
   });
 
@@ -269,7 +275,9 @@ describe('createDatasetSynonymMutation', () => {
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending
     });
-    await expect(MongoDatasetCollection.findById(collectionId).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: String(collectionId) })
+    ).resolves.toMatchObject({
       training: { status: 'active', usageId: trainingUsageId }
     });
     expect(mockCreateTrainingUsages).toHaveBeenCalledWith(

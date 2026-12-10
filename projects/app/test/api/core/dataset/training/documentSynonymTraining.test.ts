@@ -19,7 +19,7 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
@@ -72,7 +72,9 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
       ]
     });
     const training = { status: 'active', revision: 1, usageId: String(new Types.ObjectId()) };
-    await collection.updateOne({ $set: { training } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { training } });
 
     await reconcileDatasetTraining(collectionId);
 
@@ -84,7 +86,9 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
       })
     ).resolves.toEqual([]);
     expect(await datasetQaTrainingService.exists({ id: failedQa._id })).toBe(true);
-    expect((await MongoDatasetCollection.findById(collectionId).lean())?.training).toMatchObject({
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training
+    ).toMatchObject({
       status: 'active',
       usageId: training.usageId
     });
@@ -169,7 +173,8 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
           (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined
         ).toBeUndefined();
         expect(
-          (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+          (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+            ?.training
         ).toBeUndefined();
         expect(await collectionUpdates.getJobs(['delayed', 'waiting'])).toEqual(
           expect.arrayContaining([

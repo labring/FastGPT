@@ -9,6 +9,7 @@ import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
@@ -21,10 +22,10 @@ import {
   CollectionTrainingStatusEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { multer } from '@fastgpt/service/common/file/multer';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
@@ -56,6 +57,8 @@ vi.mock(import('@fastgpt/service/support/permission/teamLimit'), async (importOr
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
+const getDatasetCollectionsRaw = () =>
+  connectionMongo.connection.db!.collection('dataset_collections');
 
 it.skipIf(!redisUrl)(
   'retains paused QA items and indexed data after 30 days for both paused_unpaid and paused_capacity',
@@ -72,8 +75,8 @@ it.skipIf(!redisUrl)(
     ) => {
       const { scope, root } = await createDatasetCollectionFixture();
       const usageId = String(new Types.ObjectId());
-      await MongoDatasetCollection.updateOne(
-        { _id: scope.collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
         {
           $set: {
             training: {
@@ -139,7 +142,9 @@ it.skipIf(!redisUrl)(
           })
         ).toBe(2);
         expect(await MongoDatasetData.countDocuments(doc.scope)).toBe(1);
-        expect(await MongoDatasetCollection.findById(doc.scope.collectionId).lean()).toMatchObject({
+        expect(
+          await injectRepo(DatasetCollectionRepoToken).findById({ id: doc.scope.collectionId })
+        ).toMatchObject({
           training: { status, usageId: doc.usageId }
         });
       }
@@ -164,11 +169,13 @@ it.skipIf(!redisUrl)(
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
       const input = { ...scope, vectorModelId: embedding.modelId, agentModelId: llm.modelId };
       await appendDatasetIndexTraining({ ...input, data: [{ q: 'Previously paused chunk' }] });
-      const paused = await MongoDatasetCollection.findOneAndUpdate(
-        { _id: scope.collectionId },
-        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': new Date() } },
-        { new: true }
-      ).lean();
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
+        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': new Date() } }
+      );
+      const paused = await injectRepo(DatasetCollectionRepoToken).findById({
+        id: scope.collectionId
+      });
       if (!paused?.training) throw new Error('Expected a paused round');
 
       const cachedPoints = { totalPoints: 100, surplusPoints: 0 };
@@ -194,14 +201,17 @@ it.skipIf(!redisUrl)(
       ).rejects.toBe(rollback);
 
       expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
-      expect((await MongoDatasetCollection.findById(scope.collectionId).lean())?.training).toEqual(
-        paused.training
-      );
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+          ?.training
+      ).toEqual(paused.training);
       expect(await MongoDatasetData.countDocuments(scope)).toBe(1);
 
       expect(await appendDatasetIndexTraining(appendInput)).toMatchObject({ insertLen: 1 });
       expect(await cache.get(scope.teamId)).toBeUndefined();
-      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      ).toMatchObject({
         training: { status: 'active', usageId: paused.training.usageId }
       });
       expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
@@ -222,8 +232,8 @@ it.skipIf(!redisUrl)(
     try {
       const { scope } = await createDatasetCollectionFixture();
       const usageId = String(new Types.ObjectId());
-      await MongoDatasetCollection.updateOne(
-        { _id: scope.collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
         {
           $set: {
             training: {
@@ -253,7 +263,9 @@ it.skipIf(!redisUrl)(
       ).rejects.toThrow('Balance read interrupted');
 
       await reconcileDatasetTrainingDocuments();
-      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      ).toMatchObject({
         training: { status: 'active', usageId }
       });
       expect(checkTeamAIPoints).toHaveBeenLastCalledWith(scope.teamId, { refreshBalance: true });
@@ -285,8 +297,8 @@ it.skipIf(!redisUrl)(
     try {
       const { scope, root } = await createDatasetCollectionFixture();
       const usageId = String(new Types.ObjectId());
-      await MongoDatasetCollection.updateOne(
-        { _id: scope.collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
         {
           $set: {
             training: { status: 'paused_unpaid', pausedAt: new Date(), usageId, revision: 1 }
@@ -309,7 +321,9 @@ it.skipIf(!redisUrl)(
       expect(
         await Call(updateTrainingHandler, { auth: root, body: { dataId: String(qa._id) } })
       ).toMatchObject({ code: 200 });
-      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      ).toMatchObject({
         training: { status: 'active', usageId }
       });
       expect(
@@ -318,7 +332,8 @@ it.skipIf(!redisUrl)(
           .map((job) => job.data)
       ).toEqual([{ collectionId: scope.collectionId }]);
       expect(
-        (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+          ?.training
       ).not.toHaveProperty('pausedAt');
     } finally {
       await closeRedisRuntime();
@@ -367,11 +382,13 @@ it.skipIf(!redisUrl).each([
         data: [{ q: 'Previously paused chunk' }]
       });
       const pausedAt = new Date();
-      const paused = await MongoDatasetCollection.findOneAndUpdate(
-        { _id: scope.collectionId },
-        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': pausedAt } },
-        { new: true }
-      ).lean();
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
+        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': pausedAt } }
+      );
+      const paused = await injectRepo(DatasetCollectionRepoToken).findById({
+        id: scope.collectionId
+      });
       if (!paused?.training) throw new Error('Expected a paused round');
       const { usageId } = paused.training;
       await injectRepo(TeamSubscriptionRepoToken).updateFirstStandardPlanByTeam({
@@ -383,7 +400,10 @@ it.skipIf(!redisUrl).each([
       const addBulk = queue.addBulk.bind(queue);
       const recordedState = vi.fn();
       const enqueue = vi.spyOn(queue, 'addBulk').mockImplementation(async (jobs) => {
-        recordedState((await MongoDatasetCollection.findById(scope.collectionId).lean())?.training);
+        recordedState(
+          (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+            ?.training
+        );
         return addBulk(jobs);
       });
 
@@ -398,7 +418,9 @@ it.skipIf(!redisUrl).each([
         expect(await appendImage()).toMatchObject({ code: 200 });
       }
 
-      const round = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training;
+      const round = (
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      )?.training;
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(balance).not.toHaveBeenCalled();
       expect(recordedState).toHaveBeenCalledExactlyOnceWith(round);
@@ -417,7 +439,8 @@ it.skipIf(!redisUrl).each([
               { q: 'New chunk after recharge', size: 1 }
             ]);
             expect(
-              (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+              (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+                ?.training
             ).toBeUndefined();
           },
           { timeout: 8_000 }
@@ -480,8 +503,8 @@ it.skipIf(!redisUrl)(
       const { scope, root } = await createDatasetCollectionFixture();
       const capacityUsageId = String(new Types.ObjectId());
       const unpaidUsageId = String(new Types.ObjectId());
-      await MongoDatasetCollection.updateOne(
-        { _id: scope.collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(scope.collectionId) },
         {
           $set: {
             training: {
@@ -494,18 +517,23 @@ it.skipIf(!redisUrl)(
           }
         }
       );
-      const unpaidCollection = await MongoDatasetCollection.create({
-        teamId: scope.teamId,
-        tmbId: root.tmbId,
-        datasetId: scope.datasetId,
-        name: 'Resumable unpaid collection',
-        type: DatasetCollectionTypeEnum.file,
-        training: {
-          status: 'paused_unpaid',
-          pausedAt: new Date(),
-          usageId: unpaidUsageId,
-          revision: 1
-        }
+      const [unpaidCollection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(scope.teamId),
+            tmbId: String(root.tmbId),
+            datasetId: String(scope.datasetId),
+            name: 'Resumable unpaid collection',
+            nameSortKey: buildDatasetCollectionNameSortKey('Resumable unpaid collection'),
+            type: DatasetCollectionTypeEnum.file,
+            training: {
+              status: 'paused_unpaid',
+              pausedAt: new Date(),
+              usageId: unpaidUsageId,
+              revision: 1
+            }
+          }
+        ]
       });
       const [failedQa] = await datasetQaTrainingService.createMany({
         items: [
@@ -529,14 +557,18 @@ it.skipIf(!redisUrl)(
       ).toMatchObject({ code: 200 });
 
       // 容量仍满的集合保持 paused_capacity；积分恢复的集合转为 active 且其失败 QA 也被重置入队。
-      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      ).toMatchObject({
         training: {
           status: 'paused_capacity',
           usageId: capacityUsageId,
           parse: { status: 'active' }
         }
       });
-      expect(await MongoDatasetCollection.findById(unpaidCollection._id).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: unpaidCollection._id })
+      ).toMatchObject({
         training: { status: 'active', usageId: unpaidUsageId }
       });
       const retriedQa = await datasetQaTrainingService.findById({ id: String(failedQa._id) });

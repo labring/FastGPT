@@ -1,4 +1,6 @@
-import { MongoDatasetCollection } from '../schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionArchiveItemDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetData } from '../../data/schema';
 
@@ -16,23 +18,16 @@ export type DatasetArchiveImageFile = {
   imageId: string;
 };
 
-const archiveCollectionFields = '_id parentId name type fileId';
-const archiveCollectionPermissionFields = '_id datasetId tmbId parentId inheritPermission type';
-
 export type DatasetArchiveCollectionPermissionItem = Pick<
   DatasetCollectionSchemaType,
   '_id' | 'datasetId' | 'tmbId' | 'parentId' | 'inheritPermission' | 'type'
 >;
 
-const normalizeArchiveCollection = (collection: {
-  _id: unknown;
-  parentId?: unknown;
-  name: string;
-  type: string;
-  fileId?: string;
-}): DatasetArchiveCollection => ({
-  collectionId: String(collection._id),
-  parentId: collection.parentId ? String(collection.parentId) : null,
+const normalizeArchiveCollection = (
+  collection: DatasetCollectionArchiveItemDTO
+): DatasetArchiveCollection => ({
+  collectionId: collection._id,
+  parentId: collection.parentId,
   name: collection.name,
   type: collection.type,
   fileId: collection.fileId
@@ -48,17 +43,18 @@ export const findArchiveCollectionsByIds = async ({
   datasetId: string;
   collectionIds: string[];
 }) => {
-  const collections = await MongoDatasetCollection.find(
-    { teamId, datasetId, _id: { $in: collectionIds } },
-    archiveCollectionFields
-  ).lean();
+  const collections = await injectRepo(DatasetCollectionRepoToken).findArchiveItemsByIds({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionIds: collectionIds.map(String)
+  });
 
   return collections.map(normalizeArchiveCollection);
 };
 
 /**
  * 按可信团队和知识库边界流式读取一层子 Collection。
- * MongoDB cursor 使用固定批次拉取，调用方提前退出迭代时也会关闭服务端游标。
+ * 底层游标使用固定批次拉取，调用方提前退出迭代时也会关闭服务端游标。
  */
 export async function* iterateArchiveCollectionsByParentIds({
   teamId,
@@ -69,19 +65,14 @@ export async function* iterateArchiveCollectionsByParentIds({
   datasetId: string;
   parentIds: string[];
 }) {
-  const cursor = MongoDatasetCollection.find(
-    { teamId, datasetId, parentId: { $in: parentIds } },
-    archiveCollectionFields
-  )
-    .lean()
-    .cursor({ batchSize: 500 });
-
-  try {
-    for await (const collection of cursor) {
-      yield normalizeArchiveCollection(collection);
-    }
-  } finally {
-    await cursor.close().catch(() => undefined);
+  const iterator = injectRepo(DatasetCollectionRepoToken).iterateArchiveItemsByParentIds({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    parentIds: parentIds.map(String),
+    batchSize: 500
+  });
+  for await (const collection of iterator) {
+    yield normalizeArchiveCollection(collection);
   }
 }
 
@@ -137,8 +128,9 @@ export const findArchiveCollectionPermissionItems = ({
   teamId: string;
   datasetId: string;
   collectionIds: string[];
-}) =>
-  MongoDatasetCollection.find(
-    { teamId, datasetId, _id: { $in: collectionIds } },
-    archiveCollectionPermissionFields
-  ).lean<DatasetArchiveCollectionPermissionItem[]>();
+}): Promise<DatasetArchiveCollectionPermissionItem[]> =>
+  injectRepo(DatasetCollectionRepoToken).listPermissionItemsByIds({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    ids: collectionIds.map(String)
+  });

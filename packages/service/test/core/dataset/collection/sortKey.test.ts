@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionListFilter } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { isValidPinyinNameSortKey } from '@fastgpt/service/common/string/sortKey';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -88,7 +92,7 @@ describe('buildDatasetCollectionNameSortKey', () => {
   });
 });
 
-describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
+describe('DatasetCollection nameSortKey persistence and collectionQuery', () => {
   const createBase = () => ({
     teamId: new Types.ObjectId(),
     tmbId: new Types.ObjectId(),
@@ -97,33 +101,77 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
     type: DatasetCollectionTypeEnum.file
   });
 
-  it('keeps nameSortKey in sync across create, insertMany, updateOne ($set & top-level), and bulkRenameDatasetCollections', async () => {
+  const rawCollection = () => connectionMongo.connection.db!.collection('dataset_collections');
+
+  it('keeps nameSortKey in sync across createMany, updateMetadataById, and bulkRenameDatasetCollections', async () => {
     const base = createBase();
+    const repo = injectRepo(DatasetCollectionRepoToken);
+    const repoBase = {
+      teamId: String(base.teamId),
+      tmbId: String(base.tmbId),
+      datasetId: String(base.datasetId),
+      parentId: null,
+      type: base.type
+    };
 
-    const single = await MongoDatasetCollection.create({ ...base, name: '初始文档' });
-    expect(single.nameSortKey).toBe(buildDatasetCollectionNameSortKey('初始文档'));
+    const [single] = await repo.createMany({
+      items: [
+        {
+          ...repoBase,
+          name: '初始文档',
+          nameSortKey: buildDatasetCollectionNameSortKey('初始文档')
+        }
+      ]
+    });
+    expect(
+      (await rawCollection().findOne({ _id: new Types.ObjectId(single._id) }))?.nameSortKey
+    ).toBe(buildDatasetCollectionNameSortKey('初始文档'));
 
-    const inserted = await MongoDatasetCollection.insertMany([
-      { ...base, name: '批量文件A', apiFileId: 'api-a' },
-      { ...base, name: '批量文件B', apiFileId: 'api-b' }
-    ]);
-    expect(inserted.map((doc) => doc.nameSortKey)).toEqual([
+    const inserted = await repo.createMany({
+      items: [
+        {
+          ...repoBase,
+          name: '批量文件A',
+          nameSortKey: buildDatasetCollectionNameSortKey('批量文件A'),
+          apiFileId: 'api-a'
+        },
+        {
+          ...repoBase,
+          name: '批量文件B',
+          nameSortKey: buildDatasetCollectionNameSortKey('批量文件B'),
+          apiFileId: 'api-b'
+        }
+      ]
+    });
+    const insertedRaw = await rawCollection()
+      .find({ _id: { $in: inserted.map((doc) => new Types.ObjectId(doc._id)) } })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(insertedRaw.map((doc) => doc.nameSortKey)).toEqual([
       buildDatasetCollectionNameSortKey('批量文件A'),
       buildDatasetCollectionNameSortKey('批量文件B')
     ]);
 
-    await MongoDatasetCollection.updateOne({ _id: single._id }, { $set: { name: '安全手册' } });
-    expect((await MongoDatasetCollection.findById(single._id).lean())?.nameSortKey).toBe(
-      buildDatasetCollectionNameSortKey('安全手册')
-    );
+    await repo.updateMetadataById({
+      id: single._id,
+      name: '安全手册',
+      nameSortKey: buildDatasetCollectionNameSortKey('安全手册')
+    });
+    expect(
+      (await rawCollection().findOne({ _id: new Types.ObjectId(single._id) }))?.nameSortKey
+    ).toBe(buildDatasetCollectionNameSortKey('安全手册'));
 
-    // 顶层更新载荷（如 datasetParse 队列写回网页标题）
-    await MongoDatasetCollection.updateOne({ _id: single._id }, { name: '单据中心' });
-    expect((await MongoDatasetCollection.findById(single._id).lean())?.nameSortKey).toBe(
-      buildDatasetCollectionNameSortKey('单据中心')
-    );
+    // 改名同步双写（如 datasetParse 队列写回网页标题）
+    await repo.updateMetadataById({
+      id: single._id,
+      name: '单据中心',
+      nameSortKey: buildDatasetCollectionNameSortKey('单据中心')
+    });
+    expect(
+      (await rawCollection().findOne({ _id: new Types.ObjectId(single._id) }))?.nameSortKey
+    ).toBe(buildDatasetCollectionNameSortKey('单据中心'));
 
-    // Pro API 同步批量改名入口（绕过 Mongoose Hook，须显式双写）
+    // Pro API 同步批量改名入口（须显式双写 nameSortKey）
     const renameRes = await bulkRenameDatasetCollections({
       teamId: String(base.teamId),
       datasetId: String(base.datasetId),
@@ -134,11 +182,12 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
     });
     expect(renameRes.modifiedCount).toBe(2);
 
-    const renamed = await MongoDatasetCollection.find({
-      _id: { $in: [inserted[0]._id, inserted[1]._id] }
-    })
+    const renamed = await rawCollection()
+      .find({
+        _id: { $in: [new Types.ObjectId(inserted[0]._id), new Types.ObjectId(inserted[1]._id)] }
+      })
       .sort({ nameSortKey: 1 })
-      .lean();
+      .toArray();
     expect(renamed.map((doc) => ({ name: doc.name, key: doc.nameSortKey }))).toEqual([
       { name: '阿凡达', key: buildDatasetCollectionNameSortKey('阿凡达') },
       { name: '007说明', key: buildDatasetCollectionNameSortKey('007说明') }
@@ -146,36 +195,50 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
   });
 
   it('uses fg_dataset_col_parent_name_sort index without blocking SORT for both asc and desc, and falls back when unmigrated docs exist', async () => {
-    await MongoDatasetCollection.createIndexes();
+    const datasetCollectionDef = coreMongoCollections.find(
+      (col) => col.name === 'dataset_collections'
+    );
+    expect(datasetCollectionDef).toBeDefined();
+    await syncMongoCollectionIndexes({
+      client: connectionMongo,
+      collections: [datasetCollectionDef!]
+    });
     const base = createBase();
-    await MongoDatasetCollection.insertMany([
-      { ...base, name: '资料库' },
-      { ...base, name: 'Apple' },
-      { ...base, name: '安全规范' },
-      { ...base, name: '123报告' },
-      { ...base, name: '#置顶符号' }
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: ['资料库', 'Apple', '安全规范', '123报告', '#置顶符号'].map((name) => ({
+        teamId: String(base.teamId),
+        tmbId: String(base.tmbId),
+        datasetId: String(base.datasetId),
+        parentId: null,
+        type: base.type,
+        name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name)
+      }))
+    });
 
-    const match = {
+    const filter: DatasetCollectionListFilter = {
+      teamId: String(base.teamId),
+      datasetId: String(base.datasetId),
+      parentScope: { kind: 'root' }
+    };
+    const rawMatch = {
       teamId: base.teamId,
       datasetId: base.datasetId,
       parentId: null
     };
     const selectField = { _id: 1, name: 1 } as const;
 
-    expect(await hasUnmigratedDatasetCollectionSortKey(match)).toBe(false);
+    expect(await hasUnmigratedDatasetCollectionSortKey(filter)).toBe(false);
 
     const asc = await queryDatasetCollectionListPage({
-      match,
-      selectField,
+      filter,
       sortBy: 'name',
       sortOrder: 'asc',
       offset: 0,
       pageSize: 10
     });
     const desc = await queryDatasetCollectionListPage({
-      match,
-      selectField,
+      filter,
       sortBy: 'name',
       sortOrder: 'desc',
       offset: 0,
@@ -188,7 +251,8 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
 
     // 验证正向与严格逆序扫描均命中 fg_dataset_col_parent_name_sort 且无阻塞排序
     for (const dir of [1, -1] as const) {
-      const explain = await MongoDatasetCollection.find(match, selectField)
+      const explain = await rawCollection()
+        .find(rawMatch, { projection: selectField })
         .sort({ nameSortKey: dir, _id: dir })
         .limit(10)
         .explain('queryPlanner');
@@ -199,7 +263,7 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
     }
 
     // 写入一条缺失 nameSortKey 的存量记录，验证过渡探测触发旧 lower(name) 回落排序
-    await MongoDatasetCollection.collection.insertOne({
+    await rawCollection().insertOne({
       _id: new Types.ObjectId(),
       teamId: base.teamId,
       tmbId: base.tmbId,
@@ -211,11 +275,10 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
       updateTime: new Date()
     });
 
-    expect(await hasUnmigratedDatasetCollectionSortKey(match)).toBe(true);
+    expect(await hasUnmigratedDatasetCollectionSortKey(filter)).toBe(true);
 
     const fallbackAsc = await queryDatasetCollectionListPage({
-      match,
-      selectField,
+      filter,
       sortBy: 'name',
       sortOrder: 'asc',
       offset: 0,
@@ -234,8 +297,7 @@ describe('DatasetCollection nameSortKey hooks and collectionQuery', () => {
     // 空权限结果集直接短路
     expect(
       await queryDatasetCollectionListPage({
-        match: { ...match, _id: { $in: [] } },
-        selectField,
+        filter: { ...filter, allowedCollectionIds: [] },
         sortBy: 'name',
         sortOrder: 'asc',
         offset: 0,

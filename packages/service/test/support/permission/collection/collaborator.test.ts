@@ -4,8 +4,9 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDoc
@@ -29,13 +30,18 @@ const createManagedCollection = async ({ permissionSync }: { permissionSync: boo
       }
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    teamId,
-    datasetId: dataset._id,
-    tmbId,
-    name: 'file',
-    type: DatasetCollectionTypeEnum.file,
-    inheritPermission: false
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId: String(dataset._id),
+        tmbId,
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.file,
+        inheritPermission: false
+      }
+    ]
   });
   await insertResourcePermissionDoc({
     teamId,

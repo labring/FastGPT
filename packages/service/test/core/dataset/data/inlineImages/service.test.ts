@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 
@@ -61,7 +61,8 @@ describe('normalizeDatasetDataImages', () => {
       minioKey: key
     });
     expect(
-      (await MongoDatasetCollection.findById(scope.collectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+        ?.chunkImagePrefixId
     ).toBe(scope.collectionId);
   });
 
@@ -79,7 +80,8 @@ describe('normalizeDatasetDataImages', () => {
     });
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(
-      (await MongoDatasetCollection.findById(scope.collectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+        ?.chunkImagePrefixId
     ).toBeUndefined();
   });
 
@@ -152,7 +154,8 @@ describe('normalizeDatasetDataImages', () => {
     ).rejects.toThrow('at most 3 inline images');
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(
-      (await MongoDatasetCollection.findById(scope2.collectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope2.collectionId }))
+        ?.chunkImagePrefixId
     ).toBeUndefined();
 
     // 编辑已有 3 张受管内联图的数据再追加第 4 张新图时也应被预检拒绝
@@ -217,7 +220,8 @@ describe('normalizeDatasetDataImages', () => {
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     expect(
-      (await MongoDatasetCollection.findById(scope.collectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+        ?.chunkImagePrefixId
     ).toBeUndefined();
   });
 });

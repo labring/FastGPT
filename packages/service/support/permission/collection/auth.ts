@@ -8,10 +8,9 @@ import {
 import { Permission } from '@fastgpt/global/support/permission/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
@@ -70,7 +69,7 @@ export async function getCollectionPermissionMap({
   groupIds,
   orgIds
 }: {
-  collections: CollectionPermissionItemType[];
+  collections: Pick<DatasetCollectionSchemaType, '_id'>[];
   tmbId: string;
   teamId: string;
   groupIds: string[];
@@ -270,10 +269,11 @@ export async function resolveReadableCollectionIds({
   }
 
   // 加载目标 dataset 下全部 file collection 最小字段（folder 无 chunk，不参与召回过滤）
-  const collections = await MongoDatasetCollection.find(
-    { teamId, datasetId: { $in: datasetIds }, type: { $ne: DatasetCollectionTypeEnum.folder } },
-    '_id datasetId tmbId parentId inheritPermission type'
-  ).lean<CollectionPermissionItemType[]>();
+  const collections = await injectRepo(DatasetCollectionRepoToken).listPermissionItems({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String),
+    excludeFolder: true
+  });
   if (collections.length === 0) return undefined;
 
   const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({

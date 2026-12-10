@@ -3,8 +3,9 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { getFakeUsers } from '@test/datas/users';
@@ -67,19 +68,27 @@ describe.sequential('embeddingRecall collection permission re-check', () => {
     const dataset = await createDataset(owner);
     const datasetId = String(dataset._id);
 
-    const readableCollection = await MongoDatasetCollection.create({
-      teamId,
-      tmbId: owner.tmbId,
-      datasetId,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'readable-collection'
-    });
-    const hiddenCollection = await MongoDatasetCollection.create({
-      teamId,
-      tmbId: owner.tmbId,
-      datasetId,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'hidden-collection'
+    const [readableCollection, hiddenCollection] = await injectRepo(
+      DatasetCollectionRepoToken
+    ).createMany({
+      items: [
+        {
+          teamId,
+          tmbId: String(owner.tmbId),
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'readable-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('readable-collection')
+        },
+        {
+          teamId,
+          tmbId: String(owner.tmbId),
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'hidden-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('hidden-collection')
+        }
+      ]
     });
 
     const readableData = await MongoDatasetData.create({

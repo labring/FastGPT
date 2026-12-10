@@ -18,6 +18,7 @@ import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
+import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
@@ -83,6 +84,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatSettingMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
+  datasetCollectionMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
   datasetQaTrainingMongoCollection,

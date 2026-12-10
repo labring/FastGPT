@@ -7,8 +7,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   insertResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -19,6 +21,15 @@ import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestPa
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
+
+const createCollectionDoc = async (
+  item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>
+) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
 
 describe('collection listV2 permission', () => {
   it('returns owner permission for the team owner on a collection owned by another member', async () => {
@@ -34,11 +45,11 @@ describe('collection listV2 permission', () => {
         collectionPermissionEnabled: true
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'owned-by-member',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(member.tmbId),
       datasetId: dataset._id
     });
 
@@ -79,11 +90,11 @@ describe('collection listV2 permission', () => {
         }
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'owned-by-member',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(member.tmbId),
       datasetId: dataset._id
     });
     await insertResourcePermissionDocs([
@@ -131,11 +142,11 @@ describe('collection listV2 permission', () => {
         collectionPermissionEnabled: true
       }
     });
-    const collection = await MongoDatasetCollection.create({
+    const collection = await createCollectionDoc({
       name: 'no-acl-for-root',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id
     });
 
@@ -171,14 +182,19 @@ describe('collection listV2 navigation folders', () => {
       name: string,
       type: DatasetCollectionTypeEnum,
       parentId: string | null,
-      extra: Record<string, unknown> = {}
+      extra: Partial<
+        Omit<
+          CreateDatasetCollectionWriteInput,
+          'name' | 'nameSortKey' | 'type' | 'parentId' | 'teamId' | 'tmbId' | 'datasetId'
+        >
+      > = {}
     ) =>
-      MongoDatasetCollection.create({
+      createCollectionDoc({
         name,
         type,
         parentId,
-        teamId: users.owner.teamId,
-        tmbId: users.owner.tmbId,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
         datasetId: dataset._id,
         ...extra
       });
@@ -282,12 +298,20 @@ describe('collection listV2 sort', () => {
         agentModel: 'test'
       }
     });
-    const createCollection = (name: string, extra: Record<string, unknown> = {}) =>
-      MongoDatasetCollection.create({
+    const createCollection = (
+      name: string,
+      extra: Partial<
+        Omit<
+          CreateDatasetCollectionWriteInput,
+          'name' | 'nameSortKey' | 'type' | 'teamId' | 'tmbId' | 'datasetId'
+        >
+      > = {}
+    ) =>
+      createCollectionDoc({
         name,
         type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
         datasetId: dataset._id,
         ...extra
       });
@@ -377,7 +401,11 @@ describe('collection listV2 sort', () => {
     );
 
     // 改名后 nameSortKey 自动同步，排序立即更新
-    await MongoDatasetCollection.updateOne({ _id: renamedDoc._id }, { $set: { name: '阿凡达' } });
+    await injectRepo(DatasetCollectionRepoToken).updateMetadataById({
+      id: renamedDoc._id,
+      name: '阿凡达',
+      nameSortKey: buildDatasetCollectionNameSortKey('阿凡达')
+    });
     expect((await list({ sortBy: 'name', sortOrder: 'asc' })).map((item) => item.name)[0]).toBe(
       '阿凡达'
     );
@@ -396,8 +424,8 @@ describe('collection listV2 sort', () => {
     await createCollection('安全规范');
     await createCollection('Apple');
 
-    // 绕过 Mongoose 写入缺失 nameSortKey 的存量集合
-    await MongoDatasetCollection.collection.insertOne({
+    // 绕过仓储写入缺失 nameSortKey 的存量集合
+    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
       _id: new Types.ObjectId(),
       teamId: new Types.ObjectId(root.teamId),
       tmbId: new Types.ObjectId(root.tmbId),
@@ -536,11 +564,11 @@ describe('collection listV2 sort', () => {
       }
     });
     const create = (name: string) =>
-      MongoDatasetCollection.create({
+      createCollectionDoc({
         name,
         type: DatasetCollectionTypeEnum.file,
-        teamId: users.owner.teamId,
-        tmbId: users.owner.tmbId,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
         datasetId: dataset._id
       });
     const readable = await create('readable');
@@ -585,22 +613,22 @@ describe('collection listV2 sort', () => {
 
   it('projects apiFileId and syncChildren for API dataset collections', async () => {
     const { root, dataset } = await createFixture();
-    const pausedDir = await MongoDatasetCollection.create({
+    const pausedDir = await createCollectionDoc({
       name: 'paused-dir',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'remote-dir-paused',
       syncChildren: false,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
       datasetId: dataset._id
     });
-    const activeDir = await MongoDatasetCollection.create({
+    const activeDir = await createCollectionDoc({
       name: 'active-dir',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'remote-dir-active',
       syncChildren: true,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
       datasetId: dataset._id
     });
 
@@ -635,31 +663,31 @@ describe('collection listV2 sort', () => {
       }
     );
 
-    const sentinel = await MongoDatasetCollection.create({
+    const sentinel = await createCollectionDoc({
       name: 'ROOT_FOLDER',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'SYSTEM_ROOT',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
       datasetId: dataset._id
     });
-    const topFolder = await MongoDatasetCollection.create({
+    const topFolder = await createCollectionDoc({
       name: 'top-folder',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-top',
       apiFileParentId: 'SYSTEM_ROOT',
       parentId: sentinel._id,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
       datasetId: dataset._id
     });
-    const directRootFile = await MongoDatasetCollection.create({
+    const directRootFile = await createCollectionDoc({
       name: 'direct-root-file',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'doc-root',
       parentId: null,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
       datasetId: dataset._id
     });
 
@@ -711,24 +739,24 @@ describe('collection listV2 sort', () => {
       permission: ReadPermissionVal
     });
 
-    const sentinel = await MongoDatasetCollection.create({
+    const sentinel = await createCollectionDoc({
       name: 'ROOT_FOLDER',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'SYSTEM_ROOT',
       inheritPermission: true,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id
     });
-    const topFolder = await MongoDatasetCollection.create({
+    const topFolder = await createCollectionDoc({
       name: 'acl-top-folder',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-top',
       apiFileParentId: 'SYSTEM_ROOT',
       parentId: sentinel._id,
       inheritPermission: false,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
       datasetId: dataset._id
     });
     await insertResourcePermissionDoc({

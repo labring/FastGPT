@@ -5,10 +5,11 @@ import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getRootUser } from '@test/datas/users';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
@@ -35,12 +36,17 @@ const createContext = async () => {
       agentModelId: getModelTestDefaults().llm!.modelId
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'collection',
-    type: DatasetCollectionTypeEnum.file,
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    datasetId: dataset._id
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('collection'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id)
+      }
+    ]
   });
 
   return { root, dataset, collection };
@@ -149,7 +155,9 @@ describe('rebuild paths skip pending index data', () => {
     expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    expect(await MongoDatasetCollection.findById(collection._id).lean()).toMatchObject({
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).toMatchObject({
       training: { status: 'active', usageId: expect.any(String) }
     });
     expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);

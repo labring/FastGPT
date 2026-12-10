@@ -6,7 +6,7 @@ import {
   DatasetCollectionTypeEnum,
   DatasetCollectionSyncResultEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   createCollections,
   bulkInsertFolderCollections,
@@ -19,9 +19,10 @@ import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -79,7 +80,9 @@ describe('create collection parent checks', () => {
     });
     expect(result.collectionIds).toHaveLength(1);
 
-    const file = await MongoDatasetCollection.findById(result.collectionIds[0]).lean();
+    const file = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: result.collectionIds[0]
+    });
     expect(String(file?.parentId)).toBe(String(parentId));
     // 远端读取前的快照没有目录；此时首次写入图片也必须被后续同步重建继承。
     expect(file?.chunkImagePrefixId).toBeUndefined();
@@ -91,10 +94,12 @@ describe('create collection parent checks', () => {
     expect(await syncCollection({ ...file!, hashRawText: 'old-hash', dataset })).toBe(
       DatasetCollectionSyncResultEnum.success
     );
-    const synced = await MongoDatasetCollection.findOne({
-      apiFileId: 'file-20',
-      name: 'synced-file'
-    }).lean();
+    const synced = (
+      await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: String(scope.teamId),
+        datasetId: scope.datasetId
+      })
+    ).find((item) => item.apiFileId === 'file-20' && item.name === 'synced-file');
     expect(String(synced?.parentId)).toBe(String(parentId));
     expect(String(synced?._id)).not.toBe(String(file!._id));
     expect(synced?.chunkImagePrefixId).toBe(String(file!._id));
@@ -120,7 +125,7 @@ describe('create collection parent checks', () => {
       })
     ).rejects.toBe(CommonErrEnum.folderDepthLimit);
     expect(
-      await MongoDatasetCollection.countDocuments({
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
         name: { $in: ['mixed-external', 'mixed-manual'] }
       })
     ).toBe(0);
@@ -151,13 +156,24 @@ describe('create collection parent checks', () => {
       ]
     });
     expect(overflow).toEqual({ successApiFileIds: [], failedApiFileIds: ['folder-21'] });
-    expect(await MongoDatasetCollection.countDocuments({ _id: overflowId })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .countDocuments({ _id: overflowId })
+    ).toBe(0);
     // 模拟已有的超深脏数据：不能在第 21 层继续补建外部正文。
-    const historical = await MongoDatasetCollection.create({
-      ...scope,
-      name: 'historical-21',
-      type: DatasetCollectionTypeEnum.folder,
-      parentId
+    const [historical] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(scope.teamId),
+          tmbId: String(scope.tmbId),
+          datasetId: scope.datasetId,
+          name: 'historical-21',
+          nameSortKey: buildDatasetCollectionNameSortKey('historical-21'),
+          type: DatasetCollectionTypeEnum.folder,
+          parentId: parentId ? String(parentId) : null
+        }
+      ]
     });
     await expect(
       createApiFileCollectionsBatch({
@@ -166,18 +182,30 @@ describe('create collection parent checks', () => {
         createCollectionParams
       })
     ).rejects.toBe(CommonErrEnum.folderDepthLimit);
-    expect(await MongoDatasetCollection.countDocuments({ apiFileId: 'file-21' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .countDocuments({ apiFileId: 'file-21' })
+    ).toBe(0);
   });
 
   it('enforces depth for generic and shared folder creation, and allows a leaf at the boundary', async () => {
     const { owner, scope } = await fixture();
     let parentId: string | null = null;
     for (let i = 0; i < getTestInstanceConfig().resource.maxFolderDepth - 1; i++) {
-      const folder: { _id: unknown } = await MongoDatasetCollection.create({
-        ...scope,
-        name: `level-${i}`,
-        type: DatasetCollectionTypeEnum.folder,
-        parentId
+      const name = `level-${i}`;
+      const [folder] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(scope.teamId),
+            tmbId: String(scope.tmbId),
+            datasetId: scope.datasetId,
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
+            type: DatasetCollectionTypeEnum.folder,
+            parentId
+          }
+        ]
       });
       parentId = String(folder._id);
     }
@@ -215,7 +243,11 @@ describe('create collection parent checks', () => {
     await expect(createCollections({ collections: [props] })).rejects.toBe(
       CommonErrEnum.folderDepthLimit
     );
-    expect(await MongoDatasetCollection.countDocuments({ name: 'overflow' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .countDocuments({ name: 'overflow' })
+    ).toBe(0);
     const leaf = await Call(createHandler, {
       auth: owner,
       body: { ...props, name: 'leaf', type: DatasetCollectionTypeEnum.virtual }
@@ -234,11 +266,18 @@ describe('create collection parent checks', () => {
         ]
       })
     );
-    const historical = await MongoDatasetCollection.create({
-      ...scope,
-      name: 'historical-deep-folder',
-      type: DatasetCollectionTypeEnum.folder,
-      parentId: last.data
+    const [historical] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(scope.teamId),
+          tmbId: String(scope.tmbId),
+          datasetId: scope.datasetId,
+          name: 'historical-deep-folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('historical-deep-folder'),
+          type: DatasetCollectionTypeEnum.folder,
+          parentId: String(last.data)
+        }
+      ]
     });
     const deepLeaf = await Call(createHandler, {
       auth: owner,
@@ -250,21 +289,31 @@ describe('create collection parent checks', () => {
       }
     });
     expect(deepLeaf.error).toBe(CommonErrEnum.folderDepthLimit);
-    expect(await MongoDatasetCollection.countDocuments({ name: 'invalid-deep-leaf' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .countDocuments({ name: 'invalid-deep-leaf' })
+    ).toBe(0);
   });
 
   it.each(['type', 'dataset'] as const)(
     'rejects an invalid %s parent in shared persistence',
     async (mismatch) => {
       const { owner, scope } = await fixture();
-      const parent = await MongoDatasetCollection.create({
-        ...scope,
-        name: 'parent',
-        type:
-          mismatch === 'type'
-            ? DatasetCollectionTypeEnum.virtual
-            : DatasetCollectionTypeEnum.folder,
-        ...(mismatch === 'dataset' ? { datasetId: new Types.ObjectId() } : {})
+      const [parent] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(scope.teamId),
+            tmbId: String(scope.tmbId),
+            datasetId: mismatch === 'dataset' ? String(new Types.ObjectId()) : scope.datasetId,
+            name: 'parent',
+            nameSortKey: buildDatasetCollectionNameSortKey('parent'),
+            type:
+              mismatch === 'type'
+                ? DatasetCollectionTypeEnum.virtual
+                : DatasetCollectionTypeEnum.folder
+          }
+        ]
       });
       const props = {
         ...scope,
@@ -277,7 +326,11 @@ describe('create collection parent checks', () => {
       await expect(createCollections({ collections: [props] })).rejects.toBe(
         CommonErrEnum.invalidParams
       );
-      expect(await MongoDatasetCollection.countDocuments({ name: 'invalid' })).toBe(0);
+      expect(
+        await connectionMongo.connection
+          .db!.collection('dataset_collections')
+          .countDocuments({ name: 'invalid' })
+      ).toBe(0);
     }
   );
 });

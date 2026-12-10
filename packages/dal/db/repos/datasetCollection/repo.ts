@@ -1,23 +1,11 @@
 import { defineRepoToken } from '../../container';
-import type {
-  DatasetCollectionApiSyncRepository,
-  DatasetCollectionSearchRepository
-} from './repo.type';
-import {
-  MongoDatasetCollectionApiSyncRepository,
-  MongoDatasetCollectionSearchRepository
-} from './mongo/repo';
+import type { DatasetCollectionRepository } from './repo.type';
+import { MongoDatasetCollectionRepository } from './mongo/repo';
 
-/** DatasetCollection API 同步仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const DatasetCollectionApiSyncRepoToken =
-  defineRepoToken<DatasetCollectionApiSyncRepository>('DatasetCollectionApiSyncRepository', {
-    mongo: (runtime) => new MongoDatasetCollectionApiSyncRepository(runtime)
-  });
-
-/** DatasetCollection 检索只读仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const DatasetCollectionSearchRepoToken = defineRepoToken<DatasetCollectionSearchRepository>(
-  'DatasetCollectionSearchRepository',
+/** DatasetCollection 领域仓储 DI Token（当前仅提供 MongoDB 实现）。 */
+export const DatasetCollectionRepoToken = defineRepoToken<DatasetCollectionRepository>(
+  'DatasetCollectionRepository',
   {
-    mongo: (runtime) => new MongoDatasetCollectionSearchRepository(runtime)
+    mongo: (runtime) => new MongoDatasetCollectionRepository(runtime)
   }
 );

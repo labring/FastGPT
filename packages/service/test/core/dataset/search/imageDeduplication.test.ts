@@ -12,8 +12,9 @@ import type {
 import type { SearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 
 const { getVectorsMock, recallMock, rerankMock, previewMock } = vi.hoisted(() => ({
@@ -80,13 +81,18 @@ const arrangeSearch = async (candidates: StoredCandidate[]) => {
     }
   });
   const datasetId = String(dataset._id);
-  const collection = await MongoDatasetCollection.create({
-    teamId,
-    tmbId,
-    datasetId,
-    name: 'Catalogue source',
-    type: DatasetCollectionTypeEnum.file,
-    fileId: 'catalogue-file'
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Catalogue source',
+        nameSortKey: buildDatasetCollectionNameSortKey('Catalogue source'),
+        type: DatasetCollectionTypeEnum.file,
+        fileId: 'catalogue-file'
+      }
+    ]
   });
   const collectionId = String(collection._id);
   const rows = await MongoDatasetData.create(

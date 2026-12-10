@@ -56,7 +56,8 @@ import {
   getAppVersionCollection,
   updateOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -518,12 +519,18 @@ describe('replace team model references', () => {
           chunkSettings: { imageIndex: true }
         }
       });
-      const collection = await MongoDatasetCollection.create({
-        ...actor,
-        datasetId: dataset._id,
-        name,
-        imageIndex: true,
-        type: DatasetCollectionTypeEnum.file
+      const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(actor.teamId),
+            tmbId: String(actor.tmbId),
+            datasetId: String(dataset._id),
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
+            imageIndex: true,
+            type: DatasetCollectionTypeEnum.file
+          }
+        ]
       });
       const data = await MongoDatasetData.create({
         ...actor,
@@ -556,7 +563,7 @@ describe('replace team model references', () => {
       chunkSettings: { imageIndex: true }
     });
     await expect(
-      MongoDatasetCollection.findById(ready.collection._id).lean()
+      injectRepo(DatasetCollectionRepoToken).findById({ id: ready.collection._id })
     ).resolves.toMatchObject({
       imageIndex: true,
       training: { status: 'active', usageId: expect.any(String) }

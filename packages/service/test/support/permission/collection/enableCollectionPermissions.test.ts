@@ -7,10 +7,12 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { datasetCollectionResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/collection/service';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import {
   countResourcePermissionDocs,
@@ -74,14 +76,19 @@ const createCollection = async ({
   inheritPermission?: boolean;
 }) =>
   mongoSessionRun(async (session) => {
-    const collection = await MongoDatasetCollection.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      datasetId,
-      type,
-      name,
-      ...(parentId ? { parentId } : {}),
-      inheritPermission
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId,
+          type,
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          ...(parentId ? { parentId } : {}),
+          inheritPermission
+        }
+      ]
     });
     await createCollectionPermission({
       resource: {
@@ -305,7 +312,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
           parentId: null,
           inheritPermission: false
         },
-        resourceModel: MongoDatasetCollection,
+        resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.collection,
         oldCollaborators: await collectionClbs(teamId, independentFolderId),
         newCollaborators: [
@@ -353,12 +360,17 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
   it('removes stale ACL records before rebuilding an inheriting collection', async () => {
     const users = await getFakeUsers(2);
     const dataset = await createDataset({ user: users.owner });
-    const collection = await MongoDatasetCollection.create({
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      datasetId: dataset._id,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'legacy-with-stale-acl'
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.owner.tmbId),
+          datasetId: String(dataset._id),
+          type: DatasetCollectionTypeEnum.file,
+          name: 'legacy-with-stale-acl',
+          nameSortKey: buildDatasetCollectionNameSortKey('legacy-with-stale-acl')
+        }
+      ]
     });
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
@@ -385,13 +397,18 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
     const dataset = await createDataset({ user: users.owner });
     // 防御性场景：存量数据可能残留独立态 collection（关闭态写路径不会再产生）。
     // 直接建库绕过 createCollectionPermission，模拟「独立态有自定义 ACL 但缺 owner 行」。
-    const independent = await MongoDatasetCollection.create({
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      datasetId: dataset._id,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'independent-without-owner-acl',
-      inheritPermission: false
+    const [independent] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.owner.tmbId),
+          datasetId: String(dataset._id),
+          type: DatasetCollectionTypeEnum.file,
+          name: 'independent-without-owner-acl',
+          nameSortKey: buildDatasetCollectionNameSortKey('independent-without-owner-acl'),
+          inheritPermission: false
+        }
+      ]
     });
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
@@ -407,7 +424,9 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
     });
 
     // 独立态保持独立、自定义 ACL 不被清除，owner 行由启用补齐
-    await expect(MongoDatasetCollection.findById(independent._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: independent._id })
+    ).resolves.toMatchObject({
       inheritPermission: false
     });
     await expect(
@@ -429,10 +448,12 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
       datasetId: String(dataset._id),
       name: 'orphan'
     });
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { parentId: new Types.ObjectId() } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        { $set: { parentId: new Types.ObjectId() } }
+      );
 
     await expect(
       enableDatasetCollectionPermissions({
@@ -459,17 +480,18 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
       name: 'folder-b',
       type: DatasetCollectionTypeEnum.folder
     });
-    await MongoDatasetCollection.updateMany(
-      { _id: { $in: [folderA._id, folderB._id] } },
+    const rawCollections = connectionMongo.connection.db!.collection('dataset_collections');
+    await rawCollections.updateMany(
+      { _id: { $in: [new Types.ObjectId(folderA._id), new Types.ObjectId(folderB._id)] } },
       { $set: { parentId: null } }
     );
-    await MongoDatasetCollection.updateOne(
-      { _id: folderA._id },
-      { $set: { parentId: folderB._id } }
+    await rawCollections.updateOne(
+      { _id: new Types.ObjectId(folderA._id) },
+      { $set: { parentId: new Types.ObjectId(folderB._id) } }
     );
-    await MongoDatasetCollection.updateOne(
-      { _id: folderB._id },
-      { $set: { parentId: folderA._id } }
+    await rawCollections.updateOne(
+      { _id: new Types.ObjectId(folderB._id) },
+      { $set: { parentId: new Types.ObjectId(folderA._id) } }
     );
 
     await expect(
@@ -507,13 +529,18 @@ describe.sequential('disableDatasetCollectionPermissions', () => {
       parentId: String(rootFolder._id)
     });
     // 独立态 collection：关闭必须把全部 collection（含独立态）清理回继承态
-    const independent = await MongoDatasetCollection.create({
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      datasetId: dataset._id,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'independent',
-      inheritPermission: false
+    const [independent] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.owner.tmbId),
+          datasetId: String(dataset._id),
+          type: DatasetCollectionTypeEnum.file,
+          name: 'independent',
+          nameSortKey: buildDatasetCollectionNameSortKey('independent'),
+          inheritPermission: false
+        }
+      ]
     });
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
@@ -529,7 +556,9 @@ describe.sequential('disableDatasetCollectionPermissions', () => {
 
     await enableDatasetCollectionPermissions({ teamId, datasetId });
     expect(await datasetSwitchState(datasetId)).toBe(true);
-    await expect(MongoDatasetCollection.findById(independent._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: independent._id })
+    ).resolves.toMatchObject({
       inheritPermission: false
     });
 
@@ -538,7 +567,9 @@ describe.sequential('disableDatasetCollectionPermissions', () => {
     // 关闭态无残留：全部 collection ACL 行被清除
     await expect(countCollectionAclRows(teamId, collectionIds)).resolves.toBe(0);
     for (const collectionId of collectionIds) {
-      await expect(MongoDatasetCollection.findById(collectionId).lean()).resolves.toMatchObject({
+      await expect(
+        injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+      ).resolves.toMatchObject({
         inheritPermission: true
       });
     }

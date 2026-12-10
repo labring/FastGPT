@@ -1,20 +1,16 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import { Types } from '@fastgpt/service/common/mongo';
-import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   getReadableCollectionIds,
   type CollectionPermissionItemType
 } from '@fastgpt/service/support/permission/collection/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
-
-/** 解析 Collection 可见性所需的最小字段。 */
-export const collectionVisibilityFields = '_id type parentId tmbId inheritPermission datasetId';
 
 /**
  * 加载一个知识库内全部 Collection 的权限解析字段。
@@ -26,15 +22,12 @@ export const findDatasetCollectionsForVisibility = async ({
 }: {
   teamId: string;
   datasetId: string;
-}) =>
-  MongoDatasetCollection.find(
-    {
-      teamId: new Types.ObjectId(teamId),
-      datasetId: new Types.ObjectId(datasetId)
-    },
-    collectionVisibilityFields,
-    { ...readFromSecondary }
-  ).lean<CollectionPermissionItemType[]>();
+}): Promise<CollectionPermissionItemType[]> =>
+  injectRepo(DatasetCollectionRepoToken).listPermissionItems({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    useReadReplica: true
+  });
 
 /**
  * 计算 currentFolderId 下的可见直接子级。

@@ -4,6 +4,7 @@ import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/traini
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import {
   CollectionTrainingStatusEnum,
@@ -11,7 +12,6 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as trainingProgress from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -58,7 +58,8 @@ async function createIndexDocument() {
         }
       }),
     detail: () => Call(detailHandler, { auth: root, query: { id: collectionId } }),
-    training: async () => (await MongoDatasetCollection.findById(collectionId).lean())?.training,
+    training: async () =>
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training,
     countPending: () =>
       MongoDatasetData.countDocuments({
         collectionId,

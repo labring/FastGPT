@@ -3,10 +3,11 @@ import handler, {
   type deleteTrainingDataResponse
 } from '@/pages/api/core/dataset/training/deleteTrainingData';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { Types } from '@fastgpt/service/common/mongo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mockVectorDelete, resetVectorMocks } from '@test/mocks/common/vector';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
@@ -35,6 +36,9 @@ const activeRound = () => ({
   revision: 1
 });
 
+const getDatasetCollectionsRaw = () =>
+  connectionMongo.connection.db!.collection('dataset_collections');
+
 describe('delete training data test', () => {
   beforeEach(() => {
     resetVectorMocks();
@@ -46,7 +50,10 @@ describe('delete training data test', () => {
 
   it('should delete training data', async () => {
     const { root, dataset, collection } = await createDatasetCollectionFixture();
-    await collection.updateOne({ $set: { training: activeRound() } });
+    await getDatasetCollectionsRaw().updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      { $set: { training: activeRound() } }
+    );
     const trainingData = await MongoDatasetData.create({
       teamId: root.teamId,
       tmbId: root.tmbId,
@@ -126,22 +133,28 @@ describe('delete training data test', () => {
         }
       })
     ]);
-    const [collection, foreignCollection] = await Promise.all([
-      MongoDatasetCollection.create({
-        name: 'test',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id
-      }),
-      MongoDatasetCollection.create({
-        name: 'foreign',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: foreignDataset._id
-      })
-    ]);
+    const [collection, foreignCollection] = await injectRepo(DatasetCollectionRepoToken).createMany(
+      {
+        items: [
+          {
+            name: 'test',
+            nameSortKey: buildDatasetCollectionNameSortKey('test'),
+            type: DatasetCollectionTypeEnum.file,
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            datasetId: String(dataset._id)
+          },
+          {
+            name: 'foreign',
+            nameSortKey: buildDatasetCollectionNameSortKey('foreign'),
+            type: DatasetCollectionTypeEnum.file,
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            datasetId: String(foreignDataset._id)
+          }
+        ]
+      }
+    );
     const foreignTrainingData = await MongoDatasetData.create({
       teamId: root.teamId,
       tmbId: root.tmbId,
@@ -192,7 +205,10 @@ describe('delete training data test', () => {
         ],
         synonymRebuildingVersion: 2
       });
-      await collection.updateOne({ $set: { training: activeRound() } });
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        { $set: { training: activeRound() } }
+      );
 
       // 清理失败时 Mongo 事务回滚，保留任务和数据供用户再次处理。
       mockVectorDelete.mockRejectedValue(new Error('vector cleanup failed'));
@@ -255,7 +271,10 @@ describe('delete training data test', () => {
       indexStatus: DatasetDataIndexStageEnum.index
     });
     const round = activeRound();
-    await collection.updateOne({ $set: { training: { ...round, runId: 'first-run' } } });
+    await getDatasetCollectionsRaw().updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      { $set: { training: { ...round, runId: 'first-run' } } }
+    );
     const cancel = (dataId: string) =>
       Call(handler, { auth: root, body: { collectionId: collection._id, dataId } });
 
@@ -271,7 +290,9 @@ describe('delete training data test', () => {
     expect(mockVectorDelete).not.toHaveBeenCalled();
 
     // 仍有兄弟待处理分块时，本轮保持活跃并清除旧 runId。
-    const withSibling = await MongoDatasetCollection.findById(collection._id).lean();
+    const withSibling = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
+    });
     expect(withSibling?.training).toMatchObject({ ...round, revision: 2 });
     expect(withSibling?.training).not.toHaveProperty('runId');
 
@@ -296,15 +317,22 @@ describe('delete training data test', () => {
     });
 
     // 另一轮 Worker 已领取同一文档中的其他分块，重复取消保持幂等且不干扰 runId。
-    await collection.updateOne({
-      $set: { 'training.runId': 'next-run' },
-      $inc: { 'training.revision': 1 }
+    await getDatasetCollectionsRaw().updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      {
+        $set: { 'training.runId': 'next-run' },
+        $inc: { 'training.revision': 1 }
+      }
+    );
+    const beforeRepeat = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
     });
-    const beforeRepeat = await MongoDatasetCollection.findById(collection._id).lean();
     const writeAudit = vi.spyOn(auditUtil, 'addAuditLog');
     try {
       expect(await cancel(String(data._id))).toMatchObject({ code: 200 });
-      expect(await MongoDatasetCollection.findById(collection._id).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+      ).toMatchObject({
         training: {
           ...round,
           runId: 'next-run',
@@ -319,7 +347,7 @@ describe('delete training data test', () => {
     // 取消最后一个待处理分块后，本轮训练状态关账清空。
     expect(await cancel(String(sibling._id))).toMatchObject({ code: 200 });
     expect(
-      (await MongoDatasetCollection.findById(collection._id).lean())?.training
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id }))?.training
     ).toBeUndefined();
   });
 });

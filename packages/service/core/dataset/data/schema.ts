@@ -5,7 +5,6 @@ import {
   TeamCollectionName,
   TeamMemberCollectionName
 } from '@fastgpt/global/support/user/team/constant';
-import { DatasetColCollectionName } from '../collection/schema';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum,
@@ -14,6 +13,7 @@ import {
 import { serviceEnv } from '../../../env';
 
 const DatasetCollectionName = 'datasets';
+const DatasetColCollectionName = 'dataset_collections';
 export const DatasetDataCollectionName = 'dataset_datas';
 
 const indexFields = {

@@ -13,13 +13,14 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
@@ -132,7 +133,9 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
   const malformed = await push('Chunk with an invalid bill ID', { billId: 'not-an-id' });
   expect(malformed.error).toMatchObject({ statusCode: 400 });
   expect(await detail()).toMatchObject({ code: 200, data: { activeTrainingAmount: 2 } });
-  const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
+  const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+    id: scope.collectionId
+  });
   expect(collection?.training?.usageId).toBe(billId);
   expect(
     (
@@ -143,10 +146,17 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
     ).filter((item) => item.itemType === UsageItemTypeEnum.training_vector)
   ).toHaveLength(1);
 
-  const sibling = await MongoDatasetCollection.create({
-    ...scope,
-    name: 'Other document',
-    type: DatasetCollectionTypeEnum.file
+  const [sibling] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: scope.datasetId,
+        name: 'Other document',
+        nameSortKey: buildDatasetCollectionNameSortKey('Other document'),
+        type: DatasetCollectionTypeEnum.file
+      }
+    ]
   });
   const reused = await push('Chunk in another document', {
     billId,
@@ -154,7 +164,9 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
   });
   expect(reused.error).toMatchObject({ statusCode: 400 });
   expect(await MongoDatasetData.countDocuments({ collectionId: sibling._id })).toBe(0);
-  expect((await MongoDatasetCollection.findById(sibling._id).lean())?.training).toBeUndefined();
+  expect(
+    (await injectRepo(DatasetCollectionRepoToken).findById({ id: sibling._id }))?.training
+  ).toBeUndefined();
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -281,7 +293,9 @@ it.skipIf(!redisUrl)(
                 call.texts.length > 0
             )
           ).toHaveLength(3);
-          const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
+          const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+            id: scope.collectionId
+          });
           expect(collection?.training).toBeUndefined();
           expect(
             (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined

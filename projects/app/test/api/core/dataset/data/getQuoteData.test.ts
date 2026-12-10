@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GetQuoteDataBodySchema } from '@fastgpt/global/openapi/core/dataset/data/api';
+import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const VALID_ID = '68ad85a7463006c963799a05';
 const VALID_APP_ID = '68ad85a7463006c963799a10';
@@ -124,11 +126,19 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  MongoDatasetCollection: {
-    findById: (id: string) => ({ lean: () => findByIdCollectionMock(id) })
-  }
-}));
+const datasetCollectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: datasetCollectionRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/dataset/data/controller', () => ({
   formatDatasetDataValue: (...args: any[]) => formatDatasetDataValueMock(...args)
@@ -153,7 +163,12 @@ const makeCollection = (overrides: Record<string, any> = {}) => ({
 describe('getQuoteData handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    datasetCollectionRepoOverrides.findById = ({ id }) => findByIdCollectionMock(id);
     formatDatasetDataValueMock.mockImplementation(({ q, a }: any) => ({ q, a }));
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(datasetCollectionRepoOverrides);
   });
 
   it('chat mode: forwards outLinkAuthData to authChatTargetCrud', async () => {

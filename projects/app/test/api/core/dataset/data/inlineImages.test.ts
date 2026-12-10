@@ -11,9 +11,9 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import * as datasetSource from '@fastgpt/service/common/s3/sources/dataset';
@@ -145,8 +145,8 @@ describe('direct data image ingestion', () => {
 
   it('normalizes a failed training task edit while preserving its unsubmitted answer', async () => {
     const { root, scope } = await createContext();
-    await MongoDatasetCollection.updateOne(
-      { _id: scope.collectionId },
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(scope.collectionId) },
       {
         $set: {
           training: {
@@ -343,7 +343,9 @@ describe('direct data image ingestion', () => {
       body: { collectionIds: [scope.collectionId] }
     });
     expect(removed.code, String(removed.error?.message ?? JSON.stringify(removed))).toBe(200);
-    expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+    ).toBeNull();
     expect(enqueue).toHaveBeenCalledWith({
       prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`
     });

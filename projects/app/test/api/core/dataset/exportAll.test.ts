@@ -14,8 +14,9 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import * as multipart from '@fastgpt/service/common/file/multerCore';
@@ -106,12 +107,17 @@ const createFileCollection = async ({
   owner: TestUser;
   datasetId: string;
 }) => {
-  const collection = await MongoDatasetCollection.create({
-    name,
-    type: DatasetCollectionTypeEnum.file,
-    teamId: owner.teamId,
-    tmbId: owner.tmbId,
-    datasetId
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId
+      }
+    ]
   });
   // 启用态下每个 collection 都有 owner 行，保持与线上物化结果一致。
   await insertResourcePermissionDoc({

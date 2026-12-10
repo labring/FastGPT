@@ -1,11 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { type CollectionTagFilterItem } from '@fastgpt/global/core/dataset/type';
 import {
   isUsableCollectionTagFilterValue,
   sortCollectionTagValues
 } from '@fastgpt/global/core/dataset/tagUtils';
 import type { TagFilterOptionItemType } from '@fastgpt/global/openapi/core/dataset/collection/api';
-import { Types } from '../../../common/mongo';
-import { MongoDatasetCollection } from './schema';
 
 /**
  * 按 tagFilters 组装 Collection 列表的标签过滤条件。
@@ -27,14 +27,9 @@ export const buildCollectionListTagMatch = (tagFilters: CollectionTagFilterItem[
   return { $or: conditions };
 };
 
-type UsedTagValueGroup = {
-  _id: string;
-  values: unknown[];
-};
-
 /**
  * 聚合当前知识库 Collection 上已被使用的标签值，不含标签定义。
- * Mongo unwind + $addToSet 按 tagId 去重后再拉回 Node，空串和非有限数字在本地丢掉。
+ * 底层按 tagId 去重后再拉回 Node，空串和非有限数字在本地丢掉。
  */
 export const getDatasetTagFilterOptions = async ({
   teamId,
@@ -43,45 +38,14 @@ export const getDatasetTagFilterOptions = async ({
   teamId: string;
   datasetId: string;
 }): Promise<TagFilterOptionItemType[]> => {
-  const grouped = await MongoDatasetCollection.aggregate<UsedTagValueGroup>([
-    {
-      $match: {
-        teamId: new Types.ObjectId(teamId),
-        datasetId: new Types.ObjectId(datasetId)
-      }
-    },
-    { $project: { tags: 1 } },
-    { $unwind: '$tags' },
-    {
-      $match: {
-        'tags.tagId': { $exists: true, $nin: [null, ''] },
-        'tags.value': { $exists: true }
-      }
-    },
-    {
-      $project: {
-        tagId: { $toString: '$tags.tagId' },
-        values: {
-          $cond: {
-            if: { $isArray: '$tags.value' },
-            then: '$tags.value',
-            else: ['$tags.value']
-          }
-        }
-      }
-    },
-    { $unwind: '$values' },
-    {
-      $group: {
-        _id: '$tagId',
-        values: { $addToSet: '$values' }
-      }
-    }
-  ]);
+  const grouped = await injectRepo(DatasetCollectionRepoToken).aggregateUsedTagValues({
+    teamId: String(teamId),
+    datasetId: String(datasetId)
+  });
 
   return grouped
     .map((item) => ({
-      tagId: String(item._id),
+      tagId: String(item.tagId),
       values: sortCollectionTagValues(item.values.filter(isUsableCollectionTagFilterValue))
     }))
     .filter((item) => item.values.length > 0)

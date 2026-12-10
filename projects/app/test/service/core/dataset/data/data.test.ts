@@ -41,7 +41,8 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -136,12 +137,17 @@ const createDatasetContext = async () => {
       agentModel: 'gpt-4o-mini'
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'test collection',
-    type: DatasetCollectionTypeEnum.file,
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    datasetId: dataset._id
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'test collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('test collection'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id)
+      }
+    ]
   });
 
   return { root, dataset, collection };
@@ -262,9 +268,14 @@ describe('Dataset data service', () => {
     const createFailedData = async ({ stage }: (typeof cases)[number]) => {
       const context = await createMongoData({ q: 'old question', a: 'old answer' });
       const { data, collection } = context;
-      await collection.updateOne({
-        $set: { training: { status: 'active', usageId: String(new Types.ObjectId()), revision: 1 } }
-      });
+      await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        {
+          $set: {
+            training: { status: 'active', usageId: String(new Types.ObjectId()), revision: 1 }
+          }
+        }
+      );
       await data.updateOne({
         $set: {
           indexStatus: stage,
@@ -346,9 +357,9 @@ describe('Dataset data service', () => {
         teamId: String(data.teamId),
         idList: ['custom_old', 'default_old']
       });
-      expect(await MongoDatasetCollection.findById(collection._id).lean()).not.toHaveProperty(
-        'training'
-      );
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+      ).not.toHaveProperty('training');
       // 已清理的失败任务不会再恢复旧答案或重新进入训练。
       await retry(data);
       const completed = await MongoDatasetData.findById(data._id).lean();

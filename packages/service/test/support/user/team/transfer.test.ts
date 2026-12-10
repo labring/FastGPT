@@ -25,10 +25,11 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -83,12 +84,26 @@ const createTeamHelpers = (teamId: string) => ({
     insertResourcePermissionDocs(rows.map((row) => ({ teamId, ...row }))),
   app: (tmbId: string, name: string, extra: Record<string, unknown> = {}) =>
     MongoApp.create({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
-  col: (
+  col: async (
     tmbId: string,
     datasetId: unknown,
     name: string,
     type = DatasetCollectionTypeEnum.virtual
-  ) => MongoDatasetCollection.create({ teamId, tmbId, datasetId, name, type }),
+  ) => {
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId: String(datasetId),
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type
+        }
+      ]
+    });
+    return collection;
+  },
   key: (tmbId: string, type: ApiKeyTypeEnum, name: string, appId?: unknown) =>
     injectRepo(OpenApiRepoToken).create({
       data: {
@@ -374,9 +389,10 @@ describe('transferTeamMemberResources', () => {
     for (const ds of [enabledDs, disabledDs, managedDs]) {
       expect((await datasetRepo.findById({ id: ds._id }))?.tmbId).toBe(target.tmbId);
     }
-    expect(await ownerOf(MongoDatasetCollection, enabledCol._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoDatasetCollection, disabledCol._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoDatasetCollection, managedCol._id)).toBe(leaving.tmbId);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    expect((await collectionRepo.findById({ id: enabledCol._id }))?.tmbId).toBe(target.tmbId);
+    expect((await collectionRepo.findById({ id: disabledCol._id }))?.tmbId).toBe(target.tmbId);
+    expect((await collectionRepo.findById({ id: managedCol._id }))?.tmbId).toBe(leaving.tmbId);
     expect(String((await findAgentSkillById(ownedSkill._id))?.tmbId)).toBe(target.tmbId);
 
     const openApiRepo = injectRepo(OpenApiRepoToken);
@@ -597,7 +613,9 @@ describe('transferTeamMemberResources', () => {
       }
     }
 
-    expect(await ownerOf(MongoDatasetCollection, ownedCol._id)).toBe(leaving.tmbId);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: ownedCol._id }))?.tmbId
+    ).toBe(leaving.tmbId);
     expect(
       await permOf({
         teamId,

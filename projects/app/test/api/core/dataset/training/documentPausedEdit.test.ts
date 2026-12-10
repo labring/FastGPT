@@ -1,7 +1,8 @@
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -21,10 +22,12 @@ it('saves permitted edits to pending training work while the document is still u
   const { scope, root } = await createDatasetCollectionFixture();
   const pausedAt = new Date();
   const usageId = String(new Types.ObjectId());
-  await MongoDatasetCollection.updateOne(
-    { _id: scope.collectionId },
-    { $set: { training: { status: 'paused_unpaid', pausedAt, usageId, revision: 1 } } }
-  );
+  await connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(scope.collectionId) },
+      { $set: { training: { status: 'paused_unpaid', pausedAt, usageId, revision: 1 } } }
+    );
   const common = { ...scope, tmbId: root.tmbId };
   const [qa] = await datasetQaTrainingService.createMany({
     items: [
@@ -78,7 +81,9 @@ it('saves permitted edits to pending training work while the document is still u
     indexStatus: DatasetDataIndexStageEnum.index
   });
   expect(await MongoDatasetData.findById(rebuild._id).lean()).toMatchObject({ q: 'Indexed text' });
-  expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+  expect(
+    await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+  ).toMatchObject({
     training: { status: 'paused_unpaid', pausedAt, usageId }
   });
 });
