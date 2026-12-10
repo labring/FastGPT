@@ -6,6 +6,7 @@ import { AccountCancellationPath } from './cancellation';
 import { UpdateUserAccountPath } from './update';
 import { WhoamiPath } from './whoami';
 import { SessionPath } from './session';
+import { OAuthPath } from './oauth';
 
 export const UserAccountPath: OpenAPIPath = {
   ...LoginPath,
@@ -14,5 +15,6 @@ export const UserAccountPath: OpenAPIPath = {
   ...AccountCancellationPath,
   ...UpdateUserAccountPath,
   ...WhoamiPath,
-  ...SessionPath
+  ...SessionPath,
+  ...OAuthPath
 };

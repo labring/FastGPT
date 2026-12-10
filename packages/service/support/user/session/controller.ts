@@ -2,9 +2,11 @@ import type { NodeApiRequest, NodeHttpResponse } from '../../../types/http';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
+  LogoutSessionBodySchema,
   RefreshSessionResponseSchema,
   SessionStatusResponseSchema
 } from '@fastgpt/global/openapi/support/user/account/session/api';
+import { parseApiInput } from '../../../common/zod/requestParseError';
 import { checkIPRateLimit } from '../../../common/rateLimit/interface/ip';
 import { getClientIpFromRequest } from '../../../common/security/clientIp';
 import { authCert, setCookie } from '../../permission/auth/common';
@@ -62,12 +64,16 @@ export const sessionStatusHandler = async (req: NodeApiRequest, res: NodeHttpRes
   return SessionStatusResponseSchema.parse({ session: lifecycle });
 };
 
-/** Refresh-only 退出和原生客户端退出共用同一撤销语义。 */
+/** Refresh-only 退出和原生客户端退出共用同一撤销语义；默认仅退出当前设备会话。 */
 export const logoutSessionHandler = async (req: NodeApiRequest, res: NodeHttpResponse) => {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     throw new Error(SessionErrEnum.methodNotAllowed);
   }
   assertSessionRequestOrigin(req);
-  await logoutUserSessions({ req, res });
+  const scope =
+    req.body !== undefined && req.body !== null && req.body !== ''
+      ? parseApiInput({ req, bodySchema: LogoutSessionBodySchema }).body.scope
+      : undefined;
+  await logoutUserSessions({ req, res, scope });
 };

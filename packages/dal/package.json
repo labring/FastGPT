@@ -17,6 +17,8 @@
     "./redis/caches/workflowStopSignal": "./redis/caches/workflowStopSignal.ts",
     "./redis/session/account/schema": "./redis/session/account/schema.ts",
     "./redis/session/account/sessionToken": "./redis/session/account/sessionToken.ts",
+    "./redis/session/oauth/schema": "./redis/session/oauth/schema.ts",
+    "./redis/session/oauth/oauthGrant": "./redis/session/oauth/oauthGrant.ts",
     "./redis/lease/chat/chatGenerationLease": "./redis/lease/chat/chatGenerationLease.ts",
     "./redis/lease/chat/streamResume": "./redis/lease/chat/streamResume.ts",
     "./redis/lease/quotaLock": "./redis/lease/quotaLock.ts",

@@ -47,7 +47,8 @@ export const shouldCoordinateSession = (
     )
   )
     return false;
-  return !/\/(?:proApi\/)?support\/user\/account\/(?:session\/|captcha\/|register\/|password\/updateByCode)/.test(
+  // /session/oauth/* 为浏览器授权页内部 BFF，需要进入 Session 协调以确保 AT 过期自动续约并携带 x-fastgpt-session-context。
+  return !/\/(?:proApi\/)?support\/user\/account\/(?:session\/(?!oauth\/)|captcha\/|register\/|password\/updateByCode)/.test(
     url
   );
 };

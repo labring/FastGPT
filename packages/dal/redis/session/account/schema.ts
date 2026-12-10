@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SessionDeviceInfoSchema } from '@fastgpt/global/support/user/session/type';
+import { OAuthSessionMetadataSchema } from '@fastgpt/global/support/user/oauth/type';
 import { NonNegativeSafeIntegerSchema } from '../../runtime/schema';
 
 export const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -12,7 +13,8 @@ export const SessionDataSchema = z.object({
   isRoot: z.boolean(),
   createdAt: NonNegativeSafeIntegerSchema,
   ip: z.string().nullable().optional(),
-  device: SessionDeviceInfoSchema.optional()
+  device: SessionDeviceInfoSchema.optional(),
+  oauth: OAuthSessionMetadataSchema.optional()
 });
 export type SessionData = z.infer<typeof SessionDataSchema>;
 

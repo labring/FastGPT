@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { browserSession, observeSessionHeader } from '@fastgpt/web/common/auth/session';
+import { browserSession, observeSessionHeader } from '../../../../common/auth/session';
 import {
   isSessionLoginResponse,
   shouldCoordinateSession
-} from '@fastgpt/web/common/auth/session/request';
+} from '../../../../common/auth/session/request';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { SESSION_API_PATH } from '@fastgpt/global/support/user/session/constants';
 
@@ -114,6 +114,12 @@ describe('browser login session observation', () => {
       true
     ],
     ['session route', '/support/user/account/session/refresh', {}, false],
+    [
+      'session oauth browser consent route',
+      '/support/user/account/session/oauth/authorize/approve',
+      {},
+      true
+    ],
     [
       'api key authorization header',
       '/core/app/list',
