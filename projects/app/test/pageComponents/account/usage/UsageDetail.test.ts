@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import type { UsageListItemType } from '@fastgpt/global/support/wallet/usage/type';
 import UsageDetail from '@/pageComponents/account/usage/UsageDetail';
 
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
@@ -19,12 +20,15 @@ vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
 vi.mock('@/pageComponents/account/usage/UsageMember', () => ({ UsageMember: () => null }));
 
 /** 渲染实际明细，读取用户可见的表头和单元格，避免依赖样式或内部状态。 */
-const renderTable = (list: UsageListItemType['list']) => {
-  const usage: UsageListItemType = {
+const renderTable = (
+  list: UsageListItemResponseType['list'],
+  source: UsageListItemResponseType['source'] = UsageSourceEnum.fastgpt
+) => {
+  const usage: UsageListItemResponseType = {
     id: '68ad85a7463006c963799a07',
     time: new Date('2026-11-12T00:00:00Z'),
     appName: 'Voice input',
-    source: UsageSourceEnum.fastgpt,
+    source,
     totalPoints: list.reduce((sum, item) => sum + item.amount, 0),
     list,
     sourceMember: { name: 'Member', status: TeamMemberStatusEnum.active }
@@ -41,7 +45,11 @@ const renderTable = (list: UsageListItemType['list']) => {
   try {
     const text = (selector: string) =>
       Array.from(dom.window.document.querySelectorAll(selector), (element) => element.textContent);
-    return { headers: text('thead th'), cells: text('tbody td') };
+    return {
+      headers: text('thead th'),
+      cells: text('tbody td'),
+      bodyText: dom.window.document.body.textContent ?? ''
+    };
   } finally {
     dom.window.close();
   }
@@ -123,5 +131,10 @@ describe('UsageDetail cache token columns', () => {
       'account_usage:total_points_consumed'
     ]);
     expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '', '2']);
+  });
+
+  it('renders common:UnKnow when usage source is unknown', () => {
+    const { bodyText } = renderTable([{ moduleName: 'Chat', amount: 1 }], UNKNOWN_ENUM_VALUE);
+    expect(bodyText).toContain('common:UnKnow');
   });
 });

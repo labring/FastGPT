@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { GetUsageBodyType } from '@fastgpt/global/openapi/support/wallet/usage/api';
@@ -169,6 +170,7 @@ describe('UsageTableList empty state', () => {
     vi.stubGlobal('navigator', dom.window.navigator);
     vi.stubGlobal('Element', dom.window.Element);
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('Image', dom.window.Image);
     vi.stubGlobal('SVGElement', dom.window.SVGElement);
     vi.stubGlobal('Node', dom.window.Node);
     vi.stubGlobal('Event', dom.window.Event);
@@ -382,5 +384,26 @@ describe('UsageTableList empty state', () => {
       await act(async () => root.unmount());
       root = createRoot(dom.window.document.getElementById('root')!);
     }
+  });
+
+  it('renders common:UnKnow for rows with unknown usage source', async () => {
+    mocks.getUserUsages.mockResolvedValue({
+      list: [
+        {
+          id: '68ee0bd23d17260b7829b139',
+          time: new Date('2026-11-01T00:00:00.000Z'),
+          appName: 'Legacy App',
+          source: UNKNOWN_ENUM_VALUE,
+          totalPoints: 3,
+          list: [],
+          sourceMember: { name: 'Member A', status: TeamMemberStatusEnum.active }
+        }
+      ],
+      total: 1,
+      context: contextFor({ type: 'member', ids: [] }, true)
+    });
+
+    await renderPage();
+    expect(dom.window.document.body.textContent).toContain('common:UnKnow');
   });
 });

@@ -1,6 +1,7 @@
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -339,6 +340,21 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
         totalPoints: undefined
       });
     }
+    expect(
+      UsageDomainReadSchema.parse({
+        _id: id,
+        teamId,
+        tmbId,
+        source: 'legacy_custom_source',
+        appName: 'Legacy Source',
+        totalPoints: 3,
+        time
+      })
+    ).toMatchObject({
+      _id: id,
+      source: UNKNOWN_ENUM_VALUE,
+      totalPoints: 3
+    });
     expect(
       CreateUsageWriteSchema.safeParse({
         teamId,
@@ -1335,11 +1351,17 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(pageInTx.total).toBe(6);
     expect(pageInTx.list.map((row) => row._id)).toEqual([
       id3.toHexString(),
+      unknownSourceId.toHexString(),
       id2.toHexString(),
       id1.toHexString()
     ]);
-    expect(pageInTx.list[2].totalPoints).toBe(1.5);
-    expect(pageInTx.list[2].list).toEqual([
+    expect(pageInTx.list[1]).toMatchObject({
+      _id: unknownSourceId.toHexString(),
+      source: UNKNOWN_ENUM_VALUE,
+      totalPoints: 3
+    });
+    expect(pageInTx.list[3].totalPoints).toBe(1.5);
+    expect(pageInTx.list[3].list).toEqual([
       { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
     ]);
 
@@ -1862,6 +1884,11 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       dateEnd
     });
     expect(page.total).toBe(baselineCount);
+    expect(page.list).toHaveLength(baselineCount);
+    expect(page.list[0]).toMatchObject({
+      _id: nullSourceId.toHexString(),
+      source: UNKNOWN_ENUM_VALUE
+    });
     expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
     expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
 

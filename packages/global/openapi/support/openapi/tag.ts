@@ -2,8 +2,10 @@ import { requiredAlternatives } from '../../../common/zod/openapi';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { BoolSchema, IntSchema } from '../../../common/zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 
-export const OpenApiTagTypeSchema = z.enum(['system', 'custom']);
+export const OPEN_API_TAG_TYPES = ['system', 'custom'] as const;
+export const OpenApiTagTypeSchema = fallbackEnum(OPEN_API_TAG_TYPES, 'custom');
 
 export const OpenApiTagSchema = z.object({
   _id: ObjectIdSchema.meta({

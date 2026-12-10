@@ -111,6 +111,16 @@ describe('OpenApiTagRepository Phase 1A dialect, schema purity & contract backen
       }).success
     ).toBe(false);
 
+    expect(
+      CreateOpenApiTagWriteSchema.safeParse({
+        teamId,
+        tmbId,
+        name: 'Invalid Type',
+        normalizedName: 'invalid type',
+        type: 'legacy-unknown-type'
+      }).success
+    ).toBe(false);
+
     expect(UpdateOpenApiTagWriteSchema.safeParse({}).success).toBe(false);
     expect(UpdateOpenApiTagWriteSchema.safeParse({ order: 0 }).success).toBe(true);
     expect(UpdateOpenApiTagWriteSchema.safeParse({ updateTime: validDate }).success).toBe(true);
@@ -679,7 +689,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByIdForMember({ id: first._id, teamId, tmbId }))?.name).toBe('Prod');
       });
 
-      it('fails fast on corrupted single rows and warns-and-skips corrupted rows in list queries', async () => {
+      it('degrades unknown persisted type to custom while failing fast or skipping structurally corrupted rows', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const valid = await repo.create({
@@ -692,22 +702,23 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const badTypeId = createEntityId();
+        const unknownTypeId = createEntityId();
         const badDateId = createEntityId();
         const badOrderId = createEntityId();
+        const unknownTypeTime = new Date('2026-12-01T08:00:00.000Z');
 
         await ctx.insertRawRow({
           table: OpenApiTagCollectionName,
           row: {
-            _id: new Types.ObjectId(badTypeId),
+            _id: new Types.ObjectId(unknownTypeId),
             teamId: new Types.ObjectId(teamId),
             tmbId: new Types.ObjectId(tmbId),
-            name: 'Bad Type',
-            normalizedName: 'bad type',
+            name: 'Legacy Type',
+            normalizedName: 'legacy type',
             type: 'legacy-unknown-type',
             order: 1,
-            createTime: new Date(),
-            updateTime: new Date()
+            createTime: unknownTypeTime,
+            updateTime: unknownTypeTime
           }
         });
         await ctx.insertRawRow({
@@ -739,20 +750,35 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        for (const badId of [badTypeId, badDateId, badOrderId]) {
+        const expectedUnknownTag = {
+          _id: unknownTypeId,
+          teamId,
+          tmbId,
+          name: 'Legacy Type',
+          normalizedName: 'legacy type',
+          type: 'custom' as const,
+          order: 1,
+          createTime: unknownTypeTime,
+          updateTime: unknownTypeTime
+        };
+        expect(await repo.findByIdForMember({ id: unknownTypeId, teamId, tmbId })).toEqual(
+          expectedUnknownTag
+        );
+
+        for (const badId of [badDateId, badOrderId]) {
           await expect(repo.findByIdForMember({ id: badId, teamId, tmbId })).rejects.toBeInstanceOf(
             DbRecordCorruptedError
           );
         }
 
-        expect(await repo.findByMember({ teamId, tmbId })).toEqual([valid]);
+        expect(await repo.findByMember({ teamId, tmbId })).toEqual([expectedUnknownTag, valid]);
         expect(
           await repo.findByIdsForMember({
             teamId,
             tmbId,
-            tagIds: [valid._id, badTypeId, badDateId, badOrderId]
+            tagIds: [valid._id, unknownTypeId, badDateId, badOrderId]
           })
-        ).toEqual([valid]);
+        ).toEqual([expectedUnknownTag, valid]);
       });
 
       it('commits with afterCommit hooks, preserves read-your-writes, and rolls back on error', async () => {

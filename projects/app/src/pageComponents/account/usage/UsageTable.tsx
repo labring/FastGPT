@@ -1,8 +1,9 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
-import { type UsageListItemType } from '@fastgpt/global/support/wallet/usage/type';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -46,7 +47,7 @@ const UsageTableList = ({
     scrollContainerRef
   });
 
-  const [usageDetail, setUsageDetail] = useState<UsageListItemType>();
+  const [usageDetail, setUsageDetail] = useState<UsageListItemResponseType>();
 
   return (
     <MyBox
@@ -115,7 +116,11 @@ const UsageTableList = ({
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>
-                <Td>{t(UsageSourceMap[item.source]?.label) || '-'}</Td>
+                <Td>
+                  {item.source === UNKNOWN_ENUM_VALUE
+                    ? t('common:UnKnow')
+                    : t(UsageSourceMap[item.source]?.label) || '-'}
+                </Td>
                 <Td maxW={'400px'}>
                   <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
                     <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
