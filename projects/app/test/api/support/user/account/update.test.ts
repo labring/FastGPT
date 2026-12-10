@@ -92,7 +92,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedTmb = await injectRepo(TeamMemberRepoToken).findById({ id: testTmb._id });
+    const updatedTmb = await injectRepo(TeamMemberRepoToken).findDisplayById({ id: testTmb._id });
     expect(updatedTmb?.avatar).toBe(newAvatar);
   });
 

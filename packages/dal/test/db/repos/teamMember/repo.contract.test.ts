@@ -142,7 +142,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       nameSortKey: '0:i:1:invitee',
       isSetMemberName: true
     });
-    const invFull = await repo.findById({ id: invited._id });
+    const invFull = await repo.findByTeamAndId({ teamId, id: invited._id });
     expect(invFull?.status).toBe(TeamMemberStatusEnum.active);
     expect(invFull?.name).toBe('Invitee');
   });
@@ -216,7 +216,9 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
 
     // 窄读视图与非法 ID 守卫
-    expect(await repo.findById({ id: 'invalid' })).toBeNull();
+    expect(await repo.findByTeamAndId({ teamId, id: 'invalid' })).toBeNull();
+    expect(await repo.findUserIdById({ id: 'invalid' })).toBeNull();
+    expect(await repo.findFirstByUser({ userId: 'invalid' })).toBeNull();
     expect(await repo.findUserIdById({ id: ownerTmbId })).toEqual({
       _id: ownerTmbId,
       userId: ownerUserId
@@ -337,7 +339,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         avatar: undefined,
         status: undefined
       });
-      const legacyFull = await repo.findById({ id: legacyFallbackTmbId });
+      const [legacyFull] = await repo.listByIds({ ids: [legacyFallbackTmbId], teamId });
       expect(legacyFull?.name).toBe('Member');
       expect(legacyFull?.role).toBeUndefined();
       expect(legacyFull?.status).toBeUndefined();
@@ -648,7 +650,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       })
     ).toBe(true);
     expect(
-      (await repo.findById({ id: normalMember._id }))?.forbiddenBeforePendingLeave
+      (await repo.listByIds({ ids: [normalMember._id], teamId }))[0]?.forbiddenBeforePendingLeave
     ).toBeUndefined();
 
     // batchUpdateStatusByIds
@@ -677,8 +679,10 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       },
       { repos: [TeamMemberRepoToken] }
     );
-    expect((await repo.findById({ id: oldOwner._id }))?.role).toBeUndefined();
-    expect((await repo.findById({ id: newOwner._id }))?.role).toBe(TeamMemberRoleEnum.owner);
+    expect((await repo.findRoleByIdAndTeam({ id: oldOwner._id, teamId }))?.role).toBeUndefined();
+    expect((await repo.findRoleByIdAndTeam({ id: newOwner._id, teamId }))?.role).toBe(
+      TeamMemberRoleEnum.owner
+    );
 
     expect(await repo.countByTeam({ teamId })).toBe(3);
     expect(await repo.deleteByTeam({ teamId })).toBe(3);
@@ -756,7 +760,7 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
-        () => injectRepo(TeamMemberRepoToken).findById({ id: createEntityId() }),
+        () => injectRepo(TeamMemberRepoToken).findByTeamAndId({ teamId, id: createEntityId() }),
         () =>
           injectRepo(TeamMemberRepoToken).create({
             data: { teamId, userId, status: TeamMemberStatusEnum.active }
@@ -789,7 +793,9 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.findActiveTeamMemberIds({ teamId: 'invalid', tmbIds: [], tx: obTx })
         );
-        await assertRejectsOceanBaseTx((obTx) => currentRepo.findById({ id: 'invalid', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findByTeamAndId({ teamId: 'invalid', id: 'invalid', tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) => currentRepo.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.deleteByTeam({ teamId: 'invalid', tx: obTx })

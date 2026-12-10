@@ -148,7 +148,7 @@ describe('createUserLoginTeam', () => {
       const ownerTmbId = await mongoSessionRun((session) =>
         createUserLoginTeam({ userId: String(owner._id), username: owner.username, session })
       );
-      const ownerTmb = await injectRepo(TeamMemberRepoToken).findById({ id: ownerTmbId });
+      const ownerTmb = await injectRepo(TeamMemberRepoToken).findTeamIdById({ id: ownerTmbId });
       expect(ownerTmb).not.toBeNull();
       const teamId = ownerTmb!.teamId;
       const groupId = await injectRepo(MemberGroupRepoToken).findIdByTeamAndName({

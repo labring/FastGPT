@@ -150,7 +150,11 @@ describe('PUT /api/admin/team/switch', () => {
     const updatedRoot = await MongoUser.findById(rootUser._id).lean();
     expect(String(updatedRoot?.lastLoginTmbId)).toBe(res.data.tmbId);
 
-    const switchedRootTmb = await injectRepo(TeamMemberRepoToken).findById({ id: res.data.tmbId });
+    const switchedRootTmb = await injectRepo(
+      TeamMemberRepoToken
+    ).findActiveOrPendingLeaveSessionById({
+      id: res.data.tmbId
+    });
     expect(switchedRootTmb?.lastSwitchTime).toBeInstanceOf(Date);
 
     expect(addAuditLog).toHaveBeenCalledWith(

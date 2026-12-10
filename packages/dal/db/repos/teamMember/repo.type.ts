@@ -150,7 +150,7 @@ export const TeamMemberIdentityReadSchema = TeamMemberBaseReadSchema.pick({
 });
 export type TeamMemberIdentityDTO = z.infer<typeof TeamMemberIdentityReadSchema>;
 
-/** 运行人信息身份与名称窄 Read Schema（仅投影 `_id`/`teamId`/`userId`/`name`）。 */
+/** 运行人信息与管理员跨团队成员身份及名称窄 Read Schema（仅投影 `_id`/`teamId`/`userId`/`name`）。 */
 export const TeamMemberIdentityNameReadSchema = TeamMemberBaseReadSchema.pick({
   _id: true,
   teamId: true,
@@ -158,15 +158,6 @@ export const TeamMemberIdentityNameReadSchema = TeamMemberBaseReadSchema.pick({
   name: true
 });
 export type TeamMemberIdentityNameDTO = z.infer<typeof TeamMemberIdentityNameReadSchema>;
-
-/** 成员管理员视图窄 Read Schema（仅投影 `_id`/`teamId`/`userId`/`name`）。 */
-export const TeamMemberAdminTeamReadSchema = TeamMemberBaseReadSchema.pick({
-  _id: true,
-  teamId: true,
-  userId: true,
-  name: true
-});
-export type TeamMemberAdminTeamDTO = z.infer<typeof TeamMemberAdminTeamReadSchema>;
 
 /** 成员所属团队及名称窄 Read Schema（用于资源所有者变更目标校验与审计日志）。 */
 export const TeamMemberTeamNameReadSchema = z.object({
@@ -353,9 +344,6 @@ export type TeamMemberRepository = {
     } & DbReadOptions
   ) => Promise<Set<string>>;
 
-  /** 按主键查询完整成员记录（排除 `nameSortKey`）。 */
-  findById: (params: { id: string } & DbReadOptions) => Promise<TeamMemberDTO | null>;
-
   /** 按主键查询所属用户 ID（仅投影 `_id`/`userId`）。 */
   findUserIdById: (params: { id: string } & DbReadOptions) => Promise<TeamMemberUserIdDTO | null>;
 
@@ -385,11 +373,6 @@ export type TeamMemberRepository = {
     params: { teamId: string; id: string } & DbReadOptions
   ) => Promise<TeamMemberDisplayWithUserDTO | null>;
 
-  /** 按主键查询会话所需成员信息（忽略状态过滤，与历史 `findById` 对齐）。 */
-  findSessionInfoById: (
-    params: { id: string } & DbReadOptions
-  ) => Promise<TeamMemberSessionInfoDTO | null>;
-
   /** 按主键查询活跃（或非停用转入的 `pendingLeave`）成员会话信息。 */
   findActiveOrPendingLeaveSessionById: (
     params: { id: string; allowPendingLeave?: boolean } & DbReadOptions
@@ -400,18 +383,8 @@ export type TeamMemberRepository = {
     params: { userId: string } & DbReadOptions
   ) => Promise<TeamMemberSessionInfoDTO | null>;
 
-  /** 查询用户首个成员会话信息（不限状态，供默认团队登录/创建流程使用）。 */
-  findDefaultSessionByUser: (
-    params: { userId: string } & DbReadOptions
-  ) => Promise<TeamMemberSessionInfoDTO | null>;
-
   /** 查询用户首个成员记录（供默认团队初始化复用）。 */
   findFirstByUser: (params: { userId: string } & DbReadOptions) => Promise<TeamMemberDTO | null>;
-
-  /** 按团队与用户查询活跃成员团队归属（仅投影 `_id`/`teamId`）。 */
-  findActiveSessionByTeamAndUser: (
-    params: { teamId: string; userId: string } & DbReadOptions
-  ) => Promise<TeamMemberTeamIdDTO | null>;
 
   /** 按主键与团队查询成员角色（仅投影 `_id`/`role`）。 */
   findRoleByIdAndTeam: (
@@ -585,7 +558,7 @@ export type TeamMemberRepository = {
       userIds: readonly string[];
       statuses: readonly TeamMemberStatusEnum[];
     } & DbReadOptions
-  ) => Promise<TeamMemberAdminTeamDTO[]>;
+  ) => Promise<TeamMemberIdentityNameDTO[]>;
 
   /** 按团队 ID 列表分片列举成员关系摘要（仅投影 `_id`/`teamId`/`userId`/`role`/`status`）。 */
   listMembershipsByTeamIds: (

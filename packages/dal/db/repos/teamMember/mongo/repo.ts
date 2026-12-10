@@ -22,7 +22,6 @@ import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames'
 import {
   CreateTeamMemberWriteSchema,
   ORDERED_TEAM_MEMBER_STATUSES,
-  TeamMemberAdminTeamReadSchema,
   TeamMemberAuditDisplayReadSchema,
   TeamMemberAvatarReadSchema,
   TeamMemberDisplayReadSchema,
@@ -47,7 +46,6 @@ import {
   type CreateTeamMemberWriteInput,
   type FindTeamMemberPageParams,
   type FindTeamMemberPageResult,
-  type TeamMemberAdminTeamDTO,
   type TeamMemberAuditDisplayDTO,
   type TeamMemberAvatarDTO,
   type TeamMemberDTO,
@@ -98,7 +96,6 @@ const TEAM_MEMBER_ROLE_PROJECTION = { _id: 1, role: 1 } as const;
 const TEAM_MEMBER_STATUS_PROJECTION = { _id: 1, status: 1 } as const;
 const TEAM_MEMBER_IDENTITY_PROJECTION = { _id: 1, teamId: 1, userId: 1 } as const;
 const TEAM_MEMBER_IDENTITY_NAME_PROJECTION = { _id: 1, teamId: 1, userId: 1, name: 1 } as const;
-const TEAM_MEMBER_ADMIN_TEAM_PROJECTION = { _id: 1, teamId: 1, userId: 1, name: 1 } as const;
 const TEAM_MEMBER_TEAM_NAME_PROJECTION = { _id: 1, teamId: 1, name: 1 } as const;
 const TEAM_MEMBER_MEMBERSHIP_PROJECTION = {
   _id: 1,
@@ -460,22 +457,6 @@ export class MongoTeamMemberRepository
     return new Set(rows.map((item) => item._id));
   }
 
-  async findById({
-    id,
-    tx,
-    useReadReplica
-  }: { id: string } & DbReadOptions): Promise<TeamMemberDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const idOid = this.tryOid(id);
-    if (idOid === null) return null;
-    return this.findOneProjected({
-      filter: { _id: idOid },
-      projection: TEAM_MEMBER_FULL_PROJECTION,
-      readSchema: TeamMemberReadSchema,
-      readOpts
-    });
-  }
-
   async findUserIdById({
     id,
     tx,
@@ -590,22 +571,6 @@ export class MongoTeamMemberRepository
     });
   }
 
-  async findSessionInfoById({
-    id,
-    tx,
-    useReadReplica
-  }: { id: string } & DbReadOptions): Promise<TeamMemberSessionInfoDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const idOid = this.tryOid(id);
-    if (idOid === null) return null;
-    return this.findOneProjected({
-      filter: { _id: idOid },
-      projection: TEAM_MEMBER_SESSION_INFO_PROJECTION,
-      readSchema: TeamMemberSessionInfoReadSchema,
-      readOpts
-    });
-  }
-
   async findActiveOrPendingLeaveSessionById({
     id,
     allowPendingLeave = false,
@@ -647,22 +612,6 @@ export class MongoTeamMemberRepository
     });
   }
 
-  async findDefaultSessionByUser({
-    userId,
-    tx,
-    useReadReplica
-  }: { userId: string } & DbReadOptions): Promise<TeamMemberSessionInfoDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const userOid = this.tryOid(userId);
-    if (userOid === null) return null;
-    return this.findOneProjected({
-      filter: { userId: userOid },
-      projection: TEAM_MEMBER_SESSION_INFO_PROJECTION,
-      readSchema: TeamMemberSessionInfoReadSchema,
-      readOpts
-    });
-  }
-
   async findFirstByUser({
     userId,
     tx,
@@ -675,24 +624,6 @@ export class MongoTeamMemberRepository
       filter: { userId: userOid },
       projection: TEAM_MEMBER_FULL_PROJECTION,
       readSchema: TeamMemberReadSchema,
-      readOpts
-    });
-  }
-
-  async findActiveSessionByTeamAndUser({
-    teamId,
-    userId,
-    tx,
-    useReadReplica
-  }: { teamId: string; userId: string } & DbReadOptions): Promise<TeamMemberTeamIdDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const userOid = this.tryOid(userId);
-    if (teamOid === null || userOid === null) return null;
-    return this.findOneProjected({
-      filter: { teamId: teamOid, userId: userOid, status: TeamMemberStatusEnum.active },
-      projection: TEAM_MEMBER_TEAM_ID_PROJECTION,
-      readSchema: TeamMemberTeamIdReadSchema,
       readOpts
     });
   }
@@ -1363,7 +1294,7 @@ export class MongoTeamMemberRepository
   }: {
     userIds: readonly string[];
     statuses: readonly TeamMemberStatusEnum[];
-  } & DbReadOptions): Promise<TeamMemberAdminTeamDTO[]> {
+  } & DbReadOptions): Promise<TeamMemberIdentityNameDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const userOids = this.validUniqueOids(userIds);
     if (userOids.length === 0 || statuses.length === 0) return [];
@@ -1373,8 +1304,8 @@ export class MongoTeamMemberRepository
         userId: userIdFilter,
         status: buildEqOrInFilter([...statuses])
       }),
-      projection: TEAM_MEMBER_ADMIN_TEAM_PROJECTION,
-      readSchema: TeamMemberAdminTeamReadSchema,
+      projection: TEAM_MEMBER_IDENTITY_NAME_PROJECTION,
+      readSchema: TeamMemberIdentityNameReadSchema,
       readOpts
     });
   }
