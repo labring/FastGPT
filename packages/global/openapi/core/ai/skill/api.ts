@@ -1,7 +1,6 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import { z } from 'zod';
 import { LOGO_ICON } from '../../../../common/system/constants';
-import { TeamMemberStatusEnum } from '../../../../support/user/team/constant';
 import { SourceMemberSchema } from '../../../../support/user/type';
 import {
   AgentSkillCategorySchema,
@@ -102,13 +101,7 @@ export const ListSkillsResponseItemSchema = AgentSkillListItemSchema.omit({
   updateTime: z.string(),
   permission: SkillPermissionSchema,
   folderAccessMode: FolderAccessModeSchema.optional(),
-  sourceMember: z
-    .object({
-      name: z.string(),
-      avatar: z.string().nullable().optional(),
-      status: z.nativeEnum(TeamMemberStatusEnum)
-    })
-    .optional()
+  sourceMember: SourceMemberSchema.optional()
 });
 
 export const ListSkillsResponseSchema = z.object({

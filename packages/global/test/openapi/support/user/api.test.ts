@@ -46,6 +46,10 @@ import {
   GetInvitationLinkInfoResponseSchema,
   GetInvitationLinkListResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
+import { ReferencedAppsResponseSchema } from '@fastgpt/global/core/app/type';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ListSkillsResponseSchema } from '@fastgpt/global/openapi/core/ai/skill/api';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { GetUsageResponseSchema } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum, TeamAuditEventList } from '@fastgpt/global/support/user/audit/constants';
@@ -958,9 +962,9 @@ describe('support user OpenAPI contracts', () => {
       }).success
     ).toBe(false);
 
-    // 用量分页经 SourceMemberSchema 复用成员状态读契约：历史 waiting 或未知状态降级为 unknown 而不中断整页
+    // 用量、Skill 列表与应用引用列表经 SourceMemberSchema 复用成员状态读契约：保留历史 waiting，未知状态降级为 unknown 而不中断整页
     const usagePage = GetUsageResponseSchema.parse({
-      total: 2,
+      total: 3,
       list: [
         {
           id: objectId,
@@ -978,13 +982,92 @@ describe('support user OpenAPI contracts', () => {
           source: UsageSourceEnum.fastgpt,
           totalPoints: 2,
           list: [],
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        },
+        {
+          id: thirdObjectId,
+          time: '2026-01-01T08:02:00.000Z',
+          appName: 'App 3',
+          source: UsageSourceEnum.fastgpt,
+          totalPoints: 3,
+          list: [],
           sourceMember: { name: 'Active', avatar: null, status: TeamMemberStatusEnum.active }
         }
       ]
     });
     expect(usagePage.list.map((item) => item.sourceMember.status)).toEqual([
+      'waiting',
       'unknown',
       TeamMemberStatusEnum.active
     ]);
+
+    const skillPage = ListSkillsResponseSchema.parse({
+      total: 2,
+      list: [
+        {
+          _id: objectId,
+          name: 'Skill 1',
+          description: '',
+          category: [],
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          createTime: '2026-01-01T08:00:00.000Z',
+          updateTime: '2026-01-01T08:00:00.000Z',
+          permission: {
+            value: 0,
+            role: 0,
+            isOwner: true,
+            hasManagePer: true,
+            hasWritePer: true,
+            hasReadPer: true,
+            hasManageRole: true,
+            hasWriteRole: true,
+            hasReadRole: true
+          },
+          sourceMember: { name: 'Legacy', avatar: null, status: 'waiting' }
+        },
+        {
+          _id: secondObjectId,
+          name: 'Skill 2',
+          description: '',
+          category: [],
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          createTime: '2026-01-01T08:00:00.000Z',
+          updateTime: '2026-01-01T08:00:00.000Z',
+          permission: {
+            value: 0,
+            role: 0,
+            isOwner: true,
+            hasManagePer: true,
+            hasWritePer: true,
+            hasReadPer: true,
+            hasManageRole: true,
+            hasWriteRole: true,
+            hasReadRole: true
+          },
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        }
+      ]
+    });
+    expect(skillPage.list.map((item) => item.sourceMember?.status)).toEqual(['waiting', 'unknown']);
+
+    const referencedApps = ReferencedAppsResponseSchema.parse({
+      list: [
+        {
+          _id: objectId,
+          name: 'App 1',
+          intro: '',
+          tmbId: objectId,
+          type: AppTypeEnum.workflow,
+          updateTime: '2026-01-01T08:00:00.000Z',
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        }
+      ],
+      hiddenApps: [{ sourceMember: { name: 'Legacy', avatar: null, status: 'waiting' } }],
+      hiddenCount: 1
+    });
+    expect(referencedApps.list[0]?.sourceMember?.status).toBe('unknown');
+    expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
   });
 });

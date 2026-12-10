@@ -1,5 +1,7 @@
 import type { ReferencedAppsResponse } from '@fastgpt/global/core/app/type';
 import { GET, POST } from '@/web/common/api/request';
+import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   CopyAppBodyType,
   CopyAppResponseType,
@@ -31,5 +33,33 @@ export const postCopyApp = (data: CopyAppBodyType) =>
   POST<CopyAppResponseType>({ url: '/core/app/copy', data });
 
 /* referenced apps */
-export const getReferencedApps = (params: GetReferencedAppsQuery) =>
-  GET<ReferencedAppsResponse>({ url: '/core/app/referencedApps', params });
+export const getReferencedApps = async (
+  params: GetReferencedAppsQuery
+): Promise<ReferencedAppsResponse> => {
+  const response = assertResponseObject(
+    await GET<ReferencedAppsResponse>({ url: '/core/app/referencedApps', params }),
+    'referenced apps'
+  );
+  return {
+    ...response,
+    list: normalizeArrayResponse(response.list, (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? {
+            sourceMember: normalizeSourceMember(item.sourceMember, 'referenced app sourceMember')
+          }
+        : {})
+    })),
+    hiddenApps: normalizeArrayResponse(response.hiddenApps, (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? {
+            sourceMember: normalizeSourceMember(
+              item.sourceMember,
+              'hidden referenced app sourceMember'
+            )
+          }
+        : {})
+    }))
+  };
+};

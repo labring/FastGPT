@@ -42,8 +42,19 @@ import type {
 } from '@fastgpt/global/openapi/common/batch/api';
 
 /** 分页或按 ID 获取 Skill 列表；提供 ID 时优先按 ID 查询。 */
-export const getSkillListV2 = (data: ListSkillsV2Query, cancelToken?: AbortController) =>
-  POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } });
+export const getSkillListV2 = async (
+  data: ListSkillsV2Query,
+  cancelToken?: AbortController
+): Promise<ListSkillsResponse> =>
+  normalizeListResponse(
+    await POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'skill sourceMember') }
+        : {})
+    })
+  );
 
 /** 获取 Skill 详情 */
 export const getSkillDetail = (data: GetSkillDetailQuery) =>

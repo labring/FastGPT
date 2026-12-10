@@ -73,7 +73,7 @@ describe('team audit getOperationLogs', () => {
     });
     expect(result.list[0]).toMatchObject({
       sourceMember: { name: 'Alice', status: UNKNOWN_ENUM_VALUE },
-      transferTargetMember: { name: 'Target', status: UNKNOWN_ENUM_VALUE },
+      transferTargetMember: { name: 'Target', status: 'waiting' },
       scope: UNKNOWN_ENUM_VALUE,
       event: UNKNOWN_ENUM_VALUE,
       resources: [

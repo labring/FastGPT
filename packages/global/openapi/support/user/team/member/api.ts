@@ -8,6 +8,7 @@ import { PermissionSchema } from '../../../../../support/permission/controller';
 import { TeamMemberStatusEnum } from '../../../../../support/user/team/constant';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 import {
+  TeamMemberStatusReadSchema,
   TeamMemberStatusWriteSchema,
   TeamTmbItemSchema
 } from '../../../../../support/user/team/type';
@@ -29,11 +30,8 @@ const TeamMemberStatusFilterSchema = TeamMemberStatusWriteSchema.meta({
   description: '团队成员状态'
 });
 
-/** 团队成员列表响应状态读契约：派生自 `TeamMemberStatusEnum` 并补历史 `waiting`，其余跨版本未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
-export const TeamMemberListStatusReadSchema = fallbackEnum({
-  ...TeamMemberStatusEnum,
-  waiting: 'waiting'
-} as const).meta({
+/** 团队成员列表响应状态读契约：复用 `TeamMemberStatusReadSchema`，保留历史 `waiting`，其余跨版本未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
+export const TeamMemberListStatusReadSchema = TeamMemberStatusReadSchema.meta({
   example: TeamMemberStatusEnum.active,
   description: '团队成员状态；waiting 为历史兼容值（已弃用），未知跨版本状态回退为 unknown'
 });

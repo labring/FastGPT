@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  canEnterEnterpriseAuthAmountStep,
   canManageEnterpriseAuth,
   canOpenEnterpriseAuthAmountStep,
   isEnterpriseAuthUnknownStatus,
@@ -119,6 +120,24 @@ describe('shouldShowEnterpriseAuthContactBusinessModal', () => {
       })
     ).toBe(false);
     expect(canOpenEnterpriseAuthAmountStep(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: UNKNOWN_ENUM_VALUE,
+        taskStatus: TeamEnterpriseAuthTaskStatusEnum.pending_amount
+      })
+    ).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: TeamEnterpriseAuthStatusEnum.verifying,
+        taskStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: TeamEnterpriseAuthStatusEnum.verifying,
+        taskStatus: TeamEnterpriseAuthTaskStatusEnum.pending_amount
+      })
+    ).toBe(true);
     expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verified)).toBe(true);
     expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verifying)).toBe(false);
     expect(isEnterpriseAuthVerifiedStatus(UNKNOWN_ENUM_VALUE)).toBe(false);

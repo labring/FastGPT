@@ -42,6 +42,17 @@ export const canOpenEnterpriseAuthAmountStep = (
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.pending_amount ||
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.amount_failed;
 
+/** 判断摘要或发起响应是否可进入金额确认页：主状态或任务状态任一未知均 fail-closed 拦截。 */
+export const canEnterEnterpriseAuthAmountStep = ({
+  status,
+  taskStatus
+}: {
+  status?: TeamEnterpriseAuthStatusReadType;
+  taskStatus?: TeamEnterpriseAuthTaskStatusReadType;
+}) =>
+  !isEnterpriseAuthUnknownStatus({ status, taskStatus }) &&
+  canOpenEnterpriseAuthAmountStep(taskStatus);
+
 /** 只有服务端明确返回 `verified` 时才视为认证成功，避免未知返回态误弹成功提示。 */
 export const isEnterpriseAuthVerifiedStatus = (status?: TeamEnterpriseAuthStatusReadType) =>
   status === TeamEnterpriseAuthStatusEnum.verified;

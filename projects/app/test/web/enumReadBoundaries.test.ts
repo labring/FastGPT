@@ -28,11 +28,12 @@ vi.mock('@/web/admin/common/request', () => ({
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
 import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
 import { getAppVersionList } from '@/web/core/app/api/version';
 import { getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
-import { getSkillVersionList } from '@/web/core/skill/api';
+import { getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
@@ -321,7 +322,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
     expect(usages.list[0]?.source).toBe(UNKNOWN_ENUM_VALUE);
-    expect(usages.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(usages.list[0]?.sourceMember.status).toBe('waiting');
     expect(usages.context?.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     mocks.post.mockResolvedValueOnce({
@@ -366,7 +367,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
       subjectFilter: { type: 'member', ids: [] }
     });
     expect(filterOptions.context.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(filterOptions.options[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(filterOptions.options[0]?.status).toBe('waiting');
 
     mocks.get.mockResolvedValueOnce([
       { _id: 'k1', sourceMember: { name: 'Alice', status: 'future_status' }, tags: [] }
@@ -405,7 +406,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
       dateEnd: '2026-01-02T00:00:00Z'
     });
     expect(chatLogs.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(chatLogs.list[0]?.authMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(chatLogs.list[0]?.authMember?.status).toBe('waiting');
 
     mocks.post.mockResolvedValueOnce({
       total: 1,
@@ -446,5 +447,30 @@ describe('frontend HTTP read boundary enum normalization', () => {
     expect((await getDatasetsV2({ pageNum: 1, pageSize: 20 })).list[0]?.sourceMember?.status).toBe(
       UNKNOWN_ENUM_VALUE
     );
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'sk1', sourceMember: { name: 'Legacy', status: 'waiting' } },
+        { _id: 'sk2', sourceMember: { name: 'Future', status: 'future_status' } }
+      ]
+    });
+    const skills = await getSkillListV2({ page: 1, pageSize: 20 });
+    expect(skills.list.map((item) => item.sourceMember?.status)).toEqual([
+      'waiting',
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({
+      list: [{ _id: 'app1', sourceMember: { name: 'Future', status: 'future_status' } }],
+      hiddenApps: [{ sourceMember: { name: 'Legacy', status: 'waiting' } }],
+      hiddenCount: 1
+    });
+    const referencedApps = await getReferencedApps({
+      resourceType: 'dataset',
+      resourceId: '68ad85a7463006c963799a05'
+    });
+    expect(referencedApps.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
   });
 });

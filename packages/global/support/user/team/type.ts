@@ -12,8 +12,11 @@ export const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
   reason: '团队成员状态写路径与查询筛选强校验，禁止静默降级为活跃状态或放宽筛选'
 });
 
-/** 团队成员状态读契约：显式未知状态统一回退为 `'unknown'`，绝不可误判为活跃成员。 */
-export const TeamMemberStatusReadSchema = fallbackEnum(TeamMemberStatusEnum);
+/** 团队成员状态读契约：保留历史 `'waiting'`（已弃用），其余显式未知状态统一回退为 `'unknown'`，绝不可误判为活跃成员。 */
+export const TeamMemberStatusReadSchema = fallbackEnum({
+  ...TeamMemberStatusEnum,
+  waiting: 'waiting'
+} as const);
 
 /** 团队成员角色读契约：保留 `owner` 与历史 `null`/`undefined`，其余未知角色 fail-closed 降级为 `undefined`。 */
 export const TeamMemberRoleReadSchema = z.union([

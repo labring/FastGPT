@@ -17,6 +17,7 @@ import {
   verifyEnterpriseAuthAmount
 } from '@/web/support/user/team/enterpriseAuth/api';
 import {
+  canEnterEnterpriseAuthAmountStep,
   canOpenEnterpriseAuthAmountStep,
   isEnterpriseAuthUnknownStatus,
   isEnterpriseAuthVerifiedStatus,
@@ -44,9 +45,10 @@ export const useEnterpriseAuthFormFlow = ({
 }: UseEnterpriseAuthFormFlowProps) => {
   const { t } = useSafeTranslation();
   const { toast } = useToast();
-  const canOpenInitialAmountStep = canOpenEnterpriseAuthAmountStep(
-    defaultStatus.currentTask?.status
-  );
+  const canOpenInitialAmountStep = canEnterEnterpriseAuthAmountStep({
+    status: defaultStatus.status,
+    taskStatus: defaultStatus.currentTask?.status
+  });
   const [step, setStep] = useState<'form' | 'amount'>(
     defaultStatus.currentTask && canOpenInitialAmountStep ? 'amount' : 'form'
   );
@@ -158,7 +160,12 @@ export const useEnterpriseAuthFormFlow = ({
       if (!result) return;
 
       onSuccess();
-      if (canOpenEnterpriseAuthAmountStep(result.currentTask?.status)) {
+      if (
+        canEnterEnterpriseAuthAmountStep({
+          status: result.status,
+          taskStatus: result.currentTask?.status
+        })
+      ) {
         await loadTaskDetail();
         setStep('amount');
         setShowAmountError(false);
