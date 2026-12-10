@@ -38,7 +38,7 @@ export const OutLinkPath: OpenAPIPath = {
   '/support/outLink/list': {
     get: {
       summary: '获取应用的发布渠道列表',
-      description: '查询指定应用的所有 OutLink 发布渠道配置',
+      description: '查询指定应用的发布渠道配置及创建成员',
       tags: [DevApiTagsMap.publishChannel],
       requestParams: {
         query: OutLinkListQuerySchema
