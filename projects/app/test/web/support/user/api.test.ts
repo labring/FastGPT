@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/web/support/user/api';
 import { GET, POST } from '@/web/common/api/request';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
+import { OAuthEnum } from '@fastgpt/global/support/user/constant';
 
 vi.mock('@/web/common/api/request', () => ({
   GET: vi.fn(),
@@ -16,16 +17,15 @@ beforeEach(() => {
 
 describe('user api', () => {
   it.each([
-    [VerificationCodeTypeEnum.login, 'login'],
-    [VerificationCodeTypeEnum.findPassword, 'forgetPassword'],
-    [VerificationCodeTypeEnum.bindNotification, 'bindNotification']
-  ] as const)('should send %s auth code through the shared endpoint', async (type, purpose) => {
+    { type: VerificationCodeTypeEnum.login, purpose: 'login' },
+    { type: VerificationCodeTypeEnum.findPassword, purpose: 'forgetPassword' },
+    { type: VerificationCodeTypeEnum.bindNotification, purpose: 'bindNotification' }
+  ] as const)('should send $type auth code through the shared endpoint', async (caseItem) => {
     const data = {
       username: 'test@test.com',
-      type,
-      purpose,
+      ...caseItem,
       captcha: 'captcha123',
-      lang: 'zh-CN'
+      lang: 'zh-CN' as const
     };
     await api.sendAuthCode(data);
     expect(POST).toHaveBeenCalledWith({
@@ -60,7 +60,7 @@ describe('user api', () => {
 
   it('should oauth login', async () => {
     await api.oauthLogin({
-      type: 'github',
+      type: OAuthEnum.github,
       callbackUrl: 'https://fastgpt.example.com/login/provider',
       props: { code: 'code123' }
     });
@@ -68,7 +68,8 @@ describe('user api', () => {
 
   it('should fast login', async () => {
     const params = {
-      token: 'token123'
+      token: 'token123',
+      code: 'code123'
     };
     await api.postFastLogin(params);
   });
@@ -105,7 +106,9 @@ describe('user api', () => {
   it('should login', async () => {
     const data = {
       username: 'test@test.com',
-      password: 'password123'
+      password: 'password123',
+      code: '123456',
+      language: 'zh-CN' as const
     };
     await api.postLogin(data);
   });
@@ -168,8 +171,16 @@ describe('user api', () => {
     expect(POST).toHaveBeenCalledWith({ url: '/proApi/support/user/team/sync' });
   });
 
-  it('should aggregate search members, orgs and groups', async () => {
-    await api.getSearchMembersOrgsGroups('test', {
+  it('should aggregate search members, orgs and groups and normalize member statuses', async () => {
+    vi.mocked(GET).mockResolvedValueOnce({
+      members: [
+        { tmbId: 'm1', memberName: 'Legacy' },
+        { tmbId: 'm2', memberName: 'Suspended', status: 'future_status' }
+      ],
+      orgs: [],
+      groups: []
+    });
+    const res = await api.getSearchMembersOrgsGroups('test', {
       members: true,
       orgs: true,
       groups: true
@@ -179,5 +190,11 @@ describe('user api', () => {
       params: { searchKey: 'test', members: true, orgs: true, groups: true },
       config: { maxQuantity: 1 }
     });
+    expect(res.members.map((item) => item.status)).toEqual(['active', 'unknown']);
+
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    await expect(api.getSearchMembersOrgsGroups('test')).rejects.toThrow(
+      'common:core.chat.error.data_error'
+    );
   });
 });

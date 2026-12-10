@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '../../../../../../common/zod/enum';
 import {
+  GetEnterpriseAuthCurrentTaskDetailResponseSchema,
   GetEnterpriseAuthStatusResponseSchema,
   StartEnterpriseAuthBodySchema,
   StartEnterpriseAuthResponseSchema,
-  VerifyEnterpriseAuthAmountBodySchema
+  VerifyEnterpriseAuthAmountBodySchema,
+  VerifyEnterpriseAuthAmountResponseSchema
 } from '../../../../../../openapi/support/user/team/enterpriseAuth/api';
 import {
   TeamEnterpriseAuthStatusEnum,
@@ -118,5 +121,42 @@ describe('EnterpriseAuth response schemas', () => {
       },
       message: '已成功打款，请确认打款金额'
     });
+  });
+
+  it('跨版本未知企业认证主状态与任务状态在读契约统一降级为 unknown', () => {
+    expect(
+      GetEnterpriseAuthStatusResponseSchema.parse({
+        enabled: true,
+        status: 'future_status',
+        currentTask: { status: 'future_task_status', amountErrorTimes: 0 }
+      })
+    ).toEqual({
+      enabled: true,
+      status: UNKNOWN_ENUM_VALUE,
+      currentTask: { status: UNKNOWN_ENUM_VALUE, amountErrorTimes: 0 }
+    });
+
+    expect(
+      GetEnterpriseAuthCurrentTaskDetailResponseSchema.parse({
+        status: 'future_task_status',
+        enterpriseName: 'Test',
+        unifiedCreditCode: '91310000MA1K000006',
+        legalPersonName: 'A',
+        bankName: 'Bank',
+        bankAccount: '1234',
+        contactName: 'B',
+        contactTitle: 'PM',
+        contactPhone: '13800000000',
+        demand: 'demo',
+        amountErrorTimes: 0
+      }).status
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(
+      VerifyEnterpriseAuthAmountResponseSchema.parse({
+        status: 'future_status',
+        amountMaxErrorTimes: 3
+      }).status
+    ).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

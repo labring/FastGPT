@@ -1,9 +1,13 @@
 import { browserSession } from '@fastgpt/web/common/auth/session';
 import { GET, POST, PUT } from '@/web/common/api/request';
+import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UserUpdateParams } from '@/types/user';
 import type { UserType } from '@fastgpt/global/support/user/type';
-import type { SearchMembersOrgsGroupsResponseType } from '@fastgpt/global/openapi/support/user/team/api';
+import {
+  SearchMemberStatusReadSchema,
+  type SearchMembersOrgsGroupsResponseType
+} from '@fastgpt/global/openapi/support/user/team/api';
 import type {
   PreLoginResponseType,
   LoginByCodeRequestBodyType,
@@ -161,16 +165,31 @@ export const putUserInfo = (data: UserUpdateParams) =>
 
 export const postSyncMembers = () => POST({ url: '/proApi/support/user/team/sync' });
 
-export const getSearchMembersOrgsGroups = (
+export const getSearchMembersOrgsGroups = async (
   searchKey: string,
   options?: {
     members?: boolean;
     orgs?: boolean;
     groups?: boolean;
   }
-) =>
-  GET<SearchMembersOrgsGroupsResponseType>({
-    url: '/proApi/support/user/team/searchMembersOrgsGroups',
-    params: { searchKey, ...options },
-    config: { maxQuantity: 1 }
-  });
+): Promise<SearchMembersOrgsGroupsResponseType> => {
+  const response = assertResponseObject(
+    await GET<SearchMembersOrgsGroupsResponseType>({
+      url: '/proApi/support/user/team/searchMembersOrgsGroups',
+      params: { searchKey, ...options },
+      config: { maxQuantity: 1 }
+    }),
+    'searchMembersOrgsGroups'
+  );
+  return {
+    ...response,
+    ...(response.members !== undefined
+      ? {
+          members: normalizeArrayResponse(response.members, (member) => ({
+            ...member,
+            status: SearchMemberStatusReadSchema.parse(member.status)
+          }))
+        }
+      : {})
+  };
+};

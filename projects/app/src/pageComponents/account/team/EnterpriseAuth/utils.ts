@@ -1,7 +1,21 @@
-import { TeamEnterpriseAuthTaskStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  TeamEnterpriseAuthTaskStatusEnum,
+  type TeamEnterpriseAuthStatusReadType,
+  type TeamEnterpriseAuthTaskStatusReadType
+} from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
 
 export const enterpriseAuthContactBusinessUrl =
   'https://fastgpt.cn/zh/contact?source=cloud-app&utm_source=app&utm_medium=referral&utm_campaign=enterprise_auth&utm_content=contact_business';
+
+/** 判断企业认证主状态或任务状态是否为跨版本未知值；未知态必须 fail-closed 禁用发起/续办入口。 */
+export const isEnterpriseAuthUnknownStatus = ({
+  status,
+  taskStatus
+}: {
+  status?: TeamEnterpriseAuthStatusReadType;
+  taskStatus?: TeamEnterpriseAuthTaskStatusReadType;
+}) => status === UNKNOWN_ENUM_VALUE || taskStatus === UNKNOWN_ENUM_VALUE;
 
 /**
  * 判断金额输入框下方是否展示“金额错误”。
@@ -13,7 +27,7 @@ export const shouldShowEnterpriseAuthAmountError = ({
   taskStatus,
   showCurrentSubmitError
 }: {
-  taskStatus?: `${TeamEnterpriseAuthTaskStatusEnum}`;
+  taskStatus?: TeamEnterpriseAuthTaskStatusReadType;
   showCurrentSubmitError: boolean;
 }) => taskStatus === TeamEnterpriseAuthTaskStatusEnum.amount_failed && showCurrentSubmitError;
 
@@ -22,7 +36,7 @@ export const shouldShowEnterpriseAuthAmountError = ({
  * starting/granting 仍属于未完成任务，但任务详情接口不会返回完整金额页数据。
  */
 export const canOpenEnterpriseAuthAmountStep = (
-  taskStatus?: `${TeamEnterpriseAuthTaskStatusEnum}`
+  taskStatus?: TeamEnterpriseAuthTaskStatusReadType
 ) =>
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.pending_amount ||
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.amount_failed;

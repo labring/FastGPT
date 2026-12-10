@@ -13,7 +13,7 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { type MemberGroupListItemType } from '@fastgpt/global/support/permission/memberGroup/type';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
@@ -68,7 +68,7 @@ function GroupEditModalContent({
     isInitialLoading
   } = useScrollPagination<
     any,
-    PaginationResponse<TeamMemberItemType<{ withOrgs: true; withPermission: true }>>
+    PaginationResponse<TeamMemberReadItemType<{ withOrgs: true; withPermission: true }>>
   >(getTeamMembers, {
     pageSize: 20,
     params: {

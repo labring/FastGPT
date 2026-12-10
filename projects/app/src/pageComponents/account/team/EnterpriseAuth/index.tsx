@@ -17,11 +17,14 @@ import { useUserStore } from '@/web/support/user/useUserStore';
 import { getEnterpriseAuthStatus } from '@/web/support/user/team/enterpriseAuth/api';
 import {
   TeamEnterpriseAuthStatusEnum,
-  TeamEnterpriseAuthTaskStatusEnum
+  TeamEnterpriseAuthTaskStatusEnum,
+  type TeamEnterpriseAuthStatusReadType,
+  type TeamEnterpriseAuthTaskStatusReadType
 } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
 import {
   canManageEnterpriseAuth,
   canOpenEnterpriseAuthAmountStep,
+  isEnterpriseAuthUnknownStatus,
   shouldShowEnterpriseAuthContactBusinessModal
 } from './utils';
 
@@ -46,11 +49,17 @@ const getStatusCopy = ({
   hasTask
 }: {
   t: TFunction;
-  status?: `${TeamEnterpriseAuthStatusEnum}`;
-  taskStatus?: `${TeamEnterpriseAuthTaskStatusEnum}`;
+  status?: TeamEnterpriseAuthStatusReadType;
+  taskStatus?: TeamEnterpriseAuthTaskStatusReadType;
   verifiedEnterpriseName?: string;
   hasTask?: boolean;
 }) => {
+  if (isEnterpriseAuthUnknownStatus({ status, taskStatus })) {
+    return {
+      label: t('common:UnKnow')
+    };
+  }
+
   if (status === TeamEnterpriseAuthStatusEnum.verified) {
     return {
       label: verifiedEnterpriseName || t('account_team:enterprise_auth_verified_label')
@@ -135,7 +144,15 @@ const EnterpriseAuthStatusRow = ({
   });
 
   const handleOpen = useCallback(() => {
-    if (data?.status === TeamEnterpriseAuthStatusEnum.verified) return;
+    if (
+      data?.status === TeamEnterpriseAuthStatusEnum.verified ||
+      isEnterpriseAuthUnknownStatus({
+        status: data?.status,
+        taskStatus: data?.currentTask?.status
+      })
+    ) {
+      return;
+    }
 
     if (!canManageCurrentEnterpriseAuth) {
       toast({
@@ -187,7 +204,13 @@ const EnterpriseAuthStatusRow = ({
     if (loading || !data?.enabled) return;
 
     autoOpenHandledRef.current = true;
-    if (data.status === TeamEnterpriseAuthStatusEnum.verified) {
+    if (
+      data.status === TeamEnterpriseAuthStatusEnum.verified ||
+      isEnterpriseAuthUnknownStatus({
+        status: data.status,
+        taskStatus: data.currentTask?.status
+      })
+    ) {
       onAutoOpenFinish?.();
       return;
     }

@@ -1,5 +1,6 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
+import { optionalFallbackEnum, strictEnum } from '../../../../../common/zod/enum';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 
 const InvitationLinkIdSchema = z.string().min(1).meta({
@@ -7,9 +8,31 @@ const InvitationLinkIdSchema = z.string().min(1).meta({
   description: '邀请链接 ID'
 });
 
-const InvitationLinkExpiresSchema = z.enum(['30m', '7d', '1y']).meta({
+const InvitationLinkExpiresWriteSchema = strictEnum(['30m', '7d', '1y'], {
+  reason: '创建邀请链接有效期写路径入参不可静默降级'
+}).meta({
   example: '7d',
   description: '邀请链接有效期：30 分钟、7 天或 1 年'
+});
+
+const InvitationUsedTimesLimitEnum = {
+  once: 1,
+  unlimited: -1
+} as const;
+
+const InvitationUsedTimesLimitWriteSchema = strictEnum(InvitationUsedTimesLimitEnum, {
+  reason: '创建邀请链接使用次数限制写路径入参不可静默降级'
+}).meta({
+  example: 1,
+  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
+});
+
+/** 邀请链接使用次数限制数字枚举读契约：未知数值降级为 `undefined`，严禁落成字符串 `'unknown'`。 */
+export const InvitationUsedTimesLimitReadSchema = optionalFallbackEnum(
+  InvitationUsedTimesLimitEnum
+).meta({
+  example: 1,
+  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
 });
 
 const InvitationLinkMemberSchema = z
@@ -33,13 +56,7 @@ const InvitationLinkBaseShape = {
     example: '68ad85a7463006c963799a06',
     description: '所属团队 ID'
   }),
-  usedTimesLimit: z
-    .union([z.literal(1), z.literal(-1)])
-    .optional()
-    .meta({
-      example: 1,
-      description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-    }),
+  usedTimesLimit: InvitationUsedTimesLimitReadSchema,
   forbidden: z.boolean().optional().meta({ description: '是否已禁用邀请链接' }),
   expires: z.coerce.date().meta({
     example: '2026-08-26T00:00:00.000Z',
@@ -90,11 +107,8 @@ export const CreateInvitationLinkBodySchema = z
       example: '邀请新成员加入 FastGPT 团队',
       description: '邀请链接描述'
     }),
-    expires: InvitationLinkExpiresSchema,
-    usedTimesLimit: z.union([z.literal(1), z.literal(-1)]).meta({
-      example: 1,
-      description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-    })
+    expires: InvitationLinkExpiresWriteSchema,
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema
   })
   .meta({
     example: {

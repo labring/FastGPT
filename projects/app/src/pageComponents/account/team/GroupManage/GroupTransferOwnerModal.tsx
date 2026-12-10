@@ -1,6 +1,5 @@
 import { putGroupChangeOwner } from '@/web/support/user/team/group/api';
 import { Box, Flex, HStack, Input, Button, useDisclosure, Checkbox } from '@chakra-ui/react';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -8,7 +7,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useState } from 'react';
 import { type MemberGroupListItemType } from '@fastgpt/global/support/permission/memberGroup/type';
 import { type Omit } from '@fastgpt/web/components/common/DndDrag';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 
@@ -27,7 +26,7 @@ export function ChangeOwnerModal({
 
   const { data: members = [], ScrollData: MemberScrollData } = useScrollPagination<
     any,
-    PaginationResponse<TeamMemberItemType<{ withGroupRole: true }>>
+    PaginationResponse<TeamMemberReadItemType<{ withGroupRole: true }>>
   >(getTeamMembers, {
     pageSize: 20,
     params: {
@@ -45,7 +44,7 @@ export function ChangeOwnerModal({
   } = useDisclosure();
 
   const [selectedMember, setSelectedMember] = useState<Omit<
-    TeamMemberItemType,
+    TeamMemberReadItemType,
     'permission' | 'teamId'
   > | null>(null);
 

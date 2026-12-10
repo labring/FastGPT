@@ -1,14 +1,18 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
-const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
-  `${GroupMemberRole}`,
-  ...`${GroupMemberRole}`[]
-];
-export const GroupMemberRoleSchema = z.enum(GROUP_MEMBER_ROLE_VALUES);
+const GROUP_MEMBER_ROLE_VALUES = [
+  'owner',
+  'admin',
+  'member'
+] as const satisfies readonly `${GroupMemberRole}`[];
+export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
+  reason: '群组成员角色直接控制鉴权与写库，不可静默降级'
+});
 export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
 
 /**

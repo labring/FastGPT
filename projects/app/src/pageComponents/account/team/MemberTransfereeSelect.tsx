@@ -23,7 +23,7 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 
 export type MemberTransfereeOption = Pick<
   TeamMemberItemType,
@@ -101,7 +101,7 @@ export function MemberTransfereeSelect({
     ScrollData: MemberScrollData
   } = useScrollPagination<
     Parameters<typeof getTeamMembers>[0],
-    PaginationResponse<TeamMemberItemType>
+    PaginationResponse<TeamMemberReadItemType>
   >(getTeamMembers, {
     pageSize: 20,
     disabled: !menuOpen,
@@ -124,7 +124,7 @@ export function MemberTransfereeSelect({
   const highlightedIndex =
     activeIndex >= 0 && activeIndex < filteredMembers.length ? activeIndex : -1;
 
-  const handleSelectMember = (target: TeamMemberItemType) => {
+  const handleSelectMember = (target: TeamMemberReadItemType) => {
     onChange({
       tmbId: target.tmbId,
       memberName: target.memberName,

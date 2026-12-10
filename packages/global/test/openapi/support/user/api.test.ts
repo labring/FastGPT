@@ -42,6 +42,7 @@ import {
 } from '@fastgpt/global/openapi/support/user/team/collaborator/api';
 import {
   AcceptInvitationWithMemberNameBodySchema,
+  CreateInvitationLinkBodySchema,
   GetInvitationLinkInfoResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import { AuditEventEnum, TeamAuditEventList } from '@fastgpt/global/support/user/audit/constants';
@@ -791,5 +792,131 @@ describe('support user OpenAPI contracts', () => {
     ).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'transferTmbId', required: true })])
     );
+  });
+
+  it('distinguishes omitted vs explicit unknown member statuses, degrades unknown roles/limits, and rejects invalid writes', () => {
+    // 聚合搜索：历史缺省 status 仍按 active，显式未知状态降级为 unknown（绝不误判为 active）
+    const searchRes = SearchMembersOrgsGroupsResponseSchema.parse({
+      members: [
+        {
+          tmbId: objectId,
+          userId: objectId,
+          teamId: objectId,
+          name: 'Legacy',
+          memberName: 'Legacy',
+          createTime: '2026-01-01T00:00:00Z'
+        },
+        {
+          tmbId: secondObjectId,
+          userId: secondObjectId,
+          teamId: objectId,
+          name: 'Suspended',
+          memberName: 'Suspended',
+          status: 'future_suspended',
+          createTime: '2026-01-01T00:00:00Z'
+        }
+      ],
+      orgs: [],
+      groups: []
+    });
+    expect(searchRes.members.map((m) => m.status)).toEqual([
+      TeamMemberStatusEnum.active,
+      'unknown'
+    ]);
+
+    // 团队列表筛选严格拒绝非法状态；响应对未知状态降级 unknown，保留 role: null，未知 role 降级 undefined
+    expect(GetTeamListQuerySchema.safeParse({ status: 'future_status' }).success).toBe(false);
+    const teamList = GetTeamListResponseSchema.parse([
+      {
+        userId: objectId,
+        teamId: objectId,
+        teamName: 'T1',
+        memberName: 'M1',
+        tmbId: objectId,
+        role: null,
+        status: 'future_status',
+        permission: {
+          value: 0,
+          role: 0,
+          isOwner: false,
+          hasManagePer: false,
+          hasWritePer: false,
+          hasReadPer: false,
+          hasManageRole: false,
+          hasWriteRole: false,
+          hasReadRole: false
+        }
+      },
+      {
+        userId: objectId,
+        teamId: secondObjectId,
+        teamName: 'T2',
+        memberName: 'M2',
+        tmbId: secondObjectId,
+        role: 'future_role',
+        status: TeamMemberStatusEnum.active,
+        permission: {
+          value: 0,
+          role: 0,
+          isOwner: false,
+          hasManagePer: false,
+          hasWritePer: false,
+          hasReadPer: false,
+          hasManageRole: false,
+          hasWriteRole: false,
+          hasReadRole: false
+        }
+      }
+    ]);
+    expect(teamList[0]?.role).toBeNull();
+    expect(teamList[0]?.status).toBe('unknown');
+    expect(teamList[1]?.role).toBeUndefined();
+
+    // 成员列表：未知状态降级 unknown，未知 groupRole 降级 undefined
+    const memberPage = ListTeamMembersResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          userId: objectId,
+          username: 'u1',
+          tmbId: objectId,
+          teamId: objectId,
+          memberName: 'M1',
+          status: 'future_status',
+          groupRole: 'future_role',
+          createTime: '2026-01-01T00:00:00Z'
+        }
+      ]
+    });
+    expect(memberPage.list[0]?.status).toBe('unknown');
+    expect(memberPage.list[0]?.groupRole).toBeUndefined();
+
+    // 邀请链接：未知数字 usedTimesLimit 降级为 undefined，创建写路径严格拒绝
+    const linkInfo = GetInvitationLinkInfoResponseSchema.parse({
+      _id: objectId,
+      linkId: 'link-1',
+      teamId: objectId,
+      teamName: 'FastGPT Team',
+      alreadyJoined: false,
+      usedTimesLimit: 99,
+      expires: '2026-08-26T00:00:00.000Z',
+      description: 'invite',
+      members: []
+    });
+    expect(linkInfo.usedTimesLimit).toBeUndefined();
+    expect(
+      CreateInvitationLinkBodySchema.safeParse({
+        description: 'invite',
+        expires: '99d',
+        usedTimesLimit: 1
+      }).success
+    ).toBe(false);
+    expect(
+      CreateInvitationLinkBodySchema.safeParse({
+        description: 'invite',
+        expires: '7d',
+        usedTimesLimit: 99
+      }).success
+    ).toBe(false);
   });
 });
