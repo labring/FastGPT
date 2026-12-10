@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createContext } from 'use-context-selector';
 import { useLatest, useMemoizedFn } from 'ahooks';
 import { useTranslation } from 'next-i18next';
@@ -19,6 +19,16 @@ import { FeedbackTypeEnum } from '../ChatBox/constants';
 import type { ChatSiteItemType } from '../ChatBox/type';
 
 type AdminMarkState = AdminMarkType & { dataId: string };
+type AiChatRecord = Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }>;
+export type LogFeedbackChange =
+  | {
+      type: 'read';
+      record: Pick<AiChatRecord, 'dataId' | 'userGoodFeedback' | 'userBadFeedback'>;
+      isRead: boolean;
+    }
+  | { type: 'markAdded' | 'customRemoved' };
+export type TrackLogFeedback = (save: Promise<LogFeedbackChange | undefined>) => void;
+
 type UserFeedbackInput = Pick<
   UpdateUserFeedbackBodyType,
   'dataId' | 'userGoodFeedback' | 'userBadFeedback'
@@ -57,7 +67,7 @@ type ChatFeedbackProviderProps = {
   chatId: string;
   chatAuthTarget: ResolvedChatAuthTargetInput;
   setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
-  onTriggerRefresh?: () => void;
+  trackLogFeedback?: TrackLogFeedback;
 };
 
 export const ChatFeedbackContext = createContext<ChatFeedbackContextValue | undefined>(undefined);
@@ -77,7 +87,7 @@ export const ChatFeedbackProvider = ({
   chatId,
   chatAuthTarget,
   setChatRecords,
-  onTriggerRefresh
+  trackLogFeedback
 }: ChatFeedbackProviderProps) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -87,7 +97,11 @@ export const ChatFeedbackProvider = ({
   const [adminMarkData, setAdminMarkData] = useState<AdminMarkState>();
   const [likeFeedbackEffect, setLikeFeedbackEffect] =
     useState<ChatFeedbackContextValue['likeFeedbackEffect']>();
-  const [pendingFeedbackIds, setPendingFeedbackIds] = useState<string[]>([]);
+  const [pendingFeedback, setPendingFeedback] = useState<{ key: string; dataId: string }[]>([]);
+  const pendingFeedbackIds = useMemo(
+    () => [...new Set(pendingFeedback.map(({ dataId }) => dataId))],
+    [pendingFeedback]
+  );
   const pendingFeedbackRef = useRef(new Set<string>());
   const likeFeedbackEffectTrigger = useRef(0);
   const likeFeedbackEffectTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -107,7 +121,7 @@ export const ChatFeedbackProvider = ({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset feedback UI at the conversation boundary
     setFeedbackId(undefined);
     setAdminMarkData(undefined);
-    setPendingFeedbackIds([]);
+    setPendingFeedback([]);
     clearLikeFeedbackEffect();
     return () => {
       if (likeFeedbackEffectTimer.current) clearTimeout(likeFeedbackEffectTimer.current);
@@ -122,12 +136,12 @@ export const ChatFeedbackProvider = ({
       userBadFeedback,
       onSuccess
     }: UserFeedbackInput & { onSuccess: () => void }) => {
-      const requestKey = `${scopeKey}:${dataId}`;
+      const requestKey = `${scopeKey}:user:${dataId}`;
       if (!active || !dataId || !canSubmit || pendingFeedbackRef.current.has(requestKey)) return;
 
       const scope = scopeKey;
       pendingFeedbackRef.current.add(requestKey);
-      setPendingFeedbackIds((state) => [...state, dataId]);
+      setPendingFeedback((state) => [...state, { key: requestKey, dataId }]);
       try {
         await updateChatUserFeedback({
           ...chatAuthTarget,
@@ -164,7 +178,7 @@ export const ChatFeedbackProvider = ({
       } finally {
         pendingFeedbackRef.current.delete(requestKey);
         if (latestScopeKey.current === scope) {
-          setPendingFeedbackIds((state) => state.filter((id) => id !== dataId));
+          setPendingFeedback((state) => state.filter(({ key }) => key !== requestKey));
         }
       }
     }
@@ -175,7 +189,11 @@ export const ChatFeedbackProvider = ({
     if (!fbTypes.includes(FeedbackTypeEnum.mark) || chat.obj !== ChatRoleEnum.AI) return;
 
     return () => {
-      if (!chat.dataId) return;
+      if (
+        !chat.dataId ||
+        pendingFeedbackRef.current.has(`${scopeKey}:adminFeedback:${chat.dataId}`)
+      )
+        return;
 
       setAdminMarkData(
         chat.adminFeedback
@@ -218,7 +236,7 @@ export const ChatFeedbackProvider = ({
       if (
         !chat.dataId ||
         !canSubmit ||
-        pendingFeedbackRef.current.has(`${scopeKey}:${chat.dataId}`)
+        pendingFeedbackRef.current.has(`${scopeKey}:user:${chat.dataId}`)
       )
         return;
       clearLikeFeedbackEffect();
@@ -242,69 +260,90 @@ export const ChatFeedbackProvider = ({
     });
   });
 
-  /** 勾选后关闭指定自定义反馈，保留原有按索引删除和本地即时更新的行为。 */
+  /** 保存成功后更新消息。详情可以等该次保存结算，再把结果交给日志列表。 */
+  const saveLogFeedback = useMemoizedFn(
+    async <Field extends keyof AiChatRecord>(
+      dataId: string,
+      field: Field,
+      value: AiChatRecord[Field],
+      write: () => Promise<unknown>,
+      change?: LogFeedbackChange
+    ) => {
+      // 同一消息的已读、标注和自定义反馈可以独立结算，只拦截同一字段的重复写入。
+      const requestKey = `${scopeKey}:${field}:${dataId}`;
+      if (!canSubmit || !dataId || pendingFeedbackRef.current.has(requestKey)) return;
+      pendingFeedbackRef.current.add(requestKey);
+      setPendingFeedback((state) => [...state, { key: requestKey, dataId }]);
+      const save = (async () => {
+        try {
+          await write();
+          if (latestScopeKey.current !== scopeKey) return;
+          setChatRecords((state) =>
+            state.map((item) =>
+              item.obj === ChatRoleEnum.AI && item.dataId === dataId
+                ? { ...item, [field]: value }
+                : item
+            )
+          );
+          return change;
+        } catch {
+          if (latestScopeKey.current === scopeKey)
+            toast({ status: 'error', title: t('common:core.chat.Feedback Failed') });
+        } finally {
+          pendingFeedbackRef.current.delete(requestKey);
+          if (latestScopeKey.current === scopeKey)
+            setPendingFeedback((state) => state.filter(({ key }) => key !== requestKey));
+        }
+      })();
+      trackLogFeedback?.(save);
+      await save;
+    }
+  );
+
   const onCloseCustomFeedback = useMemoizedFn((chat: ChatSiteItemType, index: number) => {
     return (event: ChangeEvent<HTMLInputElement>) => {
       if (
         !fbTypes.includes(FeedbackTypeEnum.custom) ||
-        !event.target.checked ||
-        !canSubmit ||
-        !chat.dataId
+        chat.obj !== ChatRoleEnum.AI ||
+        !event.target.checked
       )
         return;
 
-      void closeCustomFeedback({ ...chatAuthTarget, chatId, dataId: chat.dataId, index });
-      setChatRecords((state) =>
-        state.map((item) =>
-          item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
-            ? { ...item, customFeedbacks: item.customFeedbacks?.filter((_, i) => i !== index) }
-            : item
-        )
+      const { dataId, customFeedbacks } = chat;
+      return saveLogFeedback(
+        dataId,
+        'customFeedbacks',
+        customFeedbacks?.filter((_, i) => i !== index),
+        () => closeCustomFeedback({ ...chatAuthTarget, chatId, dataId, index }),
+        { type: 'customRemoved' }
       );
     };
   });
 
-  /** 日志反馈的已读状态保存成功后再回写，并通知外层刷新统计。 */
   const onToggleFeedbackReadStatus = useMemoizedFn((chat: ChatSiteItemType) => {
     if (!fbTypes.includes(FeedbackTypeEnum.log) || chat.obj !== ChatRoleEnum.AI) return;
-
-    return async () => {
-      if (!canSubmit || !chat.dataId) return;
-      const scope = scopeKey;
-      const isRead = !chat.isFeedbackRead;
-
-      try {
-        await updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead });
-        if (latestScopeKey.current !== scope) return;
-
-        setChatRecords((state) =>
-          state.map((item) =>
-            item.obj === ChatRoleEnum.AI && item.dataId === chat.dataId
-              ? { ...item, isFeedbackRead: isRead }
-              : item
-          )
-        );
-        onTriggerRefresh?.();
-      } catch {}
-    };
+    const { dataId, userGoodFeedback, userBadFeedback } = chat;
+    const isRead = !chat.isFeedbackRead;
+    return () =>
+      saveLogFeedback(
+        dataId,
+        'isFeedbackRead',
+        isRead,
+        () => updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId, isRead }),
+        { type: 'read', record: { dataId, userGoodFeedback, userBadFeedback }, isRead }
+      );
   });
 
   /** 数据集标注成功后同步反馈接口，并更新所属消息的标注展示。 */
   const onAdminMarkSuccess = useMemoizedFn((adminFeedback: AdminFbkType) => {
-    if (!fbTypes.includes(FeedbackTypeEnum.mark) || !canSubmit || !adminMarkData?.dataId) return;
-
-    void updateChatAdminFeedback({
-      ...chatAuthTarget,
-      chatId,
-      dataId: adminMarkData.dataId,
-      ...adminFeedback
-    });
-    setChatRecords((state) =>
-      state.map((item) =>
-        item.obj === ChatRoleEnum.AI && item.dataId === adminMarkData.dataId
-          ? { ...item, adminFeedback }
-          : item
-      )
+    if (!fbTypes.includes(FeedbackTypeEnum.mark) || !adminMarkData) return;
+    const { dataId, feedbackDataId } = adminMarkData;
+    return saveLogFeedback(
+      dataId,
+      'adminFeedback',
+      adminFeedback,
+      () => updateChatAdminFeedback({ ...chatAuthTarget, chatId, dataId, ...adminFeedback }),
+      feedbackDataId ? undefined : { type: 'markAdded' }
     );
   });
 

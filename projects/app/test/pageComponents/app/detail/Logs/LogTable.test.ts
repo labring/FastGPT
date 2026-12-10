@@ -4,12 +4,23 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
+import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
+import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
+import type { LogFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
 
 const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
+const savedFeedback = vi.hoisted(() => vi.fn<() => LogFeedbackChange[]>());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
+vi.mock('next/dynamic', () => ({
+  default:
+    () =>
+    ({ onClose }: { onClose: (changes: LogFeedbackChange[]) => void }) =>
+      React.createElement('button', { onClick: () => onClose(savedFeedback()) }, 'close-detail')
+}));
+vi.mock('@/web/core/chat/feedback/api', () => ({ getFeedbackRecordIds: vi.fn() }));
+vi.mock('@/web/core/chat/history/api', () => ({ batchDeleteChatHistories: vi.fn() }));
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
   useDebounce: <T>(value: T) => value
@@ -40,7 +51,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', async () => {
       useEffect(() => {
         if (initial.current.manual === false) void initial.current.runAsync();
       }, []);
-      return { runAsync, data };
+      return { run: runAsync, runAsync, data, mutate: setData };
     }
   };
 });
@@ -74,7 +85,6 @@ vi.mock('@/pageComponents/app/detail/Logs/UserFilter', () => ({
   default: () => null,
   parseUserKey: () => ({})
 }));
-vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/UserIpTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/ErrorCountFilter', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', async () => {
@@ -196,6 +206,7 @@ describe('LogTable identity columns UI', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.clear();
     vi.clearAllMocks();
+    savedFeedback.mockReturnValue([]);
     translate.mockImplementation((key: string) => key);
     vi.mocked(getLogKeys).mockResolvedValue({ logKeys: [] });
     vi.mocked(searchAppChatLogs).mockImplementation(async () => ({ list: getLogRows() }));
@@ -423,6 +434,78 @@ describe('LogTable identity columns UI', () => {
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
     expect(container.textContent).toContain('common:request_end');
+  });
+  it.each(['browse', 'read', 'restore'])(
+    'preserves the second page after closing (%s)',
+    async (action) => {
+      const cursor = { timestamp: 1767312000000, id: 'page-2' };
+      const nextCursor = { ...cursor, id: 'page-3' };
+      const first = getLogRows()[0];
+      const second = { ...first, _id: 'second', chatId: 'second', title: 'Second page' };
+      const button = (label: string) =>
+        [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+      const browsing = action === 'browse';
+      vi.mocked(searchAppChatLogs).mockResolvedValue({ list: [first], nextCursor: cursor });
+      vi.mocked(getFeedbackRecordIds).mockResolvedValue({ dataIds: ['a'], total: 1 });
+      await render();
+      if (!browsing) {
+        await click(button('app:logs_keys_feedback'));
+        await click(button('app:logs_has_bad_feedback'));
+        await click(button('app:logs_unread_only'));
+      }
+      vi.mocked(searchAppChatLogs).mockResolvedValueOnce({ list: [second], nextCursor });
+      await click(button('common:request_more'));
+
+      const scroll = container.querySelector('table')!.parentElement!;
+      scroll.scrollTop = 45;
+      const row = [...scroll.querySelectorAll('tbody tr')].find((item) =>
+        item.textContent?.includes('Second page')
+      )!;
+      await click(row);
+      if (!browsing) {
+        expect(getFeedbackRecordIds).toHaveBeenCalledWith({
+          appId: 'app-1',
+          chatId: 'second',
+          feedbackType: 'bad',
+          unreadOnly: true
+        });
+        const read: LogFeedbackChange = {
+          type: 'read',
+          record: { dataId: 'a', userBadFeedback: 'bad' },
+          isRead: true
+        };
+        savedFeedback.mockReturnValue(
+          action === 'read' ? [read] : [read, { ...read, isRead: false }]
+        );
+      }
+      vi.mocked(searchAppChatLogs).mockClear();
+      await click(button('close-detail'));
+      expect(row.isConnected).toBe(action !== 'read');
+      expect(scroll.textContent).toContain(first.title);
+      expect(scroll.scrollTop).toBe(45);
+      expect(getFeedbackRecordIds).toHaveBeenCalledTimes(browsing ? 0 : 1);
+      expect(searchAppChatLogs).not.toHaveBeenCalled();
+      await click(button('common:request_more'));
+      expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
+    }
+  );
+  it('keeps a deleted conversation out of an in-flight search page', async () => {
+    const deletion = Promise.withResolvers<void>();
+    const page = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
+    const deleted = getLogRows()[0];
+    vi.mocked(batchDeleteChatHistories).mockReturnValueOnce(deletion.promise);
+    await render();
+    await click(container.querySelector('tbody [data-testid="export-confirm-content"] + button'));
+    vi.mocked(searchAppChatLogs).mockReturnValueOnce(page.promise);
+    await setSearch();
+    await act(async () => deletion.resolve());
+    await act(async () =>
+      page.resolve({
+        list: [deleted, { ...deleted, _id: 'kept', chatId: 'kept', title: 'Other result' }]
+      })
+    );
+    expect(container.querySelector('tbody')?.textContent).toContain('Other result');
+    expect(container.querySelector('tbody')?.textContent).not.toContain(deleted.title);
   });
   it('restores the selected ID mode and exports with the same filter', async () => {
     localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));

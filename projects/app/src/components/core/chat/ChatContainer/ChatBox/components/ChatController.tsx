@@ -12,7 +12,6 @@ import { useContextSelector } from 'use-context-selector';
 import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { eventBus, EventNameEnum } from '@/web/common/utils/eventbus';
 import LikeFeedbackButton from './LikeFeedbackButton';
 import { ChatFeedbackContext } from '../../context/chatFeedbackContext';
 import { FeedbackTypeEnum } from '../constants';
@@ -157,12 +156,7 @@ const ChatController = ({
   const {
     runAsync: requestOnToggleFeedbackReadStatus,
     loading: isLoadingOnToggleFeedbackReadStatus
-  } = useRequest(async () => onToggleFeedbackReadStatus?.(), {
-    manual: true,
-    onSuccess: () => {
-      eventBus.emit(EventNameEnum.refreshFeedback);
-    }
-  });
+  } = useRequest(async () => onToggleFeedbackReadStatus?.());
 
   return (
     <>
