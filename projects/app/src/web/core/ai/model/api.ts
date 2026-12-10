@@ -26,12 +26,18 @@ import type {
 
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type {
+  GetModelIssuesQuery,
+  GetModelIssuesResponse,
   ModelImpactExistsResponse,
   ModelImpactQuery,
+  ModelImpactResourcesQuery,
+  ModelImpactResourcesResponse,
   ModelImpactSummaryResponse,
   ModelReferenceSourcesResponse,
   ReplaceModelReferencesBody,
-  ReplaceModelReferencesResponse
+  ReplaceModelReferencesResponse,
+  ReplacePersonalModelReferencesBody,
+  ReplacePersonalModelReferencesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
 
 const coreModelPath = '/core/ai/model';
@@ -122,8 +128,20 @@ export const testDraftModel = (data: TestDraftModelBody) =>
 export const getModelReferenceSources = () =>
   GET<ModelReferenceSourcesResponse>({ url: `${referencesPath}/sources` });
 
-export const getInvalidModelImpactSummary = () =>
-  GET<ModelImpactSummaryResponse>({ url: `${referencesPath}/impact/summary/invalid` });
+/** 查询当前成员可替换的资源问题，状态筛选使用站内 API 的逗号分隔格式。 */
+export const getModelIssues = ({ statuses, ...params }: GetModelIssuesQuery) =>
+  GET<GetModelIssuesResponse>({
+    url: `${referencesPath}/issues`,
+    params: { ...params, ...(statuses && { statuses: statuses.join(',') }) }
+  });
+
+/** 应用发版和知识库索引切换可能超过通用请求超时。 */
+export const postReplacePersonalModelReferences = (data: ReplacePersonalModelReferencesBody) =>
+  POST<ReplacePersonalModelReferencesResponse>({
+    url: `${referencesPath}/replace/personal`,
+    data,
+    config: { timeout: 0 }
+  });
 
 // 显式序列化为逗号分隔，避免 Axios 默认写出 modelIds[]。
 export const getModelImpactSummary = ({ modelIds }: ModelImpactQuery) =>
@@ -134,8 +152,15 @@ export const getModelImpactSummary = ({ modelIds }: ModelImpactQuery) =>
     }
   });
 
-export const getInvalidModelImpactExists = () =>
-  GET<ModelImpactExistsResponse>({ url: `${referencesPath}/impact/exists/invalid` });
+export const getModelImpactResources = (
+  params: ModelImpactResourcesQuery,
+  cancelToken?: AbortController
+) =>
+  GET<ModelImpactResourcesResponse>({
+    url: `${referencesPath}/impact/resources`,
+    params,
+    config: { cancelToken }
+  });
 
 export const getModelImpactExists = ({ modelIds }: ModelImpactQuery) =>
   GET<ModelImpactExistsResponse>({

@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   countTeamAppsByPublishedResourceGroups,
+  findPublishedAppVersionNames,
   findTeamAppsByPublishedResource,
   getAppPublishedResourceType
 } from '@fastgpt/service/core/app/resourceLookup';
@@ -36,6 +38,7 @@ describe('findTeamAppsByPublishedResource', () => {
   });
 
   it('only counts resources from the current published version in the same team', async () => {
+    const publishedTime = new Date('2026-08-20T00:00:00.000Z');
     await MongoApp.collection.insertMany([
       {
         _id: appId,
@@ -62,6 +65,7 @@ describe('findTeamAppsByPublishedResource', () => {
         appId,
         tmbId,
         time: new Date('2026-08-01T00:00:00.000Z'),
+        versionName: 'Old version',
         isPublish: true,
         resources: [{ type: 'skill', id: 'removed-skill' }]
       },
@@ -69,7 +73,8 @@ describe('findTeamAppsByPublishedResource', () => {
         _id: publishedVersionId,
         appId,
         tmbId,
-        time: new Date('2026-08-20T00:00:00.000Z'),
+        time: publishedTime,
+        versionName: '',
         isPublish: true,
         resources: [
           { type: 'skill', id: 'skill-1' },
@@ -94,6 +99,8 @@ describe('findTeamAppsByPublishedResource', () => {
 
     expect(apps.map((app) => String(app._id))).toEqual([String(appId)]);
     expect(apps[0]).toMatchObject({ name: 'Current app' });
+    const publishedVersionNames = await findPublishedAppVersionNames(apps);
+    expect(publishedVersionNames.get(String(appId))).toBe(formatTime2YMDHM(publishedTime));
     expect(counts.get('skill-1')).toBe(1);
     const removed = await findTeamAppsByPublishedResource({
       teamId: String(teamId),

@@ -83,7 +83,7 @@ export const extractStaticModelId = (value: unknown): string | undefined => {
 };
 
 /** 稳定 ID 精确匹配。只有旧工具选择器允许把保存的模型名称作为 ID 回退。 */
-export const workflowModelReferenceIsAvailable = ({
+export const findWorkflowModelReference = ({
   references,
   type,
   modelId,
@@ -96,15 +96,13 @@ export const workflowModelReferenceIsAvailable = ({
   model?: unknown;
   allowLegacyModelFallback?: boolean;
 }) => {
-  const hasModelId = !isEmptyModelValue(modelId);
-  return references.some(
-    (item) =>
-      item.type === type &&
-      (hasModelId
-        ? item.modelId === String(modelId) ||
-          (allowLegacyModelFallback && item.legacyModel === modelId)
-        : item.legacyModel === model)
-  );
+  if (!isEmptyModelValue(modelId)) {
+    const match = references.find((item) => item.type === type && item.modelId === String(modelId));
+    if (match || !allowLegacyModelFallback) return match;
+    model = modelId;
+  }
+  if (typeof model !== 'string') return undefined;
+  return references.find((item) => item.type === type && item.legacyModel === model);
 };
 
 /**

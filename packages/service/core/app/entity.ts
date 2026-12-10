@@ -5,7 +5,10 @@ import type { CreateDerivedPublishedAppVersionWriteInput } from '@fastgpt/dal/db
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
+import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
+import type { ClientSession } from '../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
+import { updateMongoModelIssues } from '../../common/mongo/modelIssueUpdate';
 import { MongoApp } from './schema';
 
 type AppListQuery = {
@@ -95,6 +98,11 @@ export const findAppsPage = async (options: AppListQuery & { limit: number }) =>
 
 export class PublishedAppVersionConflictError extends Error {}
 
+type ComputeModelIssues = (
+  resources: AppResourcesType,
+  session: ClientSession
+) => Promise<AppModelIssue[]>;
+
 /** 在调用方事务内追加正式版本并切换发布指针，指针冲突时回滚新版本；资源快照按事务内最新基线计算。 */
 export const createPublishedAppVersionIfCurrent = async ({
   teamId,
@@ -102,6 +110,7 @@ export const createPublishedAppVersionIfCurrent = async ({
   expectedVersionId,
   version,
   updateResources,
+  computeModelIssues,
   tx
 }: {
   teamId: string;
@@ -112,6 +121,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     'tmbId' | 'nodes' | 'chatConfig' | 'versionName'
   >;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
+  computeModelIssues: ComputeModelIssues;
   tx: DbSession;
 }): Promise<Pick<AppSchemaType, '_id' | 'name' | 'avatar' | 'type'>> => {
   const session = bridgeDbSessionToClientSession(tx);
@@ -134,6 +144,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
+  const modelIssues = await computeModelIssues(resources, session);
 
   const time = new Date();
   const createdVersionId = await appVersionRepo.createDerivedPublishedVersion({
@@ -143,17 +154,15 @@ export const createPublishedAppVersionIfCurrent = async ({
   if (!createdVersionId) {
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
-  const { modifiedCount } = await MongoApp.updateOne(
-    expected,
-    {
-      $set: {
-        publishedVersionId: createdVersionId,
-        updateTime: time,
-        'pluginData.nodeVersion': createdVersionId
-      }
+  const { modifiedCount } = await updateMongoModelIssues({
+    fields: {
+      publishedVersionId: createdVersionId,
+      updateTime: time,
+      'pluginData.nodeVersion': createdVersionId
     },
-    { session }
-  );
+    issues: modelIssues,
+    write: (update) => MongoApp.updateOne(expected, update, { session })
+  });
   if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
   return app;
 };
@@ -164,12 +173,14 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   appId,
   expectedVersionId,
   updateResources,
+  computeModelIssues,
   tx
 }: {
   teamId: string;
   appId: string;
   expectedVersionId: string;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
+  computeModelIssues: ComputeModelIssues;
   tx: DbSession;
 }): Promise<void> => {
   const session = bridgeDbSessionToClientSession(tx);
@@ -181,16 +192,6 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   const app = await MongoApp.findOne(expected, { _id: 1, updateTime: 1 }).session(session).lean();
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
 
-  // 与并发发布及并发原地清理竞争同一 App 文档写锁，避免快照隔离下覆盖已提交的清理结果或误改归档版本。
-  const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
-  const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
-  const { modifiedCount } = await MongoApp.updateOne(
-    expected,
-    { $set: { updateTime: nextUpdateTime } },
-    { session }
-  );
-  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
-
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
     id: expectedVersionId,
@@ -201,6 +202,17 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
+  const modelIssues = await computeModelIssues(resources, session);
+
+  // 与并发发布和原地清理竞争同一 App 文档写锁，并使后台扫描能识别快照更新。
+  const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
+  const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
+  const { modifiedCount } = await updateMongoModelIssues({
+    fields: { updateTime: nextUpdateTime },
+    issues: modelIssues,
+    write: (update) => MongoApp.updateOne(expected, update, { session })
+  });
+  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
 
   const updated = await appVersionRepo.updateResourcesByIdAndAppId({
     id: expectedVersionId,

@@ -18,6 +18,7 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -144,9 +145,12 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
             intro,
             teamId: String(teamId),
             tmbId: String(tmbId),
-            vectorModelId: vectorModelStore.modelId,
-            agentModelId: agentModelStore.modelId,
-            ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
+            ...buildDatasetModelFields({
+              agent: agentModelStore,
+              embedding: vectorModelStore,
+              vlm: vlmModelStore,
+              isFolder
+            }),
             avatar,
             type,
             apiDatasetServer,

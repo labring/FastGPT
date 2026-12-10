@@ -391,5 +391,17 @@
   "workflow_builder_preview_cancel": "إلغاء هذا البناء",
   "workflow_builder_preview_revise_placeholder": "صِف العقد أو المنطق المراد تغييره",
   "workflow_builder_preview_pending": "بانتظار التأكيد",
-  "workflow_builder_preview_flow": "معاينة سير العمل"
+  "workflow_builder_preview_flow": "معاينة سير العمل",
+  "issues.title": "قائمة المشكلات",
+  "issues.empty": "لم يُعثر على مشكلات",
+  "issues.required": "الحقل المطلوب فارغ",
+  "issues.connection": "مشكلة في الاتصال",
+  "issues.reference": "مشكلة في المرجع",
+  "issues.model": "مشكلة في حالة النموذج",
+  "issues.tool": "مشكلة في الأداة",
+  "issues.configuration": "الإعداد غير مكتمل",
+  "issues.separator": "؛ ",
+  "publish_deprecation_title": "هل تريد تأكيد النشر؟",
+  "publish_deprecation_body": "يستخدم هذا الإصدار نموذجًا سيُوقَف قريبًا. هل تريد النشر على أي حال؟",
+  "publish_deprecation_edit": "العودة إلى التحرير"
 }

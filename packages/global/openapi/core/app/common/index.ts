@@ -81,7 +81,8 @@ export const AppCommonPath: OpenAPIPath = {
   '/core/app/referencedApps': {
     get: {
       summary: '获取引用指定资源的应用',
-      description: '列出当前请求者可读的、已发布版本引用指定资源或其文件夹内资源的应用',
+      description:
+        '列出请求者可读取的引用应用及其当前发布版本名。引用范围包含指定资源或其文件夹内资源。',
       tags: [DevApiTagsMap.appCommon],
       requestParams: { query: GetReferencedAppsQuerySchema },
       responses: {
@@ -121,7 +122,7 @@ export const AppCommonPath: OpenAPIPath = {
   '/core/app/detail': {
     get: {
       summary: '获取应用详情',
-      description: '获取应用完整详情。无写权限时会隐藏编排节点和边',
+      description: '返回应用元数据。拥有写权限时默认返回草稿编排，也可指定读取当前发布版。',
       tags: [DevApiTagsMap.appCommon],
       requestParams: {
         query: GetAppDetailQuerySchema

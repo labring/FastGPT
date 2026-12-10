@@ -1,5 +1,10 @@
 import { Schema } from 'mongoose';
 import {
+  datasetModelSlotValues,
+  modelIssueStatuses,
+  type DatasetModelIssue
+} from '@fastgpt/global/core/ai/model/issue';
+import {
   ChunkSettingModeEnum,
   ChunkTriggerConfigTypeEnum,
   DataChunkSplitModeEnum,
@@ -85,6 +90,7 @@ export type DatasetMongoDoc = {
   agentModelId?: unknown;
   vlmModel?: string | null;
   vlmModelId?: unknown;
+  modelIssues?: DatasetModelIssue[];
   intro?: string | null;
   websiteConfig?: {
     url: string;
@@ -167,6 +173,17 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
     vlmModel: String,
     vlmModelId: {
       type: String
+    },
+    modelIssues: {
+      type: [
+        {
+          _id: false,
+          modelId: { type: String, required: true },
+          status: { type: String, enum: modelIssueStatuses, required: true },
+          slot: { type: String, enum: datasetModelSlotValues, required: true }
+        }
+      ],
+      default: undefined
     },
     intro: {
       type: String,
@@ -273,6 +290,13 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
   indexes: [
     { key: { teamId: 1, createTime: 1 } },
     { key: { teamId: 1, updateTime: -1 } },
+    {
+      key: { teamId: 1, deleteTime: 1, updateTime: -1 },
+      options: {
+        name: 'fg_dataset_model_issues',
+        partialFilterExpression: { 'modelIssues.0': { $exists: true } }
+      }
+    },
     { key: { teamId: 1, parentId: 1 } },
     {
       key: { teamId: 1, ancestorIds: 1 },

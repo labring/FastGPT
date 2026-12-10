@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/pageComponents/app/detail/context', async () => {
   const { createContext } = await import('use-context-selector');
   return {
+    usePublishedVersionToast: () => undefined,
     AppContext: createContext({
       appId: 'app',
       appDetail: { name: 'FastGPT迁移测试助手' },

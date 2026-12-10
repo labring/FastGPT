@@ -2,58 +2,59 @@ import { randomUUID } from 'node:crypto';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { RedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq/runtime';
-import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import {
-  closeRedisRuntime,
-  configureRedisRuntime,
-  getRedisRuntime
-} from '@fastgpt/dal/redis/runtime';
-import { vi } from 'vitest';
+import type { Processor, QueueOptions, WorkerOptions } from '@fastgpt/dal/redis/bullmq/types';
+import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 
 /** 每个用例使用独立 BullMQ 前缀，避免上一个用例的 Job、去重键或 stalled-check 影响本次执行。 */
 export const openTrainingQueue = async (redisUrl: string | undefined) => {
   if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
 
   await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
-  if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
-
+  const redisRuntime = configureRedisRuntime({ redisUrl });
   const prefix = `test-document-training-${randomUUID()}`;
   const runtime = new RedisBullMQRuntime({
-    redisRuntime: getRedisRuntime(),
+    redisRuntime,
     hookName: prefix
   });
-  const getQueue = bullMQ.getQueue.bind(bullMQ);
-  const getWorker = bullMQ.getWorker.bind(bullMQ);
+  // 默认绑定是 vi.fn，spyOn 会复用它。临时替换方法，清理时恢复原来的替身。
+  const { getQueue, getWorker } = bullMQ;
+  const defaultGetQueue = getQueue.bind(bullMQ);
+  const defaultGetWorker = getWorker.bind(bullMQ);
+  const trainingQueueNames = new Set([QueueNames.datasetTraining, QueueNames.collectionUpdate]);
+  const queues = new Set<{ obliterate: (opts: { force: boolean }) => Promise<void> }>();
   const workers = new Set<{ close: () => Promise<void> }>();
-  const queueBinding = vi
-    .spyOn(bullMQ, 'getQueue')
-    .mockImplementation((name, opts) =>
-      name === QueueNames.datasetTraining
-        ? runtime.getQueue(name, { ...opts, prefix })
-        : getQueue(name, opts)
-    );
-  const workerBinding = vi
-    .spyOn(bullMQ, 'getWorker')
-    .mockImplementation((name, processor, opts) => {
-      if (name !== QueueNames.datasetTraining) return getWorker(name, processor, opts);
+  bullMQ.getQueue = <DataType, ReturnType = void>(
+    name: QueueNames,
+    opts?: Omit<QueueOptions, 'connection'>
+  ) => {
+    if (!trainingQueueNames.has(name)) return defaultGetQueue<DataType, ReturnType>(name, opts);
 
-      const worker = runtime.getWorker(name, processor, { ...opts, prefix });
-      workers.add(worker);
-      return worker;
-    });
-  const queue = datasetTrainingMQService.getQueue();
+    const queue = runtime.getQueue<DataType, ReturnType>(name, { ...opts, prefix });
+    queues.add(queue);
+    return queue;
+  };
+  bullMQ.getWorker = <DataType, ReturnType = void>(
+    name: QueueNames,
+    processor: Processor<DataType, ReturnType>,
+    opts?: Omit<WorkerOptions, 'connection'>
+  ) => {
+    if (!trainingQueueNames.has(name)) {
+      return defaultGetWorker<DataType, ReturnType>(name, processor, opts);
+    }
 
+    const worker = runtime.getWorker<DataType, ReturnType>(name, processor, { ...opts, prefix });
+    workers.add(worker);
+    return worker;
+  };
   return {
     prefix,
     async close() {
       try {
         await Promise.all(Array.from(workers, (worker) => worker.close()));
-        await queue.obliterate({ force: true });
+        await Promise.all(Array.from(queues, (queue) => queue.obliterate({ force: true })));
       } finally {
-        queueBinding.mockRestore();
-        workerBinding.mockRestore();
+        bullMQ.getQueue = getQueue;
+        bullMQ.getWorker = getWorker;
         await closeRedisRuntime();
       }
     }

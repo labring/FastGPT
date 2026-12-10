@@ -5,10 +5,12 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
+import type { DatasetModelSlot } from '@fastgpt/global/core/ai/model/issue';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
 import type {
   ReplaceModelReferencesBody,
   ReplaceModelReferencesResponse
@@ -19,6 +21,8 @@ import {
   buildDatasetAuditResource
 } from '@fastgpt/global/support/user/audit/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { computeDatasetModelIssues } from '@fastgpt/service/core/ai/model/issue';
 import {
   createPublishedAppVersionIfCurrent,
   PublishedAppVersionConflictError,
@@ -41,7 +45,6 @@ import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controll
 import { resolveDatasetAuditModel } from '@fastgpt/service/core/dataset/audit/config';
 import { buildDatasetConfigAuditChanges } from '@fastgpt/service/core/dataset/audit/utils';
 import {
-  datasetModelSlots,
   findDatasetModelReplacementRow,
   getDatasetReferenceId,
   getDatasetStoredModelId,
@@ -66,25 +69,64 @@ import {
   type PublishedModelReplacementCandidate
 } from './impact';
 import { rewritePublishedWorkflow, type ModelReplacement } from './rewriteWorkflow';
+import { computeCurrentAppModelIssues } from './issueWrites';
 
 type Actor = Awaited<ReturnType<typeof authTeamModelReferences>>;
 type ReplacementPlan = Awaited<ReturnType<typeof prepareTeamModelReplacement>>;
-type ReplacementContext = {
-  actor: Actor;
-  plan: ReplacementPlan;
+export type ReplacementContext = {
+  actor: Pick<Actor, 'teamId' | 'tmbId'>;
+  handle: ModelHandle;
+  lookup: ReplacementPlan['lookup'];
   assertWritable: () => Promise<void>;
   recordReplacement: (replacement: ModelReplacement) => void;
 };
 
-class ReferenceConflictError extends Error {}
-class ReplacementConditionsChangedError extends Error {}
+type AppReplacementPlan = Pick<ReplacementPlan, 'resolveTarget' | 'matchesAppModelId'>;
+export type ResolveDatasetTarget = (
+  row: DatasetModelReferenceRow,
+  slot: DatasetModelSlot
+) => AIModelDataType | undefined;
+
+export class ReferenceConflictError extends Error {}
+export class ReplacementConditionsChangedError extends Error {}
 class UnreplacedModelReferenceError extends Error {}
 
 const logger = getLogger(LogCategories.MODULE.AI.CONFIG);
 const maxConflictRetries = 3;
 const writeBatchSize = 50;
-const writeConcurrency = 10;
+export const modelReferenceWriteConcurrency = 10;
 const visionErrorMessage = i18nT('config_model:replace_target_requires_vision');
+
+/** 汇总已确认提交的映射，供两种批量入口写入同一种审计事件。 */
+export const createModelReplacementAudit = (
+  actor: ReplacementContext['actor'],
+  getSourceName: (reference: ModelReferenceType) => string | undefined
+) => {
+  const committedMappings = new Map<string, string>();
+  return {
+    recordReplacement: ({ source, target }: ModelReplacement) => {
+      const sourceId = source.modelId ?? source.model;
+      if (!sourceId) return;
+      const key = JSON.stringify([sourceId, target.modelId]);
+      if (committedMappings.has(key)) return;
+      const name = getSourceName(source);
+      const label = name ? `${name} (${sourceId})` : sourceId;
+      committedMappings.set(key, `${label} → ${target.name} (${target.modelId})`);
+    },
+    writeAuditLog: async (completed: boolean) => {
+      if (committedMappings.size === 0) return;
+      await addAuditLog({
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        event: AuditEventEnum.REPLACE_MODEL_REFERENCES,
+        params: {
+          replacements: [...committedMappings.values()],
+          result: completed ? 'completed' : 'partial'
+        }
+      });
+    }
+  };
+};
 
 /** 按同一模型目录流式替换团队引用，并为已确认的变更写入批次审计。 */
 export const replaceTeamModelReferences = async (
@@ -93,10 +135,21 @@ export const replaceTeamModelReferences = async (
 ): Promise<ReplaceModelReferencesResponse> => {
   const { teamId } = actor;
   const plan = await prepareTeamModelReplacement(actor, body);
+  const resolveDatasetTarget: ResolveDatasetTarget = (row, slot) => {
+    const modelId = getDatasetReferenceId(row[datasetModelSlots[slot]]);
+    if (!modelId) return;
+    return plan.resolveTarget(
+      { modelId },
+      slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm
+    );
+  };
 
   if (plan.needsVisionPreflight) {
-    for await (const dataset of iterateDatasetModelReferences({ teamId })) {
-      const target = getDatasetTarget({ row: dataset, slot: 'vlm', plan });
+    for await (const dataset of iterateDatasetModelReferences({
+      teamId,
+      modelIds: plan.modelIds
+    })) {
+      const target = resolveDatasetTarget(dataset, 'vlm');
       if (target?.type === ModelTypeEnum.llm && !target.config.vision) {
         throw new UserConfigError(visionErrorMessage);
       }
@@ -124,16 +177,10 @@ export const replaceTeamModelReferences = async (
     reason: string;
   }> = [];
   let stopped: ReplacementConditionsChangedError | undefined;
-  const committedMappings = new Map<string, string>();
-  const recordReplacement = ({ source, target }: ModelReplacement) => {
-    const sourceModel = plan.findModel(source);
-    const sourceId = sourceModel?.modelId ?? source.modelId ?? source.model;
-    if (!sourceId) return;
-    const key = JSON.stringify([sourceId, target.modelId]);
-    if (committedMappings.has(key)) return;
-    const sourceLabel = sourceModel ? `${sourceModel.name} (${sourceId})` : sourceId;
-    committedMappings.set(key, `${sourceLabel} → ${target.name} (${target.modelId})`);
-  };
+  const { recordReplacement, writeAuditLog } = createModelReplacementAudit(
+    actor,
+    plan.findSourceName
+  );
 
   const assertWritable = async () => {
     if (stopped) throw stopped;
@@ -148,7 +195,13 @@ export const replaceTeamModelReferences = async (
     if (stopped) throw stopped;
   };
 
-  const context: ReplacementContext = { actor, plan, assertWritable, recordReplacement };
+  const context: ReplacementContext = {
+    actor,
+    handle: plan.handle,
+    lookup: plan.lookup,
+    assertWritable,
+    recordReplacement
+  };
 
   /** 每组并发写入前重验权限，撤权后停止启动尚未执行的写入。 */
   const runBatch = async <T>({
@@ -163,10 +216,10 @@ export const replaceTeamModelReferences = async (
     replace: (row: T) => Promise<void>;
   }) => {
     if (batch.length === 0) return;
-    for (let offset = 0; offset < batch.length; offset += writeConcurrency) {
+    for (let offset = 0; offset < batch.length; offset += modelReferenceWriteConcurrency) {
       await assertWritable();
       await Promise.all(
-        batch.slice(offset, offset + writeConcurrency).map(async (row) => {
+        batch.slice(offset, offset + modelReferenceWriteConcurrency).map(async (row) => {
           if (stopped) return;
           try {
             await replace(row);
@@ -231,17 +284,22 @@ export const replaceTeamModelReferences = async (
           replace: async (row) => {
             counts.datasetLanguageReferences += await replaceDatasetLanguageModels({
               row,
-              context
+              context,
+              resolveTarget: resolveDatasetTarget
             });
-            if (await replaceDatasetIndexModel({ row, context })) counts.rebuiltDatasets++;
+            if (
+              await replaceDatasetIndexModel({ row, context, resolveTarget: resolveDatasetTarget })
+            ) {
+              counts.rebuiltDatasets++;
+            }
           }
         });
       };
 
-      for await (const dataset of iterateDatasetModelReplacementRows(teamId)) {
+      for await (const dataset of iterateDatasetModelReplacementRows(teamId, plan.modelIds)) {
         counts.scannedDatasets++;
         const matched = (['agent', 'vlm', 'embedding'] as const).some((slot) =>
-          getDatasetTarget({ row: dataset, slot, plan })
+          resolveDatasetTarget(dataset, slot)
         );
         if (!matched) continue;
         counts.matchedDatasets++;
@@ -267,6 +325,7 @@ export const replaceTeamModelReferences = async (
             const result = await replacePublishedApp({
               candidate: app,
               context,
+              plan,
               toolModelKeyCache
             });
             if (!result) return;
@@ -279,6 +338,7 @@ export const replaceTeamModelReferences = async (
 
       await forEachPublishedModelReplacementCandidatePage({
         teamId,
+        modelIds: plan.modelIds,
         matchesId: plan.matchesAppModelId,
         onPage: async (candidates) => {
           counts.matchedApps += candidates.length;
@@ -304,17 +364,7 @@ export const replaceTeamModelReferences = async (
   }
 
   const completed = error === undefined;
-  if (committedMappings.size > 0) {
-    await addAuditLog({
-      teamId,
-      tmbId: actor.tmbId,
-      event: AuditEventEnum.REPLACE_MODEL_REFERENCES,
-      params: {
-        replacements: [...committedMappings.values()],
-        result: completed ? 'completed' : 'partial'
-      }
-    });
-  }
+  await writeAuditLog(completed);
   logger.info('Team model replacement finished', {
     teamId,
     mode: body.mode,
@@ -325,32 +375,15 @@ export const replaceTeamModelReferences = async (
   return completed ? { completed } : { completed, error };
 };
 
-const getDatasetTarget = ({
-  row,
-  slot,
-  plan
-}: {
-  row: DatasetModelReferenceRow;
-  slot: keyof typeof datasetModelSlots;
-  plan: ReplacementPlan;
-}) => {
-  const modelId = getDatasetReferenceId(row[datasetModelSlots[slot]]);
-  if (!modelId) return;
-  return plan.resolveTarget(
-    { modelId },
-    slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm
-  );
-};
-
 const addDatasetLanguageModelAuditLogs = ({
   actor,
-  plan,
+  handle,
   dataset,
   agent,
   vlm
 }: {
-  actor: Actor;
-  plan: ReplacementPlan;
+  actor: ReplacementContext['actor'];
+  handle: ModelHandle;
   dataset: DatasetModelReferenceRow;
   agent?: AIModelDataType;
   vlm?: AIModelDataType;
@@ -359,7 +392,7 @@ const addDatasetLanguageModelAuditLogs = ({
   const oldAgentModel = resolveDatasetAuditModel({
     reference: { modelId: oldAgentId },
     modelData: oldAgentId
-      ? plan.handle.findModelData({ modelId: oldAgentId }, { type: 'llm', vision: false })
+      ? handle.findModelData({ modelId: oldAgentId }, { type: 'llm', vision: false })
       : undefined
   });
   const newAgentModel = agent
@@ -373,7 +406,7 @@ const addDatasetLanguageModelAuditLogs = ({
   const oldVlmModel = resolveDatasetAuditModel({
     reference: { modelId: oldVlmId },
     modelData: oldVlmId
-      ? plan.handle.findModelData({ modelId: oldVlmId }, { type: 'llm', vision: true })
+      ? handle.findModelData({ modelId: oldVlmId }, { type: 'llm', vision: true })
       : undefined
   });
   const newVlmModel = vlm
@@ -440,28 +473,35 @@ const addDatasetLanguageModelAuditLogs = ({
   );
 };
 
-const replaceDatasetLanguageModels = async ({
+/** 按带 CAS 的最新知识库快照替换文本和图片语言模型。 */
+export const replaceDatasetLanguageModels = async ({
   row,
-  context: { actor, plan, recordReplacement }
+  resolveTarget,
+  authorizeWrite,
+  context: { actor, handle, lookup, recordReplacement }
 }: {
   row: DatasetModelReferenceRow;
+  resolveTarget: ResolveDatasetTarget;
+  authorizeWrite?: (row: DatasetModelReferenceRow) => Promise<void>;
   context: ReplacementContext;
 }) => {
   const replaced = await retryDatasetWrite({
     initial: row,
     teamId: actor.teamId,
     write: async (current) => {
-      const agent = getDatasetTarget({ row: current, slot: 'agent', plan });
-      const vlm = getDatasetTarget({ row: current, slot: 'vlm', plan });
+      const agent = resolveTarget(current, 'agent');
+      const vlm = resolveTarget(current, 'vlm');
       if (vlm?.type === ModelTypeEnum.llm && !vlm.config.vision) {
         // 预检后并发新增了命中的图片理解引用，仍需阻止写入非视觉模型。
         throw new ReplacementConditionsChangedError(visionErrorMessage);
       }
       if (!agent && !vlm) return 0;
 
+      await authorizeWrite?.(current);
       const updated = await updateDatasetLanguageModelReferences({
         teamId: actor.teamId,
         expected: current,
+        computeModelIssues: (dataset) => computeDatasetModelIssues(dataset, lookup),
         next: {
           ...(agent && { agentModelId: agent.modelId }),
           ...(vlm && { vlmModelId: vlm.modelId })
@@ -480,25 +520,28 @@ const replaceDatasetLanguageModels = async ({
           target: vlm
         });
       }
-      addDatasetLanguageModelAuditLogs({ actor, plan, dataset: current, agent, vlm });
+      addDatasetLanguageModelAuditLogs({ actor, handle, dataset: current, agent, vlm });
       return Number(Boolean(agent)) + Number(Boolean(vlm));
     }
   });
   return replaced ?? 0;
 };
 
-const replaceDatasetIndexModel = async ({
+/** 索引模型切换沿用重建事务、审计及冲突重试。 */
+export const replaceDatasetIndexModel = async ({
   row,
-  context: { actor, plan, assertWritable, recordReplacement }
+  resolveTarget,
+  context: { actor, handle, assertWritable, recordReplacement }
 }: {
   row: DatasetModelReferenceRow;
+  resolveTarget: ResolveDatasetTarget;
   context: ReplacementContext;
 }) =>
   retryDatasetWrite({
     initial: row,
     teamId: actor.teamId,
     write: async (current) => {
-      const target = getDatasetTarget({ row: current, slot: 'embedding', plan });
+      const target = resolveTarget(current, 'embedding');
       const expectedModelId = getDatasetStoredModelId(current.vectorModelId);
       if (
         target?.type !== ModelTypeEnum.embedding ||
@@ -514,7 +557,7 @@ const replaceDatasetIndexModel = async ({
         tmbId: actor.tmbId,
         datasetId: String(current._id),
         vectorModel: target,
-        modelHandle: plan.handle,
+        modelHandle: handle,
         expectedModelId
       });
       recordReplacement({
@@ -596,13 +639,16 @@ const buildReplacedAppResources = ({
   return mergeAppResources([...retained, ...addedModels]);
 };
 
-const replacePublishedApp = async ({
+/** 按当前发布版本精确改写引用，重新发布或原地清理旧资源快照。 */
+export const replacePublishedApp = async ({
   candidate: { appId, publishedVersionId: initialVersionId },
-  context: { actor, plan, assertWritable, recordReplacement },
+  context: { actor, lookup, assertWritable, recordReplacement },
+  plan,
   toolModelKeyCache
 }: {
   candidate: PublishedModelReplacementCandidate;
   context: ReplacementContext;
+  plan: AppReplacementPlan;
   toolModelKeyCache: ReturnType<typeof createSystemToolResourceKeyCache>;
 }) => {
   let publishedVersionId = initialVersionId;
@@ -652,6 +698,8 @@ const replacePublishedApp = async ({
 
     try {
       if (replacedReferences === 0) {
+        if (![...candidateModelIds].some(plan.matchesAppModelId))
+          return { replacedReferences, skippedReferences };
         // 工作流本身无改写，仅在事务内基于最新快照原地应用差量，避免伪造新版本或并发覆盖已删模型。
         await runInTransaction(
           async (tx) => {
@@ -661,6 +709,13 @@ const replacePublishedApp = async ({
               teamId: actor.teamId,
               expectedVersionId: publishedVersionId,
               updateResources: applyResources,
+              computeModelIssues: (resources, session) =>
+                computeCurrentAppModelIssues({
+                  teamId: actor.teamId,
+                  resources,
+                  lookup,
+                  session
+                }),
               tx
             });
           },
@@ -689,6 +744,13 @@ const replacePublishedApp = async ({
               versionName: i18nT('config_model:replace_modal_title')
             },
             updateResources: applyResources,
+            computeModelIssues: (resources, session) =>
+              computeCurrentAppModelIssues({
+                teamId: actor.teamId,
+                resources,
+                lookup,
+                session
+              }),
             tx
           });
         },

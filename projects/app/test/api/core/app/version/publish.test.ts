@@ -667,6 +667,45 @@ describe('publish optional model defaults', () => {
     setModelTestSnapshot({ defaultModels: previousDefaults });
   });
 
+  it('maintains model issues only when switching the published version', async () => {
+    const member = await getUser('model-issue-publisher');
+    const healthy = previousDefaults.llm!;
+    const deprecated = {
+      ...healthy,
+      modelId: '68ad85a7463006c963799a03',
+      model: 'downlisting-llm',
+      isUpcomingDeprecation: true
+    };
+    setModelTestSnapshot({ models: [healthy, deprecated] });
+    const app = await MongoApp.create({
+      name: 'publish-with-model-issues',
+      type: AppTypeEnum.workflow,
+      teamId: member.teamId,
+      tmbId: member.tmbId
+    });
+    const save = (modelId: string, isPublish: boolean) =>
+      Call(handler, {
+        auth: member,
+        query: { appId: String(app._id) },
+        body: { isPublish, nodes: [], chatConfig: { questionGuide: { open: true, modelId } } }
+      });
+
+    expect((await save(deprecated.modelId, true)).code).toBe(200);
+    const published = await MongoApp.findById(app._id).lean();
+    expect(published?.modelIssues).toEqual([
+      { modelId: deprecated.modelId, status: 'upcoming_deprecation' }
+    ]);
+
+    expect((await save(healthy.modelId, false)).code).toBe(200);
+    expect(await MongoApp.findById(app._id).lean()).toMatchObject({
+      publishedVersionId: published?.publishedVersionId,
+      modelIssues: published?.modelIssues
+    });
+
+    expect((await save(healthy.modelId, true)).code).toBe(200);
+    expect(await MongoApp.findById(app._id).lean()).not.toHaveProperty('modelIssues');
+  });
+
   const makeBody = (enabled: boolean, value?: string | null): PublishAppBodyType => ({
     isPublish: true,
     versionName: 'Model defaults',

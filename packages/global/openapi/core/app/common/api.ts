@@ -579,7 +579,11 @@ export type GetReferencedAppsQuery = z.infer<typeof GetReferencedAppsQuerySchema
  * ============================================================================ */
 
 export const GetAppDetailQuerySchema = z.object({
-  appId: AppIdSchema
+  appId: AppIdSchema,
+  version: z.literal('published').optional().meta({
+    example: 'published',
+    description: '读取当前发布版本的编排内容，省略时读取草稿'
+  })
 });
 export type GetAppDetailQueryType = z.infer<typeof GetAppDetailQuerySchema>;
 

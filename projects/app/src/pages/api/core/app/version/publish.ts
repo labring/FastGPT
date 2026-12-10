@@ -1,4 +1,6 @@
+import { updateMongoModelIssues } from '@fastgpt/service/common/mongo/modelIssueUpdate';
 import { NextAPI } from '@/service/middleware/entry';
+import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
@@ -27,6 +29,7 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import type { ClientSession } from '@fastgpt/service/common/mongo';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import {
   beforeUpdateAppFormat,
   updateParentFoldersUpdateTime
@@ -256,18 +259,22 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         : {}),
       'pluginData.nodeVersion': version._id
     };
-    const updateResult = await MongoApp.updateOne(
-      { _id: appId },
-      {
-        $set: setUpdate,
-        ...(isPublish && !normalizedWorkflow.chatConfig.scheduledTriggerConfig?.cronString
-          ? { $unset: { scheduledTriggerConfig: '', scheduledTriggerNextTime: '' } }
-          : {})
-      },
-      {
-        session
-      }
-    );
+    const modelIssues = isPublish
+      ? await computeCurrentAppModelIssues({
+          teamId,
+          resources: metadata.resources,
+          lookup: createReferenceModelLookup(modelHandle.getAllModels()),
+          session
+        })
+      : undefined;
+    const unscheduled =
+      isPublish && !normalizedWorkflow.chatConfig.scheduledTriggerConfig?.cronString;
+    const updateResult = await updateMongoModelIssues({
+      fields: setUpdate,
+      issues: modelIssues,
+      unset: unscheduled ? { scheduledTriggerConfig: '', scheduledTriggerNextTime: '' } : undefined,
+      write: (update) => MongoApp.updateOne({ _id: appId }, update, { session })
+    });
     if (updateResult.matchedCount !== 1) throw AppErrEnum.unExist;
     return returnWorkflow ? version : undefined;
   });

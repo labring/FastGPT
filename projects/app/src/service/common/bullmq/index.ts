@@ -1,3 +1,4 @@
+import { initModelIssueScanWorker } from '@fastgpt/service/core/ai/model/issueScan';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { initS3MQWorker } from '@fastgpt/service/common/s3';
 import { initDatasetDeleteWorker } from '@fastgpt/service/core/dataset/delete';
@@ -11,6 +12,7 @@ import { initSandboxDiskCheckWorker } from '@fastgpt/service/core/ai/sandbox/app
 import { initDatasetVectorIndexWorker } from '@fastgpt/service/core/dataset/vectorData/mq';
 import { initDatasetPermissionSyncWorker } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { scanModelIssues } from '@/service/core/ai/model/references/scanIssues';
 
 const logger = getLogger(LogCategories.INFRA.QUEUE);
 
@@ -28,6 +30,7 @@ export const initBullMQWorkers = () => {
     initAgentSkillDeleteWorker(),
     initSandboxDiskCheckWorker(),
     initDatasetPermissionSyncWorker(),
-    initWechatPollWorker()
+    initWechatPollWorker(),
+    initModelIssueScanWorker(scanModelIssues)
   ]);
 };

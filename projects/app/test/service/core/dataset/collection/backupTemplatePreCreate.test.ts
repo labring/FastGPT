@@ -17,6 +17,7 @@ import { mockVectorInsert, resetVectorMocks } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -48,8 +49,6 @@ vi.mock('@fastgpt/service/support/wallet/usage/controller', async (importOrigina
 }));
 
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
 
 let embeddingModel: NonNullable<ReturnType<typeof getModelTestDefaults>['embedding']>;
@@ -231,11 +230,7 @@ describe('backup / template pre-created data', () => {
   /** 备份携带的自定义索引必须活到索引完成，一条不少。 */
   const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
   it.skipIf(!redisUrl)('preserves backup custom indexes through the vector stage', async () => {
-    if (!redisUrl) throw new Error('Dedicated Redis is required');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    vi.mocked(bullMQ.getQueue).mockRestore();
-    vi.mocked(bullMQ.getWorker).mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
     try {
       const { collectionId } = await insertCollection({
         trainingType: DatasetCollectionDataProcessModeEnum.backup,
@@ -258,7 +253,7 @@ describe('backup / template pre-created data', () => {
         { timeout: 10_000 }
       );
     } finally {
-      await closeRedisRuntime();
+      await redis.close();
     }
   });
 });

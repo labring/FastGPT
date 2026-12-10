@@ -38,13 +38,41 @@ import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
+import { addModelTestModel, getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 type EmptyRequestParams = Record<string, never>;
 
 describe('create api', () => {
+  it('initializes issues for the models in an app’s first published version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const models = getCachedSystemModelHandle()!.getAllModels();
+    onTestFinished(() => setModelTestSnapshot({ models }));
+    const model = {
+      ...getModelTestDefaults().llm!,
+      modelId: String(new Types.ObjectId()),
+      model: 'app-create-deprecating-model',
+      isUpcomingDeprecation: true
+    };
+    addModelTestModel(model);
+    const id = await createapi.onCreateApp({
+      name: 'initial-published-model-issue',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      nodes: [],
+      chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
+    });
+    expect((await MongoApp.findById(id).lean())?.modelIssues).toEqual([
+      { modelId: model.modelId, status: 'upcoming_deprecation' }
+    ]);
+  });
+
   it('should return 200 when create app success', async () => {
     const users = await getFakeUsers(2);
     await updateOneResourcePermissionDoc({

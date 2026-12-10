@@ -13,7 +13,8 @@ vi.mock('@/pageComponents/app/detail/context', async () => {
     AppContext: createContext({
       appDetail: { _id: 'tool-1', nodes: [], edges: [], permission: { hasWritePer: true } },
       currentTab: 'appEdit'
-    })
+    }),
+    usePublishedVersionToast: vi.fn()
   };
 });
 vi.mock('@/pageComponents/app/detail/WorkflowComponents/context', () => ({

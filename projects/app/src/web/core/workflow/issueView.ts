@@ -1,4 +1,5 @@
 import { useTranslation, type TFunction } from 'next-i18next';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
 import type {
   WorkflowConfigIssue,
@@ -41,6 +42,52 @@ const PENDING_HANDLE_CODES = new Set<string>([
 /** 按 issue code 映射节点提示条的状态前缀，不直接使用 level 字段。 */
 export const getWorkflowIssueUIStatus = (code: WorkflowIssueLike['code']): WorkflowIssueUIStatus =>
   PENDING_HANDLE_CODES.has(code) ? 'pending_handle' : 'pending_improve';
+
+const getWorkflowIssueSummaryKey = ({
+  code,
+  params
+}: Pick<WorkflowIssueLike, 'code' | 'params'>) => {
+  switch (code) {
+    case WorkflowIssueCode.requiredInputEmpty:
+    case WorkflowIssueCode.modelRequired:
+    case WorkflowIssueCode.contextExtractEmpty:
+      return i18nT('workflow:issues.required');
+    case WorkflowIssueCode.noUpstream:
+    case WorkflowIssueCode.unreachableFromStart:
+    case WorkflowIssueCode.isolatedNode:
+      return i18nT('workflow:issues.connection');
+    case WorkflowIssueCode.invalidReference:
+    case WorkflowIssueCode.invalidReferenceType:
+    case WorkflowIssueCode.unreachableReference:
+      return i18nT('workflow:issues.reference');
+    case WorkflowIssueCode.resourceMissing:
+    case WorkflowIssueCode.resourceNoPermission:
+      return params?.resourceKind === 'skill' || params?.resourceKind === 'tool'
+        ? i18nT('workflow:issues.tool')
+        : i18nT('workflow:issues.reference');
+    case WorkflowIssueCode.modelUnavailable:
+    case WorkflowIssueCode.modelUnavailableShort:
+    case WorkflowIssueCode.modelUpcomingDeprecation:
+      return i18nT('workflow:issues.model');
+    case WorkflowIssueCode.toolCallEmpty:
+    case WorkflowIssueCode.toolMissing:
+    case WorkflowIssueCode.toolLoadFailed:
+    case WorkflowIssueCode.toolOffline:
+    case WorkflowIssueCode.toolNoPermission:
+    case WorkflowIssueCode.toolSetNotConfigured:
+    case WorkflowIssueCode.toolWaitingConfig:
+    case WorkflowIssueCode.sandboxSkillUnavailable:
+      return i18nT('workflow:issues.tool');
+    default:
+      return i18nT('workflow:issues.configuration');
+  }
+};
+
+/** 沿用 Runtime 的问题顺序，按短文案去重后取前两条。 */
+export const summarizeWorkflowIssues = (issues: readonly WorkflowIssueLike[], t: TFunction) =>
+  [...new Set(issues.map((issue) => t(getWorkflowIssueSummaryKey(issue))))]
+    .slice(0, 2)
+    .join(t('workflow:issues.separator'));
 
 /**
  * 发布 gate 的判定入口：按当前环境事实重算整份 Issue View，返回全部 error。

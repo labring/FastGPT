@@ -1,0 +1,396 @@
+import { ChakraProvider } from '@chakra-ui/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import PersonalModelReplaceModal from '@/pageComponents/model/PersonalModelReplaceModal';
+import type {
+  GetModelIssuesResponse,
+  ModelIssueResourceItem
+} from '@fastgpt/global/openapi/core/ai/model/references';
+import { getModelIssues, postReplacePersonalModelReferences } from '@/web/core/ai/model/api';
+import { getReferencedApps } from '@/web/core/app/api/app';
+import { getDatasetsV2 } from '@/web/core/dataset/api';
+
+vi.mock('@/web/core/ai/model/api', () => ({
+  getModelIssues: vi.fn(),
+  postReplacePersonalModelReferences: vi.fn()
+}));
+vi.mock('@/web/core/app/api/app', () => ({ getReferencedApps: vi.fn() }));
+vi.mock('@/web/core/dataset/api', () => ({ getDatasetsV2: vi.fn() }));
+vi.mock('@/components/Select/AIModelSelector', () => ({
+  default: ({
+    value,
+    isDisabled,
+    onChange
+  }: {
+    value?: string;
+    isDisabled?: boolean;
+    onChange: (to: string) => void;
+  }) =>
+    React.createElement(
+      'button',
+      { disabled: isDisabled, onClick: () => onChange('replacement') },
+      value ?? 'Select target'
+    )
+}));
+vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
+  default: ({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children, footer)
+}));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const { openConfirm } = vi.hoisted(() => ({
+  openConfirm: vi.fn<({ onConfirm }: { onConfirm: () => void }) => () => void>()
+}));
+
+vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
+  useConfirm: () => ({ openConfirm, ConfirmModal: () => null })
+}));
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { count?: number }) =>
+      key === 'config_model:personal_related_app_count' ? `${key} ${options?.count}` : key
+  })
+}));
+let dom: JSDOM;
+let root: ReturnType<typeof createRoot>;
+let client: QueryClient;
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  openConfirm.mockReturnValue(() => {});
+  dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    pretendToBeVisual: true,
+    url: 'https://fastgpt.example.com'
+  });
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('self', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('navigator', dom.window.navigator);
+  vi.stubGlobal('localStorage', dom.window.localStorage);
+  vi.stubGlobal('requestAnimationFrame', dom.window.requestAnimationFrame);
+  vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
+  vi.stubGlobal('React', React);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = dom.window.document.createElement('div');
+  dom.window.document.body.appendChild(container);
+  root = createRoot(container);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  client.clear();
+  dom.window.close();
+  vi.unstubAllGlobals();
+});
+
+const renderModal = () =>
+  act(async () =>
+    root.render(
+      React.createElement(
+        ChakraProvider,
+        null,
+        React.createElement(
+          QueryClientProvider,
+          { client },
+          React.createElement(PersonalModelReplaceModal, {
+            category: 'dataset',
+            teamId: 'team',
+            onClose: vi.fn(),
+            onReplaced: vi.fn()
+          })
+        )
+      )
+    )
+  );
+
+const click = (element: HTMLElement) => act(async () => element.click());
+
+const getButton = (label: string) => {
+  const button = [...dom.window.document.querySelectorAll('button')].find(
+    (button) => button.textContent === label
+  );
+  if (!button) throw new Error(`Missing button: ${label}`);
+  return button;
+};
+
+const waitForModal = (assert: () => void) =>
+  vi.waitFor(async () => {
+    await act(async () => {});
+    assert();
+  });
+
+it('opens related apps only for an owned dataset with a positive count', async () => {
+  const owned = '695acdbc5555957b22815601';
+  const managed = '695acdbc5555957b22815602';
+  const unused = '695acdbc5555957b22815604';
+  const appId = '695acdbc5555957b22815605';
+  const issue = { modelId: 'llm', slot: 'agent', status: 'disabled' } as const;
+  vi.mocked(getModelIssues).mockResolvedValue({
+    total: 3,
+    resources: [
+      {
+        id: owned,
+        parentId: '695acdbc5555957b22815603',
+        name: 'Owned dataset',
+        type: 'dataset',
+        issues: [
+          { modelId: 'image', slot: 'vlm', status: 'upcoming_deprecation', name: 'Upcoming model' },
+          { ...issue, name: 'Disabled model' },
+          { modelId: 'deleted', slot: 'embedding', status: 'invalid', name: 'Deleted model' }
+        ]
+      },
+      { id: managed, name: 'Managed dataset', type: 'dataset', issues: [issue] },
+      { id: unused, name: 'Unused dataset', type: 'dataset', issues: [issue] }
+    ],
+    models: [],
+    embeddingDatasetCount: 0
+  });
+  vi.mocked(getDatasetsV2, { partial: true, deep: true }).mockResolvedValue({
+    total: 3,
+    list: [{ _id: owned, appCount: 2 }, { _id: managed }, { _id: unused, appCount: 0 }]
+  });
+  vi.mocked(getReferencedApps).mockResolvedValue({
+    list: [
+      {
+        _id: appId,
+        name: 'Support assistant',
+        intro: '',
+        tmbId: '695acdbc5555957b22815606',
+        type: AppTypeEnum.workflow,
+        updateTime: new Date(),
+        publishedVersionName: 'Production v3'
+      }
+    ],
+    hiddenApps: [{}],
+    hiddenCount: 1
+  });
+
+  const appLinks = () =>
+    Array.from(dom.window.document.querySelectorAll('section button')).filter((button) =>
+      button.textContent?.includes('personal_related_app_count')
+    );
+
+  await renderModal();
+  await waitForModal(() => {
+    expect(getDatasetsV2).toHaveBeenCalled();
+    expect(appLinks()).toHaveLength(1);
+  });
+  expect(getDatasetsV2).toHaveBeenCalledWith({
+    datasetIds: [owned, managed, unused],
+    withAppCount: true
+  });
+  const [link] = appLinks();
+  const zeroCount = Array.from(dom.window.document.querySelectorAll('section span')).find(
+    (span) => span.textContent === 'config_model:personal_related_app_count 0'
+  );
+  expect(zeroCount?.closest('section')?.textContent).toContain('Unused dataset');
+  await act(async () =>
+    zeroCount?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  );
+  expect(getReferencedApps).not.toHaveBeenCalled();
+
+  const resource = link.closest('section');
+  expect(resource?.textContent).toContain('Owned dataset');
+  expect(resource?.textContent).toMatch(/Deleted model.*Disabled model.*Upcoming model/);
+  expect(resource?.textContent).not.toMatch(/personal_(agent|vlm|embedding)_slot/);
+  await act(async () => link.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
+  expect(getReferencedApps).toHaveBeenCalledWith({ resourceType: 'dataset', resourceId: owned });
+  const table = dom.window.document.querySelector('table');
+  expect(Array.from(table?.querySelectorAll('th') ?? [], (cell) => cell.textContent)).toEqual([
+    'chat:all_apps.title',
+    'common:Version',
+    'common:Action'
+  ]);
+  const cells = table?.tBodies[0]?.rows[0]?.cells;
+  expect(cells).toHaveLength(3);
+  expect(cells?.[0]?.querySelector('p')?.textContent).toBe('Support assistant');
+  expect(cells?.[1]?.textContent).toBe('Production v3');
+  const view = table?.querySelector('a');
+  expect(view?.textContent).toBe('config_model:personal_view');
+  expect(view?.getAttribute('href')).toBe(`/app/detail?appId=${appId}&version=published`);
+  expect(dom.window.document.body.textContent).toContain('common:related_apps_hidden');
+});
+
+const firstId = '000000000000000000000011';
+const secondId = '000000000000000000000012';
+const agentIssue = { modelId: 'llm', slot: 'agent', status: 'disabled' } as const;
+
+const issuePage = ({
+  id,
+  issues
+}: Pick<ModelIssueResourceItem, 'id' | 'issues'>): GetModelIssuesResponse => ({
+  total: 31,
+  resources: [{ id, name: id, type: 'dataset', issues }],
+  models: [],
+  embeddingDatasetCount: 0
+});
+
+const submitLabel = 'config_model:replace_action';
+const selectLabel = 'Select target';
+
+it.each([false, true])(
+  'cancels an open embedding replacement when total reaches zero (reuse empty page: %s)',
+  async (reuseEmptyPage) => {
+    const embeddingIssue = { ...agentIssue, modelId: 'embedding', slot: 'embedding' } as const;
+    const firstPage = { ...issuePage({ id: firstId, issues: [embeddingIssue] }), total: 1 };
+    const emptyPage = { ...firstPage, resources: [] };
+    const queryKey = ['modelIssues', 'team', 'dataset', 1];
+    vi.mocked(getModelIssues).mockResolvedValue(firstPage);
+    vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
+    vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
+
+    await renderModal();
+    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    await click(getButton(selectLabel));
+    await click(getButton(submitLabel));
+    expect(openConfirm).toHaveBeenCalledTimes(1);
+    const [{ onConfirm }] = openConfirm.mock.calls[0];
+
+    const refresh = async (result: GetModelIssuesResponse) => {
+      vi.mocked(getModelIssues).mockResolvedValue(result);
+      await act(async () => {
+        await client.refetchQueries({ queryKey, exact: true });
+        // Flush the queued observer notification even when the empty page looks identical.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    if (reuseEmptyPage) {
+      await refresh(emptyPage);
+      await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
+      expect(getButton(submitLabel).disabled).toBe(false);
+    }
+
+    const previousResources = client.getQueryData<GetModelIssuesResponse>(queryKey)?.resources;
+    await refresh({ ...emptyPage, total: 0 });
+    await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
+    if (reuseEmptyPage) {
+      expect(client.getQueryData<GetModelIssuesResponse>(queryKey)?.resources).toBe(
+        previousResources
+      );
+    }
+
+    await act(async () => onConfirm());
+    expect(postReplacePersonalModelReferences).not.toHaveBeenCalled();
+    expect(getButton(submitLabel).disabled).toBe(true);
+
+    await refresh(firstPage);
+    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    expect(getButton(submitLabel).disabled).toBe(true);
+  }
+);
+
+it.each([
+  { field: 'status', issue: { ...agentIssue, status: UNKNOWN_ENUM_VALUE } },
+  { field: 'slot', issue: { ...agentIssue, slot: undefined } }
+])(
+  'drops a refreshed unknown $field and submits the selection from another page',
+  async ({ issue }) => {
+    const firstPage = issuePage({ id: firstId, issues: [agentIssue] });
+    const secondPage = issuePage({
+      id: secondId,
+      issues: [{ ...agentIssue, modelId: 'other-llm' }]
+    });
+    let currentFirstPage = firstPage;
+    vi.mocked(getModelIssues).mockImplementation(async ({ pageNum }) =>
+      pageNum === 1 ? currentFirstPage : secondPage
+    );
+    vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
+    vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
+
+    await renderModal();
+    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    await click(getButton(selectLabel));
+    await click(getButton('config_model:personal_next_page'));
+    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    await click(getButton(selectLabel));
+
+    currentFirstPage = issuePage({ id: firstId, issues: [issue] });
+    await click(getButton('config_model:personal_prev_page'));
+    await waitForModal(() => {
+      expect(dom.window.document.querySelector('section')?.textContent).toContain(firstId);
+      expect(dom.window.document.querySelector('section button')).toBeNull();
+    });
+
+    await click(getButton(submitLabel));
+    await waitForModal(() =>
+      expect(postReplacePersonalModelReferences).toHaveBeenCalledExactlyOnceWith({
+        resourceType: 'dataset',
+        items: [
+          {
+            datasetId: secondId,
+            replacements: [{ from: 'other-llm', to: 'replacement', slot: 'agent' }]
+          }
+        ]
+      })
+    );
+  }
+);
+
+it.each([
+  { scenario: 'keeps a valid mapping', otherIssues: [agentIssue] },
+  { scenario: 'has no valid mappings', otherIssues: [] }
+])(
+  'revalidates an open embedding confirmation after refresh $scenario',
+  async ({ otherIssues }) => {
+    const embeddingIssue = { ...agentIssue, modelId: 'embedding', slot: 'embedding' } as const;
+    const firstPage = issuePage({ id: firstId, issues: [embeddingIssue, ...otherIssues] });
+    vi.mocked(getModelIssues).mockResolvedValue(firstPage);
+    vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
+    vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
+
+    await renderModal();
+    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    await click(getButton(selectLabel));
+    if (otherIssues.length > 0) await click(getButton(selectLabel));
+    await click(getButton(submitLabel));
+    expect(openConfirm).toHaveBeenCalledTimes(1);
+    const [{ onConfirm }] = openConfirm.mock.calls[0];
+
+    const queryKey = ['modelIssues', 'team', 'dataset', 1];
+    const refreshedPage = issuePage({
+      id: firstId,
+      issues: [{ ...embeddingIssue, status: UNKNOWN_ENUM_VALUE }, ...otherIssues]
+    });
+    const refresh = async (result: GetModelIssuesResponse) => {
+      vi.mocked(getModelIssues).mockResolvedValue(result);
+      await act(async () => {
+        await client.refetchQueries({ queryKey, exact: true });
+      });
+    };
+    await refresh(refreshedPage);
+    await waitForModal(() =>
+      expect(dom.window.document.querySelectorAll('section button')).toHaveLength(
+        otherIssues.length
+      )
+    );
+
+    await act(async () => onConfirm());
+    if (otherIssues.length > 0) {
+      await waitForModal(() =>
+        expect(postReplacePersonalModelReferences).toHaveBeenCalledExactlyOnceWith({
+          resourceType: 'dataset',
+          items: [
+            {
+              datasetId: firstId,
+              replacements: [{ from: 'llm', to: 'replacement', slot: 'agent' }]
+            }
+          ]
+        })
+      );
+    } else {
+      expect(postReplacePersonalModelReferences).not.toHaveBeenCalled();
+      expect(getButton(submitLabel).disabled).toBe(true);
+
+      await refresh(firstPage);
+      await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+      expect(getButton(submitLabel).disabled).toBe(true);
+    }
+  }
+);

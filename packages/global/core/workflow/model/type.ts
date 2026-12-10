@@ -17,6 +17,7 @@ export type WorkflowModelReferenceStatus = {
   modelId: string;
   type: ModelTypeEnum;
   legacyModel?: string;
+  isUpcomingDeprecation?: boolean;
 };
 
 /** 引用可用性与空槽位默认值分别提供，应用授权摘要不会进入默认候选。 */

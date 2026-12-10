@@ -75,8 +75,10 @@ export const delAppById = (id: DeleteAppQueryType['appId']) =>
 /**
  * 根据 ID 获取应用
  */
-export const getAppDetailById = (id: GetAppDetailQueryType['appId']) =>
-  GET<GetAppDetailResponseType>({ url: `/core/app/detail?appId=${id}` });
+export const getAppDetailById = (
+  appId: GetAppDetailQueryType['appId'],
+  version?: GetAppDetailQueryType['version']
+) => GET<GetAppDetailResponseType>({ url: '/core/app/detail', params: { appId, version } });
 
 /**
  * 根据 ID 更新应用

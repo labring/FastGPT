@@ -33,6 +33,7 @@ import {
   DEFAULT_MAX_FOLDER_DEPTH
 } from '@fastgpt/global/common/parentFolder/depth';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import ModelIssuesBanner from '@/pageComponents/model/ModelIssuesBanner';
 
 const EditFolderModal = dynamic(
   () => import('@fastgpt/web/components/common/MyModal/EditFolderModal')
@@ -232,6 +233,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
             </Flex>
           )}
 
+          <ModelIssuesBanner category={'tool'} onReplaced={loadMyApps} />
           <MyBox flex={'1 0 0'} minH={0}>
             <List />
           </MyBox>

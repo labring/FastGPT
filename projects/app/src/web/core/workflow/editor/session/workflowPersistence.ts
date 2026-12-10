@@ -116,7 +116,7 @@ export const serializeWorkflowData = ({
  * 普通保存直接使用 serializeWorkflowData。校验失败时标红并提示，拒绝运行或发布。
  * hideTip 同时抑制标红与提示。
  */
-export const serializeWorkflowAndCheckData = async ({
+export const prepareWorkflowForRunOrPublish = async ({
   runtimeRef,
   pendingSaveRevisionRef,
   hideTip = false,
@@ -130,7 +130,7 @@ export const serializeWorkflowAndCheckData = async ({
   t: TFunction;
   appId?: string;
   focusIssueNode: (nodeId?: string) => void;
-}): Promise<StoreWorkflow | undefined> => {
+}): Promise<{ data: StoreWorkflow; hasUpcomingModelDeprecation: boolean } | undefined> => {
   const current = runtimeRef.current;
   if (!current || current.isDisposed()) return undefined;
 
@@ -191,7 +191,9 @@ export const serializeWorkflowAndCheckData = async ({
   if (!checked.hasError && errors.length === 0) {
     focusIssueNode(undefined);
     pendingSaveRevisionRef.current = contentRevision;
-    return serializeRuntime(current);
+    const data = serializeRuntime(current);
+    if (!data) return undefined;
+    return { data, hasUpcomingModelDeprecation: checked.hasUpcomingModelDeprecation };
   }
 
   if (!hideTip) {

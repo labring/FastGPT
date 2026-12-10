@@ -16,10 +16,12 @@ import {
   AIModelCatalogDomainReadSchema,
   AIModelCatalogRevisionReadSchema,
   AIModelCatalogScopeSchema,
+  PendingModelIssueScanSchema,
   UpsertSystemDefaultModelIdsWriteSchema,
   type AIModelCatalogDomainDTO,
   type AIModelCatalogRepository,
   type AIModelCatalogScope,
+  type PendingModelIssueScan,
   type UpsertSystemDefaultModelIdsWriteInput
 } from '../repo.type';
 import { aiModelCatalogMongoCollection, type AIModelCatalogMongoDoc } from './schema';
@@ -81,7 +83,7 @@ export class MongoAIModelCatalogRepository
   }: {
     scope: AIModelCatalogScope;
     tx?: DbSession;
-  }): Promise<void> {
+  }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     const filter = this.buildScopeFilter(parsedScope);
@@ -92,15 +94,22 @@ export class MongoAIModelCatalogRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        await this.model.updateOne(
-          filter,
-          {
-            $inc: { catalogRevision: 1 },
-            $setOnInsert: { defaultModelIds: {} }
-          },
-          { ...txOpts, upsert: true }
-        );
-        return;
+        const doc = await this.model
+          .findOneAndUpdate(
+            filter,
+            {
+              $inc: { catalogRevision: 1 },
+              $setOnInsert: { defaultModelIds: {} }
+            },
+            {
+              ...txOpts,
+              upsert: true,
+              returnDocument: 'after',
+              projection: AI_MODEL_CATALOG_REVISION_PROJECTION
+            }
+          )
+          .lean();
+        return this.parseRow(doc, AIModelCatalogRevisionReadSchema).catalogRevision;
       } catch (error) {
         if (this.isUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
           // 活跃事务命中 E11000 后服务端已中止该事务，必须转抛可重试事务冲突交由外层 runInTransaction 重开事务。
@@ -123,6 +132,92 @@ export class MongoAIModelCatalogRepository
         }
         throw error;
       }
+    }
+    throw new DbTransactionConflictError(
+      undefined,
+      `${this.tableName} catalog revision update failed`
+    );
+  }
+
+  async appendPendingIssueScan({
+    scope,
+    batch,
+    tx
+  }: Parameters<AIModelCatalogRepository['appendPendingIssueScan']>[0]): Promise<void> {
+    const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
+    await this.model.updateOne(
+      filter,
+      { $push: { pendingIssueScans: PendingModelIssueScanSchema.parse(batch) } },
+      this.txOpts(tx)
+    );
+  }
+
+  async listPendingIssueScans(scope: AIModelCatalogScope): Promise<PendingModelIssueScan[]> {
+    const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
+    const catalog = await this.model
+      .findOne(filter, { pendingIssueScans: 1 })
+      .read('primary')
+      .readConcern('majority')
+      .lean();
+    return (catalog?.pendingIssueScans ?? []).map((batch) =>
+      PendingModelIssueScanSchema.parse(batch)
+    );
+  }
+
+  async acknowledgeIssueScans({
+    scope,
+    revision
+  }: Parameters<AIModelCatalogRepository['acknowledgeIssueScans']>[0]): Promise<void> {
+    const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
+    await this.model.updateOne(
+      { ...filter, 'pendingIssueScans.revision': { $lte: revision } },
+      [
+        {
+          $set: {
+            pendingIssueScans: {
+              $let: {
+                vars: {
+                  remaining: {
+                    $filter: {
+                      input: '$pendingIssueScans',
+                      as: 'batch',
+                      cond: { $gt: ['$$batch.revision', revision] }
+                    }
+                  }
+                },
+                in: { $cond: [{ $size: '$$remaining' }, '$$remaining', '$$REMOVE'] }
+              }
+            }
+          }
+        }
+      ],
+      { writeConcern: { w: 'majority' } }
+    );
+  }
+
+  async *iterateScopesWithPendingIssueScans(): AsyncGenerator<AIModelCatalogScope> {
+    const cursor = this.model
+      .find(
+        {
+          scope: { $in: [ModelScopeEnum.system, ModelScopeEnum.team] },
+          pendingIssueScans: { $exists: true }
+        },
+        { scope: 1, teamId: 1 }
+      )
+      .read('primary')
+      .readConcern('majority')
+      .lean()
+      .cursor();
+    try {
+      for await (const { scope, teamId } of cursor) {
+        if (scope === ModelScopeEnum.system) {
+          yield { scope };
+        } else if (teamId) {
+          yield { scope, teamId: String(teamId) };
+        }
+      }
+    } finally {
+      await cursor.close();
     }
   }
 

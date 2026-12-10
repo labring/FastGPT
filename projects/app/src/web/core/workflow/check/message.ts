@@ -96,6 +96,7 @@ const workflowCheckMessageKeys = {
   [WorkflowCheckIssueCodeEnum.modelUnavailableShort]: i18nT(
     'common:core.workflow.check.model_unavailable_short'
   ),
+  [WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation]: i18nT('common:model.upcoming_deprecation'),
   [WorkflowCheckIssueCodeEnum.modelRequired]: i18nT(
     'common:core.workflow.check.model_required_short'
   ),
@@ -227,6 +228,8 @@ export const getWorkflowCheckIssueMessage = ({
       return t('common:core.workflow.check.model_unavailable', params);
     case WorkflowCheckIssueCodeEnum.modelUnavailableShort:
       return t('common:core.workflow.check.model_unavailable_short', params);
+    case WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation:
+      return t('common:model.upcoming_deprecation');
     case WorkflowCheckIssueCodeEnum.modelRequired:
       return t('common:core.workflow.check.model_required_short', params);
     case WorkflowCheckIssueCodeEnum.agentDatasetAbnormal:

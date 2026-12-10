@@ -1,25 +1,40 @@
 import SaveAndPublishModal from '@/components/common/Modal/SaveAndPublishModal';
-import { Box, Button, Flex, HStack, useDisclosure } from '@chakra-ui/react';
+import {
+  AlertDialog,
+  AlertDialogBody,
+  AlertDialogCloseButton,
+  AlertDialogContent,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogOverlay,
+  Box,
+  Button,
+  Flex,
+  HStack
+} from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useToast } from '@fastgpt/web/hooks/useToast';
+import { useLockFn } from 'ahooks';
 import { useTranslation } from 'next-i18next';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 const SaveButton = ({
   colorSchema,
   isLoading,
   isDisabled = false,
   onClickSave,
-  checkData
+  checkPublish,
+  onEditIssues
 }: {
   colorSchema: 'primary' | 'black';
   isLoading: boolean;
   isDisabled?: boolean;
   onClickSave: (options: { isPublish?: boolean; versionName?: string }) => Promise<boolean | void>;
-  checkData?: () => boolean | undefined | Promise<boolean | undefined>;
+  checkPublish: () => Promise<{ hasUpcomingModelDeprecation: boolean } | undefined>;
+  onEditIssues?: () => void;
 }) => {
   const { t } = useTranslation();
   const [isSave, setIsSave] = useState(false);
@@ -30,11 +45,17 @@ const SaveButton = ({
     }
   });
 
-  const {
-    isOpen: isSaveAndPublishModalOpen,
-    onOpen: onSaveAndPublishModalOpen,
-    onClose: onSaveAndPublishModalClose
-  } = useDisclosure();
+  const [publishDialog, setPublishDialog] = useState<'warning' | 'name'>();
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const closePublishDialog = () => setPublishDialog(undefined);
+  const startPublish = useLockFn(async () => {
+    try {
+      const checked = await checkPublish();
+      if (checked) setPublishDialog(checked.hasUpcomingModelDeprecation ? 'warning' : 'name');
+    } catch {
+      toast({ status: 'error', title: t('common:model_catalog_load_failed') });
+    }
+  });
 
   const { bg, color } = useMemoEnhance(() => {
     if (colorSchema === 'primary') {
@@ -118,24 +139,17 @@ const SaveButton = ({
               <Box fontSize={'sm'}>{t('common:core.workflow.Save to cloud')}</Box>
             </MyBox>
             <HStack
+              as={'button'}
+              type={'button'}
+              w={'full'}
               p={1.5}
               rounded={'4px'}
               _hover={{ color, bg: 'rgba(17, 24, 36, 0.05)' }}
               cursor={'pointer'}
               onClick={async () => {
-                const canOpen =
-                  !checkData ||
-                  (await Promise.resolve()
-                    .then(checkData)
-                    .catch(() => {
-                      toast({ status: 'error', title: t('common:model_catalog_load_failed') });
-                      return false;
-                    }));
-                if (canOpen) {
-                  onSaveAndPublishModalOpen();
-                }
                 onClose();
                 setIsSave(false);
+                await startPublish();
               }}
             >
               <MyIcon name={'core/workflow/publish'} w={'1rem'} />
@@ -144,10 +158,76 @@ const SaveButton = ({
           </Box>
         )}
       </MyPopover>
-      {isSaveAndPublishModalOpen && (
+      {publishDialog === 'warning' && (
+        <AlertDialog
+          isOpen
+          isCentered
+          leastDestructiveRef={editButtonRef}
+          onClose={closePublishDialog}
+        >
+          <AlertDialogOverlay />
+          <AlertDialogContent
+            w={'400px'}
+            maxW={'90vw'}
+            p={8}
+            gap={6}
+            borderRadius={'semilg'}
+            boxShadow={'3.5'}
+          >
+            <AlertDialogCloseButton top={2} right={2} boxSize={9} aria-label={t('common:Close')}>
+              <MyIcon name={'common/closeLight'} w={'20px'} h={'20px'} />
+            </AlertDialogCloseButton>
+            <AlertDialogHeader
+              as={Flex}
+              p={0}
+              gap={3}
+              align={'center'}
+              fontSize={'20px'}
+              fontWeight={'medium'}
+              lineHeight={'26px'}
+              color={'black'}
+            >
+              <Box bg={'yellow.100'} borderRadius={'full'} p={1}>
+                <MyIcon
+                  name={'common/exclamationMark'}
+                  w={'16px'}
+                  h={'16px'}
+                  color={'yellow.700'}
+                />
+              </Box>
+              {t('workflow:publish_deprecation_title')}
+            </AlertDialogHeader>
+            <AlertDialogBody p={0} fontSize={'sm'} lineHeight={'20px'} color={'black'}>
+              {t('workflow:publish_deprecation_body')}
+            </AlertDialogBody>
+            <AlertDialogFooter p={0} gap={3}>
+              <Button
+                ref={editButtonRef}
+                size={'sm'}
+                variant={'whiteBase'}
+                onClick={() => {
+                  closePublishDialog();
+                  onEditIssues?.();
+                }}
+              >
+                {t('workflow:publish_deprecation_edit')}
+              </Button>
+              <Button
+                size={'sm'}
+                minW={'64px'}
+                variant={'dangerFill'}
+                onClick={() => setPublishDialog('name')}
+              >
+                {t('common:Confirm')}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {publishDialog === 'name' && (
         <SaveAndPublishModal
           isLoading={isLoading}
-          onClose={onSaveAndPublishModalClose}
+          onClose={closePublishDialog}
           onConfirm={async (versionName) => {
             const saved = await onClickSave({ isPublish: true, versionName });
             if (saved === false) return;
@@ -157,7 +237,7 @@ const SaveButton = ({
               position: 'top-right',
               isClosable: true
             });
-            onSaveAndPublishModalClose();
+            closePublishDialog();
           }}
         />
       )}

@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
 import { ChakraProvider } from '@chakra-ui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   ModelImpactItem,
   ModelImpactSummaryResponse,
@@ -10,9 +11,8 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { getModelTestDefaults } from '@test/modelCache';
 import {
-  getInvalidModelImpactExists,
-  getInvalidModelImpactSummary,
   getModelImpactExists,
+  getModelImpactResources,
   getModelImpactSummary,
   getModelReferenceSources,
   postReplaceModelReferences
@@ -79,13 +79,24 @@ vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
     children,
     footer,
     h,
-    isLoading
-  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string; isLoading?: boolean }>) =>
+    isLoading,
+    onClose,
+    'aria-label': label
+  }: React.PropsWithChildren<{
+    footer: React.ReactNode;
+    h?: string;
+    isLoading?: boolean;
+    onClose?: () => void;
+    'aria-label'?: string;
+  }>) =>
     React.createElement(
       'section',
-      { 'data-height': h, 'data-loading': String(Boolean(isLoading)) },
+      { 'aria-label': label, 'data-height': h, 'data-loading': String(Boolean(isLoading)) },
       children,
-      footer
+      footer,
+      label?.endsWith('_count')
+        ? React.createElement('button', { onClick: onClose }, 'close-impact')
+        : null
     )
 }));
 vi.mock('@/web/core/ai/model/modelData', () => ({
@@ -152,16 +163,21 @@ vi.mock('@fastgpt/web/components/common/MySelect/MultipleRowSelect', () => ({
 }));
 
 vi.mock('@/web/core/ai/model/api', () => ({
-  getInvalidModelImpactExists: vi.fn(),
-  getInvalidModelImpactSummary: vi.fn(),
   getModelImpactExists: vi.fn(),
+  getModelImpactResources: vi.fn(),
   getModelImpactSummary: vi.fn(),
   getModelReferenceSources: vi.fn(),
   postReplaceModelReferences: vi.fn()
 }));
 
 const makeSources = (
-  models: Array<{ modelId: string; isActive?: boolean; isUpcomingDeprecation?: boolean }>
+  models: Array<
+    Pick<
+      ModelReferenceSourcesResponse['models'][number],
+      'modelId' | 'isActive' | 'isUpcomingDeprecation'
+    > &
+      Partial<Pick<ModelReferenceSourcesResponse['models'][number], 'type'>>
+  >
 ): ModelReferenceSourcesResponse => {
   const { llm } = getModelTestDefaults();
   if (!llm) throw new Error('Expected the default LLM test fixture');
@@ -181,7 +197,7 @@ describe('loadModelReferenceStatus', () => {
     vi.clearAllMocks();
   });
 
-  it('queries disabled references independently when there are no invalid references', async () => {
+  it('queries disabled and upcoming references independently', async () => {
     vi.mocked(getModelReferenceSources).mockResolvedValue(
       makeSources([
         { modelId: 'disabled-1', isActive: false },
@@ -189,16 +205,14 @@ describe('loadModelReferenceStatus', () => {
         { modelId: 'active-1', isActive: true }
       ])
     );
-    vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: false });
     vi.mocked(getModelImpactExists).mockResolvedValue({ exists: true });
 
     const status = await loadModelReferenceStatus();
 
-    expect(getInvalidModelImpactExists).toHaveBeenCalledTimes(1);
     expect(getModelImpactExists).toHaveBeenCalledTimes(2);
     expect(getModelImpactExists).toHaveBeenCalledWith({ modelIds: ['disabled-1'] });
     expect(getModelImpactExists).toHaveBeenCalledWith({ modelIds: ['upcoming-1'] });
-    expect(status.badges).toEqual({ invalid: false, disabled: true, upcoming: true });
+    expect(status.badges).toEqual({ disabled: true, upcoming: true });
     expect(status.hasAnyBadge).toBe(true);
   });
 
@@ -210,17 +224,15 @@ describe('loadModelReferenceStatus', () => {
         { modelId: 'active-1', isActive: true }
       ])
     );
-    vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: true });
     vi.mocked(getModelImpactExists).mockResolvedValue({ exists: true });
 
     const status = await loadModelReferenceStatus();
 
-    expect(getInvalidModelImpactExists).toHaveBeenCalledTimes(1);
     expect(getModelImpactExists).toHaveBeenCalledTimes(1);
     expect(getModelImpactExists).toHaveBeenCalledWith({
       modelIds: ['disabled-1', 'disabled-upcoming']
     });
-    expect(status.badges).toEqual({ invalid: true, disabled: true, upcoming: false });
+    expect(status.badges).toEqual({ disabled: true, upcoming: false });
     expect(status.hasAnyBadge).toBe(true);
   });
 });
@@ -250,7 +262,15 @@ const getSummary = (
     embeddingDatasetCount = 0
   }: { status?: ModelImpactItem['status']; embeddingDatasetCount?: number } = {}
 ): ModelImpactSummaryResponse => ({
-  items: modelIds.map((modelId) => ({ modelId, status, appCount: 1, datasetCount: 0 })),
+  items: modelIds.map((modelId) => ({
+    modelId,
+    status,
+    source: ModelScopeEnum.system,
+    type: ModelTypeEnum.llm,
+    name: modelId,
+    appCount: 1,
+    datasetCount: 0
+  })),
   appCount: modelIds.length,
   datasetCount: embeddingDatasetCount,
   embeddingDatasetCount
@@ -279,15 +299,18 @@ describe('ReplaceModelsModal', () => {
     ] as const) {
       vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key]);
     }
+    vi.stubGlobal('self', dom.window);
     vi.stubGlobal('React', React);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    window.matchMedia = vi.fn(() => ({
+    window.matchMedia = vi.fn((media: string) => ({
       matches: false,
+      media,
+      onchange: null,
       addListener: vi.fn(),
       removeListener: vi.fn(),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn()
+      dispatchEvent: vi.fn(() => true)
     }));
     vi.stubGlobal(
       'ResizeObserver',
@@ -307,7 +330,6 @@ describe('ReplaceModelsModal', () => {
       { modelId: 'active-llm', isActive: true }
     ]);
     vi.mocked(getModelReferenceSources).mockResolvedValue(upcomingSources);
-    vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: false });
     vi.mocked(getModelImpactExists).mockResolvedValue({ exists: true });
     vi.mocked(getModelImpactSummary).mockImplementation(async () => getSummary(['upcoming-1']));
   });
@@ -344,9 +366,67 @@ describe('ReplaceModelsModal', () => {
   it('excludes deprecated targets only on the upcoming tab', async () => {
     await render();
     expect(targets()).toEqual(['', 'active-llm']);
+    expect(findButton('config_model:replace_dataset_count')).toBeUndefined();
     await click('config_model:replace_all_tab');
     await select('source', 'upcoming-1');
     expect(targets()).toEqual(['', 'upcoming-2', 'active-llm']);
+  });
+
+  it('keeps affected resources accessible when the impact status is unknown', async () => {
+    vi.mocked(getModelImpactSummary).mockResolvedValue(
+      getSummary(['upcoming-1'], { status: 'unknown' })
+    );
+    const id = '68ad85a7463006c963799a05';
+    vi.mocked(getModelImpactResources).mockResolvedValue({
+      total: 1,
+      list: [{ id, name: 'Affected', publishedVersionName: 'Production v3' }]
+    });
+    await render();
+
+    expect(getSelector('llm')?.disabled).toBe(true);
+    expect(findButton('config_model:replace_action')?.disabled).toBe(true);
+    await click('config_model:replace_app_count');
+    expect(container.querySelector('table')?.textContent).toContain('Production v3');
+    expect(postReplaceModelReferences).not.toHaveBeenCalled();
+  });
+
+  it('shows the published version in the affected app list and only two columns for datasets', async () => {
+    const impact = getSummary(['upcoming-1']);
+    impact.items[0].datasetCount = 1;
+    vi.mocked(getModelImpactSummary).mockResolvedValue({ ...impact, datasetCount: 1 });
+    const id = '68ad85a7463006c963799a05';
+    await render();
+
+    for (const [type, href] of [
+      ['app', `/app/detail?appId=${id}&version=published`],
+      ['dataset', `/dataset/detail?datasetId=${id}`]
+    ] as const) {
+      const publishedVersionName = type === 'app' ? 'Production v3' : undefined;
+      vi.mocked(getModelImpactResources).mockResolvedValue({
+        total: 1,
+        list: [{ id, name: 'Affected', publishedVersionName }]
+      });
+      await click(`config_model:replace_${type}_count`);
+      expect(getModelImpactResources).toHaveBeenLastCalledWith(
+        { modelId: 'upcoming-1', resourceType: type, offset: 0, pageSize: 20 },
+        expect.any(AbortController)
+      );
+      const table = container.querySelector('table');
+      expect(Array.from(table?.querySelectorAll('th') ?? [], (cell) => cell.textContent)).toEqual(
+        type === 'app'
+          ? ['chat:all_apps.title', 'common:Version', 'common:Action']
+          : ['common:core.dataset.Dataset', 'common:Action']
+      );
+      const cells = table?.tBodies[0]?.rows[0]?.cells;
+      expect(cells).toHaveLength(type === 'app' ? 3 : 2);
+      expect(cells?.[0]?.querySelector('p')?.textContent).toBe('Affected');
+      if (type === 'app') expect(cells?.[1]?.textContent).toBe(publishedVersionName);
+      expect(table?.querySelector(`a[href="${href}"]`)?.textContent).toBe(
+        'config_model:personal_view'
+      );
+      await click('close-impact');
+      expect(container.querySelector(`a[href="${href}"]`)).toBeNull();
+    }
   });
 
   it('omits a source from the disabled tab once its latest impact reports it as active', async () => {
@@ -411,7 +491,6 @@ describe('ReplaceModelsModal', () => {
       await act(async () => resolveSources(upcomingSources));
 
       expect(getModelImpactSummary).toHaveBeenCalledTimes(2);
-      expect(getInvalidModelImpactSummary).not.toHaveBeenCalled();
       expect(getModelImpactSummary).toHaveBeenLastCalledWith({
         modelIds: ['upcoming-1', 'upcoming-2']
       });
@@ -429,7 +508,7 @@ describe('ReplaceModelsModal', () => {
   it('refreshes the active impact and retains the modal when the badge refresh fails', async () => {
     await render();
     await select('llm', 'active-llm');
-    vi.mocked(getInvalidModelImpactExists).mockRejectedValueOnce(new Error('Badge lookup failed'));
+    vi.mocked(getModelImpactExists).mockRejectedValueOnce(new Error('Badge lookup failed'));
     vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: true });
 
     await click('config_model:replace_action');
@@ -440,24 +519,40 @@ describe('ReplaceModelsModal', () => {
     expect(callbacks.close).not.toHaveBeenCalled();
   });
 
-  it.each([0, 1])(
-    'requires every visible target and confirms rebuild only for affected indexes (%s)',
-    async (count) => {
-      vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: true });
-      vi.mocked(getInvalidModelImpactSummary).mockResolvedValue(
-        getSummary(['removed-llm'], { status: 'invalid', embeddingDatasetCount: count })
-      );
+  it.each([ModelTypeEnum.llm, ModelTypeEnum.embedding])(
+    'allows a single disabled %s replacement and confirms an embedding rebuild',
+    async (type) => {
+      const sources = makeSources([
+        { modelId: 'disabled-llm', isActive: false },
+        { modelId: 'deleted-embedding', type: ModelTypeEnum.embedding, isActive: false },
+        { modelId: 'target-llm', isActive: true },
+        { modelId: 'target-embedding', type: ModelTypeEnum.embedding, isActive: true }
+      ]);
+      vi.mocked(getModelReferenceSources).mockResolvedValue(sources);
+      const summary = getSummary(['disabled-llm'], {
+        status: 'disabled',
+        embeddingDatasetCount: 1
+      });
+      summary.items.push({
+        modelId: 'deleted-embedding',
+        status: 'disabled',
+        source: ModelScopeEnum.system,
+        type: ModelTypeEnum.embedding,
+        name: 'deleted-embedding',
+        appCount: 0,
+        datasetCount: 1
+      });
+      vi.mocked(getModelImpactSummary).mockResolvedValue(summary);
       vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: false });
       await render();
-      await select('llm', 'target-llm');
-      expect(findButton('config_model:replace_action')?.disabled).toBe(true);
-      await select('tts', 'target-tts');
-      expect(findButton('config_model:replace_action')?.disabled).toBe(true);
-      await select('rerank', 'target-rerank');
+      expect(findButton('config_model:replace_invalid_tab')).toBeUndefined();
+      expect(findButton('config_model:replace_disabled_tab')?.outerHTML).toContain(
+        'data-count="1"'
+      );
+      const targetModelId = `target-${type}`;
+      await select(type, targetModelId);
 
-      if (count > 0) {
-        expect(findButton('config_model:replace_action')?.disabled).toBe(true);
-        await select('embedding', 'target-embedding');
+      if (type === ModelTypeEnum.embedding) {
         let resolveReplace!: (value: { completed: boolean }) => void;
         vi.mocked(postReplaceModelReferences).mockImplementationOnce(
           () =>
@@ -485,19 +580,18 @@ describe('ReplaceModelsModal', () => {
         expect(loadingReplaceButton?.querySelector('.chakra-spinner')).not.toBeNull();
         await act(async () => resolveReplace({ completed: false }));
       } else {
-        expect(getSelector('embedding')).toBeNull();
         expect(findButton('config_model:replace_action')?.disabled).toBe(false);
         await click('config_model:replace_action');
         expect(callbacks.confirm).not.toHaveBeenCalled();
       }
       expect(postReplaceModelReferences).toHaveBeenCalledWith({
-        mode: 'invalid',
-        replacements: {
-          llmModelId: 'target-llm',
-          ttsModelId: 'target-tts',
-          rerankModelId: 'target-rerank',
-          ...(count > 0 && { embeddingModelId: 'target-embedding' })
-        }
+        mode: 'disabled',
+        replacements: [
+          {
+            sourceModelId: type === ModelTypeEnum.embedding ? 'deleted-embedding' : 'disabled-llm',
+            targetModelId
+          }
+        ]
       });
     }
   );
