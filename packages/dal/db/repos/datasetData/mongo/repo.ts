@@ -425,23 +425,11 @@ const buildChatTimeWindowFilter = ({
   ]
 });
 
-/** 兼容 BSON Date 与历史 `.lean()` 遗留 ISO 字符串时间戳的乐观并发锁过滤条件（由 `_id` 主键先行索引定位）。 */
+/** 与基线 Mongoose `{ updateTime: expectedUpdateTime }` 保持 1:1 等价：null 同时匹配字段缺失与显式 null，Date 精确匹配 BSON Date。 */
 const buildExpectedUpdateTimeFilter = (
-  expectedUpdateTime: Date
+  expectedUpdateTime: Date | null
 ): FilterQuery<DatasetDataMongoDoc> => ({
-  $expr: {
-    $eq: [
-      {
-        $convert: {
-          input: '$updateTime',
-          to: 'date',
-          onError: null,
-          onNull: null
-        }
-      },
-      expectedUpdateTime
-    ]
-  }
+  updateTime: expectedUpdateTime
 });
 
 /** DatasetData MongoDB 领域仓储实现（Phase 1A 单库实现）。 */
@@ -2482,7 +2470,7 @@ export class MongoDatasetDataRepository
     tx
   }: {
     id: string;
-    expectedUpdateTime: Date;
+    expectedUpdateTime: Date | null;
     indexes: readonly DatasetDataIndexItemWriteInput[];
     updateTime?: Date;
     synonymVersion?: number;

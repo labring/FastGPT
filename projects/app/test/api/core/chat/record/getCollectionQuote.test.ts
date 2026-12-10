@@ -1,6 +1,8 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { GetCollectionQuoteResSchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { Types } from 'mongoose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -196,6 +198,137 @@ describe('getCollectionQuote handler', () => {
         datasetId,
         collectionId,
         beforeChatTime: chatTime
+      })
+    );
+  });
+
+  it('rejects invalid initialId instead of falling back to listInitialQuotes', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        initialId: 'not-an-object-id',
+        anchor: 0,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid initialId');
+
+    expect(mocks.findQuoteCenterById).not.toHaveBeenCalled();
+    expect(mocks.listInitialQuotes).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid prevId and nextId cursors instead of returning an empty page', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        prevId: 'invalid-prev-id',
+        anchor: 2,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid cursorId');
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        nextId: 'invalid-next-id',
+        anchor: 2,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid cursorId');
+
+    expect(mocks.listAdjacentQuotes).not.toHaveBeenCalled();
+  });
+
+  it('calls listAdjacentQuotes when prevId or nextId is a valid 24-hex id', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+    const validCursorId = '68ad85a7463006c963799a11';
+    mocks.listAdjacentQuotes.mockResolvedValue([
+      {
+        _id: '68ad85a7463006c963799a12',
+        teamId,
+        datasetId,
+        q: 'adjacent chunk',
+        a: '',
+        history: [],
+        updateTime: new Date('2026-06-06T10:00:00.000Z'),
+        chunkIndex: 1
+      }
+    ]);
+
+    const prevRes = GetCollectionQuoteResSchema.parse(
+      await invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        prevId: validCursorId,
+        anchor: 2,
+        pageSize: 5
+      })
+    );
+
+    expect(prevRes.list.map((item) => item.q)).toEqual(['adjacent chunk']);
+    expect(mocks.listAdjacentQuotes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'prev',
+        cursorId: validCursorId,
+        cursorChunkIndex: 2,
+        limit: 5
+      })
+    );
+
+    const nextRes = GetCollectionQuoteResSchema.parse(
+      await invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        nextId: validCursorId,
+        anchor: 2,
+        pageSize: 5
+      })
+    );
+
+    expect(nextRes.list.map((item) => item.q)).toEqual(['adjacent chunk']);
+    expect(mocks.listAdjacentQuotes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'next',
+        cursorId: validCursorId,
+        cursorChunkIndex: 2,
+        limit: 5
       })
     );
   });

@@ -14,6 +14,7 @@ import {
   type GetQuoteResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 
 async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const {
@@ -57,6 +58,13 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   ]);
   if (!authRes.chat || !chatItem || !authRes.showCite) {
     return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  if (
+    datasetDataIdList.some((id) => !isValidEntityId(String(id))) ||
+    collectionIdList.some((id) => !isValidEntityId(String(id)))
+  ) {
+    throw new Error('Invalid datasetDataId or collectionId');
   }
 
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({

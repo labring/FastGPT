@@ -606,7 +606,7 @@ export class DatasetDataOperation {
 
           const matchedCount = await datasetDataRepo.updateRebuiltIndexes({
             id: mongoData._id,
-            expectedUpdateTime: mongoData.updateTime,
+            expectedUpdateTime: mongoData.updateTime ?? null,
             indexes,
             ...(hasIndexChanges ? { updateTime: new Date() } : {}),
             ...(synonymContext

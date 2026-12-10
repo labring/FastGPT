@@ -1618,6 +1618,75 @@ describe('Dataset data service', () => {
         expect.objectContaining({ idList: ['id_1', 'id_2'] })
       );
     });
+
+    it.each([
+      {
+        name: 'missing updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $unset: { updateTime: '' } })
+      },
+      {
+        name: 'explicit null updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: null } })
+      }
+    ])(
+      'commits rebuildIndexes for legacy records with $name and still rejects concurrent edits',
+      async ({ mutateRaw }) => {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data } = await createMongoData();
+        await mutateRaw(data._id);
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          { $set: { indexStatus: DatasetDataIndexStatusEnum.rebuildIndexRunning } }
+        );
+
+        await rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel });
+
+        const updated = await findDatasetDataDocById(data._id);
+        expect(updated).not.toHaveProperty('indexStatus');
+        expect(updated?.indexes?.map(({ dataId }) => dataId)).toEqual(['id_1', 'id_2']);
+        expect(mockVectorDelete).toHaveBeenCalledWith(
+          expect.objectContaining({ idList: ['custom_old', 'default_old'] })
+        );
+
+        // 并发修改写入 BSON Date 后，未带新快照的空时间戳 CAS 应拒绝并回滚新向量
+        resetVectorMocks();
+        mockVectorInsert.mockResolvedValue({ insertIds: ['id_3', 'id_4'] });
+        const { data: racedData } = await createMongoData();
+        await mutateRaw(racedData._id);
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await updateOneDatasetDataDoc(
+            { _id: racedData._id },
+            { $set: { q: 'concurrent update', updateTime: new Date('2025-03-01T00:00:00.000Z') } }
+          );
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+        await expect(
+          rebuildDatasetDataIndexes({ dataId: String(racedData._id), model: embeddingModel })
+        ).rejects.toThrow('数据已变化');
+        expect((await findDatasetDataDocById(racedData._id))?.q).toBe('concurrent update');
+        expect(mockVectorDelete).toHaveBeenCalledWith(
+          expect.objectContaining({ idList: ['id_3', 'id_4'] })
+        );
+      }
+    );
+
+    it('matches baseline Mongoose CAS by rejecting string-typed updateTime in rebuildIndexes', async () => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+      const { data } = await createMongoData();
+      await updateOneDatasetDataDoc(
+        { _id: data._id },
+        { $set: { updateTime: '2025-02-02T00:00:00.000Z' } }
+      );
+
+      await expect(
+        rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel })
+      ).rejects.toThrow('数据已变化');
+      expect(mockVectorDelete).toHaveBeenCalledWith(
+        expect.objectContaining({ idList: ['id_1', 'id_2'] })
+      );
+    });
   });
 
   describe('updateDatasetDataSystemIndexes', () => {

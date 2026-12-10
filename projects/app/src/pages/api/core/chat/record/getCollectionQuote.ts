@@ -15,6 +15,7 @@ import {
   type GetCollectionQuoteResType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 
 type CollectionQuoteScope = {
   teamId: string;
@@ -123,6 +124,10 @@ async function handleInitialLoad({
   chatTime: Date;
   scope: CollectionQuoteScope;
 }): Promise<GetCollectionQuoteResType> {
+  if (!isValidEntityId(initialId)) {
+    throw new Error('Invalid initialId');
+  }
+
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const centerNode = await datasetDataRepo.findQuoteCenterById({
     ...scope,
@@ -220,6 +225,10 @@ async function getPrevNodes(
   list: DatasetDataQuoteItemDTO[];
   hasMore: boolean;
 }> {
+  if (!isValidEntityId(initialId)) {
+    throw new Error('Invalid cursorId');
+  }
+
   const list = await injectRepo(DatasetDataRepoToken).listAdjacentQuotes({
     teamId: scope.teamId,
     datasetId: scope.datasetId,
@@ -245,6 +254,10 @@ async function getNextNodes(
   list: DatasetDataQuoteItemDTO[];
   hasMore: boolean;
 }> {
+  if (!isValidEntityId(initialId)) {
+    throw new Error('Invalid cursorId');
+  }
+
   const list = await injectRepo(DatasetDataRepoToken).listAdjacentQuotes({
     teamId: scope.teamId,
     datasetId: scope.datasetId,

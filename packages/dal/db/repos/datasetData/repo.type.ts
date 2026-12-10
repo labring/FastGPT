@@ -226,19 +226,22 @@ export const DatasetDataRebuildSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   datasetId: true,
   collectionId: true,
   indexes: true,
-  updateTime: true,
   synonymVersion: true
-}).transform((row) => ({
-  _id: row._id,
-  teamId: row.teamId,
-  datasetId: row.datasetId,
-  collectionId: row.collectionId,
-  indexes: row.indexes,
-  updateTime: row.updateTime,
-  ...omitUndefinedFields({
-    synonymVersion: row.synonymVersion
+})
+  .extend({
+    updateTime: OptionalTolerantPersistedDateSchema
   })
-}));
+  .transform((row) => ({
+    _id: row._id,
+    teamId: row.teamId,
+    datasetId: row.datasetId,
+    collectionId: row.collectionId,
+    indexes: row.indexes,
+    ...omitUndefinedFields({
+      updateTime: row.updateTime,
+      synonymVersion: row.synonymVersion
+    })
+  }));
 export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema>;
 
 /** 向量与全文召回结果回表窄读模型（对应 `datasetDataSelectField`）。 */
@@ -1051,7 +1054,7 @@ export type DatasetDataRepository = {
   updateRebuiltIndexes: (
     params: {
       id: string;
-      expectedUpdateTime: Date;
+      expectedUpdateTime: Date | null;
       indexes: readonly DatasetDataIndexItemWriteInput[];
       updateTime?: Date;
       synonymVersion?: number;

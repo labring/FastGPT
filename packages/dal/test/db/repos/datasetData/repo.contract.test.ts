@@ -253,22 +253,174 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     }
     expect(backupRows.length).toBeGreaterThanOrEqual(chunkCount + 3);
 
-    // 乐观并发锁兼容历史 ISO 字符串格式 updateTime
+    // ISO 字符串格式的 updateTime 在精确 Date CAS 下不匹配（与基线 Mongoose updateOne 1:1 一致）
     expect(
       await repo.updateRebuiltIndexes({
         id: dirtyId.toHexString(),
+        expectedUpdateTime: new Date('2025-02-02T00:00:00.000Z'),
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-miss', text: 'miss' }]
+      })
+    ).toBe(0);
+    expect(
+      await repo.updateContentAndIndexes({
+        id: dirtyId.toHexString(),
+        q: 'unchanged',
+        a: '',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-miss', text: 'miss' }],
+        expectedUpdateTime: new Date('2025-02-02T00:00:00.000Z')
+      })
+    ).toBe(0);
+  });
+
+  it('matches baseline updateTime CAS semantics across BSON Date, missing, null, and ISO string', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+
+    // 1. BSON Date：快照返回精确 Date，相同 expectedUpdateTime 命中 1，不同 Date 命中 0
+    const bsonDate = new Date('2025-02-02T00:00:00.000Z');
+    const [bsonDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'bson date doc',
+          indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-old', text: 'old' }],
+          updateTime: bsonDate
+        }
+      ]
+    });
+    const bsonSnap = await repo.findRebuildSnapshotById({ id: bsonDoc._id });
+    expect(bsonSnap?.updateTime).toEqual(bsonDate);
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: bsonDoc._id,
         expectedUpdateTime: new Date('2025-02-02T00:00:01.000Z'),
         indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-miss', text: 'miss' }]
       })
     ).toBe(0);
     expect(
       await repo.updateRebuiltIndexes({
-        id: dirtyId.toHexString(),
-        expectedUpdateTime: new Date('2025-02-02T00:00:00.000Z'),
-        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-cas', text: 'cas' }],
+        id: bsonDoc._id,
+        expectedUpdateTime: bsonSnap?.updateTime ?? null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-new', text: 'new' }],
         updateTime: new Date('2025-02-02T01:00:00.000Z')
       })
     ).toBe(1);
+
+    // 2. 缺失 updateTime 字段：快照 updateTime === undefined，传 null 命中 1，并发改写为 BSON Date 后传 null 命中 0
+    const missingId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: missingId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'missing updateTime doc',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-m-0', text: 'm0' }]
+      }
+    });
+    const missingSnap = await repo.findRebuildSnapshotById({ id: missingId.toHexString() });
+    expect(missingSnap).not.toBeNull();
+    expect(missingSnap?.updateTime).toBeUndefined();
+    expect('updateTime' in missingSnap!).toBe(false);
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: missingId.toHexString(),
+        expectedUpdateTime: missingSnap?.updateTime ?? null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-m-1', text: 'm1' }]
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateContentAndIndexes({
+        id: missingId.toHexString(),
+        q: 'concurrent edit',
+        a: '',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-m-2', text: 'm2' }],
+        updateTime: new Date('2025-02-03T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: missingId.toHexString(),
+        expectedUpdateTime: null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-m-3', text: 'm3' }]
+      })
+    ).toBe(0);
+
+    // 3. 显式 updateTime: null：快照 updateTime === undefined，传 null 命中 1，并发改写为 BSON Date 后传 null 命中 0
+    const nullId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: nullId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'null updateTime doc',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-n-0', text: 'n0' }],
+        updateTime: null
+      }
+    });
+    const nullSnap = await repo.findRebuildSnapshotById({ id: nullId.toHexString() });
+    expect(nullSnap).not.toBeNull();
+    expect(nullSnap?.updateTime).toBeUndefined();
+    expect('updateTime' in nullSnap!).toBe(false);
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: nullId.toHexString(),
+        expectedUpdateTime: nullSnap?.updateTime ?? null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-n-1', text: 'n1' }]
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateContentAndIndexes({
+        id: nullId.toHexString(),
+        q: 'concurrent edit null',
+        a: '',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-n-2', text: 'n2' }],
+        updateTime: new Date('2025-02-03T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: nullId.toHexString(),
+        expectedUpdateTime: null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-n-3', text: 'n3' }]
+      })
+    ).toBe(0);
+
+    // 4. ISO 字符串 updateTime：与基线原生 Mongoose updateOne({ _id, updateTime: Date }) 保持 1:1（不把字符串转成匹配，命中 0）
+    const isoId = new Types.ObjectId();
+    const isoString = '2025-02-02T00:00:00.000Z';
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: isoId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'iso string updateTime doc',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-i-0', text: 'i0' }],
+        updateTime: isoString
+      }
+    });
+    const isoSnap = await repo.findRebuildSnapshotById({ id: isoId.toHexString() });
+    expect(isoSnap?.updateTime).toEqual(new Date(isoString));
+    expect(
+      await repo.updateRebuiltIndexes({
+        id: isoId.toHexString(),
+        expectedUpdateTime: isoSnap?.updateTime ?? null,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-i-1', text: 'i1' }]
+      })
+    ).toBe(0);
   });
 
   it('supports chunked > MAX_MONGO_INSERT_CHUNK_SIZE reads across $in query paths', async () => {
