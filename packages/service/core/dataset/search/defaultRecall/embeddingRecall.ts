@@ -4,7 +4,6 @@ import {
   HNSW_EF_SEARCH_MAX
 } from '@fastgpt/global/core/dataset/vectorData/constants';
 import type {
-  DatasetCollectionSchemaType,
   DatasetDataSchemaType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
@@ -12,13 +11,15 @@ import { recallFromVectorStore } from '../../../../common/vectorDB/controller';
 import { getVectors } from '../../../ai/embedding';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { MongoDatasetCollection } from '../../collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionRecallSourceDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { MongoDatasetData } from '../../data/schema';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { readFromSecondary } from '../../../../common/mongo/utils';
 import { normalizeImageToBase64 } from '../utils';
 import { getMultipleDataToBase64 } from '../../../../common/system/constants';
-import { datasetCollectionSelectField, datasetDataSelectField } from './constant';
+import { datasetDataSelectField } from './constant';
 import { buildSearchResultItem, concatRecallLists } from './result';
 import { getDatasetVectorSearchData } from '../../vectorData/service';
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
@@ -293,16 +294,13 @@ export const embeddingRecall = async ({
 
           return map;
         }),
-      MongoDatasetCollection.find(
-        {
-          _id: { $in: recallFilterCollectionIdList }
-        },
-        datasetCollectionSelectField,
-        { ...readFromSecondary }
-      )
-        .lean()
+      injectRepo(DatasetCollectionRepoToken)
+        .findRecallSourcesByIds({
+          ids: recallFilterCollectionIdList.map(String),
+          useReadReplica: true
+        })
         .then((res) => {
-          const map = new Map<string, DatasetCollectionSchemaType>();
+          const map = new Map<string, DatasetCollectionRecallSourceDTO>();
 
           res.forEach((item) => {
             map.set(String(item._id), item);

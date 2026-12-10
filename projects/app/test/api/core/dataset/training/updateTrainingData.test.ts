@@ -12,14 +12,15 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@fastgpt/service/support/user/audit/util');
@@ -30,12 +31,17 @@ const activeRound = () => ({
   revision: 1
 });
 
+const setCollectionTraining = (collectionId: string, training: ReturnType<typeof activeRound>) =>
+  connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne({ _id: new Types.ObjectId(collectionId) }, { $set: { training } });
+
 describe('updateTrainingData', () => {
   it.each([DatasetDataIndexStageEnum.index, DatasetDataIndexStageEnum.imageParse])(
     'edits a failed %s item and ignores a legacy request datasetId',
     async (indexStatus) => {
       const { root, collection, scope } = await createDatasetCollectionFixture();
-      await collection.updateOne({ $set: { training: activeRound() } });
+      await setCollectionTraining(collection._id, activeRound());
       const data = await MongoDatasetData.create({
         ...scope,
         q: 'original',
@@ -72,7 +78,7 @@ describe('updateTrainingData', () => {
     DatasetDataIndexStageEnum.rebuildSynonymRunning
   ])('rejects text edits to %s and allows retry of the stored stage', async (indexStatus) => {
     const { root, collection, scope } = await createDatasetCollectionFixture();
-    await collection.updateOne({ $set: { training: activeRound() } });
+    await setCollectionTraining(collection._id, activeRound());
     const data = await MongoDatasetData.create({
       ...scope,
       q: 'original',
@@ -94,7 +100,7 @@ describe('updateTrainingData', () => {
 
   it('retries historical rebuild failures from the corresponding pending stages', async () => {
     const { root, collection, scope } = await createDatasetCollectionFixture();
-    await collection.updateOne({ $set: { training: activeRound() } });
+    await setCollectionTraining(collection._id, activeRound());
     const [embedding, synonym] = await MongoDatasetData.create([
       { ...scope, indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed },
       { ...scope, indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed }
@@ -102,7 +108,7 @@ describe('updateTrainingData', () => {
 
     await reconcileDatasetTraining(scope.collectionId);
     expect(
-      (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
     ).toMatchObject({
       status: 'active'
     });
@@ -121,12 +127,19 @@ describe('updateTrainingData', () => {
     'retries failed items only within the %s scope',
     async (target) => {
       const current = await createDatasetCollectionFixture();
-      await current.collection.updateOne({ $set: { training: activeRound() } });
-      const other = await MongoDatasetCollection.create({
-        ...current.scope,
-        name: 'other',
-        type: DatasetCollectionTypeEnum.file,
-        training: activeRound()
+      await setCollectionTraining(current.collection._id, activeRound());
+      const [other] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: current.scope.teamId,
+            tmbId: current.scope.tmbId,
+            datasetId: current.scope.datasetId,
+            name: 'other',
+            nameSortKey: buildDatasetCollectionNameSortKey('other'),
+            type: DatasetCollectionTypeEnum.file,
+            training: activeRound()
+          }
+        ]
       });
       const foreign = await createDatasetCollectionFixture();
       const failed = {
@@ -172,7 +185,7 @@ describe('updateTrainingData', () => {
       { timeout: 5000 }
     );
 
-    await collection.updateOne({ $set: { training: activeRound() } });
+    await setCollectionTraining(collection._id, activeRound());
     const task = await MongoDatasetData.create({
       ...scope,
       indexStatus: DatasetDataIndexStageEnum.index,
@@ -278,10 +291,13 @@ describe('updateTrainingData', () => {
     });
     const datasetId = String(dataset._id);
     const scope = { teamId: owner.teamId, tmbId: owner.tmbId, datasetId };
-    const [restricted, writable] = await MongoDatasetCollection.create(
-      ['Restricted', 'Writable'].map((name) => ({
-        ...scope,
+    const [restricted, writable] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: ['Restricted', 'Writable'].map((name) => ({
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId,
         name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
         type: DatasetCollectionTypeEnum.file,
         inheritPermission: false,
         training: {
@@ -290,7 +306,7 @@ describe('updateTrainingData', () => {
           revision: 1
         }
       }))
-    );
+    });
     await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,

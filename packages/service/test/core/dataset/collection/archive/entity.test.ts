@@ -1,15 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  find: vi.fn(),
+  iterateArchiveItemsByParentIds: vi.fn(),
   findData: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  MongoDatasetCollection: {
-    find: mocks.find
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: {
+      iterateArchiveItemsByParentIds: mocks.iterateArchiveItemsByParentIds
+    }
+  });
+});
 vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   MongoDatasetData: {
     find: mocks.findData
@@ -24,9 +32,8 @@ import {
 describe('iterateArchiveCollectionsByParentIds', () => {
   it('uses a bounded Mongo cursor and closes it when iteration stops early', async () => {
     const close = vi.fn().mockResolvedValue(undefined);
-    const cursor = {
-      close,
-      async *[Symbol.asyncIterator]() {
+    mocks.iterateArchiveItemsByParentIds.mockImplementation(async function* () {
+      try {
         yield {
           _id: 'collection-1',
           parentId: 'folder-1',
@@ -41,11 +48,10 @@ describe('iterateArchiveCollectionsByParentIds', () => {
           type: 'file',
           fileId: 'dataset/dataset-1/file-2'
         };
+      } finally {
+        await close();
       }
-    };
-    const createCursor = vi.fn(() => cursor);
-    const lean = vi.fn(() => ({ cursor: createCursor }));
-    mocks.find.mockReturnValue({ lean });
+    });
 
     const iterator = iterateArchiveCollectionsByParentIds({
       teamId: 'team-1',
@@ -65,15 +71,12 @@ describe('iterateArchiveCollectionsByParentIds', () => {
     });
     await iterator.return(undefined);
 
-    expect(mocks.find).toHaveBeenCalledWith(
-      {
-        teamId: 'team-1',
-        datasetId: 'dataset-1',
-        parentId: { $in: ['folder-1'] }
-      },
-      '_id parentId name type fileId'
-    );
-    expect(createCursor).toHaveBeenCalledWith({ batchSize: 500 });
+    expect(mocks.iterateArchiveItemsByParentIds).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      datasetId: 'dataset-1',
+      parentIds: ['folder-1'],
+      batchSize: 500
+    });
     expect(close).toHaveBeenCalledOnce();
   });
 });

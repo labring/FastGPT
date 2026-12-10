@@ -1,6 +1,8 @@
 /*
     Get one dataset collection detail
 */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
@@ -8,7 +10,6 @@ import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
 import { getVectorCount } from '@fastgpt/service/common/vectorDB/controller';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -61,11 +62,12 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionDetailRespons
       collectionId: new Types.ObjectId(collection._id)
     };
     const [document, [dataCounts], [qaCounts]] = await Promise.all([
-      MongoDatasetCollection.findOne(
-        { _id: match.collectionId, teamId: match.teamId, datasetId: match.datasetId },
-        { 'training.parse.status': 1, 'training.status': 1 },
-        readFromSecondary
-      ).lean(),
+      injectRepo(DatasetCollectionRepoToken).findTrainingStatusById({
+        id: String(collection._id),
+        teamId: String(collection.teamId),
+        datasetId: String(collection.datasetId),
+        useReadReplica: true
+      }),
       MongoDatasetData.aggregate<DatasetDataTrainingStatusCounts>(
         [
           { $match: { ...match, ...datasetDataTrainingStatusMatch } },

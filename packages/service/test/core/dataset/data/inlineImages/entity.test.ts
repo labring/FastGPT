@@ -6,7 +6,6 @@ import {
   getOrCreateChunkImagePrefixId,
   readChunkImagePrefixIdForRebuild
 } from '@fastgpt/service/core/dataset/collection/entity';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -21,10 +20,12 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const setup = async () => {
   const { root, scope } = await createDatasetCollectionFixture();
-  await MongoDatasetCollection.updateOne(
-    { _id: scope.collectionId },
-    { chunkImagePrefixId: scope.collectionId }
-  );
+  await connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(scope.collectionId) },
+      { $set: { chunkImagePrefixId: scope.collectionId } }
+    );
   const key = `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/file/${'a'.repeat(32)}.png`;
   const record = await injectRepo(S3TtlRepoToken).create({
     bucketName: S3Buckets.private,
@@ -151,10 +152,12 @@ describe('persistChunkImageReferences', () => {
               : syntax === 'index'
                 ? { indexes: [{ text: `[image](${key})` }] }
                 : { imageId: key };
-      await MongoDatasetCollection.updateOne(
-        { _id: other.collectionId },
-        { datasetId: scope.datasetId }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(other.collectionId) },
+          { $set: { datasetId: new Types.ObjectId(scope.datasetId) } }
+        );
       await expect(
         mongoSessionRun((session) =>
           persistChunkImageReferences({
@@ -188,9 +191,14 @@ describe('persistChunkImageReferences', () => {
   it('still validates ownership for a plain link immediately following an img tag with an unclosed bracket in alt', async () => {
     const { root, scope, key } = await setup();
     const { scope: other } = await createDatasetCollectionFixture({ user: root });
-    await MongoDatasetCollection.updateOne(
-      { _id: other.collectionId },
-      { datasetId: scope.datasetId, chunkImagePrefixId: other.collectionId }
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(other.collectionId) },
+      {
+        $set: {
+          datasetId: new Types.ObjectId(scope.datasetId),
+          chunkImagePrefixId: other.collectionId
+        }
+      }
     );
     const otherKey = `dataset/${scope.datasetId}/chunk-images/${other.collectionId}/file/${'d'.repeat(32)}.png`;
     await expect(

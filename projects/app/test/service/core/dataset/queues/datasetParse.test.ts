@@ -7,9 +7,10 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { getRootUser } from '@test/datas/users';
 import {
@@ -69,17 +70,22 @@ const createParse = async ({
       }
     })
   );
-  const collection = await MongoDatasetCollection.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    datasetId: dataset._id,
-    name: 'source',
-    type: DatasetCollectionTypeEnum.file,
-    fileId: 'test-file',
-    trainingType,
-    paragraphChunkAIMode,
-    imageIndex,
-    autoIndexes
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        datasetId: String(dataset._id),
+        name: 'source',
+        nameSortKey: buildDatasetCollectionNameSortKey('source'),
+        type: DatasetCollectionTypeEnum.file,
+        fileId: 'test-file',
+        trainingType,
+        paragraphChunkAIMode,
+        imageIndex,
+        autoIndexes
+      }
+    ]
   });
   return () =>
     prepareDatasetCollectionParse({

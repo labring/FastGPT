@@ -18,7 +18,14 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type {
+  CreateDatasetCollectionWriteInput,
+  DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   deleteResourcePermissionDocs,
   insertResourcePermissionDoc
@@ -29,8 +36,34 @@ import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
+const datasetCollectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: datasetCollectionRepoOverrides
+  });
+});
+
+const createCollectionDoc = async (
+  item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>
+) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
+
+const findCollectionById = (id: string) => injectRepo(DatasetCollectionRepoToken).findById({ id });
+
 const defaultSessionRun = vi.mocked(mongoSessionRun).getMockImplementation()!;
 afterEach(() => {
+  resetDalRepoOverrides(datasetCollectionRepoOverrides);
   vi.restoreAllMocks();
   vi.mocked(mongoSessionRun).mockImplementation(defaultSessionRun);
 });
@@ -54,26 +87,26 @@ const fixture = async () => {
     }
   });
   const datasetId = String(dataset._id);
-  const source = await MongoDatasetCollection.create({
-    teamId: actor.teamId,
+  const source = await createCollectionDoc({
+    teamId: String(actor.teamId),
     datasetId,
-    tmbId: users.owner.tmbId,
+    tmbId: String(users.owner.tmbId),
     name: 'source',
     type: DatasetCollectionTypeEnum.folder,
     inheritPermission: false
   });
-  const target = await MongoDatasetCollection.create({
-    teamId: actor.teamId,
+  const target = await createCollectionDoc({
+    teamId: String(actor.teamId),
     datasetId,
-    tmbId: users.owner.tmbId,
+    tmbId: String(users.owner.tmbId),
     name: 'target',
     type: DatasetCollectionTypeEnum.folder,
     inheritPermission: false
   });
-  const file = await MongoDatasetCollection.create({
-    teamId: actor.teamId,
+  const file = await createCollectionDoc({
+    teamId: String(actor.teamId),
     datasetId,
-    tmbId: users.owner.tmbId,
+    tmbId: String(users.owner.tmbId),
     name: 'file',
     type: DatasetCollectionTypeEnum.apiFile,
     parentId: source._id,
@@ -115,27 +148,37 @@ describe('update collection', () => {
         name: 'other-dataset'
       }
     });
-    const foreignAncestor = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+    const foreignAncestor = await createCollectionDoc({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: otherDataset._id,
       name: 'foreign-ancestor',
       type: DatasetCollectionTypeEnum.folder
     });
-    await MongoDatasetCollection.updateOne({ _id: target._id }, { parentId: foreignAncestor._id });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(target._id) },
+        { $set: { parentId: new Types.ObjectId(foreignAncestor._id) } }
+      );
     const result = await Call(updateHandler, {
       auth: owner,
       body: { id: String(file._id), parentId: String(target._id) }
     });
     expect(result.error).toBe(CommonErrEnum.invalidParams);
-    expect(String((await MongoDatasetCollection.findById(file._id).lean())?.parentId)).toBe(
-      String(source._id)
-    );
+    expect(String((await findCollectionById(file._id))?.parentId)).toBe(String(source._id));
   });
 
   it('普通移动复用批量鉴权，只解析一次身份并实际落库', async () => {
     const { actor, file, target } = await fixture();
-    const updateOne = vi.spyOn(MongoDatasetCollection, 'updateOne');
+    const realSetParentAndInheritPermission = injectRepo(
+      DatasetCollectionRepoToken
+    ).setParentAndInheritPermission;
+    const setParentAndInheritPermission = vi.fn(realSetParentAndInheritPermission);
+    const realUpdateMetadataById = injectRepo(DatasetCollectionRepoToken).updateMetadataById;
+    const updateMetadataById = vi.fn(realUpdateMetadataById);
+    datasetCollectionRepoOverrides.setParentAndInheritPermission = setParentAndInheritPermission;
+    datasetCollectionRepoOverrides.updateMetadataById = updateMetadataById;
     vi.mocked(parseHeaderCert).mockClear();
     const result = await Call(updateHandler, {
       auth: actor,
@@ -143,18 +186,20 @@ describe('update collection', () => {
     });
     expect(result.code).toBe(200);
     expect(parseHeaderCert).toHaveBeenCalledTimes(1);
-    expect(updateOne).toHaveBeenCalledExactlyOnceWith(
-      { _id: String(file._id) },
-      { $set: { parentId: String(target._id), inheritPermission: false } },
-      { session: expect.anything() }
-    );
-    expect(String((await MongoDatasetCollection.findById(file._id).lean())?.parentId)).toBe(
-      String(target._id)
-    );
+    expect(setParentAndInheritPermission).toHaveBeenCalledExactlyOnceWith({
+      id: String(file._id),
+      parentId: String(target._id),
+      inheritPermission: false,
+      tx: expect.anything()
+    });
+    expect(updateMetadataById).not.toHaveBeenCalled();
+    expect(String((await findCollectionById(file._id))?.parentId)).toBe(String(target._id));
   });
   it('skips metadata writes when no fields are provided', async () => {
     const { owner, file } = await fixture();
-    const updateOne = vi.spyOn(MongoDatasetCollection, 'updateOne');
+    const realUpdateMetadataById = injectRepo(DatasetCollectionRepoToken).updateMetadataById;
+    const updateMetadataById = vi.fn(realUpdateMetadataById);
+    datasetCollectionRepoOverrides.updateMetadataById = updateMetadataById;
 
     const result = await Call(updateHandler, {
       auth: owner,
@@ -162,13 +207,17 @@ describe('update collection', () => {
     });
 
     expect(result.code).toBe(200);
-    expect(updateOne).not.toHaveBeenCalled();
+    expect(updateMetadataById).not.toHaveBeenCalled();
   });
 
   it('persists false and empty tags in a non-empty metadata update', async () => {
     const { owner, file } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { $set: { forbid: true } });
-    const updateOne = vi.spyOn(MongoDatasetCollection, 'updateOne');
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { forbid: true } });
+    const realUpdateMetadataById = injectRepo(DatasetCollectionRepoToken).updateMetadataById;
+    const updateMetadataById = vi.fn(realUpdateMetadataById);
+    datasetCollectionRepoOverrides.updateMetadataById = updateMetadataById;
 
     const result = await Call(updateHandler, {
       auth: owner,
@@ -176,12 +225,13 @@ describe('update collection', () => {
     });
 
     expect(result.code).toBe(200);
-    expect(updateOne).toHaveBeenCalledExactlyOnceWith(
-      { _id: String(file._id) },
-      { $set: { forbid: false, tags: [] } },
-      { session: expect.anything() }
-    );
-    expect(await MongoDatasetCollection.findById(file._id).lean()).toMatchObject({
+    expect(updateMetadataById).toHaveBeenCalledExactlyOnceWith({
+      id: String(file._id),
+      forbid: false,
+      tags: [],
+      tx: expect.anything()
+    });
+    expect(await findCollectionById(file._id)).toMatchObject({
       forbid: false,
       tags: []
     });
@@ -197,7 +247,7 @@ describe('update collection', () => {
     });
 
     expect(result.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.name).toBe('root-renamed');
+    expect((await findCollectionById(file._id))?.name).toBe('root-renamed');
     await vi.waitFor(async () => {
       const logs = await findTeamAuditDocs({
         teamId: owner.teamId,
@@ -209,16 +259,19 @@ describe('update collection', () => {
   });
   it('externalFileId 定位的 ObjectId 可正常移动，身份只解析一次', async () => {
     const { actor, datasetId, file, target } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { externalFileId: 'external-move' });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(file._id) },
+        { $set: { externalFileId: 'external-move' } }
+      );
     vi.mocked(parseHeaderCert).mockClear();
     const result = await Call(updateHandler, {
       auth: actor,
       body: { datasetId, externalFileId: 'external-move', parentId: String(target._id) }
     });
     expect(result.code).toBe(200);
-    expect(String((await MongoDatasetCollection.findById(file._id).lean())?.parentId)).toBe(
-      String(target._id)
-    );
+    expect(String((await findCollectionById(file._id))?.parentId)).toBe(String(target._id));
   });
   it.each(['source', 'target'] as const)('%s 只有 write 拒绝移动，保持原位置', async (side) => {
     const context = await fixture();
@@ -228,7 +281,7 @@ describe('update collection', () => {
       body: { id: String(context.file._id), parentId: String(context.target._id) }
     });
     expect(result.code).not.toBe(200);
-    expect(String((await MongoDatasetCollection.findById(context.file._id).lean())?.parentId)).toBe(
+    expect(String((await findCollectionById(context.file._id))?.parentId)).toBe(
       String(context.source._id)
     );
   });
@@ -241,7 +294,7 @@ describe('update collection', () => {
     expect((await Call(updateHandler, { auth: actor, body })).code).not.toBe(200);
     await grant(String(file._id), ManageRoleVal);
     expect((await Call(updateHandler, { auth: actor, body })).code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.name).toBe('renamed');
+    expect((await findCollectionById(file._id))?.name).toBe('renamed');
   });
   it('移动同请求携带字段更新时仍要求节点 manage，不能借移动绕过', async () => {
     const { actor, file, source, target } = await fixture();
@@ -250,13 +303,18 @@ describe('update collection', () => {
       body: { id: String(file._id), parentId: String(target._id), name: 'renamed' }
     });
     expect(result.code).not.toBe(200);
-    const updated = await MongoDatasetCollection.findById(file._id).lean();
+    const updated = await findCollectionById(file._id);
     expect(updated?.name).toBe('file');
     expect(String(updated?.parentId)).toBe(String(source._id));
   });
   it('externalFileId 定位只需 dataset read，更新由节点 manage 把关', async () => {
     const { actor, datasetId, file, grant } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { externalFileId: 'external-meta' });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(file._id) },
+        { $set: { externalFileId: 'external-meta' } }
+      );
     await grant(datasetId, ReadRoleVal, PerResourceTypeEnum.dataset);
     await grant(String(file._id), ManageRoleVal);
 
@@ -265,19 +323,22 @@ describe('update collection', () => {
       body: { datasetId, externalFileId: 'external-meta', name: 'renamed-by-external' }
     });
     expect(result.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.name).toBe(
-      'renamed-by-external'
-    );
+    expect((await findCollectionById(file._id))?.name).toBe('renamed-by-external');
   });
   it('权限允许时仍拒绝父目录移入后代', async () => {
     const { owner, source, target } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: target._id }, { parentId: source._id });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(target._id) },
+        { $set: { parentId: new Types.ObjectId(source._id) } }
+      );
     const result = await Call(updateHandler, {
       auth: owner,
       body: { id: String(source._id), parentId: String(target._id) }
     });
     expect(result.code).not.toBe(200);
-    expect((await MongoDatasetCollection.findById(source._id).lean())?.parentId).toBeNull();
+    expect((await findCollectionById(source._id))?.parentId).toBeNull();
   });
   it('parentId 为空串移回根目录时校验团队创建权限并落库为 null', async () => {
     const { actor, owner, file, source } = await fixture();
@@ -286,21 +347,21 @@ describe('update collection', () => {
       body: { id: String(file._id), parentId: '' }
     });
     expect(denied.code).not.toBe(200);
-    expect(String((await MongoDatasetCollection.findById(file._id).lean())?.parentId)).toBe(
-      String(source._id)
-    );
+    expect(String((await findCollectionById(file._id))?.parentId)).toBe(String(source._id));
 
     const allowed = await Call(updateHandler, {
       auth: owner,
       body: { id: String(file._id), parentId: '' }
     });
     expect(allowed.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.parentId).toBeNull();
+    expect((await findCollectionById(file._id))?.parentId).toBeNull();
   });
 
   it('rejects moving a root collection when the member only has read permission on it', async () => {
     const { actor, file, target, grant } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { parentId: null } });
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId: actor.teamId,
@@ -315,7 +376,7 @@ describe('update collection', () => {
     });
     expect(denied.code).toBe(500);
     expect(denied.error).toBe(DatasetErrEnum.unAuthDatasetCollection);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.parentId).toBeNull();
+    expect((await findCollectionById(file._id))?.parentId).toBeNull();
 
     await grant(String(file._id), ManageRoleVal);
     const allowed = await Call(updateHandler, {
@@ -323,9 +384,7 @@ describe('update collection', () => {
       body: { id: String(file._id), parentId: String(target._id) }
     });
     expect(allowed.code).toBe(200);
-    expect(String((await MongoDatasetCollection.findById(file._id).lean())?.parentId)).toBe(
-      String(target._id)
-    );
+    expect(String((await findCollectionById(file._id))?.parentId)).toBe(String(target._id));
   });
   it('为重命名、移动和启用状态分别写入一条内容对象审计', async () => {
     const { actor, file, target, grant } = await fixture();
@@ -455,7 +514,7 @@ describe('update collection', () => {
     });
 
     expect(result.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.forbid).toBe(false);
+    expect((await findCollectionById(file._id))?.forbid).toBe(false);
     await vi.waitFor(async () => {
       const logs = await findTeamAuditDocs({
         teamId: actor.teamId,
@@ -487,9 +546,15 @@ describe('update collection', () => {
         attempts += 1;
         if (attempts === 2) {
           // 第一次尝试已回滚，模拟另一请求抢先完成改名和移动。
-          await MongoDatasetCollection.updateOne(
-            { _id: file._id },
-            { $set: { name: 'concurrent', parentId: target._id } }
+          await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+            { _id: new Types.ObjectId(file._id) },
+            {
+              $set: {
+                name: 'concurrent',
+                nameSortKey: buildDatasetCollectionNameSortKey('concurrent'),
+                parentId: new Types.ObjectId(target._id)
+              }
+            }
           );
         }
         const result = await callback(session);
@@ -506,7 +571,7 @@ describe('update collection', () => {
 
     expect(result.code).toBe(200);
     expect(attempts).toBe(2);
-    const updated = await MongoDatasetCollection.findById(file._id).lean();
+    const updated = await findCollectionById(file._id);
     expect(updated?.name).toBe('renamed');
     expect(String(updated?.parentId)).toBe(String(source._id));
     await vi.waitFor(async () => {
@@ -559,7 +624,7 @@ describe('update collection', () => {
     });
 
     expect(result.code).not.toBe(200);
-    const updated = await MongoDatasetCollection.findById(file._id).lean();
+    const updated = await findCollectionById(file._id);
     expect(updated?.name).toBe('file');
     expect(Boolean(updated?.forbid)).toBe(false);
     expect(await countTeamAuditDocs({ teamId: actor.teamId })).toBe(0);
@@ -597,7 +662,7 @@ describe('update collection', () => {
     });
 
     expect(result.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.forbid).toBe(true);
+    expect((await findCollectionById(file._id))?.forbid).toBe(true);
 
     await vi.waitFor(
       async () => {
@@ -633,10 +698,12 @@ describe('update collection tag audit', () => {
     });
     const tagId = String(tag._id);
     if (initialValue !== undefined) {
-      await MongoDatasetCollection.updateOne(
-        { _id: file._id },
-        { $set: { tags: [{ tagId, value: initialValue }] } }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(file._id) },
+          { $set: { tags: [{ tagId, value: initialValue }] } }
+        );
     }
     return { ...context, tagId };
   };
@@ -649,7 +716,7 @@ describe('update collection tag audit', () => {
     });
 
     expect(result.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.tags).toEqual([]);
+    expect((await findCollectionById(file._id))?.tags).toEqual([]);
     await vi.waitFor(async () => {
       const logs = await findTeamAuditDocs({ teamId: actor.teamId });
       expect(logs).toHaveLength(1);
@@ -701,9 +768,7 @@ describe('update collection tag audit', () => {
       });
 
       expect(result.code).toBe(200);
-      expect((await MongoDatasetCollection.findById(file._id).lean())?.tags).toEqual([
-        { tagId, value: storedValue }
-      ]);
+      expect((await findCollectionById(file._id))?.tags).toEqual([{ tagId, value: storedValue }]);
       await vi.waitFor(async () => {
         const logs = await findTeamAuditDocs({ teamId: actor.teamId });
         expect(logs).toHaveLength(action === 'none' ? 0 : 1);
@@ -779,41 +844,43 @@ describe('update collection tag audit', () => {
 
   it('标签写入失败时回滚且不记录审计', async () => {
     const { actor, file, tagId } = await tagFixture({ initialValue: '研发部' });
-    vi.spyOn(MongoDatasetCollection, 'updateOne').mockRejectedValueOnce(new Error('write-failed'));
+    datasetCollectionRepoOverrides.updateMetadataById = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('write-failed'));
     const result = await Call(updateHandler, {
       auth: actor,
       body: { id: String(file._id), tags: [] }
     });
 
     expect(result.code).not.toBe(200);
-    expect((await MongoDatasetCollection.findById(file._id).lean())?.tags).toEqual([
-      { tagId, value: '研发部' }
-    ]);
+    expect((await findCollectionById(file._id))?.tags).toEqual([{ tagId, value: '研发部' }]);
     expect(await countTeamAuditDocs({ teamId: actor.teamId })).toBe(0);
   });
 });
 
 it('rejects moving into a leaf even when the target is manageable', async () => {
   const { owner, source, target } = await fixture();
-  await MongoDatasetCollection.updateOne(
-    { _id: target._id },
-    { type: DatasetCollectionTypeEnum.virtual }
-  );
+  await connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(target._id) },
+      { $set: { type: DatasetCollectionTypeEnum.virtual } }
+    );
   const res = await Call(updateHandler, {
     auth: owner,
     body: { id: String(source._id), parentId: String(target._id) }
   });
   expect(res.error).toBe(CommonErrEnum.invalidParams);
-  expect((await MongoDatasetCollection.findById(source._id).lean())?.parentId).toBeNull();
+  expect((await findCollectionById(source._id))?.parentId).toBeNull();
 });
 
 describe('update collection syncChildren', () => {
   it('updates syncChildren on an API folder with Manage permission and rejects Write-only', async () => {
     const { actor, owner, datasetId, grant } = await fixture();
-    const apiFolder = await MongoDatasetCollection.create({
-      teamId: actor.teamId,
+    const apiFolder = await createCollectionDoc({
+      teamId: String(actor.teamId),
       datasetId,
-      tmbId: owner.tmbId,
+      tmbId: String(owner.tmbId),
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'remote-dir',
@@ -827,7 +894,7 @@ describe('update collection syncChildren', () => {
       body: { id: String(apiFolder._id), syncChildren: false }
     });
     expect(denied.error).toBe(DatasetErrEnum.unAuthDatasetCollection);
-    expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(true);
+    expect((await findCollectionById(apiFolder._id))?.syncChildren).toBe(true);
 
     await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId });
     await grant(String(apiFolder._id), ManageRoleVal);
@@ -836,16 +903,15 @@ describe('update collection syncChildren', () => {
       body: { id: String(apiFolder._id), syncChildren: false }
     });
     expect(allowed.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(false);
+    expect((await findCollectionById(apiFolder._id))?.syncChildren).toBe(false);
     expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(false);
   });
 
   it('rejects syncChildren updates on non-API folders and non-folder files', async () => {
     const { owner, source, file } = await fixture();
-    await MongoDatasetCollection.updateOne(
-      { _id: file._id },
-      { $set: { apiFileId: 'remote-file' } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { apiFileId: 'remote-file' } });
 
     const manualFolderRes = await Call(updateHandler, {
       auth: owner,
@@ -862,18 +928,18 @@ describe('update collection syncChildren', () => {
 
   it('cleans legacy SYSTEM_ROOT sentinel and reparents children when pausing a folder on an unmigrated dataset', async () => {
     const { owner, datasetId } = await fixture();
-    const sentinel = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
+    const sentinel = await createCollectionDoc({
+      teamId: String(owner.teamId),
       datasetId,
-      tmbId: owner.tmbId,
+      tmbId: String(owner.tmbId),
       name: 'ROOT_FOLDER',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'SYSTEM_ROOT'
     });
-    const apiFolder = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
+    const apiFolder = await createCollectionDoc({
+      teamId: String(owner.teamId),
       datasetId,
-      tmbId: owner.tmbId,
+      tmbId: String(owner.tmbId),
       name: 'top-api-folder',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'remote-dir',
@@ -881,10 +947,10 @@ describe('update collection syncChildren', () => {
       parentId: sentinel._id,
       syncChildren: true
     });
-    const siblingFile = await MongoDatasetCollection.create({
-      teamId: owner.teamId,
+    const siblingFile = await createCollectionDoc({
+      teamId: String(owner.teamId),
       datasetId,
-      tmbId: owner.tmbId,
+      tmbId: String(owner.tmbId),
       name: 'sibling-doc',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'remote-doc',
@@ -898,12 +964,12 @@ describe('update collection syncChildren', () => {
     });
 
     expect(res.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(sentinel._id).lean()).resolves.toBeNull();
-    const savedFolder = await MongoDatasetCollection.findById(apiFolder._id).lean();
+    await expect(findCollectionById(sentinel._id)).resolves.toBeNull();
+    const savedFolder = await findCollectionById(apiFolder._id);
     expect(savedFolder?.syncChildren).toBe(false);
     expect(savedFolder?.parentId).toBeNull();
     expect(savedFolder?.apiFileParentId).toBeUndefined();
-    const savedSibling = await MongoDatasetCollection.findById(siblingFile._id).lean();
+    const savedSibling = await findCollectionById(siblingFile._id);
     expect(savedSibling?.parentId).toBeNull();
     expect(savedSibling?.apiFileParentId).toBeUndefined();
     expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(false);

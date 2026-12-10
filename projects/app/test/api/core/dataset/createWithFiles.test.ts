@@ -6,8 +6,8 @@ import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import * as collectionController from '@fastgpt/service/core/dataset/collection/controller';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
@@ -287,9 +287,10 @@ describe('create dataset with files temp key ownership', () => {
       });
       expect(dataset).toBeTruthy();
       expect(copiedKeys).toHaveLength(2);
-      const collection = await MongoDatasetCollection.findOne({
+      const [collection] = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: String(owner.teamId),
         datasetId: retried.data.datasetId
-      }).lean();
+      });
       expect(collection?.fileId).toBe(copiedKeys[1]);
       await expect(
         injectRepo(S3TtlRepoToken).findPendingKeys({

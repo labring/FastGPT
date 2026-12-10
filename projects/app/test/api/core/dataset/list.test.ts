@@ -4,8 +4,9 @@ import handlerV2 from '@/pages/api/core/dataset/listV2';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import * as collectionEntity from '@fastgpt/service/core/dataset/collection/entity';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -181,17 +182,21 @@ describe('POST /api/core/dataset/list', () => {
         updateTime: new Date(`2024-01-0${index}T00:00:00.000Z`)
       }))
     );
-    await MongoDatasetCollection.create(
-      datasets.flatMap((dataset, index) =>
-        Array.from({ length: index + 1 }, (_, fileIndex) => ({
-          name: `${dataset.name} file ${fileIndex}`,
-          type: DatasetCollectionTypeEnum.file,
-          teamId: user.teamId,
-          tmbId: user.tmbId,
-          datasetId: dataset._id
-        }))
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: datasets.flatMap((dataset, index) =>
+        Array.from({ length: index + 1 }, (_, fileIndex) => {
+          const name = `${dataset.name} file ${fileIndex}`;
+          return {
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
+            type: DatasetCollectionTypeEnum.file,
+            teamId: String(user.teamId),
+            tmbId: String(user.tmbId),
+            datasetId: dataset._id
+          };
+        })
       )
-    );
+    });
     const countSpy = vi.spyOn(collectionEntity, 'countDatasetCollectionsByDatasetIds');
     const res = await Call<GetDatasetListV2Body, Record<string, never>, GetDatasetListV2Response>(
       handlerV2,
@@ -374,38 +379,44 @@ describe('POST /api/core/dataset/list', () => {
         parentId: null
       }
     ]);
-    await MongoDatasetCollection.create([
-      {
-        _id: collectionFolderId,
-        name: 'Inner folder',
-        type: DatasetCollectionTypeEnum.folder,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        datasetId
-      },
-      {
-        name: 'File in root',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        datasetId
-      },
-      {
-        name: 'Nested file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        datasetId,
-        parentId: collectionFolderId
-      },
-      {
-        name: 'Root dataset file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        datasetId: rootDatasetId
-      }
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: collectionFolderId.toHexString(),
+          name: 'Inner folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('Inner folder'),
+          type: DatasetCollectionTypeEnum.folder,
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: datasetId.toHexString()
+        },
+        {
+          name: 'File in root',
+          nameSortKey: buildDatasetCollectionNameSortKey('File in root'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: datasetId.toHexString()
+        },
+        {
+          name: 'Nested file',
+          nameSortKey: buildDatasetCollectionNameSortKey('Nested file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: datasetId.toHexString(),
+          parentId: collectionFolderId.toHexString()
+        },
+        {
+          name: 'Root dataset file',
+          nameSortKey: buildDatasetCollectionNameSortKey('Root dataset file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: rootDatasetId.toHexString()
+        }
+      ]
+    });
 
     const rootResponse = await Call<
       GetDatasetListV2Body,

@@ -11,8 +11,9 @@ import {
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
@@ -134,7 +135,7 @@ describe('indexStatus downstream contracts', () => {
     ).rejects.toBe(abort);
 
     expect(
-      (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
     ).toBeUndefined();
     expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
     expect(await datasetQaTrainingService.count(scope)).toBe(0);
@@ -165,10 +166,13 @@ describe('indexStatus downstream contracts', () => {
       ]
     });
 
-    const fullCollection = await MongoDatasetCollection.findById(collection._id).lean();
+    const fullCollection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
+    });
+    if (!fullCollection) throw new Error('Expected dataset collection');
     await mongoSessionRun(async (session) => {
       await delCollection({
-        collections: [fullCollection as any],
+        collections: [fullCollection],
         session,
         delImg: false,
         delFile: false

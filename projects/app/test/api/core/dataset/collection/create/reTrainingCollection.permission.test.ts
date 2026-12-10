@@ -6,9 +6,11 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs
@@ -51,13 +53,18 @@ const setupCollection = async ({
       collectionPermissionEnabled: true
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'file',
-    type: DatasetCollectionTypeEnum.file,
-    teamId,
-    tmbId: owner.tmbId,
-    datasetId: dataset._id,
-    inheritPermission
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(teamId),
+        tmbId: String(owner.tmbId),
+        datasetId: dataset._id,
+        inheritPermission
+      }
+    ]
   });
 
   await insertResourcePermissionDocs([
@@ -85,10 +92,12 @@ const setupCollection = async ({
     }
   ]);
 
-  await MongoDatasetCollection.updateOne(
-    { _id: collection._id },
-    { $set: { chunkImagePrefixId: String(collection._id) } }
-  );
+  await connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      { $set: { chunkImagePrefixId: String(collection._id) } }
+    );
   return collection;
 };
 
@@ -133,10 +142,13 @@ describe('reTrainingCollection permission carry over', () => {
     const newCollectionId = response.data.collectionId;
     expect(newCollectionId).not.toBe(String(collection._id));
     expect(
-      (await MongoDatasetCollection.findById(newCollectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: newCollectionId }))
+        ?.chunkImagePrefixId
     ).toBe(String(collection._id));
 
-    const newCollection = await MongoDatasetCollection.findById(newCollectionId).lean();
+    const newCollection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: newCollectionId
+    });
     expect(newCollection?.inheritPermission).toBe(false);
     await expect(collectionPermissions({ teamId, collectionId: newCollectionId })).resolves.toEqual(
       before
@@ -165,7 +177,8 @@ describe('reTrainingCollection permission carry over', () => {
     const newCollectionId = response.data.collectionId;
     expect(newCollectionId).not.toBe(String(collection._id));
     expect(
-      (await MongoDatasetCollection.findById(newCollectionId).lean())?.chunkImagePrefixId
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: newCollectionId }))
+        ?.chunkImagePrefixId
     ).toBe(String(collection._id));
 
     await expect(collectionPermissions({ teamId, collectionId: newCollectionId })).resolves.toEqual(

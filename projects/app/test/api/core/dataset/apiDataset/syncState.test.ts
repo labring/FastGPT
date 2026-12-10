@@ -7,12 +7,21 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
 import { afterEach, describe, expect, it } from 'vitest';
+
+const createCollection = async (item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
 
 describe('apiDataset syncState', () => {
   afterEach(() => {
@@ -29,40 +38,40 @@ describe('apiDataset syncState', () => {
         tmbId: String(owner.tmbId)
       }
     });
-    const folder = await MongoDatasetCollection.create({
+    const folder = await createCollection({
       name: 'folder-a',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-a',
       syncChildren: false,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
-    const derived = await MongoDatasetCollection.create({
+    const derived = await createCollection({
       name: 'doc-b',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'doc-b#dir',
       metadata: { apiFileSourceId: 'doc-b' },
       parentId: folder._id,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
-    const file = await MongoDatasetCollection.create({
+    const file = await createCollection({
       name: 'doc-b',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'doc-b',
       parentId: derived._id,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
     // 手动集合（无 apiFileId）不应出现在返回列表中
-    await MongoDatasetCollection.create({
+    await createCollection({
       name: 'manual-file',
       type: DatasetCollectionTypeEnum.file,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
 
@@ -131,14 +140,14 @@ describe('apiDataset syncState', () => {
     });
 
     // 继承知识库权限并已物化 ACL 的目录：reader 可见
-    const publicFolder = await MongoDatasetCollection.create({
+    const publicFolder = await createCollection({
       name: 'public-dir',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-public',
       syncChildren: true,
       inheritPermission: true,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
     await insertResourcePermissionDoc({
@@ -150,26 +159,26 @@ describe('apiDataset syncState', () => {
     });
 
     // 独立权限且未授权 reader 的目录：reader 不可见
-    const secretFolder = await MongoDatasetCollection.create({
+    const secretFolder = await createCollection({
       name: 'secret-dir',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-secret',
       syncChildren: false,
       inheritPermission: false,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
 
     // 位于 secretFolder 下但独立授权给 reader 的子文件：文件可见，但 parentId 不得泄露 secretFolder 的 ID
-    const sharedChild = await MongoDatasetCollection.create({
+    const sharedChild = await createCollection({
       name: 'shared-doc',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'doc-shared',
       parentId: secretFolder._id,
       inheritPermission: false,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
     await insertResourcePermissionDoc({
@@ -206,22 +215,22 @@ describe('apiDataset syncState', () => {
         tmbId: String(owner.tmbId)
       }
     });
-    const sentinel = await MongoDatasetCollection.create({
+    const sentinel = await createCollection({
       name: 'ROOT_FOLDER',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'SYSTEM_ROOT',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
-    const topFile = await MongoDatasetCollection.create({
+    const topFile = await createCollection({
       name: 'top-doc',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'doc-1',
       apiFileParentId: 'SYSTEM_ROOT',
       parentId: sentinel._id,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
 
@@ -271,33 +280,33 @@ describe('apiDataset syncState', () => {
       permission: WriteRoleVal
     });
 
-    const dirA = await MongoDatasetCollection.create({
+    const dirA = await createCollection({
       name: 'dir-a',
       type: DatasetCollectionTypeEnum.folder,
       apiFileId: 'dir-a',
       inheritPermission: false,
-      teamId: owner.teamId,
-      tmbId: datasetOwner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(datasetOwner.tmbId),
       datasetId: dataset._id
     });
-    const colSecret = await MongoDatasetCollection.create({
+    const colSecret = await createCollection({
       name: 'col-secret',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'col-secret',
       parentId: dirA._id,
       inheritPermission: false,
-      teamId: owner.teamId,
-      tmbId: datasetOwner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(datasetOwner.tmbId),
       datasetId: dataset._id
     });
-    const colSub = await MongoDatasetCollection.create({
+    const colSub = await createCollection({
       name: 'col-sub',
       type: DatasetCollectionTypeEnum.apiFile,
       apiFileId: 'col-sub',
       parentId: dirA._id,
       inheritPermission: false,
-      teamId: owner.teamId,
-      tmbId: datasetOwner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(datasetOwner.tmbId),
       datasetId: dataset._id
     });
     await insertResourcePermissionDoc({

@@ -5,7 +5,7 @@ import type { RepoToken } from '@fastgpt/dal/db/container';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 
 const findPermissionSyncContext = vi.fn();
-const collectionFind = vi.fn();
+const listPermissionSyncTargets = vi.fn();
 const getApiDatasetRequest = vi.fn();
 const fetchApiFilePermissions = vi.fn();
 const findByResourceIds = vi.fn();
@@ -20,6 +20,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'DatasetRepository') {
         return { findPermissionSyncContext };
       }
+      if (token.name === 'DatasetCollectionRepository') {
+        return { listPermissionSyncTargets };
+      }
       if (token.name === 'ResourcePermissionRepository') {
         return { findByResourceIds };
       }
@@ -27,9 +30,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     }
   };
 });
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  MongoDatasetCollection: { find: collectionFind }
-}));
 vi.mock('@fastgpt/service/core/dataset/apiDataset/index', () => ({ getApiDatasetRequest }));
 vi.mock('@fastgpt/service/core/dataset/apiDataset/permission/adapters', () => ({
   fetchApiFilePermissions
@@ -52,8 +52,6 @@ vi.mock('@fastgpt/service/core/dataset/apiDataset/permission/writer', async (imp
 const { syncCollectionPermissions } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/sync');
 
-const lean = <T>(rows: T[]) => ({ lean: vi.fn().mockResolvedValue(rows) });
-
 type CollectionRow = {
   _id: string;
   apiFileId: string | null;
@@ -65,7 +63,7 @@ type CollectionRow = {
 };
 
 /**
- * 按查询条件供应 collection 行：`_id` 查询取根行，`parentId` 查询取子行，
+ * 按查询条件供应 collection 行：`ids` 查询取根行，`parentIds` 查询取子行，
  * 不带这两个条件的查询（全量同步）取 all。
  */
 const mockCollectionFind = ({
@@ -77,15 +75,15 @@ const mockCollectionFind = ({
   children?: CollectionRow[];
   all?: CollectionRow[];
 }) => {
-  collectionFind.mockImplementation(
-    (filter: { _id?: { $in: string[] }; parentId?: { $in: string[] } }) => {
-      if (filter._id) {
-        return lean(roots.filter((row) => filter._id!.$in.includes(row._id)));
+  listPermissionSyncTargets.mockImplementation(
+    async (params: { ids?: readonly string[]; parentIds?: readonly string[] }) => {
+      if (params.ids) {
+        return roots.filter((row) => params.ids!.includes(row._id));
       }
-      if (filter.parentId) {
-        return lean(children.filter((row) => filter.parentId!.$in.includes(String(row.parentId))));
+      if (params.parentIds) {
+        return children.filter((row) => params.parentIds!.includes(String(row.parentId)));
       }
-      return lean(all);
+      return all;
     }
   );
 };
@@ -103,7 +101,7 @@ const makeDataset = (apiDatasetServer: Record<string, unknown> | undefined) => (
 beforeEach(() => {
   vi.clearAllMocks();
   findPermissionSyncContext.mockResolvedValue(makeDataset({ apiServer: {}, permissionSync: true }));
-  collectionFind.mockReturnValue(lean([]));
+  listPermissionSyncTargets.mockResolvedValue([]);
   getApiDatasetRequest.mockResolvedValue({});
   fetchApiFilePermissions.mockResolvedValue(new Map());
   findByResourceIds.mockResolvedValue([]);
@@ -127,7 +125,7 @@ describe('syncCollectionPermissions', () => {
 
     expect(stats).toEqual({ checked: 0, updated: 0, skipped: 0, failed: 0 });
     expect(getApiDatasetRequest).not.toHaveBeenCalled();
-    expect(collectionFind).not.toHaveBeenCalled();
+    expect(listPermissionSyncTargets).not.toHaveBeenCalled();
   });
 
   it('skips missing snapshots, applies owner fallback to [] and writes only changed nodes', async () => {
@@ -222,7 +220,7 @@ describe('syncCollectionPermissions', () => {
     // 开启态检查不通过时写进去的 ACL 没有任何读者，只告警跳过，不把 job 判失败
     expect(stats).toEqual({ checked: 0, updated: 0, skipped: 0, failed: 0 });
     expect(getApiDatasetRequest).not.toHaveBeenCalled();
-    expect(collectionFind).not.toHaveBeenCalled();
+    expect(listPermissionSyncTargets).not.toHaveBeenCalled();
   });
 
   it('counts failed nodes, skips them and never resolves or writes them', async () => {
@@ -412,13 +410,15 @@ describe('syncCollectionPermissions', () => {
       collectionIds: [rootId, otherRootId]
     });
 
-    // 先按根 _id 查，再按 parentId 逐层展开；不走全量查询
-    expect(collectionFind.mock.calls[0][0]).toMatchObject({ _id: { $in: [rootId, otherRootId] } });
-    expect(collectionFind.mock.calls[1][0].parentId.$in).toEqual([rootId]);
-    expect(collectionFind.mock.calls[2][0].parentId.$in).toEqual([localFolderId]);
-    for (const [filter] of collectionFind.mock.calls) {
-      expect(filter).toMatchObject({ teamId, datasetId });
-      expect(filter).not.toHaveProperty('apiFileId');
+    // 先按根 ids 查，再按 parentIds 逐层展开；不走全量查询
+    expect(listPermissionSyncTargets.mock.calls[0][0]).toMatchObject({
+      ids: [rootId, otherRootId]
+    });
+    expect(listPermissionSyncTargets.mock.calls[1][0].parentIds).toEqual([rootId]);
+    expect(listPermissionSyncTargets.mock.calls[2][0].parentIds).toEqual([localFolderId]);
+    for (const [params] of listPermissionSyncTargets.mock.calls) {
+      expect(params).toMatchObject({ teamId, datasetId });
+      expect(params.onlyWithApiFileId).toBeUndefined();
     }
     expect(fetchApiFilePermissions).toHaveBeenCalledWith(
       expect.objectContaining({ apiFileIds: ['f1', 'f2'] })
@@ -434,7 +434,7 @@ describe('syncCollectionPermissions', () => {
     });
 
     expect(stats).toEqual({ checked: 0, updated: 0, skipped: 0, failed: 0 });
-    expect(collectionFind).not.toHaveBeenCalled();
+    expect(listPermissionSyncTargets).not.toHaveBeenCalled();
     expect(fetchApiFilePermissions).not.toHaveBeenCalled();
   });
 
@@ -448,9 +448,9 @@ describe('syncCollectionPermissions', () => {
       collectionIds: [rootId, rootId, otherRootId]
     });
 
-    const firstFilter = collectionFind.mock.calls[0][0] as { _id: { $in: string[] } };
-    expect(firstFilter._id.$in).toHaveLength(2);
-    expect(new Set(firstFilter._id.$in)).toEqual(new Set([rootId, otherRootId]));
+    const firstParams = listPermissionSyncTargets.mock.calls[0][0] as { ids: string[] };
+    expect(firstParams.ids).toHaveLength(2);
+    expect(new Set(firstParams.ids)).toEqual(new Set([rootId, otherRootId]));
   });
 
   it('stops on a dirty parentId cycle instead of looping forever', async () => {
@@ -467,7 +467,7 @@ describe('syncCollectionPermissions', () => {
 
     await syncCollectionPermissions({ teamId, datasetId, collectionIds: [rootId] });
 
-    expect(collectionFind).toHaveBeenCalledTimes(2);
+    expect(listPermissionSyncTargets).toHaveBeenCalledTimes(2);
     expect(fetchApiFilePermissions).toHaveBeenCalledWith(
       expect.objectContaining({ apiFileIds: ['f1'] })
     );

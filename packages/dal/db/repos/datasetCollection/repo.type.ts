@@ -1,99 +1,1373 @@
-import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import z from 'zod';
-import type { DbSession } from '../../types';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  ChunkSettingModeEnum,
+  ChunkTriggerConfigTypeEnum,
+  DataChunkSplitModeEnum,
+  DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionTypeEnum,
+  ParagraphChunkAIModeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionParseStatusSchema,
+  DatasetCollectionTrainingPausedStatusSchema,
+  DatasetCollectionTrainingStatusSchema,
+  type CollectionTagFilterItem,
+  type CollectionTagValueType,
+  type DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
+import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-/** 集合所属 datasetId 查询窄 Read Schema。 */
+/** 集合类型写契约枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
+const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
+  reason: '集合类型决定目录树结构、删除清理、同步和训练分发路径，不可静默降级'
+});
+
+/** 文档训练轮次状态写契约枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
+const DatasetCollectionTrainingStatusWriteSchema = strictEnum(
+  DatasetCollectionTrainingStatusSchema.enum,
+  {
+    reason: '文档训练轮次状态决定 Worker 领取、暂停与恢复状态机，不可静默降级'
+  }
+);
+
+/** 文档训练暂停状态写契约枚举。 */
+export const DatasetCollectionTrainingPausedStatusWriteSchema = strictEnum(
+  DatasetCollectionTrainingPausedStatusSchema.enum,
+  {
+    reason: '文档训练暂停状态用于额度暂停与恢复分发，不可静默降级'
+  }
+);
+
+/** 文档解析状态写契约枚举。 */
+const DatasetCollectionParseStatusWriteSchema = strictEnum(
+  DatasetCollectionParseStatusSchema.enum,
+  {
+    reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
+  }
+);
+
+/** 读侧可选训练轮次状态（历史或跨版本未知状态降级为 undefined，保留列表/状态展示记录）。 */
+const DatasetCollectionTrainingStatusReadFallbackSchema = optionalFallbackEnum(
+  DatasetCollectionTrainingStatusSchema.enum
+);
+
+/** 读侧可选解析状态（历史或跨版本未知状态降级为 undefined，保留列表/状态展示记录）。 */
+const DatasetCollectionParseStatusReadFallbackSchema = optionalFallbackEnum(
+  DatasetCollectionParseStatusSchema.enum
+);
+
+/** 文档训练运行阶段写契约枚举。 */
+const DatasetCollectionTrainingModeWriteSchema = strictEnum(TrainingModeEnum, {
+  reason: '文档训练运行阶段用于进度统计与 Worker 标记，不可静默降级'
+});
+
+/** 集合持久化标签值读模型（兼容历史 ObjectId/字符串形态的 tagId 与混合标量/数组值）。 */
+const DatasetCollectionStoredTagValueSchema = z.object({
+  tagId: z.preprocess(
+    (value) =>
+      typeof value === 'string'
+        ? value
+        : value !== null &&
+            value !== undefined &&
+            typeof value === 'object' &&
+            'toHexString' in value
+          ? String(value)
+          : value,
+    z.string()
+  ),
+  value: z.union([z.string(), z.number(), z.array(z.string())])
+});
+
+/** 集合持久化的混合标签元素（旧格式字符串标签或新格式 `{ tagId, value }`）。 */
+export const DatasetCollectionStoredTagSchema = z.union([
+  z.string(),
+  DatasetCollectionStoredTagValueSchema
+]);
+export type DatasetCollectionStoredTag = string | CollectionTagValueType;
+
+/**
+ * 集合读侧标签列表（逐元素兼容历史空标签值或脏元素）：
+ * 对 `{ tagId, value: null }`、`null` 等无法匹配 `DatasetCollectionStoredTagSchema` 的历史元素
+ * 仅跳过该元素本身，保留同记录中其余合法标签且不淘汰整条集合记录；写路径仍使用严格 `DatasetCollectionStoredTagSchema`。
+ */
+export const DatasetCollectionReadTagsSchema = optionalNullToUndefined(
+  z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const parsed = DatasetCollectionStoredTagSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    })
+  )
+);
+
+/** 文档本轮训练持久化状态读模型。 */
+export const DatasetCollectionTrainingReadSchema = z.object({
+  status: DatasetCollectionTrainingStatusWriteSchema,
+  pausedAt: optionalNullToUndefined(PersistedDateSchema),
+  parse: optionalNullToUndefined(
+    z.object({
+      status: DatasetCollectionParseStatusWriteSchema,
+      errorMsg: optionalNullToUndefined(z.string())
+    })
+  ),
+  usageId: EntityIdSchema,
+  runId: optionalNullToUndefined(z.string()),
+  runningItems: optionalNullToUndefined(
+    z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
+  ),
+  revision: z.number().int().nonnegative()
+});
+export type DatasetCollectionTrainingDTO = z.infer<typeof DatasetCollectionTrainingReadSchema>;
+
+/** 文档训练状态写契约（用于批量创建预置解析任务）。 */
+export const DatasetCollectionTrainingWriteSchema = z.object({
+  status: DatasetCollectionTrainingStatusWriteSchema,
+  pausedAt: PersistedDateSchema.optional(),
+  parse: z
+    .object({
+      status: DatasetCollectionParseStatusWriteSchema,
+      errorMsg: z.string().optional()
+    })
+    .optional(),
+  usageId: EntityIdStringSchema,
+  runId: z.string().optional(),
+  runningItems: z.record(z.string(), DatasetCollectionTrainingModeWriteSchema).optional(),
+  revision: z.number().int().nonnegative()
+});
+
+/** 集合父级 ID 归一化（缺失或空串归一为 null）。 */
+const ParentIdReadSchema = z.preprocess(
+  (value) => (value === undefined || value === '' ? null : value),
+  EntityIdSchema.nullable()
+);
+
+/**
+ * 知识库集合领域完整读模型契约：
+ * - 统一将实体 ID 归一为小写 24-hex 字符串；
+ * - 刻意不暴露内部排序键 `nameSortKey`，防止泄露至详情/列表/引用出参；
+ * - 保留 `inheritPermission` / `metadata` / `tags` 的可选三态语义，不伪造默认值。
+ */
+export const DatasetCollectionReadSchema = z.object({
+  _id: EntityIdSchema,
+  parentId: ParentIdReadSchema,
+  teamId: EntityIdSchema,
+  tmbId: EntityIdSchema,
+  datasetId: EntityIdSchema,
+
+  type: DatasetCollectionTypeWriteSchema,
+  name: z.string(),
+  tags: DatasetCollectionReadTagsSchema,
+
+  createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
+  updateTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
+
+  fileId: optionalNullToUndefined(z.string()),
+  chunkImagePrefixId: optionalNullToUndefined(z.string()),
+  rawLink: optionalNullToUndefined(z.string()),
+  apiFileId: optionalNullToUndefined(z.string()),
+  externalFileId: optionalNullToUndefined(z.string()),
+  externalFileUrl: optionalNullToUndefined(z.string()),
+
+  rawTextLength: optionalNullToUndefined(z.number()),
+  hashRawText: optionalNullToUndefined(z.string()),
+
+  metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
+  forbid: optionalNullToUndefined(z.boolean()),
+  inheritPermission: optionalNullToUndefined(z.boolean()),
+
+  customPdfParse: optionalNullToUndefined(z.boolean()),
+  apiFileParentId: optionalNullToUndefined(z.string()),
+  syncChildren: optionalNullToUndefined(z.boolean()),
+  training: optionalNullToUndefined(DatasetCollectionTrainingReadSchema),
+
+  trainingType: optionalFallbackEnum(DatasetCollectionDataProcessModeEnum),
+  chunkTriggerType: optionalFallbackEnum(ChunkTriggerConfigTypeEnum),
+  chunkTriggerMinSize: optionalNullToUndefined(z.number()),
+  dataEnhanceCollectionName: optionalNullToUndefined(z.boolean()),
+  imageIndex: optionalNullToUndefined(z.boolean()),
+  autoIndexes: optionalNullToUndefined(z.boolean()),
+  indexPrefixTitle: optionalNullToUndefined(z.boolean()),
+  chunkSettingMode: optionalFallbackEnum(ChunkSettingModeEnum),
+  chunkSplitMode: optionalFallbackEnum(DataChunkSplitModeEnum),
+  paragraphChunkAIMode: optionalFallbackEnum(ParagraphChunkAIModeEnum),
+  paragraphChunkDeep: optionalNullToUndefined(z.number()),
+  paragraphChunkMinSize: optionalNullToUndefined(z.number()),
+  chunkSize: optionalNullToUndefined(z.number()),
+  chunkSplitter: optionalNullToUndefined(z.string()),
+  indexSize: optionalNullToUndefined(z.number()),
+  qaPrompt: optionalNullToUndefined(z.string())
+});
+export type DatasetCollectionDTO = z.infer<typeof DatasetCollectionReadSchema>;
+
+/* ============ 最小窄视图 Read Schemas ============ */
+
+/** 仅含主键的窄 Read Schema。 */
+export const DatasetCollectionIdReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true
+});
+export type DatasetCollectionIdDTO = z.infer<typeof DatasetCollectionIdReadSchema>;
+
+/** 集合所属 datasetId 窄 Read Schema。 */
 export const DatasetCollectionDatasetIdReadSchema = z.object({
   datasetId: optionalNullToUndefined(EntityIdSchema)
 });
 
-/** 集合权限树遍历所需的窄 Read Schema（保留历史缺失 inheritPermission 语义，缺失 parentId 归一为 null）。 */
-export const DatasetCollectionTreeNodeReadSchema = z.object({
-  _id: EntityIdSchema,
-  parentId: z.preprocess(
-    (value) => (value === undefined || value === '' ? null : value),
-    EntityIdSchema.nullable()
-  ),
-  inheritPermission: optionalNullToUndefined(z.boolean())
+/** 集合主键 + 所属知识库 ID 窄 Read Schema。 */
+export const DatasetCollectionIdDatasetReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  datasetId: true
 });
-/** 集合权限树遍历所需的窄 DTO。 */
+export type DatasetCollectionIdDatasetDTO = z.infer<typeof DatasetCollectionIdDatasetReadSchema>;
+
+/** 集合主键 + 父级引用窄 Read Schema。 */
+export const DatasetCollectionIdParentReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true
+});
+export type DatasetCollectionIdParentDTO = z.infer<typeof DatasetCollectionIdParentReadSchema>;
+
+/** 集合主键 + 类型窄 Read Schema。 */
+export const DatasetCollectionIdTypeReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  type: true
+});
+export type DatasetCollectionIdTypeDTO = z.infer<typeof DatasetCollectionIdTypeReadSchema>;
+
+/** 集合名称窄 Read Schema。 */
+export const DatasetCollectionNameReadSchema = z.object({
+  name: optionalNullToUndefined(z.string())
+});
+
+/** 目录层级校验与移动深度检查窄 Read Schema。 */
+export const DatasetCollectionParentLinkReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  type: true
+});
+export type DatasetCollectionParentLinkDTO = z.infer<typeof DatasetCollectionParentLinkReadSchema>;
+
+/** 面包屑路径节点窄 Read Schema。 */
+export const DatasetCollectionPathNodeReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  name: true,
+  parentId: true
+});
+export type DatasetCollectionPathNodeDTO = z.infer<typeof DatasetCollectionPathNodeReadSchema>;
+
+/** 集合权限树遍历窄 Read Schema（保留历史缺失 inheritPermission 语义，缺失 parentId 归一为 null）。 */
+export const DatasetCollectionTreeNodeReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  inheritPermission: true
+});
 export type DatasetCollectionTreeNodeDTO = z.infer<typeof DatasetCollectionTreeNodeReadSchema>;
 
-/** 历史 SYSTEM_ROOT 哨兵集合清理所需的窄 Read Schema。 */
-export const DatasetCollectionLegacySentinelReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  inheritPermission: optionalNullToUndefined(z.boolean())
+/** 批量移动前源状态核验窄 Read Schema。 */
+export const DatasetCollectionMoveSourceStateReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  type: true,
+  inheritPermission: true
 });
-/** 历史 SYSTEM_ROOT 哨兵集合清理所需的窄 DTO。 */
+export type DatasetCollectionMoveSourceStateDTO = z.infer<
+  typeof DatasetCollectionMoveSourceStateReadSchema
+>;
+
+/** 根级继承态集合权限同步窄 Read Schema。 */
+export const DatasetCollectionRootPermissionNodeReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  type: true,
+  tmbId: true
+});
+export type DatasetCollectionRootPermissionNodeDTO = z.infer<
+  typeof DatasetCollectionRootPermissionNodeReadSchema
+>;
+
+/** 集合权限解析与目录可见性窄 Read Schema。 */
+export const DatasetCollectionPermissionItemReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  datasetId: true,
+  tmbId: true,
+  parentId: true,
+  inheritPermission: true,
+  type: true
+});
+export type DatasetCollectionPermissionItemDTO = z.infer<
+  typeof DatasetCollectionPermissionItemReadSchema
+>;
+
+/** 创建集合时权限来源核验窄 Read Schema。 */
+export const DatasetCollectionPermissionSourceReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  tmbId: true,
+  parentId: true,
+  type: true,
+  inheritPermission: true
+});
+export type DatasetCollectionPermissionSourceDTO = z.infer<
+  typeof DatasetCollectionPermissionSourceReadSchema
+>;
+
+/** 历史 SYSTEM_ROOT 哨兵集合清理窄 Read Schema。 */
+export const DatasetCollectionLegacySentinelReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  inheritPermission: true
+});
 export type DatasetCollectionLegacySentinelDTO = z.infer<
   typeof DatasetCollectionLegacySentinelReadSchema
 >;
 
+/** 集合子树基础信息窄 Read Schema（对应 `findCollectionAndChild` 默认视图）。 */
+export const DatasetCollectionBasicMetaReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  name: true,
+  metadata: true
+});
+export type DatasetCollectionBasicMetaDTO = z.infer<typeof DatasetCollectionBasicMetaReadSchema>;
+
+/** 集合删除子树明细窄 Read Schema（对应 `collection/delete` 清理与同步收口）。 */
+export const DatasetCollectionDeleteDetailReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  name: true,
+  type: true,
+  datasetId: true,
+  fileId: true,
+  metadata: true,
+  parentId: true,
+  apiFileId: true,
+  apiFileParentId: true
+});
+export type DatasetCollectionDeleteDetailDTO = z.infer<
+  typeof DatasetCollectionDeleteDetailReadSchema
+>;
+
+/** 子树遍历最小窄视图映射。 */
+export type DatasetCollectionSubtreeNodeViewMap = {
+  idDataset: DatasetCollectionIdDatasetDTO;
+  basicMeta: DatasetCollectionBasicMetaDTO;
+  deleteDetail: DatasetCollectionDeleteDetailDTO;
+  full: DatasetCollectionDTO;
+};
+export type DatasetCollectionSubtreeNodeView = keyof DatasetCollectionSubtreeNodeViewMap;
+
+/** 正文图片目录范围窄 Read Schema（用于删除集合前读取 S3 清理前缀）。 */
+export const DatasetCollectionChunkImageScopeReadSchema = DatasetCollectionReadSchema.pick({
+  datasetId: true,
+  chunkImagePrefixId: true
+});
+export type DatasetCollectionChunkImageScopeDTO = z.infer<
+  typeof DatasetCollectionChunkImageScopeReadSchema
+>;
+
+/** 删库/清空知识库资源回收窄 Read Schema。 */
+export const DatasetCollectionCleanupTargetReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  fileId: true,
+  metadata: true,
+  chunkImagePrefixId: true
+});
+export type DatasetCollectionCleanupTargetDTO = z.infer<
+  typeof DatasetCollectionCleanupTargetReadSchema
+>;
+
+/** 召回反查来源展示窄 Read Schema（对齐 `datasetCollectionSelectField`）。 */
+export const DatasetCollectionRecallSourceReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  name: true,
+  fileId: true,
+  rawLink: true,
+  apiFileId: true,
+  externalFileId: true,
+  externalFileUrl: true
+});
+export type DatasetCollectionRecallSourceDTO = z.infer<
+  typeof DatasetCollectionRecallSourceReadSchema
+>;
+
+/** 集合列表页窄 Read Schema（严格对齐 `listV2` 投影，绝不透出 `nameSortKey`）。 */
+export const DatasetCollectionListItemReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  tmbId: true,
+  name: true,
+  type: true,
+  forbid: true,
+  createTime: true,
+  updateTime: true,
+  trainingType: true,
+  fileId: true,
+  rawLink: true,
+  tags: true,
+  externalFileId: true,
+  apiFileId: true,
+  syncChildren: true
+}).extend({
+  training: optionalNullToUndefined(
+    z.object({
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
+      parse: optionalNullToUndefined(
+        z.object({
+          status: DatasetCollectionParseStatusReadFallbackSchema
+        })
+      )
+    })
+  )
+});
+export type DatasetCollectionListItemDTO = z.infer<typeof DatasetCollectionListItemReadSchema>;
+
+/** API 知识库结构规划阶段使用的最小树关系与同步范围窄 Read Schema（隔离 tags/training 等无关历史脏字段）。 */
+export const DatasetCollectionSyncPlanSnapshotReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  type: true,
+  name: true,
+  apiFileId: true,
+  apiFileParentId: true,
+  inheritPermission: true,
+  syncChildren: true,
+  metadata: true
+});
+export type DatasetCollectionSyncPlanSnapshotDTO = z.infer<
+  typeof DatasetCollectionSyncPlanSnapshotReadSchema
+>;
+
+/** API 知识库同步删除阶段使用的最小树关系与资源清理窄 Read Schema（隔离 tags/training 等无关脏字段）。 */
+export const DatasetCollectionSyncDeleteSnapshotReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  parentId: true,
+  type: true,
+  apiFileId: true,
+  fileId: true,
+  metadata: true
+});
+export type DatasetCollectionSyncDeleteSnapshotDTO = z.infer<
+  typeof DatasetCollectionSyncDeleteSnapshotReadSchema
+>;
+
+/** API 集合导入快照窄 Read Schema。 */
+export const DatasetCollectionApiImportRowReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  apiFileId: true,
+  apiFileParentId: true,
+  parentId: true,
+  type: true,
+  inheritPermission: true,
+  metadata: true,
+  syncChildren: true
+});
+export type DatasetCollectionApiImportRowDTO = z.infer<
+  typeof DatasetCollectionApiImportRowReadSchema
+>;
+
+/** API 集合同步状态展示窄 Read Schema。 */
+export const DatasetCollectionApiSyncStateRowReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  name: true,
+  apiFileId: true,
+  apiFileParentId: true,
+  parentId: true,
+  type: true,
+  syncChildren: true,
+  metadata: true
+});
+export type DatasetCollectionApiSyncStateRowDTO = z.infer<
+  typeof DatasetCollectionApiSyncStateRowReadSchema
+>;
+
+/** API 集合权限同步与删除边界解析窄 Read Schema。 */
+export const DatasetCollectionPermissionSyncRowReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  apiFileId: true,
+  apiFileParentId: true,
+  type: true,
+  parentId: true,
+  inheritPermission: true,
+  metadata: true
+});
+export type DatasetCollectionPermissionSyncRowDTO = z.infer<
+  typeof DatasetCollectionPermissionSyncRowReadSchema
+>;
+
+/** API 目录实时同步范围标志窄 Read Schema。 */
+export const DatasetCollectionSyncChildrenFlagReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  syncChildren: true
+});
+export type DatasetCollectionSyncChildrenFlagDTO = z.infer<
+  typeof DatasetCollectionSyncChildrenFlagReadSchema
+>;
+
+/** 集合归档下载窄 Read Schema。 */
+export const DatasetCollectionArchiveItemReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  name: true,
+  type: true,
+  fileId: true
+});
+export type DatasetCollectionArchiveItemDTO = z.infer<
+  typeof DatasetCollectionArchiveItemReadSchema
+>;
+
 /**
- * API 知识库同步范围、权限物化与历史哨兵清理涉及的 DatasetCollection 持久化公开契约。
- * 统一使用字符串实体 ID 与不透明 `DbSession`，不暴露底层驱动类型。
+ * 审计日志资源补查容错展示窄 Read Schema：
+ * 仅要求 `_id` 合法，展示字段（`name`/`type`/`datasetId`）若存在历史脏值则独立回退为 `undefined`，
+ * 避免 `parseList` 丢弃存活文档导致审计日志误标 `deleted: true`。
  */
-export type DatasetCollectionApiSyncRepository = {
-  markIndependent: (params: {
-    teamId: string;
-    datasetId: string;
-    collectionIds: string[];
-    tx?: DbSession;
-  }) => Promise<void>;
-  findDatasetIdById: (params: {
-    teamId: string;
-    collectionId: string;
-    tx?: DbSession;
-  }) => Promise<string | undefined>;
-  findDirectChildren: (params: {
-    teamId: string;
-    datasetId?: string;
-    parentIds: string[];
-    tx?: DbSession;
-  }) => Promise<DatasetCollectionTreeNodeDTO[]>;
-  reEnableSyncFolders: (params: {
-    teamId: string;
-    datasetId: string;
-    folderIds: string[];
-    tx?: DbSession;
-  }) => Promise<void>;
-  reEnableAllPausedApiFolders: (params: {
-    teamId: string;
-    datasetId: string;
-    tx?: DbSession;
-  }) => Promise<void>;
-  findLegacySystemRootSentinels: (params: {
-    datasetId: string;
-    apiFileId: string;
-    tx?: DbSession;
-  }) => Promise<DatasetCollectionLegacySentinelDTO[]>;
-  reparentLegacySystemRootChildren: (params: {
-    datasetId: string;
-    sentinelIds: string[];
-    independentSentinelIds: string[];
-    preserveIndependentSnapshot: boolean;
-    tx?: DbSession;
-  }) => Promise<number>;
-  deleteByIds: (params: { collectionIds: string[]; tx?: DbSession }) => Promise<void>;
-  unsetLegacySystemRootParentRef: (params: {
-    datasetId: string;
-    apiFileParentId: string;
-    tx?: DbSession;
-  }) => Promise<void>;
+const optionalAuditDisplayStringSchema = z.preprocess(
+  (value) => (typeof value === 'string' ? value : undefined),
+  z.string().optional()
+);
+const optionalAuditDisplayEntityIdSchema = z.preprocess((value) => {
+  const parsed = EntityIdSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}, z.string().optional());
+
+export const DatasetCollectionAuditDisplayReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: optionalAuditDisplayStringSchema,
+  type: optionalFallbackEnum(DatasetCollectionTypeEnum),
+  datasetId: optionalAuditDisplayEntityIdSchema
+});
+export type DatasetCollectionAuditDisplayDTO = z.infer<
+  typeof DatasetCollectionAuditDisplayReadSchema
+>;
+
+/** 标签筛选候选与标签变更读取窄 Read Schema（保留原始混合 tags 数组元素，不因脏项丢弃文档）。 */
+export const DatasetCollectionTagCandidateReadSchema = z.object({
+  _id: EntityIdSchema,
+  tags: optionalNullToUndefined(z.array(z.unknown()))
+});
+export type DatasetCollectionTagCandidateDTO = z.infer<
+  typeof DatasetCollectionTagCandidateReadSchema
+>;
+
+/** 标签写入前归属校验 + 快照读取窄 Read Schema。 */
+export const DatasetCollectionTagSnapshotReadSchema = z.object({
+  _id: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  tags: optionalNullToUndefined(z.array(z.unknown()))
+});
+export type DatasetCollectionTagSnapshotDTO = z.infer<
+  typeof DatasetCollectionTagSnapshotReadSchema
+>;
+
+/** 训练进度查询窄 Read Schema（详情页与训练明细页共用）。 */
+export const DatasetCollectionTrainingStatusReadSchema = z.object({
+  _id: EntityIdSchema,
+  training: optionalNullToUndefined(
+    z.object({
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
+      parse: optionalNullToUndefined(
+        z.object({
+          status: DatasetCollectionParseStatusReadFallbackSchema
+        })
+      ),
+      runId: optionalNullToUndefined(z.string()),
+      runningItems: optionalNullToUndefined(
+        z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
+      )
+    })
+  )
+});
+export type DatasetCollectionTrainingStatusDTO = z.infer<
+  typeof DatasetCollectionTrainingStatusReadSchema
+>;
+
+/** 训练准入与重建标记窄 Read Schema。 */
+export const DatasetCollectionTrainingAdmissionReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  name: true,
+  training: true
+});
+export type DatasetCollectionTrainingAdmissionDTO = z.infer<
+  typeof DatasetCollectionTrainingAdmissionReadSchema
+>;
+
+/** 文档训练对账初始读取窄 Read Schema。 */
+export const DatasetCollectionReconcileReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  training: true
+});
+export type DatasetCollectionReconcileDTO = z.infer<typeof DatasetCollectionReconcileReadSchema>;
+
+/** 文档训练对账加锁窄 Read Schema。 */
+export const DatasetCollectionReconcileLockReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  training: true
+});
+export type DatasetCollectionReconcileLockDTO = z.infer<
+  typeof DatasetCollectionReconcileLockReadSchema
+>;
+
+/** 文档训练重试加锁窄 Read Schema。 */
+export const DatasetCollectionRetryLockReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  training: true,
+  autoIndexes: true
+});
+export type DatasetCollectionRetryLockDTO = z.infer<typeof DatasetCollectionRetryLockReadSchema>;
+
+/** 解析工作项定位窄 Read Schema。 */
+export const DatasetCollectionParseTaskReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true
+});
+export type DatasetCollectionParseTaskDTO = z.infer<typeof DatasetCollectionParseTaskReadSchema>;
+
+/** 暂停训练恢复游标读取窄 Read Schema。 */
+export const DatasetCollectionPausedTrainingItemReadSchema = z.object({
+  _id: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  training: optionalNullToUndefined(
+    z.object({
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
+      pausedAt: optionalNullToUndefined(PersistedDateSchema)
+    })
+  )
+});
+export type DatasetCollectionPausedTrainingItemDTO = z.infer<
+  typeof DatasetCollectionPausedTrainingItemReadSchema
+>;
+
+/* ============ DB-Agnostic Write Schemas & Query Filter Types ============ */
+
+/** 新建集合写契约（强制携带 `nameSortKey`，确保写入期排序索引零漂移）。 */
+export const CreateDatasetCollectionWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  parentId: EntityIdStringSchema.nullable().optional(),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  datasetId: EntityIdStringSchema,
+  type: DatasetCollectionTypeWriteSchema,
+  name: z.string(),
+  nameSortKey: z.string().min(1),
+  tags: z.array(DatasetCollectionStoredTagSchema).optional(),
+  createTime: PersistedDateSchema.optional(),
+  updateTime: PersistedDateSchema.optional(),
+  fileId: z.string().optional(),
+  chunkImagePrefixId: z.string().optional(),
+  rawLink: z.string().optional(),
+  apiFileId: z.string().optional(),
+  externalFileId: z.string().optional(),
+  externalFileUrl: z.string().optional(),
+  rawTextLength: z.number().optional(),
+  hashRawText: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  forbid: z.boolean().optional(),
+  inheritPermission: z.boolean().optional(),
+  customPdfParse: z.boolean().optional(),
+  apiFileParentId: z.string().optional(),
+  syncChildren: z.boolean().optional(),
+  training: DatasetCollectionTrainingWriteSchema.optional(),
+  trainingType: strictEnum(DatasetCollectionDataProcessModeEnum, {
+    reason: '写入集合训练类型必须为合法枚举值'
+  }).optional(),
+  chunkTriggerType: strictEnum(ChunkTriggerConfigTypeEnum, {
+    reason: '写入分块触发类型必须为合法枚举值'
+  }).optional(),
+  chunkTriggerMinSize: z.number().optional(),
+  dataEnhanceCollectionName: z.boolean().optional(),
+  imageIndex: z.boolean().optional(),
+  autoIndexes: z.boolean().optional(),
+  indexPrefixTitle: z.boolean().optional(),
+  chunkSettingMode: strictEnum(ChunkSettingModeEnum, {
+    reason: '写入分块配置模式必须为合法枚举值'
+  }).optional(),
+  chunkSplitMode: strictEnum(DataChunkSplitModeEnum, {
+    reason: '写入分块拆分模式必须为合法枚举值'
+  }).optional(),
+  paragraphChunkAIMode: strictEnum(ParagraphChunkAIModeEnum, {
+    reason: '写入段落分块 AI 模式必须为合法枚举值'
+  }).optional(),
+  paragraphChunkDeep: z.number().optional(),
+  paragraphChunkMinSize: z.number().optional(),
+  chunkSize: z.number().optional(),
+  chunkSplitter: z.string().optional(),
+  indexSize: z.number().optional(),
+  qaPrompt: z.string().optional()
+});
+export type CreateDatasetCollectionWriteInput = z.input<typeof CreateDatasetCollectionWriteSchema>;
+
+/** 集合元数据局部更新参数（改名时强制同步传入 `nameSortKey`）。 */
+export type UpdateDatasetCollectionMetadataInput = {
+  id: string;
+  updateTime?: Date;
+  tags?: DatasetCollectionStoredTag[];
+  forbid?: boolean;
+  syncChildren?: boolean;
+  createTime?: Date;
+} & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string });
+
+/** 批量改名项（强制携带 `nameSortKey`）。 */
+export type BulkRenameDatasetCollectionRepoItem = {
+  collectionId: string;
+  apiFileId?: string;
+  name: string;
+  nameSortKey: string;
 };
 
-/** 集合 ID 列表查询窄 Read Schema。 */
-export const DatasetCollectionIdReadSchema = z.object({
-  _id: EntityIdSchema
-});
+/** 批量校正父级项。 */
+export type BulkUpdateDatasetCollectionParentItem = {
+  id: string;
+  parentId: string | null;
+  apiFileParentId: string | null;
+};
 
-/** 知识库检索链路所需的 DatasetCollection 只读仓储契约。 */
-export type DatasetCollectionSearchRepository = {
-  findNonFolderIdsByDatasetIds: (params: {
-    teamId: string;
-    datasetIds: string[];
-    tx?: DbSession;
-  }) => Promise<string[]>;
+/** 历史 API 目录身份转换项。 */
+export type LegacyApiFileFolderMigrationRepoItem = {
+  collectionId: string;
+  sourceId: string;
+  directoryId: string;
+  oldParentId: string | null;
+  inheritPermission?: boolean;
+};
+
+/** 列表查询父级范围（数据库无关）。 */
+export type DatasetCollectionListParentScope =
+  | { kind: 'root'; legacySystemRootIds?: readonly string[] }
+  | { kind: 'parent'; parentId: string }
+  | { kind: 'parents'; parentIds: readonly string[] };
+
+/** 列表与计数共享的数据库无关筛选条件。 */
+export type DatasetCollectionListFilter = {
+  teamId: string;
+  datasetId: string;
+  selectFolder?: boolean;
+  parentScope?: DatasetCollectionListParentScope;
+  nameContains?: string;
+  excludeApiFileId?: string;
+  tagFilters?: readonly CollectionTagFilterItem[];
+  allowedCollectionIds?: readonly string[];
+};
+
+export type DatasetCollectionListSortBy = 'name' | 'createTime' | 'updateTime';
+export type DatasetCollectionListSortOrder = 'asc' | 'desc';
+
+/** 检索 Key-Value 标签预筛下推原语（数据库无关）。 */
+export type DatasetCollectionTagLeafPrefilter =
+  | { kind: 'arrayAll'; tagId: string; values: readonly string[] }
+  | {
+      kind: 'numericOrString';
+      tagId: string;
+      op: 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
+      value: number;
+    }
+  | { kind: 'hasTag'; tagId: string };
+
+export type DatasetCollectionTagPrefilterClause =
+  | DatasetCollectionTagLeafPrefilter
+  | { kind: 'orGroup'; branches: readonly DatasetCollectionTagLeafPrefilter[] };
+
+/** 训练轮次批量重建写操作（数据库无关）。 */
+export type DatasetCollectionRebuildTrainingOp =
+  | {
+      collectionId: string;
+      kind: 'bump';
+      resumePaused: boolean;
+    }
+  | {
+      collectionId: string;
+      kind: 'startNewRound';
+      usageId: string;
+      nextRevision: number;
+    };
+
+/**
+ * DatasetCollection 领域仓储公开契约（100% 数据库无关，屏蔽底层驱动类型与操作符）。
+ */
+export type DatasetCollectionRepository = {
+  /* ---- 基础读取与增删 ---- */
+  findById: (
+    params: {
+      id: string;
+      teamId?: string;
+      datasetId?: string;
+      excludeTraining?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionDTO | null>;
+  findByIds: (
+    params: {
+      ids: readonly string[];
+      teamId?: string;
+      datasetId?: string;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionDTO[]>;
+  findIdByExternalFileId: (
+    params: { datasetId: string; externalFileId: string } & DbReadOptions
+  ) => Promise<string | null>;
+  findIdByApiFileId: (
+    params: { teamId: string; datasetId: string; apiFileId: string } & DbReadOptions
+  ) => Promise<string | null>;
+  existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
+  findNameById: (params: { id: string } & DbReadOptions) => Promise<string | null>;
+  findDatasetIdById: (
+    params: { teamId: string; collectionId: string } & DbReadOptions
+  ) => Promise<string | undefined>;
+  findExistingIds: (
+    params: { teamId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<string[]>;
+  findPermissionSourcesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionPermissionSourceDTO[]>;
+  createMany: (
+    params: { items: readonly CreateDatasetCollectionWriteInput[] } & DbWriteOptions
+  ) => Promise<DatasetCollectionDTO[]>;
+  deleteByIds: (
+    params: { collectionIds: readonly string[]; teamId?: string } & DbWriteOptions
+  ) => Promise<number>;
+  deleteByDatasets: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions
+  ) => Promise<number>;
+
+  /* ---- 目录树、路径、权限与所有权 ---- */
+  findParentLinkById: (
+    params: { teamId: string; datasetId: string; id: string } & DbReadOptions
+  ) => Promise<DatasetCollectionParentLinkDTO | null>;
+  listIdAndTypeByParents: (
+    params: { teamId: string; datasetId: string; parentIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionIdTypeDTO[]>;
+  listIdAndParentByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionIdParentDTO[]>;
+  listFolderLinksByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionIdParentDTO[]>;
+  findPathNodeById: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      id: string;
+      excludeApiFileId?: string;
+      folderOnly?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionPathNodeDTO | null>;
+  findSubtreeNodeById: <TView extends DatasetCollectionSubtreeNodeView>(
+    params: { id: string; teamId?: string; view: TView } & DbReadOptions
+  ) => Promise<DatasetCollectionSubtreeNodeViewMap[TView] | null>;
+  listSubtreeNodesByParent: <TView extends DatasetCollectionSubtreeNodeView>(
+    params: {
+      teamId: string;
+      datasetId: string;
+      parentId: string;
+      view: TView;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionSubtreeNodeViewMap[TView][]>;
+  findDirectChildren: (
+    params: { teamId: string; datasetId?: string; parentIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionTreeNodeDTO[]>;
+  listTreeNodesByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionTreeNodeDTO[]>;
+  listMoveSourceStatesByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionMoveSourceStateDTO[]>;
+  listRootInheritingForPermissionSync: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionRootPermissionNodeDTO[]>;
+  listPermissionItems: (
+    params: {
+      teamId: string;
+      datasetId?: string;
+      datasetIds?: readonly string[];
+      excludeFolder?: boolean;
+    } & DbReadOptions
+  ) => Promise<{ items: DatasetCollectionPermissionItemDTO[]; skippedCount: number }>;
+  listPermissionItemsByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionPermissionItemDTO[]>;
+  setInheritPermission: (
+    params: { id: string; teamId: string; inheritPermission: boolean } & DbWriteOptions
+  ) => Promise<void>;
+  setParentAndInheritPermission: (
+    params: { id: string; parentId: string | null; inheritPermission: boolean } & DbWriteOptions
+  ) => Promise<void>;
+  resetInheritPermissionByDataset: (
+    params: { teamId: string; datasetId: string; onlyInheriting?: boolean } & DbWriteOptions
+  ) => Promise<void>;
+  markIndependent: (
+    params: { teamId: string; datasetId: string; collectionIds: readonly string[] } & DbWriteOptions
+  ) => Promise<void>;
+  countByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<number>;
+  listIdsByDatasets: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  ) => Promise<string[]>;
+  listIdAndDatasetByTeam: (
+    params: { teamId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+  listIdAndDatasetByIds: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+  listOwnedIdAndDatasetPage: (
+    params: { teamId: string; tmbId: string; afterId?: string; limit: number } & DbReadOptions
+  ) => Promise<{ items: DatasetCollectionIdDatasetDTO[]; nextCursor?: string }>;
+  transferOwnerById: (params: { id: string; toTmbId: string } & DbWriteOptions) => Promise<void>;
+  transferOwnerByIds: (
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      fromTmbId: string;
+      toTmbId: string;
+    } & DbWriteOptions
+  ) => Promise<void>;
+  transferOwnerByDatasets: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      fromTmbId: string;
+      toTmbId: string;
+    } & DbWriteOptions
+  ) => Promise<void>;
+
+  /* ---- 元数据更新、改名、层级与图片前缀 ---- */
+  updateMetadataById: (
+    params: UpdateDatasetCollectionMetadataInput & DbWriteOptions
+  ) => Promise<void>;
+  bulkRename: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      items: readonly BulkRenameDatasetCollectionRepoItem[];
+    } & DbWriteOptions
+  ) => Promise<{ modifiedCount: number }>;
+  bulkUpdateParents: (
+    params: {
+      teamId: string;
+      updates: readonly BulkUpdateDatasetCollectionParentItem[];
+    } & DbWriteOptions
+  ) => Promise<{ successIds: string[]; failedIds: string[]; matchedCount: number }>;
+  setForbidByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+      forbid: boolean;
+    } & DbWriteOptions
+  ) => Promise<void>;
+  setSyncChildrenByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+      syncChildren: boolean;
+    } & DbWriteOptions
+  ) => Promise<void>;
+  disableImageIndexByDataset: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => Promise<void>;
+  ensureChunkImagePrefixId: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<string | null>;
+  hasChunkImagePrefixId: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      chunkImagePrefixId: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+  findChunkImagePrefixId: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbReadOptions
+  ) => Promise<{ exists: boolean; chunkImagePrefixId?: string }>;
+  listChunkImageScopesByIds: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
+  listDatasetCleanupTargets: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
+
+  /* ---- API 知识库同步与历史 SYSTEM_ROOT 清理 ---- */
+  listByDataset: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      types?: readonly DatasetCollectionTypeEnum[];
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionDTO[]>;
+  listSyncPlanSnapshotsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionSyncPlanSnapshotDTO[]>;
+  listSyncDeleteSnapshotsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionSyncDeleteSnapshotDTO[]>;
+  listApiFileIdsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<string[]>;
+  listApiCollectionsForImport: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionApiImportRowDTO[]>;
+  listApiCollectionsForSyncState: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionApiSyncStateRowDTO[]>;
+  listPermissionSyncTargets: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids?: readonly string[];
+      parentIds?: readonly string[];
+      onlyWithApiFileId?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionPermissionSyncRowDTO[]>;
+  listSyncChildrenFlagsByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionSyncChildrenFlagDTO[]>;
+  findIdAndParentByApiFileIdOrSource: (
+    params: { teamId: string; datasetId: string; apiFileIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionIdParentDTO[]>;
+  findExistingIdsByApiFileIds: (
+    params: { teamId: string; datasetId: string; apiFileIds: readonly string[] } & DbReadOptions
+  ) => Promise<string[]>;
+  applyLegacyApiFileFolderMigrations: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      migrations: readonly LegacyApiFileFolderMigrationRepoItem[];
+    } & DbWriteOptions
+  ) => Promise<{ matchedCount: number }>;
+  listIdsByApiFileId: (
+    params: { teamId: string; datasetId: string; apiFileId: string } & DbReadOptions
+  ) => Promise<string[]>;
+  reEnableSyncFolders: (
+    params: { teamId: string; datasetId: string; folderIds: readonly string[] } & DbWriteOptions
+  ) => Promise<void>;
+  reEnableAllPausedApiFolders: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => Promise<void>;
+  findLegacySystemRootSentinels: (
+    params: { datasetId: string; apiFileId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionLegacySentinelDTO[]>;
+  reparentLegacySystemRootChildren: (
+    params: {
+      datasetId: string;
+      sentinelIds: readonly string[];
+      independentSentinelIds: readonly string[];
+      preserveIndependentSnapshot: boolean;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  unsetLegacySystemRootParentRef: (
+    params: { datasetId: string; apiFileParentId: string } & DbWriteOptions
+  ) => Promise<void>;
+
+  /* ---- 检索、列表、归档、审计与标签 ---- */
+  findNonFolderIdsByDatasetIds: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  ) => Promise<string[]>;
+  countNonFolderByDatasetIds: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  ) => Promise<Map<string, number>>;
+  findRecallSourcesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionRecallSourceDTO[]>;
+  listForbidIdsByDatasets: (
+    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  ) => Promise<string[]>;
+  listIdsAndTypesByDatasetsAndIds: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionIdTypeDTO[]>;
+  listIdsByDatasetsAndParents: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      parentIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<string[]>;
+  listIdsByDatasetsAndCreateTime: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      createTimeGte?: Date;
+      createTimeLte?: Date;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+  listTagPrefilterCandidates: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      requiredAllTagIds?: readonly string[];
+      anyTagIds?: readonly string[];
+      andValueFilters?: readonly DatasetCollectionTagPrefilterClause[];
+      useTagIndexHint?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionTagCandidateDTO[]>;
+  aggregateUsedTagValues: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<Array<{ tagId: string; values: unknown[] }>>;
+  listPermissionCandidates: (
+    params: { filter: DatasetCollectionListFilter } & DbReadOptions
+  ) => Promise<DatasetCollectionPermissionItemDTO[]>;
+  listPage: (
+    params: {
+      filter: DatasetCollectionListFilter;
+      sortBy: DatasetCollectionListSortBy;
+      sortOrder: DatasetCollectionListSortOrder;
+      offset: number;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionListItemDTO[]>;
+  countByListFilter: (
+    params: { filter: DatasetCollectionListFilter } & DbReadOptions
+  ) => Promise<number>;
+  findArchiveItemsByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionArchiveItemDTO[]>;
+  iterateArchiveItemsByParentIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      parentIds: readonly string[];
+      batchSize?: number;
+    } & DbReadOptions
+  ) => AsyncGenerator<DatasetCollectionArchiveItemDTO>;
+  listAuditDisplaysByIds: (
+    params: { teamId: string; ids: readonly string[]; datasetId?: string } & DbReadOptions
+  ) => Promise<DatasetCollectionAuditDisplayDTO[]>;
+  listTagSnapshotsByIds: (
+    params: { teamId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionTagSnapshotDTO[]>;
+  listByTagOptionValues: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      tagId: string;
+      optionValues: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionTagCandidateDTO[]>;
+  pullTagsByTagIds: (
+    params: { teamId: string; datasetId: string; tagIds: readonly string[] } & DbWriteOptions
+  ) => Promise<void>;
+  setTagsById: (
+    params: {
+      id: string;
+      teamId: string;
+      tags: readonly DatasetCollectionStoredTag[];
+    } & DbWriteOptions
+  ) => Promise<void>;
+  bulkSetTags: (
+    params: {
+      teamId: string;
+      updates: readonly { id: string; tags: readonly DatasetCollectionStoredTag[] }[];
+    } & DbWriteOptions
+  ) => Promise<void>;
+
+  /* ---- 文档训练状态机与对账 ---- */
+  findTrainingStatusById: (
+    params: {
+      id: string;
+      teamId: string;
+      datasetId: string;
+      includeRunning?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionTrainingStatusDTO | null>;
+  findTrainingAdmissionById: (
+    params: { id: string; teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionTrainingAdmissionDTO | null>;
+  listTrainingAdmissionsByIds: (
+    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionTrainingAdmissionDTO[]>;
+  findActiveTrainingForReconcile: (
+    params: { collectionId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionReconcileDTO | null>;
+  lockActiveTrainingForReconcile: (
+    params: { collectionId: string } & DbWriteOptions
+  ) => Promise<DatasetCollectionReconcileLockDTO | null>;
+  hasActiveTrainingParse: (
+    params: { collectionId: string; runId: string } & DbReadOptions
+  ) => Promise<boolean | null>;
+  claimTrainingRun: (
+    params: { collectionId: string; runId: string } & DbWriteOptions
+  ) => Promise<DatasetCollectionDTO | null>;
+  lockTrainingRun: (
+    params: {
+      collectionId: string;
+      runId: string;
+      teamId?: string;
+      datasetId?: string;
+      usageId?: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  existsOwnedTrainingRun: (
+    params: {
+      collectionId: string;
+      runId: string;
+      teamId?: string;
+      datasetId?: string;
+      usageId?: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+  markTrainingItemRunning: (
+    params: {
+      collectionId: string;
+      runId: string;
+      itemId: string;
+      stage: TrainingModeEnum;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  clearTrainingProgress: (
+    params: { collectionId: string; runId: string; itemId?: string } & DbWriteOptions
+  ) => Promise<void>;
+  failTrainingParse: (
+    params: { collectionId: string; runId: string; errorMsg: string } & DbWriteOptions
+  ) => Promise<boolean>;
+  completeTrainingParse: (
+    params: {
+      collectionId: string;
+      runId: string;
+      update?: (
+        | { name?: undefined; nameSortKey?: undefined }
+        | { name: string; nameSortKey: string }
+      ) & {
+        rawTextLength?: number;
+        hashRawText?: string;
+      };
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  existsTrainingParseInDataset: (
+    params: { teamId: string; datasetId: string; activeOnly?: boolean } & DbReadOptions
+  ) => Promise<boolean>;
+  findTrainingParseTaskById: (
+    params: {
+      id: string;
+      scope?: { teamId: string; datasetId: string; collectionId: string };
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionParseTaskDTO | null>;
+  listActiveTrainingIdsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<string[]>;
+  iterateActiveTrainingIds: (
+    params?: {
+      teamId?: string;
+      datasetId?: string;
+      collectionIds?: readonly string[];
+    } & DbReadOptions
+  ) => AsyncGenerator<string>;
+  bumpOrInitializeTraining: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      mode:
+        | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
+        | { kind: 'initialize'; usageId: string; activateParse?: boolean };
+    } & DbWriteOptions
+  ) => Promise<void>;
+  bulkUpdateTrainingForRebuild: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      operations: readonly DatasetCollectionRebuildTrainingOp[];
+    } & DbWriteOptions
+  ) => Promise<void>;
+  touchTrainingRound: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+  unsetTrainingIfNoParse: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+  revokeActiveTrainingByDatasets: (
+    params: { teamId: string; datasetIds?: readonly string[] } & DbWriteOptions
+  ) => Promise<void>;
+  pauseOwnedTrainingRun: (
+    params: {
+      teamId: string;
+      collectionId: string;
+      runId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  pauseTeamActiveParseTrainingRuns: (
+    params: {
+      teamId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  listActiveTeamTrainingPage: (
+    params: { teamId: string; afterId?: string; limit: number } & DbReadOptions
+  ) => Promise<{ items: Array<{ collectionId: string; datasetId: string }>; nextCursor?: string }>;
+  pauseTeamTrainingCollections: (
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  distinctPausedTrainingStatuses: (
+    params: {
+      teamId: string;
+      datasetId?: string;
+      collectionId?: string;
+      collectionIds?: readonly string[];
+      statuses: readonly DatasetCollectionTrainingPausedStatus[];
+    } & DbReadOptions
+  ) => Promise<DatasetCollectionTrainingPausedStatus[]>;
+  iteratePausedTrainingForResume: (
+    params: {
+      teamId: string;
+      datasetId?: string;
+      collectionId?: string;
+      collectionIds?: readonly string[];
+      statuses: readonly DatasetCollectionTrainingPausedStatus[];
+    } & DbReadOptions
+  ) => AsyncGenerator<DatasetCollectionPausedTrainingItemDTO>;
+  resumePausedTrainingCas: (
+    params: {
+      teamId: string;
+      datasetId?: string;
+      collectionId?: string;
+      collectionIds?: readonly string[];
+      id: string;
+      expectedStatus?: DatasetCollectionTrainingPausedStatus;
+      expectedPausedAt?: Date;
+    } & DbWriteOptions
+  ) => Promise<{ parseActive: boolean } | null>;
+  distinctTeamIdsWithPausedTraining: (
+    params: { statuses: readonly DatasetCollectionTrainingPausedStatus[] } & DbReadOptions
+  ) => Promise<string[]>;
+  lockTrainingForRetry: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      allowPaused: boolean;
+    } & DbWriteOptions
+  ) => Promise<DatasetCollectionRetryLockDTO | null>;
+  retryTrainingParse: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<void>;
+  cancelTrainingTask: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      cancelParse: boolean;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
 };

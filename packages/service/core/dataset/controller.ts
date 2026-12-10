@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type {
   DatasetDeleteNodeDTO,
   DatasetDeleteStateDTO,
@@ -7,7 +8,6 @@ import type {
   DatasetSubtreeNodeView
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollection } from './collection/schema';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
 import { type ClientSession } from '../../common/mongo';
@@ -122,7 +122,10 @@ export async function findDatasetAndAllChildren({
 }
 
 export async function getCollectionWithDataset(collectionId: string) {
-  const data = await MongoDatasetCollection.findById(collectionId, { training: 0 }).lean();
+  const data = await injectRepo(DatasetCollectionRepoToken).findById({
+    id: String(collectionId),
+    excludeTraining: true
+  });
   if (!data) {
     return Promise.reject(DatasetErrEnum.unExistCollection);
   }
@@ -162,18 +165,17 @@ export async function delDatasetRelevantData(
 
   const datasetIds = datasets.map((item) => item._id);
 
-  // Get _id, teamId, fileId, metadata.relatedImgId for all collections
-  const collections = await MongoDatasetCollection.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds }
-    },
-    '_id teamId datasetId fileId metadata chunkImagePrefixId'
-  )
-    .session(session)
-    .lean();
-
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetIds = datasetIds.map(String);
   const tx = bridgeClientSessionToDbSession(session, 'main');
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  // Get _id, teamId, fileId, metadata.relatedImgId for all collections
+  const collections = await collectionRepo.listDatasetCleanupTargets({
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    tx
+  });
   const cleanupTargets = await (async (): Promise<{ prefixes: string[]; keys: string[] }> => {
     if (deleteDataset) {
       // datasetId 来自可信的知识库记录；尾部斜线防止目录范围扩大到相近 ID。
@@ -211,11 +213,12 @@ export async function delDatasetRelevantData(
       keys
     };
   })();
-  const normalizedTeamId = String(teamId);
-  const normalizedDatasetIds = datasetIds.map(String);
-
   // 集合先参与事务写入，阻止仍持有 runId 的 Worker 在清理期间提交新分块。
-  await MongoDatasetCollection.deleteMany({ teamId, datasetId: { $in: datasetIds } }, { session });
+  await collectionRepo.deleteByDatasets({
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    tx
+  });
   await datasetQaTrainingService.deleteMany({
     teamId: normalizedTeamId,
     datasetIds: normalizedDatasetIds,

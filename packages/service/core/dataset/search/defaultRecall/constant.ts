@@ -17,17 +17,3 @@ export const datasetDataSelectField = {
   indexes: 1,
   metadata: 1
 };
-
-/**
- * collection 只需要来源展示字段。
- * 文件内容、权限等重字段不在召回阶段读取，减少搜索路径的 Mongo 负担。
- */
-export const datasetCollectionSelectField = {
-  _id: 1,
-  name: 1,
-  fileId: 1,
-  rawLink: 1,
-  apiFileId: 1,
-  externalFileId: 1,
-  externalFileUrl: 1
-};

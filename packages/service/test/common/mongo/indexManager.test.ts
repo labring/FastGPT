@@ -11,7 +11,6 @@ import type { DeprecatedMongoIndexDefinition } from '@fastgpt/service/common/mon
 import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
@@ -690,11 +689,15 @@ describe('MongoIndexManager.cleanupModelDeprecatedIndexes', () => {
 
 describe('dataset collection index consolidation', () => {
   it('consolidates obsolete indexes and adds a partial index for document training', async () => {
+    const datasetColCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_collections'
+    );
+    expect(datasetColCollection).toBeDefined();
     const schema = new Schema({}, { autoIndex: false });
-    MongoDatasetCollection.schema.indexes().forEach(([key, options]) => {
+    datasetColCollection!.indexes.forEach(({ key, options }) => {
       defineIndex(schema, { key, options });
     });
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetCollection.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(datasetColCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'CollectionConsolidatedIndex' });
     await model.collection.createIndex({
       teamId: 1,

@@ -22,7 +22,10 @@ export const buildSearchResultItem = ({
   includeIndexes = false
 }: {
   data: DatasetDataSchemaType;
-  collection: DatasetCollectionSchemaType;
+  collection: Pick<
+    DatasetCollectionSchemaType,
+    'name' | 'fileId' | 'rawLink' | 'apiFileId' | 'externalFileId' | 'externalFileUrl'
+  >;
   score: SearchDataResponseItemType['score'];
   includeIndexes?: boolean;
 }): SearchDataResponseItemType => {

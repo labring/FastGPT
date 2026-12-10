@@ -24,7 +24,6 @@ import {
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemConfigRuntimeState } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
@@ -113,7 +112,9 @@ it.skipIf(!redisUrl).each([
         })
       }
     });
-    await collection.updateOne({ $set: { autoIndexes: true } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { autoIndexes: true } });
     postToPro.mockReset().mockImplementation(async (request) => {
       const parsed = AdminDatasetTrainingEnhanceBodySchema.parse(request);
       const nextIndexStatus =
@@ -201,8 +202,8 @@ it.skipIf(!redisUrl).each([
           }
         });
         expect(
-          await MongoDatasetCollection.exists({
-            _id: scope.collectionId,
+          await connectionMongo.connection.db!.collection('dataset_collections').findOne({
+            _id: new Types.ObjectId(scope.collectionId),
             training: { $exists: true }
           })
         ).toBeNull();

@@ -27,7 +27,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -108,8 +108,9 @@ it('switches the model and reports rebuild work without writing a legacy rebuild
 it('keeps one bill with complete usage items when QA is appended during a rebuild', async () => {
   const { rebuild, root, scope, nextModel } = await createRebuildContext();
   expect(await rebuild()).toMatchObject({ code: 200 });
-  const usageId = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
-    ?.usageId;
+  const usageId = (
+    await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+  )?.training?.usageId;
   expect(usageId).toEqual(expect.any(String));
   const initialItems = await injectRepo(UsageItemRepoToken).listByUsageIds({
     teamId: scope.teamId,
@@ -143,7 +144,9 @@ it('keeps one bill with complete usage items when QA is appended during a rebuil
       ?.collection('usages')
       .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
   ).toBe(1);
-  expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+  expect(
+    await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+  ).toMatchObject({
     training: { usageId }
   });
   const updatedItems = await injectRepo(UsageItemRepoToken).listByUsageIds({
@@ -239,8 +242,9 @@ it.skipIf(!redisUrl)(
       const countCommitted = () =>
         MongoDatasetData.countDocuments({ ...scope, 'indexes.dataId': 'committed-vector' });
       expect(await countCommitted()).toBe(1);
-      const firstRun = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
-        ?.runId;
+      const firstRun = (
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      )?.training?.runId;
       expect(firstRun).toEqual(expect.any(String));
       expect(await (await queue.client).pttl(queue.toKey(`${jobId}:lock`))).toBeGreaterThan(0);
       await first.pause(true);
@@ -257,8 +261,9 @@ it.skipIf(!redisUrl)(
       await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(3), { timeout: 10_000 });
       expect(stalled).toHaveBeenCalledWith(jobId, 'active');
       expect(active).toHaveBeenCalledExactlyOnceWith(jobId);
-      const recoveryRun = (await MongoDatasetCollection.findById(scope.collectionId).lean())
-        ?.training?.runId;
+      const recoveryRun = (
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      )?.training?.runId;
       expect(recoveryRun).toEqual(expect.any(String));
       expect(recoveryRun).not.toBe(firstRun);
 
@@ -333,7 +338,8 @@ it.skipIf(!redisUrl)(
         indexes: [{ dataId: 'old-vector' }]
       });
       expect(
-        (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+          ?.training
       ).not.toHaveProperty('runId');
     } finally {
       release.resolve();
@@ -365,10 +371,12 @@ it.skipIf(!redisUrl)(
         indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
       });
       // 模拟领取权已经转移，旧模型请求仍可能晚到。
-      await MongoDatasetCollection.updateOne(
-        { _id: scope.collectionId },
-        { $set: { 'training.runId': 'replacement-run' } }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(scope.collectionId) },
+          { $set: { 'training.runId': 'replacement-run' } }
+        );
       release.resolve();
 
       await vi.waitFor(
@@ -384,7 +392,8 @@ it.skipIf(!redisUrl)(
             (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined
           ).toBeUndefined();
           expect(
-            (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+              ?.training
           ).toBeUndefined();
         },
         { timeout: 10_000 }
@@ -420,7 +429,9 @@ it.skipIf(!redisUrl)(
         }))
       );
       expect(await rebuild()).toMatchObject({ code: 200 });
-      const before = await MongoDatasetCollection.findById(scope.collectionId).lean();
+      const before = await injectRepo(DatasetCollectionRepoToken).findById({
+        id: scope.collectionId
+      });
       if (!before?.training) throw new Error('Expected a rebuild training round');
       const queue = datasetTrainingMQService.getQueue();
       expect(
@@ -445,7 +456,9 @@ it.skipIf(!redisUrl)(
         })
       ).toBe(1);
       // 第一次递增领取文档，第二次递增同时领取两块。模型结果此时还未返回。
-      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+      ).toMatchObject({
         training: { revision: before.training.revision + 2 }
       });
       release.resolve();
@@ -522,8 +535,9 @@ it.skipIf(!redisUrl)(
           body: { collectionId, pageSize: 10, offset: 0 }
         });
       expect((await rebuild()).code).toBe(200);
-      const billBefore = (await MongoDatasetCollection.findById(collectionId).lean())?.training
-        ?.usageId;
+      const billBefore = (
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+      )?.training?.usageId;
       expect(billBefore).toBeDefined();
       await initDatasetTrainingWorker();
       await vi.waitFor(
@@ -577,7 +591,10 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
       expect(
-        String((await MongoDatasetCollection.findById(collectionId).lean())?.training?.usageId)
+        String(
+          (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training
+            ?.usageId
+        )
       ).toBe(String(billBefore));
 
       expect(
@@ -593,7 +610,7 @@ it.skipIf(!redisUrl)(
         expect.objectContaining({ idList: ['removed-vector'] })
       );
       expect(
-        (await MongoDatasetCollection.findById(collectionId).lean())?.training
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training
       ).toBeUndefined();
       expect(await errors()).toMatchObject({ code: 200, data: { total: 0 } });
       expect(

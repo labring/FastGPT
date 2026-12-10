@@ -97,8 +97,9 @@ const { loadSystemModels } =
 Object.assign(global, { feConfigs: { isPlus: true }, systemEnv: {}, agentUserTmbIds: new Set() });
 await loadSystemModels();
 const { MongoDataset } = await import('../../../../packages/service/core/dataset/schema');
-const { MongoDatasetCollection } =
-  await import('../../../../packages/service/core/dataset/collection/schema');
+const { injectRepo } = await import('../../../../packages/dal/db/container');
+const { DatasetCollectionRepoToken } =
+  await import('../../../../packages/dal/db/repos/datasetCollection/repo');
 const { MongoDatasetData } = await import('../../../../packages/service/core/dataset/data/schema');
 const { datasetDataTrainingStatusMatch } =
   await import('../../../../packages/service/core/dataset/data/query');
@@ -168,10 +169,19 @@ const trainingQueueStates = [
 const snapshot = async (id: string) => {
   const scope = { teamId: fixture.teamId, datasetId: id };
   const [collections, data, trainingData, qa, queuedJobs] = await Promise.all([
-    MongoDatasetCollection.find(scope)
-      .select('_id rawLink hashRawText name training')
-      .sort({ rawLink: 1 })
-      .lean(),
+    injectRepo(DatasetCollectionRepoToken)
+      .listByDataset({ teamId: fixture.teamId, datasetId: id })
+      .then((rows) =>
+        rows
+          .map(({ _id, rawLink, hashRawText, name, training }) => ({
+            _id,
+            rawLink,
+            hashRawText,
+            name,
+            ...(training ? { training } : {})
+          }))
+          .sort((a, b) => (a.rawLink ?? '').localeCompare(b.rawLink ?? ''))
+      ),
     MongoDatasetData.find(scope)
       .select('_id collectionId indexStatus indexError')
       .sort({ _id: 1 })
@@ -413,7 +423,7 @@ const handlers: Record<string, () => Promise<unknown>> = {
     const { id, r: before } = await baseline();
     const old = collectionAt(before, '/b');
     routeSet(['/', '/a', '/n']);
-    const collectionName = MongoDatasetCollection.collection.name;
+    const collectionName = 'dataset_collections';
     await db.command({
       collMod: collectionName,
       validator: { rawLink: { $ne: origin + '/n' } },
@@ -509,7 +519,10 @@ try {
   await worker.close();
   for (const id of datasetIds) {
     try {
-      const collections = await MongoDatasetCollection.find({ datasetId: id });
+      const collections = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: fixture.teamId,
+        datasetId: id
+      });
       await mongoSessionRun(async (session) =>
         delCollection({ collections, session, delFile: true, delImg: true })
       );

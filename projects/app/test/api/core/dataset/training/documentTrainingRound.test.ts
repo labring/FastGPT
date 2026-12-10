@@ -3,8 +3,8 @@ import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import deleteTrainingDataHandler from '@/pages/api/core/dataset/training/deleteTrainingData';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -53,7 +53,7 @@ it('keeps the current round when QA or a failed chunk is removed while indexing 
     });
   };
   const getRound = async () =>
-    (await MongoDatasetCollection.findById(collectionId).lean())?.training;
+    (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training;
 
   const first = await push(['Delete this chunk', 'Keep this chunk pending']);
   expect(first).toMatchObject({ code: 200, data: { insertLen: 2 } });

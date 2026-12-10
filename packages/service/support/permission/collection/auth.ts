@@ -8,10 +8,9 @@ import {
 import { Permission } from '@fastgpt/global/support/permission/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
@@ -70,7 +69,7 @@ export async function getCollectionPermissionMap({
   groupIds,
   orgIds
 }: {
-  collections: CollectionPermissionItemType[];
+  collections: Pick<DatasetCollectionSchemaType, '_id'>[];
   tmbId: string;
   teamId: string;
   groupIds: string[];
@@ -270,11 +269,16 @@ export async function resolveReadableCollectionIds({
   }
 
   // 加载目标 dataset 下全部 file collection 最小字段（folder 无 chunk，不参与召回过滤）
-  const collections = await MongoDatasetCollection.find(
-    { teamId, datasetId: { $in: datasetIds }, type: { $ne: DatasetCollectionTypeEnum.folder } },
-    '_id datasetId tmbId parentId inheritPermission type'
-  ).lean<CollectionPermissionItemType[]>();
-  if (collections.length === 0) return undefined;
+  const { items: collections, skippedCount } = await injectRepo(
+    DatasetCollectionRepoToken
+  ).listPermissionItems({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String),
+    excludeFolder: true
+  });
+  // 只有候选集完整（无损坏跳过行）且为空时，才能判定不存在 file collection 并短路；
+  // 若有坏行被跳过，必须 fail-closed 返回空可读集，禁止放宽为无需过滤。
+  if (collections.length === 0) return skippedCount === 0 ? undefined : [];
 
   const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
     datasetIds: datasetIds.map(String)
@@ -313,8 +317,9 @@ export async function resolveReadableCollectionIds({
   );
 
   const readableIds = Array.from(new Set(readableNested.flat()));
-  // 可读并集覆盖全部 file collection → 不设过滤（避免上万 ID 长过滤条件）
-  if (readableIds.length === collections.length) return undefined;
+  // 仅当候选集完整读取且可读并集覆盖全部 file collection 时才短路（避免上万 ID 长过滤条件）；
+  // 候选集不完整时绝不短路，保留仅已确认可读的集合过滤。
+  if (skippedCount === 0 && readableIds.length === collections.length) return undefined;
 
   return readableIds;
 }

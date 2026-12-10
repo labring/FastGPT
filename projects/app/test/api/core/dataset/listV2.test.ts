@@ -13,8 +13,9 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   deleteOneResourcePermissionDoc,
   insertResourcePermissionDoc,
@@ -88,12 +89,17 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
         parentId: index % 2 ? parentId.toHexString() : null
       }))
     );
-    await MongoDatasetCollection.create({
-      name: 'Selected file',
-      type: DatasetCollectionTypeEnum.file,
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      datasetId: datasets[1]._id
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'Selected file',
+          nameSortKey: buildDatasetCollectionNameSortKey('Selected file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          datasetId: datasets[1]._id
+        }
+      ]
     });
     const [deleted] = await createDatasets([
       {
@@ -327,12 +333,17 @@ describe('POST /api/core/dataset/listV2 - team owner under DISABLE_APIDATASET_SU
       },
       { name: 'ordinary-dataset', teamId: String(owner.teamId), tmbId: String(member.tmbId) }
     ]);
-    await MongoDatasetCollection.create({
-      name: 'api-file',
-      type: DatasetCollectionTypeEnum.file,
-      teamId: owner.teamId,
-      tmbId: member.tmbId,
-      datasetId: apiDataset._id
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'api-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('api-file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(owner.teamId),
+          tmbId: String(member.tmbId),
+          datasetId: apiDataset._id
+        }
+      ]
     });
     const list = (body: GetDatasetListV2Body) =>
       Call<GetDatasetListV2Body, Record<string, never>, GetDatasetListV2Response>(handler, {
