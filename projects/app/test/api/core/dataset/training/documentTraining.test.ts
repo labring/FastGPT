@@ -19,9 +19,9 @@ import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wall
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { mockVectorInsert } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -96,7 +96,7 @@ it('reports pending ordinary indexes without creating a legacy training task', a
     slowestTrainingStatus: CollectionTrainingStatusEnum.running,
     finalErrorAmount: 0
   });
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 it('honors the first training bill and rejects attempts to overwrite it', async () => {
@@ -185,9 +185,7 @@ it.skipIf(!redisUrl)(
           ?.collection('usages')
           .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
       ).toBe(1);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(
-        0
-      );
+      expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
       const pendingRows = await MongoDatasetData.find({ collectionId: scope.collectionId })
         .sort({ q: 1 })
         .lean();

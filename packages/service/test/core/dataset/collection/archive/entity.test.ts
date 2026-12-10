@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   find: vi.fn(),
-  findData: vi.fn(),
-  findTraining: vi.fn()
+  findData: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
@@ -14,11 +13,6 @@ vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
 vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   MongoDatasetData: {
     find: mocks.findData
-  }
-}));
-vi.mock('@fastgpt/service/core/dataset/training/schema', () => ({
-  MongoDatasetTraining: {
-    find: mocks.findTraining
   }
 }));
 
@@ -131,34 +125,18 @@ describe('iterateArchiveImageFilesByCollectionIds', () => {
     expect(sort).toHaveBeenCalledWith({ collectionId: 1, chunkIndex: 1, _id: 1 });
     expect(createCursor).toHaveBeenCalledWith({ batchSize: 500 });
     expect(close).toHaveBeenCalledOnce();
-    expect(mocks.findTraining).not.toHaveBeenCalled();
   });
 
-  it('ignores image keys that exist only in the training queue', async () => {
+  it('returns empty and closes the cursor when dataset_datas has no matching image keys', async () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const dataCursor = {
       close,
       async *[Symbol.asyncIterator]() {}
     };
-    const trainingCursor = {
-      close,
-      async *[Symbol.asyncIterator]() {
-        yield {
-          _id: 'training-1',
-          collectionId: 'collection-1',
-          imageId: 'dataset/dataset-1/pending-image',
-          chunkIndex: 0
-        };
-      }
-    };
     const dataCreateCursor = vi.fn(() => dataCursor);
-    const trainingCreateCursor = vi.fn(() => trainingCursor);
     const dataLean = vi.fn(() => ({ cursor: dataCreateCursor }));
-    const trainingLean = vi.fn(() => ({ cursor: trainingCreateCursor }));
     const dataSort = vi.fn(() => ({ lean: dataLean }));
-    const trainingSort = vi.fn(() => ({ lean: trainingLean }));
     mocks.findData.mockReturnValue({ sort: dataSort });
-    mocks.findTraining.mockReturnValue({ sort: trainingSort });
 
     const files = [];
     for await (const file of iterateArchiveImageFilesByCollectionIds({
@@ -170,7 +148,6 @@ describe('iterateArchiveImageFilesByCollectionIds', () => {
     }
 
     expect(files).toEqual([]);
-    expect(mocks.findTraining).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
   });
 });

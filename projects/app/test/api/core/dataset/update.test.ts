@@ -23,7 +23,7 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
 import {
   disableDatasetCollectionPermissions,
   enableDatasetCollectionPermissions
@@ -779,15 +779,19 @@ describe('update dataset', () => {
     });
 
     const fixedLockTime = new Date('2026-05-01T12:00:00Z');
-    const trainingJob = await MongoDatasetTraining.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      datasetId: dataset._id,
+    const trainingJobId = new Types.ObjectId();
+    const legacyTrainingCollection = getLegacyDatasetTrainingCollection();
+    await legacyTrainingCollection.insertOne({
+      _id: trainingJobId,
+      teamId: new Types.ObjectId(owner.teamId),
+      tmbId: new Types.ObjectId(owner.tmbId),
+      datasetId: new Types.ObjectId(String(dataset._id)),
       collectionId: new Types.ObjectId(),
       billId: 'bill-1',
       mode: TrainingModeEnum.qa,
       retryCount: 1,
-      lockTime: fixedLockTime
+      lockTime: fixedLockTime,
+      expireAt: new Date()
     });
 
     const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
@@ -800,9 +804,10 @@ describe('update dataset', () => {
     const savedDataset = await MongoDataset.findById(dataset._id).lean();
     expect(savedDataset?.agentModelId).toBe(llm.modelId);
 
-    const afterJob = await MongoDatasetTraining.findById(trainingJob._id).lean();
+    const afterJob = await legacyTrainingCollection.findOne({ _id: trainingJobId });
     expect(afterJob?.retryCount).toBe(1);
-    expect(afterJob?.lockTime.toISOString()).toBe(fixedLockTime.toISOString());
+    expect(afterJob?.lockTime).toBeInstanceOf(Date);
+    expect(afterJob?.lockTime?.toISOString()).toBe(fixedLockTime.toISOString());
   });
 
   it('write 协作者不能更新知识库信息，manage 可以', async () => {

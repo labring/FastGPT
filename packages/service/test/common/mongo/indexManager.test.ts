@@ -16,7 +16,6 @@ import {
 } from '@fastgpt/service/common/mongo/legacyDeprecatedIndexCleanup';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
@@ -771,16 +770,13 @@ describe('dataset collection index consolidation', () => {
 });
 
 describe('dataset training TTL index migration', () => {
-  it('keeps the existing training TTL index unchanged', () => {
-    const ttlIndex = MongoDatasetTraining.schema.indexes().find(([key]) => 'expireAt' in key);
-
-    expect(ttlIndex).toEqual([
-      { expireAt: 1 },
-      expect.objectContaining({
-        expireAfterSeconds: 7 * 24 * 60 * 60
-      })
-    ]);
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetTraining.schema)).toEqual([]);
+  it('excludes retired dataset_trainings from DAL index management and deprecated index cleanup', () => {
+    expect(coreMongoCollections.find((item) => item.name === 'dataset_trainings')).toBeUndefined();
+    expect(
+      LEGACY_DEPRECATED_MONGO_INDEXES.filter(
+        (entry) => entry.collectionName === 'dataset_trainings'
+      )
+    ).toEqual([]);
   });
 });
 

@@ -14,8 +14,8 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -65,7 +65,7 @@ it('reports pending QA without precreating index rows or writing a legacy QA tas
     }
   });
   expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -134,7 +134,7 @@ it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', 
         ?.collection('usages')
         .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
     ).toBe(1);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
   } finally {
     release.resolve();
     await closeRedisRuntime();

@@ -9,8 +9,6 @@ vi.mock('@fastgpt/service/common/vectorDB/controller', () => ({
   getVectorDataByTime: mockGetVectorDataByTime
 }));
 vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  // DatasetDataCollectionName 被 training/schema 引用,需保留字符串常量
-  DatasetDataCollectionName: 'dataset_datas',
   MongoDatasetData: { countDocuments: mockCountDocuments }
 }));
 
