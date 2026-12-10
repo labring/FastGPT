@@ -61,6 +61,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import ModelReferenceListModal from './ModelReferenceListModal';
+import { getReplacementSourceDisplay } from './replacementSourceDisplay';
 
 type ReplaceTab = 'all' | 'disabled' | 'upcoming';
 type BadgeTab = Exclude<ReplaceTab, 'all'>;
@@ -348,7 +349,7 @@ export default function ReplaceModelsModal({
     error,
     onRetry,
     emptyText,
-    tag,
+    tab,
     onTargetChange
   }: {
     rows: ReplacementRow[];
@@ -357,7 +358,7 @@ export default function ReplaceModelsModal({
     error: unknown;
     onRetry: () => void;
     emptyText: string;
-    tag: 'disabled' | 'upcoming';
+    tab: BadgeTab;
     onTargetChange: (sourceModelId: string, targetModelId: string) => void;
   }) => {
     if (!sources) return null;
@@ -391,7 +392,7 @@ export default function ReplaceModelsModal({
     );
     const selectedTargets = new Set(getSelectedTargetIds(rows));
     const targetModels =
-      tag === 'upcoming'
+      tab === 'upcoming'
         ? sources.models.filter(({ isUpcomingDeprecation }) => !isUpcomingDeprecation)
         : sources.models;
 
@@ -405,6 +406,7 @@ export default function ReplaceModelsModal({
           const source = sourceModelId ? modelsById.get(sourceModelId) : undefined;
           const count = sourceModelId ? impactById.get(sourceModelId) : undefined;
           if (!source || !sourceModelId) return null;
+          const { name, color } = getReplacementSourceDisplay(source, t);
           return (
             <Grid
               key={id}
@@ -425,21 +427,11 @@ export default function ReplaceModelsModal({
                   w="1.5rem"
                 />
                 <Box minW={0} flex={1}>
-                  <Flex align="center" gap={2}>
-                    <MyTooltip label={source.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                      <Text isTruncated fontSize="md" fontWeight="medium">
-                        {source.name}
-                      </Text>
-                    </MyTooltip>
-                    {count?.status !== UNKNOWN_ENUM_VALUE &&
-                      (tag === 'disabled' ? (
-                        <MyTag flexShrink={0} colorSchema="red" fontSize="10px">
-                          {t('config_model:replace_inactive')}
-                        </MyTag>
-                      ) : (
-                        <DeprecationTag size="sm" />
-                      ))}
-                  </Flex>
+                  <MyTooltip label={name} showOnlyWhenOverflow shouldWrapChildren={false}>
+                    <Text isTruncated fontSize="md" fontWeight="medium" color={color}>
+                      {name}
+                    </Text>
+                  </MyTooltip>
                   {count && (
                     <ImpactCounts
                       appCount={count.appCount}
@@ -735,7 +727,7 @@ export default function ReplaceModelsModal({
                       error: submitting ? undefined : specificQuery.error,
                       onRetry: specificQuery.refresh,
                       emptyText: t('config_model:replace_no_disabled_models'),
-                      tag: 'disabled',
+                      tab: 'disabled',
                       onTargetChange: (sourceModelId, targetModelId) =>
                         setDisabledTargets((current) => ({
                           ...current,
@@ -752,7 +744,7 @@ export default function ReplaceModelsModal({
                       error: submitting ? undefined : specificQuery.error,
                       onRetry: specificQuery.refresh,
                       emptyText: t('config_model:replace_no_upcoming_models'),
-                      tag: 'upcoming',
+                      tab: 'upcoming',
                       onTargetChange: (sourceModelId, targetModelId) =>
                         setUpcomingTargets((current) => ({
                           ...current,
@@ -892,8 +884,10 @@ const SourceModelSelector = ({
   const excludedSet = useMemo(() => new Set(excludeModelIds), [excludeModelIds]);
   const models = useMemo(
     () =>
-      sortModelSelectorModels(sources.models.filter((model) => !excludedSet.has(model.modelId))),
-    [excludedSet, sources.models]
+      sortModelSelectorModels(
+        sources.models.filter((model) => !excludedSet.has(model.modelId))
+      ).map((model) => ({ ...model, display: getReplacementSourceDisplay(model, t) })),
+    [excludedSet, sources.models, t]
   );
   const providerCache = useMemo(() => formatModelProviders(sources.providers), [sources.providers]);
   const providerIds = useMemo(
@@ -939,9 +933,13 @@ const SourceModelSelector = ({
                       fallbackSrc={HUGGING_FACE_ICON}
                       w="1.2rem"
                     />
-                    <MyTooltip label={model.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                      <Text isTruncated minW={0}>
-                        {model.name}
+                    <MyTooltip
+                      label={model.display.name}
+                      showOnlyWhenOverflow
+                      shouldWrapChildren={false}
+                    >
+                      <Text isTruncated minW={0} color={model.display.color}>
+                        {model.display.name}
                       </Text>
                     </MyTooltip>
                   </Flex>
@@ -975,9 +973,13 @@ const SourceModelSelector = ({
               fallbackSrc={HUGGING_FACE_ICON}
               w="1.2rem"
             />
-            <MyTooltip label={selectedModel.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-              <Text isTruncated minW={0}>
-                {selectedModel.name}
+            <MyTooltip
+              label={selectedModel.display.name}
+              showOnlyWhenOverflow
+              shouldWrapChildren={false}
+            >
+              <Text isTruncated minW={0} color={selectedModel.display.color}>
+                {selectedModel.display.name}
               </Text>
             </MyTooltip>
           </Flex>

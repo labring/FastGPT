@@ -83,6 +83,7 @@ const createGate = (runtime = createRuntime()) => ({
   pendingSaveRevisionRef: { current: undefined as number | undefined },
   toast: vi.fn(),
   focusIssueNode: vi.fn(),
+  onUnavailableModel: vi.fn(),
   t: ((key: string) => key) as TFunction,
   appId: 'app-id'
 });
@@ -145,10 +146,12 @@ describe('prepareWorkflowForRunOrPublish', () => {
       hasUpcomingModelDeprecation: true
     });
     expect(gate.toast).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
 
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
     await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toBeUndefined();
     expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -427,6 +430,7 @@ describe('prepareWorkflowForRunOrPublish', () => {
     expect(gate.runtimeRef.current.getWorkflowIssues().issues).toEqual([]);
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
     expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
     expect(gate.pendingSaveRevisionRef.current).toBeUndefined();
   });
 
@@ -683,7 +687,11 @@ describe('prepareWorkflowForRunOrPublish', () => {
 
   it.each(['duplicate-input', 'duplicate-output'])('blocks core IO errors: %s', async (kind) => {
     const gate = createGate();
-    const input = gate.runtimeRef.current.getNode('answer')!.inputs[0];
+    const answer = gate.runtimeRef.current
+      .getWorkflowData()
+      .nodes.find(({ nodeId }) => nodeId === 'answer');
+    if (!answer) throw new Error('Expected the Answer node fixture');
+    const [input] = answer.inputs;
     gate.runtimeRef.current.dispatch({
       type: 'updateNode',
       nodeId: 'answer',
@@ -731,6 +739,7 @@ describe('prepareWorkflowForRunOrPublish', () => {
     expect(await serializeWorkflowAndCheckData({ ...gate, hideTip: true })).toBeUndefined();
     expect(gate.toast).not.toHaveBeenCalled();
     expect(gate.focusIssueNode).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
   });
 
   it.each(['edit', 'replace', 'dispose'])(

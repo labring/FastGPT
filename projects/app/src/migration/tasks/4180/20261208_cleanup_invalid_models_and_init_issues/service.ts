@@ -5,7 +5,11 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelDefaultIdsSchema } from '@fastgpt/global/core/ai/model/default';
-import { datasetModelSlotValues, type DatasetModelSlot } from '@fastgpt/global/core/ai/model/issue';
+import {
+  datasetModelSlotValues,
+  deletedEmbeddingModelId,
+  type DatasetModelSlot
+} from '@fastgpt/global/core/ai/model/issue';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
 import type { AppMongoSchemaType, AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum, datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
@@ -64,8 +68,6 @@ const collections = {
 };
 const batchSizes: Record<WriteStage, number> = { appVersions: 200, datasets: 500, appIssues: 500 };
 const maxWriteAttempts = 3;
-// 历史索引模型失效时保留待重建状态，已有向量不能直接用另一个模型检索。
-const deletedEmbeddingModelId = '0000000000000000000000e1';
 const legacyDatasetModelFields = ['agentModel', 'vlmModel', 'vectorModel'] as const;
 
 type OwnedRow = { _id: string; teamId?: string };

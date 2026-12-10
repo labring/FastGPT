@@ -24,7 +24,8 @@ import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import {
   createReferenceModelLookup,
-  getStaticModelReference
+  getStaticModelReference,
+  resolveEffectiveModelStatus
 } from '@fastgpt/service/core/ai/model/issue';
 import { readTeamModelReplacementSources } from './sources';
 
@@ -72,7 +73,13 @@ const getAuthorizedReplacementTargets = async ({
   if (currentHandle.revision !== handle.revision || currentHandle.version !== handle.version) {
     throw new Error('Model catalog changed during replacement');
   }
-  return (targetId: string, type?: ModelTypeEnum) => {
+  return (
+    targetId: string,
+    {
+      type,
+      excludeUpcomingDeprecation
+    }: { type?: ModelTypeEnum; excludeUpcomingDeprecation: boolean }
+  ) => {
     const target = currentHandle.getModelData(
       { modelId: normalizeEntityId(targetId) },
       { type, authorizedIds }
@@ -82,6 +89,9 @@ const getAuthorizedReplacementTargets = async ({
       !target.config.voices.some(({ value }) => value.trim())
     ) {
       throw new UserConfigError('Replacement TTS must have an available voice');
+    }
+    if (excludeUpcomingDeprecation && target.isUpcomingDeprecation) {
+      throw new UserConfigError(i18nT('config_model:replace_target_upcoming'));
     }
     return target;
   };
@@ -126,13 +136,9 @@ export const prepareTeamModelReplacement = async (
       handle,
       teamPermission: member.permission
     });
-    return targetRequests.map(({ targetModelId, type }) => {
-      const target = getTarget(targetModelId, type);
-      if (body.mode === 'upcoming' && target.isUpcomingDeprecation) {
-        throw new UserConfigError(i18nT('config_model:replace_target_upcoming'));
-      }
-      return target;
-    });
+    return targetRequests.map(({ targetModelId, type }) =>
+      getTarget(targetModelId, { type, excludeUpcomingDeprecation: body.mode === 'upcoming' })
+    );
   };
 
   const targets = await assertCanContinue();
@@ -176,9 +182,14 @@ export const preparePersonalModelReplacement = async (
   const { teamId, tmbId, isRoot } = actor;
   const handle = await getTeamModelHandle({ teamId });
   const lookup = createReferenceModelLookup(handle.getAllModels());
-  const targetIds = new Set(
-    body.items.flatMap(({ replacements }) => replacements.map(({ to }) => to))
-  );
+  const targetRequirements = new Map<string, boolean>();
+  for (const { from, to } of body.items.flatMap(({ replacements }) => replacements)) {
+    targetRequirements.set(
+      to,
+      targetRequirements.get(to) ||
+        resolveEffectiveModelStatus(lookup.byId.get(from)) === 'upcoming_deprecation'
+    );
+  }
   const validateTargets = async () => {
     const member = await getTmbInfoByTmbId({ tmbId });
     if (String(member.teamId) !== teamId || member.status !== TeamMemberStatusEnum.active) {
@@ -194,7 +205,12 @@ export const preparePersonalModelReplacement = async (
         teamId,
         permission: isRoot ? new TeamPermission({ isOwner: true }) : member.permission
       },
-      targets: new Map(Array.from(targetIds, (id) => [id, getTarget(id)]))
+      targets: new Map(
+        Array.from(targetRequirements, ([id, excludeUpcomingDeprecation]) => [
+          id,
+          getTarget(id, { excludeUpcomingDeprecation })
+        ])
+      )
     };
   };
 

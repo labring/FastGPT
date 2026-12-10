@@ -7,6 +7,9 @@ import {
 } from '../../../common/zod/enum';
 import { ModelTypeEnum } from '../constants';
 
+/** 历史索引模型失效后保留的占位 ID，等待用户选择目标模型重建索引。 */
+export const deletedEmbeddingModelId = '0000000000000000000000e1';
+
 const modelAvailabilityIssueStatuses = ['disabled', 'upcoming_deprecation'] as const;
 export const modelIssueStatuses = ['invalid', ...modelAvailabilityIssueStatuses] as const;
 export const teamModelImpactStatuses = [...modelAvailabilityIssueStatuses, 'active'] as const;
