@@ -5,6 +5,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -27,6 +28,7 @@ import {
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
+import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
   countAppVersionDocs,
   findOneAppVersionDoc,
@@ -287,15 +289,33 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     const datasetId = await addDataset(teamId, {
       agentModelId: upcoming,
       vlmModelId: defaults.llm,
-      vectorModelId: ghost
+      vectorModelId: ghost,
+      modelIssues: [
+        { modelId: upcoming, status: 'disabled', slot: 'agent' },
+        { modelId: upcoming, status: 'disabled', slot: 'legacy-slot' }
+      ]
     });
     const folderId = await addDataset(teamId, {
       type: DatasetTypeEnum.folder,
       vectorModelId: ghost
     });
     const invalidLegacyId = await addDataset(teamId, { vectorModel: 'missing-legacy-embedding' });
+    const oldVectorIndexes = [
+      { type: DatasetDataIndexTypeEnum.custom, text: 'Existing chunk', dataId: modelId() }
+    ];
+    const existingData = await MongoDatasetData.create({
+      teamId,
+      tmbId: new Types.ObjectId(),
+      datasetId: invalidLegacyId,
+      collectionId: new Types.ObjectId(),
+      q: 'Existing chunk',
+      indexes: oldVectorIndexes
+    });
     const validLegacyId = await addDataset(teamId, { vectorModel: defaults.embedding });
-    const healthyId = await addDataset(teamId, { agentModelId: defaults.llm, modelIssues: [] });
+    const healthyId = await addDataset(teamId, {
+      agentModelId: defaults.llm,
+      modelIssues: [{ modelId: disabled, status: 'disabled', slot: 'legacy-slot' }]
+    });
 
     const { context } = createContext();
     await expect(cleanupInvalidModelsAndInitIssues(context)).resolves.toEqual({
@@ -345,10 +365,15 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       isActive: false,
       deleteTime: expect.any(Date)
     });
-    await expect(findDatasetRawDoc(invalidLegacyId)).resolves.toMatchObject({
+    expect((await MongoDatasetData.findById(existingData._id).lean())?.indexes).toMatchObject(
+      oldVectorIndexes
+    );
+    const invalidLegacy = await findDatasetRawDoc(invalidLegacyId);
+    expect(invalidLegacy).toMatchObject({
       vectorModelId: placeholderId,
       modelIssues: [{ modelId: placeholderId, status: 'invalid', slot: 'embedding' }]
     });
+    expect(invalidLegacy).not.toHaveProperty('vectorModel');
     await expect(findDatasetRawDoc(validLegacyId)).resolves.toMatchObject({
       vectorModelId: defaults.embedding,
       modelIssues: [{ modelId: defaults.embedding, status: 'disabled', slot: 'embedding' }]
@@ -378,8 +403,8 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(writeApp).not.toHaveBeenCalled();
   });
 
-  it('initializes issues for knowledge bases using legacy language model names', async () => {
-    const { llm, embedding } = await seedDefaults();
+  it('stores only model IDs for legacy names and preserves existing IDs in their original BSON types', async () => {
+    const { llm, embedding, vision } = await seedDefaults({ vision: true });
     const agentId = await seedModel(ModelTypeEnum.llm, {
       model: 'legacy-text-model',
       isActive: false
@@ -389,33 +414,46 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       isUpcomingDeprecation: true,
       config: { vision: true }
     });
+    const legacyEmbeddingId = await seedModel(ModelTypeEnum.embedding, {
+      model: 'legacy-embedding-model'
+    });
     const teamId = new Types.ObjectId();
-    const legacyId = await addDataset(teamId, {
+    const legacyModels = {
       agentModel: 'legacy-text-model',
       vlmModel: 'legacy-vision-model',
+      vectorModel: 'legacy-embedding-model'
+    };
+    const existingIds = {
+      agentModelId: new Types.ObjectId(llm),
+      vlmModelId: vision,
       vectorModelId: embedding
-    });
+    };
+    const legacyId = await addDataset(teamId, legacyModels);
     const withId = await addDataset(teamId, {
-      agentModel: 'legacy-text-model',
-      agentModelId: llm,
-      vectorModelId: embedding
+      ...legacyModels,
+      ...existingIds
     });
 
     const { context } = createContext();
     await cleanupInvalidModelsAndInitIssues(context);
 
-    await expect(findDatasetRawDoc(legacyId)).resolves.toMatchObject({
+    const legacy = await getDatasetRawCollection().findOne({ _id: legacyId });
+    expect(legacy).toMatchObject({
       agentModelId: agentId,
       vlmModelId: vlmId,
-      vectorModelId: embedding,
+      vectorModelId: legacyEmbeddingId,
       modelIssues: [
         { modelId: agentId, status: 'disabled', slot: 'agent' },
         { modelId: vlmId, status: 'upcoming_deprecation', slot: 'vlm' }
       ]
     });
-    const current = await findDatasetRawDoc(withId);
-    expect(current).toMatchObject({ agentModelId: llm });
+    const current = await getDatasetRawCollection().findOne({ _id: withId });
+    expect(current).toMatchObject(existingIds);
     expect(current).not.toHaveProperty('modelIssues');
+    for (const field of Object.keys(legacyModels)) {
+      expect(legacy).not.toHaveProperty(field);
+      expect(current).not.toHaveProperty(field);
+    }
   });
 
   it('repairs invalid legacy language references with the dataset defaults and replays safely', async () => {
@@ -434,22 +472,27 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       vlmModel: llm,
       vectorModelId: embedding
     });
-    const withoutVision = await addDataset(teamId, { agentModelId: llm, vectorModelId: embedding });
+    const withoutVision = await addDataset(teamId, {
+      agentModelId: llm,
+      vectorModelId: embedding,
+      vlmModel: ''
+    });
 
     await cleanupInvalidModelsAndInitIssues(createContext().context);
 
     const migrated = await findDatasetRawDoc(datasetId);
     expect(migrated).toMatchObject({
-      agentModel: deletedName,
       agentModelId: datasetTextLLM,
-      vlmModel: llm,
       vlmModelId: vision,
       vectorModelId: embedding
     });
+    expect(migrated).not.toHaveProperty('agentModel');
+    expect(migrated).not.toHaveProperty('vlmModel');
     expect(migrated).not.toHaveProperty('modelIssues');
     const withoutVisionRow = await getDatasetRawCollection().findOne({ _id: withoutVision });
     expect(withoutVisionRow).toMatchObject({ _id: withoutVision });
     expect(withoutVisionRow).not.toHaveProperty('vlmModelId');
+    expect(withoutVisionRow).not.toHaveProperty('vlmModel');
 
     const writeDataset = vi.spyOn(getDatasetRawCollection(), 'bulkWrite');
     await cleanupInvalidModelsAndInitIssues(createContext().context);
@@ -461,9 +504,12 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     if (!vision) throw new Error('Expected a configured vision default');
     const teamId = new Types.ObjectId();
     const datasetId = await addDataset(teamId, {
+      agentModel: llm,
       vlmModel: 'unavailable-vision',
-      vectorModelId: embedding
+      vectorModelId: embedding,
+      vectorModel: 'stale-embedding-name'
     });
+    const before = await getDatasetRawCollection().findOne({ _id: datasetId });
     const healthyId = await addDataset(teamId, { agentModel: llm, vectorModelId: embedding });
     const { context, failures } = createContext();
     const setVisionActive = (isActive: boolean) =>
@@ -483,9 +529,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
         'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.unresolvedReferences'
       ]
     );
-    expect(await getDatasetRawCollection().findOne({ _id: datasetId })).not.toHaveProperty(
-      'vlmModelId'
-    );
+    expect(await getDatasetRawCollection().findOne({ _id: datasetId })).toEqual(before);
     expect(await findDatasetRawDoc(healthyId)).toMatchObject({ agentModelId: llm });
     expect(failures()).toEqual([
       {
@@ -502,11 +546,15 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     context.reportProgress.mockReset();
     await setVisionActive(true);
     await cleanupInvalidModelsAndInitIssues(context);
-    expect(await findDatasetRawDoc(datasetId)).toMatchObject({
-      vlmModel: 'unavailable-vision',
+    const migrated = await findDatasetRawDoc(datasetId);
+    expect(migrated).toMatchObject({
+      agentModelId: llm,
       vlmModelId: vision,
       vectorModelId: embedding
     });
+    expect(migrated).not.toHaveProperty('agentModel');
+    expect(migrated).not.toHaveProperty('vlmModel');
+    expect(migrated).not.toHaveProperty('vectorModel');
     expect(failures()).toEqual([]);
   });
 

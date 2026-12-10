@@ -66,18 +66,16 @@ const batchSizes: Record<WriteStage, number> = { appVersions: 200, datasets: 500
 const maxWriteAttempts = 3;
 // 历史索引模型失效时保留待重建状态，已有向量不能直接用另一个模型检索。
 const deletedEmbeddingModelId = '0000000000000000000000e1';
+const legacyDatasetModelFields = ['agentModel', 'vlmModel', 'vectorModel'] as const;
 
 type OwnedRow = { _id: string; teamId?: string };
+type LegacyDatasetModelField = (typeof legacyDatasetModelFields)[number];
 type DatasetRow = Pick<
   DatasetMongoSchemaType,
   | '_id'
   | 'teamId'
-  | 'agentModelId'
-  | 'agentModel'
-  | 'vlmModelId'
-  | 'vlmModel'
-  | 'vectorModelId'
-  | 'vectorModel'
+  | (typeof datasetModelSlots)[DatasetModelSlot]
+  | LegacyDatasetModelField
   | 'modelIssues'
 >;
 type DatasetMongoRow = Omit<DatasetRow, '_id' | 'teamId'> & {
@@ -103,7 +101,10 @@ type VersionMongoRow = Omit<VersionRow, '_id' | 'appId' | 'teamId' | 'appType'> 
   _id: Types.ObjectId;
   appId: Types.ObjectId;
 };
-type ModelUpdate = { $set?: Record<string, unknown>; $unset?: { modelIssues: '' } };
+type ModelUpdate = {
+  $set?: Record<string, unknown>;
+  $unset?: Partial<Record<LegacyDatasetModelField | 'modelIssues', ''>>;
+};
 type ReadRows<Row> = (ids: string[], session?: ClientSession) => Promise<Row[]>;
 type ReadCursor = { endId: string | null; lastId: string | null };
 type BatchCatalog = Awaited<ReturnType<typeof readBatchCatalog>>;
@@ -597,12 +598,21 @@ const getDatasetUpdate = (row: DatasetRow, catalog: BatchCatalog): ModelUpdate |
     next[field] = target;
     changedSlots[field] = target;
   }
-  const update = getModelIssuesUpdate(
-    row.modelIssues,
-    computeDatasetModelIssues(next, catalog.lookup(row.teamId))
-  );
-  if (Object.keys(changedSlots).length === 0) return update;
-  return { ...update, $set: { ...changedSlots, ...update?.$set } };
+  const update: ModelUpdate =
+    getModelIssuesUpdate(
+      row.modelIssues,
+      computeDatasetModelIssues(next, catalog.lookup(row.teamId))
+    ) ?? {};
+  if (Object.keys(changedSlots).length > 0) {
+    update.$set = { ...changedSlots, ...update.$set };
+  }
+  // 所有槽位解析成功后，随 ID 和问题标记一起清理旧字段，保留失败记录的原始输入。
+  for (const field of legacyDatasetModelFields) {
+    if (Object.hasOwn(row, field)) {
+      (update.$unset ??= {})[field] = '';
+    }
+  }
+  return Object.keys(update).length > 0 ? update : undefined;
 };
 
 const getModelIssuesUpdate = (
