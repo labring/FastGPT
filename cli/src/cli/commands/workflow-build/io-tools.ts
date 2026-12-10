@@ -1,4 +1,4 @@
-import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { CliArgumentError } from '../../../shared/errors';
 import type { CliCommandSpec } from '../../pipeline';
@@ -16,6 +16,9 @@ import {
 } from '../shared/workflow-options';
 
 const VALUE_TYPE_SET = new Set<string>(Object.values(WorkflowIOValueTypeEnum));
+const WorkflowIOValueTypeSchema = strictEnum(WorkflowIOValueTypeEnum, {
+  reason: 'CLI 写操作 --value-type 参数严格校验并收窄枚举类型'
+});
 const INPUT_MODE_SET = new Set<string>(['literal', 'reference', 'both']);
 
 /**
@@ -142,7 +145,7 @@ export function createWorkflowIoToolCommandSpecs(): CliCommandSpec[] {
           locale: resolveWorkflowLocale(options, container.env),
           nodeId: requireNonEmptyOption({ options, key: 'node', flagName: '--node' }),
           key: requireNonEmptyOption({ options, key: 'key', flagName: '--key' }),
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: WorkflowIOValueTypeSchema.parse(valueType),
           mode: mode as 'literal' | 'reference' | 'both',
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,
@@ -413,7 +416,7 @@ export function createWorkflowIoToolCommandSpecs(): CliCommandSpec[] {
           locale: resolveWorkflowLocale(options, container.env),
           nodeId: requireNonEmptyOption({ options, key: 'node', flagName: '--node' }),
           key: requireNonEmptyOption({ options, key: 'key', flagName: '--key' }),
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: WorkflowIOValueTypeSchema.parse(valueType),
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,
           dryRun: options.dryRun === true

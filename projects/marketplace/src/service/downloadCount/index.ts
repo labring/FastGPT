@@ -1,6 +1,4 @@
-import { MongoDownloadCount } from '../mongo/models/download';
-import type { pluginTypeEnum } from '../mongo/models/download';
-import type z from 'zod';
+import { MongoDownloadCount, type MongoPluginSchemaType } from '../mongo/models/download';
 import type {
   AdminDownloadDailyPoint,
   AdminPluginDownloadsDetail,
@@ -18,7 +16,7 @@ declare global {
   var __downloadCache:
     | Array<{
         toolId: string;
-        type: z.infer<typeof pluginTypeEnum>;
+        type: MongoPluginSchemaType['type'];
         hour: Date;
       }>
     | undefined;
@@ -103,7 +101,7 @@ const getHourStart = (date: Date = new Date()): Date => {
 // Increase download count (with cache)
 export const increaseDownloadCount = async (
   toolId: string,
-  type: z.infer<typeof pluginTypeEnum>
+  type: MongoPluginSchemaType['type']
 ) => {
   const hour = getHourStart();
 

@@ -66,4 +66,34 @@ describe('FileConfigRepository', () => {
     await writeFile(configPath, '{bad json', 'utf8');
     await expect(repo.read()).rejects.toThrow(CliArgumentError);
   });
+
+  it('degrades unknown persisted profile enums to undefined without breaking config load', async () => {
+    const dir = await makeTempDir();
+    const repo = createFileConfigRepository({ configDir: dir });
+    await writeFile(
+      repo.getConfigPath(),
+      JSON.stringify({
+        schemaVersion: 1,
+        currentProfile: 'future',
+        profiles: {
+          future: {
+            baseUrl: 'https://cloud.fastgpt.in/api',
+            authType: 'oauth2',
+            apiKeyType: 'team',
+            storageMode: 'vault',
+            updatedAt: 2000
+          }
+        }
+      }),
+      'utf8'
+    );
+
+    const loaded = await repo.read();
+    expect(loaded.config.profiles.future).toMatchObject({
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: undefined,
+      apiKeyType: undefined,
+      storageMode: undefined
+    });
+  });
 });

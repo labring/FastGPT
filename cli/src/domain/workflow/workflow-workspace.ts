@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import type { WorkflowDocument } from '@fastgpt/global/core/workflow/type/document';
 import { normalizeWorkflowDocument } from '@fastgpt/workflow-core/domain/checksum';
 import { parseCompatibleWorkflowDocument } from '@fastgpt/workflow-core/domain/document';
@@ -15,7 +16,7 @@ export const WorkflowSyncStateSchema = z.object({
   lastSyncedAt: z.string(),
   lastChecksum: z.string().min(1),
   lastRemoteChecksum: z.string().min(1).optional(),
-  lastAction: z.enum(['pull', 'push', 'publish']),
+  lastAction: fallbackEnum(['pull', 'push', 'publish']),
   lastVersionId: z.string().optional(),
   lastVersionName: z.string().optional()
 });

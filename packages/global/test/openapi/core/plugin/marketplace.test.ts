@@ -3,6 +3,9 @@ import { openAPIDocument } from '../../../../openapi/provider/devapi';
 import { openAPIPaths, openAPITagGroups } from '../../../../openapi/path';
 import { DevApiTagsMap } from '../../../../openapi/tag';
 import {
+  DeleteMarketplacePkgBodySchema,
+  GetMarketplaceDownloadUrlQuerySchema,
+  GetMarketplaceToolDetailQuerySchema,
   GetMarketplaceToolsBodySchema,
   MarketplaceToolBaseSchema
 } from '../../../../openapi/core/plugin/marketplace/api';
@@ -86,5 +89,29 @@ describe('marketplace OpenAPI contracts', () => {
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'moderation' }).type).toBe(
       'moderation'
     );
+    expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'future' }).type).toBe('tool');
+
+    expect(
+      GetMarketplaceToolsBodySchema.parse({
+        type: 'future',
+        source: 'future',
+        pageNum: 1,
+        pageSize: 20
+      })
+    ).toMatchObject({ type: undefined, source: undefined });
+    expect(GetMarketplaceToolDetailQuerySchema.parse({ toolId: 'tool-a' }).type).toBeUndefined();
+    expect(
+      GetMarketplaceToolDetailQuerySchema.safeParse({ toolId: 'tool-a', type: 'future' }).success
+    ).toBe(false);
+    expect(
+      GetMarketplaceDownloadUrlQuerySchema.safeParse({ toolId: 'tool-a', type: 'future' }).success
+    ).toBe(false);
+    expect(
+      DeleteMarketplacePkgBodySchema.safeParse({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        type: 'future'
+      }).success
+    ).toBe(false);
   });
 });

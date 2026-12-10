@@ -1,7 +1,12 @@
 import z from 'zod';
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PluginTextSchema } from '@fastgpt/global/core/plugin/type';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  MarketplacePluginTypeStrictSchema
+} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
-export const AdminPluginTypeSchema = z.enum(['tool', 'moderation']);
+export const AdminPluginTypeSchema = fallbackEnum(MARKETPLACE_PLUGIN_TYPES, 'tool');
 export type AdminPluginType = z.infer<typeof AdminPluginTypeSchema>;
 
 export const AdminDownloadDailyPointSchema = z.object({
@@ -73,7 +78,7 @@ export type AdminPluginsListResponse = z.infer<typeof AdminPluginsListResponseSc
 
 export const AdminPluginDetailQuerySchema = z.object({
   pluginId: z.string().trim().min(1),
-  type: AdminPluginTypeSchema.optional().default('tool'),
+  type: MarketplacePluginTypeStrictSchema.optional().default('tool'),
   version: z.string().trim().min(1).optional()
 });
 export type AdminPluginDetailQuery = z.infer<typeof AdminPluginDetailQuerySchema>;

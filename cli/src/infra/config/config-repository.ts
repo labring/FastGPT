@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { CliArgumentError } from '../../shared/errors';
 
 export const DEFAULT_PROFILE_NAME = 'default';
@@ -9,8 +10,8 @@ export const DEFAULT_PROFILE_NAME = 'default';
 export const CliProfileConfigSchema = z.object({
   baseUrl: z.string().min(1),
   allowInsecureHttp: z.boolean().optional(),
-  authType: z.enum(['token', 'apikey']).optional(),
-  apiKeyType: z.enum(['personal', 'app']).optional(),
+  authType: optionalFallbackEnum(['token', 'apikey']),
+  apiKeyType: optionalFallbackEnum(['personal', 'app']),
   apiKeyName: z.string().optional(),
   boundAppId: z.string().optional(),
   boundAppName: z.string().optional(),
@@ -31,7 +32,7 @@ export const CliProfileConfigSchema = z.object({
   isRoot: z.boolean().optional(),
   sessionExpiresAt: z.number().optional(),
   refreshRetryAt: z.number().optional(),
-  storageMode: z.enum(['keychain', 'file']).optional(),
+  storageMode: optionalFallbackEnum(['keychain', 'file']),
   updatedAt: z.number()
 });
 export type CliProfileConfig = z.infer<typeof CliProfileConfigSchema>;

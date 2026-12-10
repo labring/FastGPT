@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { CliCommandSpec } from '../pipeline';
 
 const LoginOptionsSchema = z.object({
@@ -6,7 +7,9 @@ const LoginOptionsSchema = z.object({
   tokenStdin: z.literal(true).optional(),
   username: z.string().trim().min(1).optional(),
   passwordStdin: z.literal(true).optional(),
-  language: z.enum(['zh-CN', 'en', 'zh-Hant']).default('zh-CN'),
+  language: strictEnum(['zh-CN', 'en', 'zh-Hant'], {
+    reason: 'CLI 登录 --language 参数严格校验，拒绝不支持的语言选项'
+  }).default('zh-CN'),
   noSwitch: z.literal(true).optional()
 });
 

@@ -7,13 +7,6 @@
  * - 严禁向本清单新增文件；所有新增或新建的源码文件默认强制执行 `error`。
  */
 export const legacyZodEnumFiles = [
-  'cli/src/cli/commands/chat.ts',
-  'cli/src/cli/commands/dataset/collection.ts',
-  'cli/src/cli/commands/login.ts',
-  'cli/src/cli/commands/workflow-build/io-tools.ts',
-  'cli/src/cli/commands/workflow-build/meta-config.ts',
-  'cli/src/domain/workflow/workflow-workspace.ts',
-  'cli/src/infra/config/config-repository.ts',
   'packages/dal/db/oceanbase/migrations/types.ts',
   'packages/dal/db/repos/_shared/opsPerf.ts',
   'packages/dal/db/repos/appChatLog/mongo/repo.ts',
@@ -133,7 +126,6 @@ export const legacyZodEnumFiles = [
   'packages/global/openapi/core/dataset/training/api.ts',
   'packages/global/openapi/core/plugin/admin/moderation/api.ts',
   'packages/global/openapi/core/plugin/debug/api.ts',
-  'packages/global/openapi/core/plugin/marketplace/api.ts',
   'packages/global/openapi/core/plugin/team/api.ts',
   'packages/global/openapi/core/plugin/team/tool/api.ts',
   'packages/global/openapi/core/workflow/api.ts',
@@ -184,9 +176,5 @@ export const legacyZodEnumFiles = [
   'projects/app/src/migration/tasks/4180/20261120_migrate_model_pricing/service.ts',
   'projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/records.ts',
   'projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts',
-  'projects/app/src/pages/api/core/ai/sandbox/verifyTicket.ts',
-  'projects/marketplace/src/env.ts',
-  'projects/marketplace/src/global/admin/type.ts',
-  'projects/marketplace/src/service/mongo/models/download.ts',
-  'projects/marketplace/src/service/mongo/models/tool.ts'
+  'projects/app/src/pages/api/core/ai/sandbox/verifyTicket.ts'
 ];

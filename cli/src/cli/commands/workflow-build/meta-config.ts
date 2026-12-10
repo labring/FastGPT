@@ -1,4 +1,4 @@
-import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -21,6 +21,9 @@ import {
 const VARIABLE_TYPE_VALUES = [...Object.values(VariableInputEnum), 'external'] as const;
 const VARIABLE_TYPE_SET = new Set<string>(VARIABLE_TYPE_VALUES);
 const VALUE_TYPE_SET = new Set<string>(Object.values(WorkflowIOValueTypeEnum));
+const WorkflowIOValueTypeSchema = strictEnum(WorkflowIOValueTypeEnum, {
+  reason: 'CLI 写操作 --value-type 参数严格校验并收窄枚举类型'
+});
 const TIME_GRANULARITY_SET = new Set<string>(['day', 'hour', 'minute', 'second']);
 
 const VARIABLE_CONFIG_OPTIONS = [
@@ -356,7 +359,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: WorkflowIOValueTypeSchema.parse(valueType),
           type: varType,
           label,
           description: typeof options.description === 'string' ? options.description : undefined,
@@ -472,7 +475,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: valueType ? z.enum(WorkflowIOValueTypeEnum).parse(valueType) : undefined,
+          valueType: valueType ? WorkflowIOValueTypeSchema.parse(valueType) : undefined,
           type: varType,
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,

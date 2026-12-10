@@ -3,8 +3,10 @@ import z from 'zod';
 import { getMongoModel } from '..';
 import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
 import {
+  MARKETPLACE_PLUGIN_TYPES,
   MarketplaceOfficialSource,
-  MarketplacePkgSourceSchema
+  MarketplacePkgSourceSchema,
+  MarketplacePluginTypeStrictSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { I18nStringSchema } from '@fastgpt/global/common/i18n/type';
 import { MarketplaceRevisionCleanupZodSchema } from './revisionCleanup';
@@ -24,7 +26,7 @@ export type MarketplacePendingCleanupRevisionType = z.infer<
 >;
 
 export const MarketplaceToolIndexZodSchema = z.object({
-  type: z.enum(['tool', 'moderation']),
+  type: MarketplacePluginTypeStrictSchema,
   pluginId: z.string(),
   version: z.string(),
   etag: z.string(),
@@ -68,7 +70,7 @@ const pendingCleanupRevisionSchema = new Schema(
 
 const marketplaceToolSchema = new Schema(
   {
-    type: { type: String, required: true, enum: ['tool', 'moderation'] },
+    type: { type: String, required: true, enum: [...MARKETPLACE_PLUGIN_TYPES] },
     pluginId: { type: String, required: true },
     version: { type: String, required: true },
     etag: { type: String, required: true },

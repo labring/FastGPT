@@ -213,4 +213,21 @@ describe('/api/tool/getDownloadUrl', () => {
       data: 'https://cdn.example.com/mod-a/1.0.0.pkg'
     });
   });
+
+  it('rejects explicit invalid type with 400 without querying tools or counting downloads', async () => {
+    const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'GET',
+        query: { toolId: 'tool-a', type: 'invalid-type' },
+        body: ''
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(dataMocks.getToolList).not.toHaveBeenCalled();
+    expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
+  });
 });

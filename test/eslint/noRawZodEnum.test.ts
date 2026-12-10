@@ -104,17 +104,22 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     ]);
     expect(newApiMessages.every((m) => m.severity === 2)).toBe(true);
 
-    const baselineMarketplace = legacyZodEnumFiles.find((file) =>
-      file.startsWith('projects/marketplace/')
+    expect(legacyZodEnumFiles.filter((file) => file.startsWith('projects/marketplace/'))).toEqual(
+      []
     );
-    expect(baselineMarketplace).toBeTruthy();
-    const baselineMessages = await lintText(
-      "import z from 'zod';\nexport const s = z.enum(['tool', 'moderation']);\n",
-      baselineMarketplace!
-    );
-    expect(baselineMessages).toHaveLength(1);
-    expect(baselineMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
-    expect(baselineMessages[0].severity).toBe(1);
+    expect(legacyZodEnumFiles.filter((file) => file.startsWith('cli/'))).toEqual([]);
+    for (const migratedFile of [
+      'projects/marketplace/src/env.ts',
+      'projects/marketplace/src/global/admin/type.ts'
+    ]) {
+      const migratedMessages = await lintText(
+        "import z from 'zod';\nexport const s = z.enum(['tool', 'moderation']);\n",
+        migratedFile
+      );
+      expect(migratedMessages).toHaveLength(1);
+      expect(migratedMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
+      expect(migratedMessages[0].severity).toBe(2);
+    }
 
     const testMessages = await lintText(
       "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
