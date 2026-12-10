@@ -42,11 +42,26 @@ const somarkBaseUrlSchema = z
   })
   .default(SOMARK_BASE_URL_GLOBAL);
 
+const DOCUMENT_PARSE_PROVIDERS = [
+  'none',
+  'customPdf',
+  'custom',
+  'somark',
+  'doc2x',
+  'textin',
+  'textln',
+  'sangfor'
+] as const;
+type DocumentParseProvider = (typeof DOCUMENT_PARSE_PROVIDERS)[number];
+const DocumentParseProviderWriteSchema = strictEnum(DOCUMENT_PARSE_PROVIDERS, {
+  reason: '文档解析服务提供商写配置枚举，拒绝管理员保存非法提供商值'
+});
+/** 判断文档增强解析提供商是否属于当前版本已知枚举，用于管理端未知持久化值识别与校验。 */
+export const isKnownDocumentParseProvider = (value: unknown): value is DocumentParseProvider =>
+  typeof value === 'string' && (DOCUMENT_PARSE_PROVIDERS as readonly string[]).includes(value);
+
 const DocumentParseProviderConfigSchema = z.strictObject({
-  provider: strictEnum(
-    ['none', 'customPdf', 'custom', 'somark', 'doc2x', 'textin', 'textln', 'sangfor'],
-    { reason: '文档解析服务提供商写配置枚举，拒绝管理员保存非法提供商值' }
-  ).default('none'),
+  provider: DocumentParseProviderWriteSchema.default('none'),
   customPdf: z
     .strictObject({
       url: urlWithDefault(),

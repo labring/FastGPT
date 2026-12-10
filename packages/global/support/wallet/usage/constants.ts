@@ -78,6 +78,14 @@ export const UsageSourceMap = {
   }
 };
 
+/** 获取使用来源展示文案键；未识别或跨版本未知来源统一回退为通用未知文案。 */
+export const getUsageSourceLabel = (source?: string): string => {
+  if (source && Object.hasOwn(UsageSourceMap, source)) {
+    return UsageSourceMap[source as UsageSourceEnum].label;
+  }
+  return i18nT('common:UnKnow');
+};
+
 export enum UsageItemTypeEnum {
   training_vector = 1,
   training_qa = 2,

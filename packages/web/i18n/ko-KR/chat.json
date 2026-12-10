@@ -137,6 +137,7 @@
   "response.moderation_result": "심사 결과",
   "response.moderation_result_block": "위험 콘텐츠, 차단됨",
   "response.moderation_result_error": "심사 서비스 오류, 콘텐츠 차단됨",
+  "response.moderation_result_pass": "심사 통과",
   "response.moderation_result_suspected": "위험 의심, 차단됨",
   "response.moderation_stage": "심사 대상",
   "response.moderation_stage_entry": "사용자 입력 정보",

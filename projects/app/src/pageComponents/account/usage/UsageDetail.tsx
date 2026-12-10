@@ -1,10 +1,9 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo } from 'react';
 import { Flex, Box, Table, Thead, Tbody, Tr, Th, Td } from '@chakra-ui/react';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import dayjs from 'dayjs';
-import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
+import { getUsageSourceLabel } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
@@ -112,11 +111,7 @@ const UsageDetail = ({
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <FormLabel flex={'0 0 80px'}>{t('account_usage:source')}:</FormLabel>
-        <Box>
-          {usage.source === UNKNOWN_ENUM_VALUE
-            ? t('common:UnKnow')
-            : t(UsageSourceMap[usage.source]?.label)}
-        </Box>
+        <Box>{t(getUsageSourceLabel(usage.source))}</Box>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <FormLabel flex={'0 0 80px'}>{t('account_usage:total_points_consumed')}:</FormLabel>

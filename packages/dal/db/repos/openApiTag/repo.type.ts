@@ -4,10 +4,9 @@ import {
   EntityIdStringSchema,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
-  OPEN_API_TAG_TYPES,
-  OpenApiTagTypeSchema
+  OpenApiTagTypeReadSchema,
+  OpenApiTagTypeWriteSchema
 } from '@fastgpt/global/openapi/support/openapi/tag';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -29,7 +28,7 @@ const NonBlankNormalizedNameWriteSchema = z
   .refine((value) => value.trim().length > 0, { message: 'Normalized tag name must not be blank' });
 
 /**
- * OpenApiTag 读路径归一化基准 Schema（复用共享 `OpenApiTagTypeSchema`，
+ * OpenApiTag 读路径归一化基准 Schema（复用共享 `OpenApiTagTypeReadSchema`，
  * 并兼容历史可能缺省或为 `null` 的 `order` 字段，统一兜底为 `DEFAULT_OPEN_API_TAG_ORDER`）。
  */
 export const OpenApiTagDomainReadSchema = z.object({
@@ -38,7 +37,7 @@ export const OpenApiTagDomainReadSchema = z.object({
   tmbId: EntityIdSchema,
   name: z.string(),
   normalizedName: z.string(),
-  type: OpenApiTagTypeSchema,
+  type: OpenApiTagTypeReadSchema,
   order: z.preprocess(
     (v) => (v === null || v === undefined ? DEFAULT_OPEN_API_TAG_ORDER : v),
     z.number()
@@ -68,9 +67,7 @@ export const CreateOpenApiTagWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   name: NonBlankTagNameWriteSchema,
   normalizedName: NonBlankNormalizedNameWriteSchema,
-  type: strictEnum(OPEN_API_TAG_TYPES, {
-    reason: '创建 API Key 标签写契约强校验，拒绝写入非法标签类型'
-  }).default('custom'),
+  type: OpenApiTagTypeWriteSchema.default('custom'),
   order: z.number().finite().default(DEFAULT_OPEN_API_TAG_ORDER),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional()

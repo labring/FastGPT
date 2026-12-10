@@ -689,7 +689,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByIdForMember({ id: first._id, teamId, tmbId }))?.name).toBe('Prod');
       });
 
-      it('degrades unknown persisted type to custom while failing fast or skipping structurally corrupted rows', async () => {
+      it('degrades unknown persisted type to unknown while failing fast or skipping structurally corrupted rows', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const valid = await repo.create({
@@ -756,7 +756,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
           tmbId,
           name: 'Legacy Type',
           normalizedName: 'legacy type',
-          type: 'custom' as const,
+          type: 'unknown' as const,
           order: 1,
           createTime: unknownTypeTime,
           updateTime: unknownTypeTime

@@ -2,10 +2,13 @@ import { requiredAlternatives } from '../../../common/zod/openapi';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { BoolSchema, IntSchema } from '../../../common/zod';
-import { fallbackEnum } from '../../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 
 export const OPEN_API_TAG_TYPES = ['system', 'custom'] as const;
-export const OpenApiTagTypeSchema = fallbackEnum(OPEN_API_TAG_TYPES, 'custom');
+export const OpenApiTagTypeWriteSchema = strictEnum(OPEN_API_TAG_TYPES, {
+  reason: '创建 API Key 标签写契约强校验，拒绝写入非法标签类型'
+});
+export const OpenApiTagTypeReadSchema = fallbackEnum(OPEN_API_TAG_TYPES);
 
 export const OpenApiTagSchema = z.object({
   _id: ObjectIdSchema.meta({
@@ -16,9 +19,10 @@ export const OpenApiTagSchema = z.object({
     example: '客户 A',
     description: '标签名称'
   }),
-  type: OpenApiTagTypeSchema.meta({
+  type: OpenApiTagTypeReadSchema.meta({
     example: 'custom',
-    description: '标签类型；system 仅用于兼容历史数据，新标签均为 custom'
+    description:
+      '标签类型；system 仅用于兼容历史数据，新标签均为 custom，未知跨版本类型回退为 unknown'
   }),
   order: z.number().meta({
     example: 10,
