@@ -21,7 +21,8 @@ describe('validateSystemMigrationRegistry', () => {
         id: '20261208_cleanup_invalid_models_and_init_issues',
         version: '4.18.0',
         independent: true,
-        blockStartup: false
+        blockStartup: false,
+        requiresLegacyMongo: true
       },
       {
         id: '20261209_cleanup_mongo_indexes',

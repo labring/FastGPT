@@ -99,6 +99,7 @@ export const systemMigrations = [
   {
     id: '20261208_cleanup_invalid_models_and_init_issues',
     version: '4.18.0',
+    requiresLegacyMongo: true,
     blockStartup: false,
     independent: true,
     nameKey: i18nT(
