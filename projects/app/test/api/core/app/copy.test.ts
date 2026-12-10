@@ -1,6 +1,8 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import * as copyapi from '@/pages/api/core/app/copy';
 import * as createapi from '@/pages/api/core/app/create';
+import * as disconnectapi from '@/pages/api/core/app/mcpTools/oauth/disconnect';
+import * as resetapi from '@/pages/api/core/app/mcpTools/oauth/client/reset';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { configureAgentQuota } from './quotaTestUtils';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -26,13 +28,13 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import { encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppDraftVersion } from '@fastgpt/service/core/app/version/controller';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import {
@@ -429,7 +431,7 @@ describe('Copy', () => {
           type === AppTypeEnum.mcpToolSet
             ? copiedVersion?.nodes[0].toolConfig?.mcpToolSet
             : copiedVersion?.nodes[0].toolConfig?.httpToolSet;
-        expect(toolSet?.toolList[0]).toMatchObject({
+        expect(toolSet?.toolList?.[0]).toMatchObject({
           name: 'search',
           description: 'Search',
           inputSchema: JSON.stringify(inputSchema)
@@ -447,6 +449,118 @@ describe('Copy', () => {
       expect(await MongoApp.countDocuments({ teamId: owner.teamId, type })).toBe(1000);
     }
   );
+
+  it('retains OAuth credentials for a same-team MCP toolset copy', async () => {
+    const { owner } = await getFakeUsers(1);
+    const tokenSecret = {
+      access_token: encryptSecretValue({ value: 'copy-access-token' }),
+      refresh_token: encryptSecretValue({ value: 'copy-refresh-token' })
+    };
+    const clientSecret = encryptSecretValue({ value: 'copy-client-secret' });
+    const sourceId = await createapi.onCreateApp({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'oauth toolset',
+      type: AppTypeEnum.mcpToolSet,
+      nodes: [
+        getMCPToolSetRuntimeNode({
+          url: 'https://mcp.example.com',
+          toolList: [],
+          authMode: 'oauth',
+          oauth: {
+            schemaVersion: 1,
+            clientMode: 'auto',
+            clientSource: 'dcr',
+            credentialSeq: 4,
+            authorizationSeq: 0,
+            resource: 'https://mcp.example.com',
+            server: {
+              issuer: 'https://as.example.com',
+              authorizationEndpoint: 'https://as.example.com/authorize',
+              tokenEndpoint: 'https://as.example.com/token',
+              source: 'discovered',
+              fetchedAt: 1
+            },
+            token: { secret: tokenSecret, expiresAt: 0, obtainedAt: 1 },
+            client: {
+              clientId: 'client-id',
+              tokenEndpointAuthMethod: 'client_secret_post',
+              clientSecret
+            }
+          }
+        })
+      ]
+    });
+
+    const copied = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
+      copyapi.default,
+      { auth: owner, body: { appId: sourceId } }
+    );
+    expect(copied.code).toBe(200);
+
+    const copiedAgain = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
+      copyapi.default,
+      { auth: owner, body: { appId: copied.data?.appId } }
+    );
+    expect(copiedAgain.code).toBe(200);
+    const copiedAgainVersion = await MongoAppVersion.findOne({
+      appId: copiedAgain.data?.appId,
+      isPublish: true
+    }).lean();
+    const copiedAgainToolSet = copiedAgainVersion?.nodes[0].toolConfig?.mcpToolSet;
+    if (!copiedAgainToolSet || !('oauth' in copiedAgainToolSet)) throw new Error('Missing MCP OAuth');
+    expect(copiedAgainToolSet.oauth).toMatchObject({
+      credentialOwner: {
+        appId: sourceId,
+        nodeId: expect.any(String),
+        resource: 'https://mcp.example.com'
+      }
+    });
+
+    const copiedVersion = await MongoAppVersion.findOne({
+      appId: copied.data?.appId,
+      isPublish: true
+    }).lean();
+    const copiedMcpToolSet = copiedVersion?.nodes[0].toolConfig?.mcpToolSet;
+    if (!copiedMcpToolSet || !('oauth' in copiedMcpToolSet)) throw new Error('Missing MCP OAuth');
+    expect(copiedMcpToolSet.oauth).toMatchObject({
+      schemaVersion: 1,
+      resource: 'https://mcp.example.com',
+      credentialOwner: {
+        appId: sourceId,
+        nodeId: expect.any(String),
+        resource: 'https://mcp.example.com'
+      }
+    });
+    expect(copiedMcpToolSet.oauth).not.toHaveProperty('token');
+    expect(copiedMcpToolSet.oauth).not.toHaveProperty('client');
+
+    const copiedNodeId = copiedVersion?.nodes[0].nodeId;
+    expect(copiedNodeId).toEqual(expect.any(String));
+    const disconnect = await Call(disconnectapi.default, {
+      auth: owner,
+      body: { appId: copied.data?.appId, nodeId: copiedNodeId, confirm: true }
+    });
+    expect(disconnect.code).toBe(200);
+
+    const reset = await Call(resetapi.default, {
+      auth: owner,
+      body: { appId: copied.data?.appId, nodeId: copiedNodeId, confirm: true }
+    });
+    expect(reset.code).toBe(200);
+
+    const sourceVersionAfterCopyActions = await MongoAppVersion.findOne({
+      appId: sourceId,
+      isPublish: true
+    }).lean();
+    const sourceMcpToolSet = sourceVersionAfterCopyActions?.nodes[0].toolConfig?.mcpToolSet;
+    if (!sourceMcpToolSet || !('oauth' in sourceMcpToolSet)) throw new Error('Missing MCP OAuth');
+    expect(sourceMcpToolSet.oauth).toMatchObject({
+      token: { secret: tokenSecret },
+      client: { clientId: 'client-id', clientSecret },
+      resource: 'https://mcp.example.com'
+    });
+  });
 
   it.each([AppTypeEnum.folder, AppTypeEnum.toolFolder])(
     'uses the folder quota when copying %s even when the Agent quota is full',

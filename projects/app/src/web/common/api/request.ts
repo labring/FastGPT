@@ -36,6 +36,11 @@ type ConfigType = {
   maxQuantity?: number; // The maximum number of simultaneous requests, usually used to cancel old requests
   withCredentials?: boolean;
   dataAsBody?: boolean;
+  /**
+   * 跳过 `{code,data}` 解包，直接返回响应体（如 MCP OAuth 路由的裸 schema 响应）。
+   * 错误响应仍走统一错误处理。
+   */
+  rawResponse?: boolean;
   // 仅复用内容相同的进行中请求；请求结束后不会缓存结果。
   deduplicate?: boolean;
 };
@@ -96,7 +101,10 @@ function getDeduplicatedRequestKey({
   method: Method;
   url: string;
   data: unknown;
-  config: Pick<ConfigType, 'headers' | 'timeout' | 'withCredentials' | 'dataAsBody'>;
+  config: Pick<
+    ConfigType,
+    'headers' | 'timeout' | 'withCredentials' | 'dataAsBody' | 'rawResponse'
+  >;
 }) {
   return stringifyRequestData({ method: method.toUpperCase(), url, data, config });
 }
@@ -273,7 +281,15 @@ instance.interceptors.response.use(responseSuccess, (err) => Promise.reject(err)
 function request({
   url,
   data = {},
-  config: { cancelToken, maxQuantity, withCredentials, dataAsBody, deduplicate, ...config } = {},
+  config: {
+    cancelToken,
+    maxQuantity,
+    withCredentials,
+    dataAsBody,
+    deduplicate,
+    rawResponse,
+    ...config
+  } = {},
   method
 }: {
   url: string;
@@ -303,7 +319,13 @@ function request({
           method,
           url,
           data,
-          config: { headers: config.headers, timeout: config.timeout, withCredentials, dataAsBody }
+          config: {
+            headers: config.headers,
+            timeout: config.timeout,
+            withCredentials,
+            dataAsBody,
+            rawResponse
+          }
         })
       : undefined;
   const existingRequest = deduplicatedRequestKey
@@ -335,7 +357,7 @@ function request({
         withCredentials,
         ...requestConfig
       })
-      .then((res) => checkRes(res.data));
+      .then((res) => (rawResponse ? res.data : checkRes(res.data)));
   };
 
   const perform = async () => {

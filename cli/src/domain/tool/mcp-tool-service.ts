@@ -10,6 +10,7 @@ import {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import {
   CreateMcpToolsBodySchema,
+  McpToolsCreateFieldsSchema,
   GetMcpChildrenQuerySchema,
   GetMcpToolsBodySchema,
   RunMcpToolBodySchema,
@@ -231,7 +232,7 @@ export function createMcpToolService(): McpToolService {
 
       // 先校验基础创建参数；未传 toolList 时在 dry-run 阶段用空数组占位校验结构，实际执行时自动调 getTools 解析。
       // 未显式传 avatar 时补齐默认图标，避免旧版服务端 getChildren 校验 avatar: string 报错。
-      const previewBody = CreateMcpToolsBodySchema.parse({
+      const previewFields = {
         name,
         url,
         avatar: input.avatar ?? 'core/app/type/mcpToolsFill',
@@ -240,9 +241,11 @@ export function createMcpToolService(): McpToolService {
         ...(input.inheritPermission !== undefined
           ? { inheritPermission: input.inheritPermission }
           : {}),
-        ...(normalizedHeaders !== undefined ? { headerSecret: normalizedHeaders } : {}),
-        toolList: autoParseTools ? [] : input.toolList
-      });
+        ...(normalizedHeaders !== undefined ? { headerSecret: normalizedHeaders } : {})
+      };
+      const previewBody = autoParseTools
+        ? McpToolsCreateFieldsSchema.parse(previewFields)
+        : CreateMcpToolsBodySchema.parse({ ...previewFields, toolList: input.toolList });
 
       if (dryRun) {
         return createDryRunResult({

@@ -21,6 +21,7 @@ import { pushTrack } from '../../../../../../../common/middle/tracks/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { assertMCPUrlNotInternal, getMCPChildren, MCPClient } from '../../../../../../app/mcp';
+import { withMcpOAuthRetry } from '../../../../../../app/mcpOAuth/runtime';
 import { getHTTPToolList, runHTTPTool } from '../../../../../../app/http';
 import { getAppVersionById } from '../../../../../../app/version/controller';
 import {
@@ -361,6 +362,12 @@ export const dispatchTool = async ({
 
       await assertMCPUrlNotInternal(url);
 
+      const oauthNodeId = mcpToolSet.authMode === 'oauth' ? workflow.nodes[0]?.nodeId : undefined;
+      if (mcpToolSet.authMode === 'oauth' && !oauthNodeId) {
+        // OAuth 模式没有节点上下文会退化成无鉴权请求，必须 fail fast。
+        return Promise.reject('MCP OAuth tool set is missing the workflow node context (nodeId)');
+      }
+
       const mcpClient = new MCPClient({
         url,
         headers: getSecretValue({
@@ -370,11 +377,26 @@ export const dispatchTool = async ({
       });
 
       const mcpRace = await raceWithAbortSignal(
-        mcpClient.toolCall({
-          toolName,
-          params,
-          signal: stopSignal
-        }),
+        oauthNodeId
+          ? withMcpOAuthRetry({
+              appId: parentId,
+              nodeId: String(oauthNodeId),
+              run: async (headers) => {
+                // OAuth 分支每次尝试都是临时 client，调用后必须关闭传输。
+                const oauthClient = new MCPClient({ url, headers });
+                return oauthClient.toolCall({
+                  toolName,
+                  params,
+                  closeConnection: true,
+                  signal: stopSignal
+                });
+              }
+            })
+          : mcpClient.toolCall({
+              toolName,
+              params,
+              signal: stopSignal
+            }),
         stopSignal
       );
       if (mcpRace.aborted || isStopping()) {
