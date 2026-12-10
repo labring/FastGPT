@@ -815,14 +815,14 @@ export class DatasetDataIndexOperation {
               id: String(sourceData.id),
               oldVectorId: targetIndex.dataId,
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              expectedUpdateTime: synonymContext ? (sourceData.updateTime ?? null) : undefined,
               updateTime: now,
               tx
             })
           : await datasetDataRepo.prependCustomIndex({
               id: String(sourceData.id),
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              expectedUpdateTime: synonymContext ? (sourceData.updateTime ?? null) : undefined,
               updateTime: now,
               tx
             });

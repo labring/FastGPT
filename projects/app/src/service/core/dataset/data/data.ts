@@ -425,12 +425,12 @@ export class DatasetDataOperation {
             ...(nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '')
               ? {
                   history: [
-                    { q: mongoData.q, a: mongoData.a, updateTime },
+                    { q: mongoData.q, a: mongoData.a, updateTime: updateTime ?? null },
                     ...(mongoData.history?.slice(0, 9) ?? [])
                   ]
                 }
               : {}),
-            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
+            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime ?? null } : {}),
             ...(isFailed || isDocumentTraining
               ? { expectedIndexStatus: mongoData.indexStatus }
               : {}),
@@ -773,7 +773,7 @@ export class DatasetDataOperation {
                   {
                     q: mongoData.q,
                     a: mongoData.a,
-                    updateTime
+                    updateTime: updateTime ?? null
                   },
                   ...(mongoData.history?.slice(0, 9) || [])
                 ]
@@ -781,7 +781,7 @@ export class DatasetDataOperation {
             : {}),
           replaceAllIndexes: isFailed,
           nextIndexes,
-          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
+          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime ?? null } : {}),
           ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
           ...(isDocumentTraining ? { requireIndexError: true } : {}),
           ...(synonymContext || isFailed

@@ -1005,6 +1005,130 @@ describe('Dataset data service', () => {
       );
     });
 
+    it('commits failed manual repair and synonym CAS with explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
+      const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+      try {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data: failedData } = await createMongoData({
+          q: 'failed old q',
+          a: 'failed old a'
+        });
+        await updateOneDatasetDataDoc(
+          { _id: failedData._id },
+          {
+            $set: {
+              updateTime: null,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexError: true,
+              indexErrorMsg: 'old error'
+            }
+          }
+        );
+
+        await updateDatasetDataByIndexes({
+          dataId: String(failedData._id),
+          q: 'repaired q',
+          a: 'repaired a',
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'repaired custom' }],
+          model: embeddingModel
+        });
+
+        const repairedDoc = await findDatasetDataDocById(failedData._id);
+        expect(repairedDoc?.q).toBe('repaired q');
+        expect(repairedDoc?.a).toBe('repaired a');
+        expect(repairedDoc?.indexError).toBeUndefined();
+        expect(repairedDoc?.history?.[0]).toEqual(
+          expect.objectContaining({
+            q: 'failed old q',
+            a: 'failed old a',
+            updateTime: null
+          })
+        );
+
+        // 失败修复路径并发改写 updateTime 为 BSON Date 时也应拒绝
+        const { data: failedRaceData } = await createMongoData({ q: 'failed race q' });
+        await updateOneDatasetDataDoc(
+          { _id: failedRaceData._id },
+          {
+            $set: {
+              updateTime: null,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexError: true,
+              indexErrorMsg: 'old error'
+            }
+          }
+        );
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await updateOneDatasetDataDoc(
+            { _id: failedRaceData._id },
+            {
+              $set: {
+                q: 'concurrent failed repair',
+                updateTime: new Date('2025-03-01T00:00:00.000Z')
+              }
+            }
+          );
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+        await expect(
+          updateDatasetDataByIndexes({
+            dataId: String(failedRaceData._id),
+            q: 'stale failed repair',
+            indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'stale failed custom' }],
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(failedRaceData._id))?.q).toBe(
+          'concurrent failed repair'
+        );
+
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+        const { root, dataset, data: synonymData } = await createMongoData({ q: 'synonym null q' });
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            version: 1,
+            enabled: true,
+            schemaVersion: DatasetSynonymSchemaVersion
+          }
+        });
+        await updateOneDatasetDataDoc({ _id: synonymData._id }, { $set: { updateTime: null } });
+        await updateDatasetDataByIndexes({
+          dataId: String(synonymData._id),
+          q: 'synonym null updated',
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'synonym updated index' }],
+          model: embeddingModel
+        });
+        expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('synonym null updated');
+
+        const { data: synonymRaceData } = await createMongoData({ q: 'synonym race null q' });
+        await updateOneDatasetDataDoc({ _id: synonymRaceData._id }, { $set: { updateTime: null } });
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await updateOneDatasetDataDoc(
+            { _id: synonymRaceData._id },
+            { $set: { q: 'concurrent edit', updateTime: new Date('2025-03-01T00:00:00.000Z') } }
+          );
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+
+        await expect(
+          updateDatasetDataByIndexes({
+            dataId: String(synonymRaceData._id),
+            q: 'stale update',
+            indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'stale index' }],
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(synonymRaceData._id))?.q).toBe('concurrent edit');
+        expect(mockVectorDelete).toHaveBeenCalledWith(
+          expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
+        );
+      } finally {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+      }
+    });
+
     it('should reject invalid update-by-indexes requests', async () => {
       const { data } = await createMongoData();
 
@@ -1918,6 +2042,140 @@ describe('Dataset data service', () => {
       );
       // 刷新微任务队列，确认写后通知失败不会冒泡为 unhandledRejection。
       await Promise.resolve();
+    });
+
+    it('commits failed system index repair and synonym CAS with explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
+      const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+      try {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data: failedData } = await createMongoData({
+          q: 'failed sys old q',
+          a: 'failed sys old a'
+        });
+        await updateOneDatasetDataDoc(
+          { _id: failedData._id },
+          {
+            $set: {
+              updateTime: null,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexError: true,
+              indexErrorMsg: 'sys error'
+            }
+          }
+        );
+
+        await updateDatasetDataSystemIndexes({
+          dataId: String(failedData._id),
+          q: 'repaired sys q',
+          a: 'repaired sys a',
+          model: embeddingModel
+        });
+
+        const repairedDoc = await findDatasetDataDocById(failedData._id);
+        expect(repairedDoc?.q).toBe('repaired sys q');
+        expect(repairedDoc?.a).toBe('repaired sys a');
+        expect(repairedDoc?.indexError).toBeUndefined();
+        expect(repairedDoc?.history?.[0]).toEqual(
+          expect.objectContaining({
+            q: 'failed sys old q',
+            a: 'failed sys old a',
+            updateTime: null
+          })
+        );
+
+        // 系统索引失败修复并发改写 updateTime 为 BSON Date 时也应拒绝
+        const { data: failedRaceData } = await createMongoData({ q: 'failed sys race q' });
+        await updateOneDatasetDataDoc(
+          { _id: failedRaceData._id },
+          {
+            $set: {
+              updateTime: null,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexError: true,
+              indexErrorMsg: 'sys error'
+            }
+          }
+        );
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await updateOneDatasetDataDoc(
+            { _id: failedRaceData._id },
+            {
+              $set: {
+                q: 'concurrent failed sys edit',
+                updateTime: new Date('2025-03-01T00:00:00.000Z')
+              }
+            }
+          );
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+        await expect(
+          updateDatasetDataSystemIndexes({
+            dataId: String(failedRaceData._id),
+            q: 'stale failed sys',
+            a: '',
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(failedRaceData._id))?.q).toBe(
+          'concurrent failed sys edit'
+        );
+
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+        const {
+          root,
+          dataset,
+          data: synonymData
+        } = await createMongoData({
+          q: 'sys synonym null q'
+        });
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            version: 1,
+            enabled: true,
+            schemaVersion: DatasetSynonymSchemaVersion
+          }
+        });
+        await updateOneDatasetDataDoc({ _id: synonymData._id }, { $set: { updateTime: null } });
+        await updateDatasetDataSystemIndexes({
+          dataId: String(synonymData._id),
+          q: 'sys synonym updated',
+          a: '',
+          model: embeddingModel
+        });
+        expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('sys synonym updated');
+
+        const { data: synonymRaceData } = await createMongoData({ q: 'sys synonym race null q' });
+        await updateOneDatasetDataDoc({ _id: synonymRaceData._id }, { $set: { updateTime: null } });
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await updateOneDatasetDataDoc(
+            { _id: synonymRaceData._id },
+            {
+              $set: {
+                q: 'concurrent sys edit',
+                updateTime: new Date('2025-03-01T00:00:00.000Z')
+              }
+            }
+          );
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+
+        await expect(
+          updateDatasetDataSystemIndexes({
+            dataId: String(synonymRaceData._id),
+            q: 'stale sys update',
+            a: '',
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(synonymRaceData._id))?.q).toBe('concurrent sys edit');
+        expect(mockVectorDelete).toHaveBeenCalledWith(
+          expect.objectContaining({ idList: ['id_1'] })
+        );
+      } finally {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+      }
     });
   });
 

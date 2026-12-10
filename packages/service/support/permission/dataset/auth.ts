@@ -385,7 +385,7 @@ export async function authDatasetData({
   const data: DatasetDataItemType = {
     id: String(datasetData._id),
     teamId: String(datasetData.teamId),
-    updateTime: datasetData.updateTime,
+    updateTime: datasetData.updateTime ?? new Date(0),
     q: datasetData.q,
     a: datasetData.a,
     imageId: datasetData.imageId,

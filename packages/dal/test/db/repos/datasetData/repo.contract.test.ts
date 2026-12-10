@@ -423,6 +423,241 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ).toBe(0);
   });
 
+  it('keeps undefined updateTime on findById for null while preserving display fallbacks and CAS across all 4 write paths', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const insertNullUpdateTimeDoc = async (suffix: string, indexStatus?: string) => {
+      const id = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: datasetDataMongoCollection.name,
+        row: {
+          _id: id,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          q: `legacy q ${suffix}`,
+          a: `legacy a ${suffix}`,
+          indexes: [
+            {
+              type: DatasetDataIndexTypeEnum.custom,
+              dataId: `vec-${suffix}`,
+              text: `legacy index ${suffix}`
+            }
+          ],
+          updateTime: null,
+          ...(indexStatus ? { indexStatus, indexError: true } : {})
+        }
+      });
+      return id.toHexString();
+    };
+
+    const readId = await readOrInsert();
+    async function readOrInsert() {
+      return insertNullUpdateTimeDoc('display');
+    }
+    const fullSnap = await repo.findById({ id: readId });
+    expect(fullSnap).not.toBeNull();
+    expect(fullSnap?.updateTime).toBeUndefined();
+    expect('updateTime' in fullSnap!).toBe(false);
+
+    const [recallItem] = await repo.findRecallItemsByVectorIds({
+      teamId,
+      datasetIds: [datasetId],
+      collectionIds: [collectionId],
+      vectorIds: ['vec-display']
+    });
+    expect(recallItem?.updateTime).toEqual(new Date(0));
+
+    const [quoteItem] = await repo.findQuoteItemsByIds({
+      ids: [readId],
+      collectionIds: [collectionId]
+    });
+    expect(quoteItem?.updateTime).toEqual(new Date(0));
+
+    const [synonymItem] = await repo.findSynonymSnapshotsByIds({
+      teamId,
+      datasetIds: [datasetId],
+      ids: [readId]
+    });
+    expect(synonymItem?.updateTime).toEqual(new Date(0));
+
+    // 1. updateContentAndIndexes: null CAS + history(updateTime: null) 成功，并发写成 BSON Date 后拒绝
+    const contentOkId = await insertNullUpdateTimeDoc(
+      'content-ok',
+      DatasetDataIndexStageEnum.index
+    );
+    const contentOkSnap = await repo.findById({ id: contentOkId });
+    expect(contentOkSnap?.updateTime).toBeUndefined();
+    expect(
+      await repo.updateContentAndIndexes({
+        id: contentOkId,
+        q: 'updated content q',
+        a: 'updated content a',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-c-ok', text: 'updated' }],
+        history: [
+          {
+            q: contentOkSnap!.q,
+            a: contentOkSnap!.a,
+            updateTime: contentOkSnap!.updateTime ?? null
+          }
+        ],
+        expectedUpdateTime: contentOkSnap!.updateTime ?? null,
+        expectedIndexStatus: contentOkSnap!.indexStatus,
+        expectedIndexErrorMode: 'error',
+        synonymVersion: 0,
+        clearSynonymRebuildingVersion: true,
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+    const contentAfter = await repo.findById({ id: contentOkId });
+    expect(contentAfter?.history).toEqual([
+      { q: 'legacy q content-ok', a: 'legacy a content-ok', updateTime: new Date(0) }
+    ]);
+
+    const contentRaceId = await insertNullUpdateTimeDoc('content-race');
+    const contentRaceSnap = await repo.findById({ id: contentRaceId });
+    expect(
+      await repo.updateContentAndIndexes({
+        id: contentRaceId,
+        q: 'concurrent writer',
+        a: '',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-c-r1', text: 'r1' }],
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateContentAndIndexes({
+        id: contentRaceId,
+        q: 'stale writer',
+        a: '',
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-c-r2', text: 'r2' }],
+        expectedUpdateTime: contentRaceSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:01:00.000Z')
+      })
+    ).toBe(0);
+
+    // 2. updateSystemIndexesAndContent: null CAS + history(updateTime: null) 成功，并发写成 BSON Date 后拒绝
+    const sysOkId = await insertNullUpdateTimeDoc('sys-ok', DatasetDataIndexStageEnum.index);
+    const sysOkSnap = await repo.findById({ id: sysOkId });
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: sysOkId,
+        q: 'updated sys q',
+        a: 'updated sys a',
+        history: [{ q: sysOkSnap!.q, a: sysOkSnap!.a, updateTime: sysOkSnap!.updateTime ?? null }],
+        replaceAllIndexes: true,
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-s-ok', text: 'sys' }],
+        expectedUpdateTime: sysOkSnap!.updateTime ?? null,
+        expectedIndexStatus: sysOkSnap!.indexStatus,
+        synonymVersion: 0,
+        clearSynonymRebuildingVersion: true,
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+
+    const sysRaceId = await insertNullUpdateTimeDoc('sys-race');
+    const sysRaceSnap = await repo.findById({ id: sysRaceId });
+    expect(
+      await repo.prependCustomIndex({
+        id: sysRaceId,
+        newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-s-r0', text: 'r0' },
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: sysRaceId,
+        q: 'stale sys q',
+        a: 'stale sys a',
+        replaceAllIndexes: false,
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-s-r1', text: 'r1' }],
+        expectedUpdateTime: sysRaceSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:01:00.000Z')
+      })
+    ).toBe(0);
+
+    // 3. replaceCustomIndex: null CAS 成功，并发写成 BSON Date 后拒绝
+    const replaceOkId = await insertNullUpdateTimeDoc('replace-ok');
+    const replaceOkSnap = await repo.findById({ id: replaceOkId });
+    expect(
+      await repo.replaceCustomIndex({
+        id: replaceOkId,
+        oldVectorId: 'vec-replace-ok',
+        newIndex: {
+          type: DatasetDataIndexTypeEnum.custom,
+          dataId: 'vec-replace-new',
+          text: 'replaced'
+        },
+        expectedUpdateTime: replaceOkSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+
+    const replaceRaceId = await insertNullUpdateTimeDoc('replace-race');
+    const replaceRaceSnap = await repo.findById({ id: replaceRaceId });
+    expect(
+      await repo.prependCustomIndex({
+        id: replaceRaceId,
+        newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-rr-1', text: 'concurrent' },
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.replaceCustomIndex({
+        id: replaceRaceId,
+        oldVectorId: 'vec-replace-race',
+        newIndex: {
+          type: DatasetDataIndexTypeEnum.custom,
+          dataId: 'vec-rr-2',
+          text: 'stale replace'
+        },
+        expectedUpdateTime: replaceRaceSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:01:00.000Z')
+      })
+    ).toBe(0);
+
+    // 4. prependCustomIndex: null CAS 成功，并发写成 BSON Date 后拒绝
+    const prependOkId = await insertNullUpdateTimeDoc('prepend-ok');
+    const prependOkSnap = await repo.findById({ id: prependOkId });
+    expect(
+      await repo.prependCustomIndex({
+        id: prependOkId,
+        newIndex: {
+          type: DatasetDataIndexTypeEnum.custom,
+          dataId: 'vec-prepend-new',
+          text: 'prepended'
+        },
+        expectedUpdateTime: prependOkSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+
+    const prependRaceId = await insertNullUpdateTimeDoc('prepend-race');
+    const prependRaceSnap = await repo.findById({ id: prependRaceId });
+    expect(
+      await repo.prependCustomIndex({
+        id: prependRaceId,
+        newIndex: { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-pr-1', text: 'concurrent' },
+        updateTime: new Date('2025-03-01T00:00:00.000Z')
+      })
+    ).toBe(1);
+    expect(
+      await repo.prependCustomIndex({
+        id: prependRaceId,
+        newIndex: {
+          type: DatasetDataIndexTypeEnum.custom,
+          dataId: 'vec-pr-2',
+          text: 'stale prepend'
+        },
+        expectedUpdateTime: prependRaceSnap!.updateTime ?? null,
+        updateTime: new Date('2025-03-01T00:01:00.000Z')
+      })
+    ).toBe(0);
+  });
+
   it('supports chunked > MAX_MONGO_INSERT_CHUNK_SIZE reads across $in query paths', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -732,10 +967,10 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       id: item._id,
       q: '$new literal question',
       a: '$new literal answer',
-      history: [{ q: snapBefore!.q, a: snapBefore!.a, updateTime: snapBefore!.updateTime }],
+      history: [{ q: snapBefore!.q, a: snapBefore!.a, updateTime: snapBefore!.updateTime ?? null }],
       replaceAllIndexes: false,
       nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-sys', text: '$sys' }],
-      expectedUpdateTime: snapBefore!.updateTime,
+      expectedUpdateTime: snapBefore!.updateTime ?? null,
       expectedIndexStatus: snapBefore!.indexStatus,
       requireIndexError: true,
       updateTime: new Date()

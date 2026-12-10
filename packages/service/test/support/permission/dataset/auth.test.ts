@@ -969,5 +969,6 @@ describe('authDatasetData imageId signing binding', () => {
 
     expect(result.datasetData.teamId).toBe(String(teamObjectId));
     expect(typeof result.datasetData.teamId).toBe('string');
+    expect(result.datasetData.updateTime).toEqual(new Date(0));
   });
 });

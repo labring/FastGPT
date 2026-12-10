@@ -1223,6 +1223,93 @@ describe('DatasetDataIndexOperation', () => {
       });
     });
 
+    it('commits prepend and replace custom index with synonym CAS on explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
+      const { root, dataset, data, dataItem } = await createData();
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
+      });
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      const nullUpdateItem: DatasetDataItemType = { ...dataItem, updateTime: new Date(0) };
+
+      const created = await createDatasetDataIndex({
+        data: nullUpdateItem,
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'null updateTime prepend',
+        model: embeddingModel
+      });
+      expect(created.index.text).toBe('null updateTime prepend');
+      expect((await findDatasetDataDocById(data._id))?.indexes[0]?.text).toBe(
+        'null updateTime prepend'
+      );
+
+      // 重置 updateTime 为 null，验证 replaceCustomIndex 成功后再测并发写成 BSON Date 拒绝
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      const replaced = await updateDatasetDataIndex({
+        data: nullUpdateItem,
+        indexDataId: 'custom_old',
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'null updateTime replace',
+        model: embeddingModel
+      });
+      expect(replaced.index.text).toBe('null updateTime replace');
+      expect((await findDatasetDataDocById(data._id))?.indexes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: 'null updateTime replace' })])
+      );
+
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          {
+            $set: { q: 'concurrent prepend edit', updateTime: new Date('2025-03-01T00:00:00.000Z') }
+          }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        createDatasetDataIndex({
+          data: nullUpdateItem,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'stale prepend',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(mockVectorDelete).toHaveBeenCalledWith({
+        teamId: String(dataItem.teamId),
+        idList: ['id_1']
+      });
+
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          {
+            $set: { q: 'concurrent replace edit', updateTime: new Date('2025-03-01T00:00:00.000Z') }
+          }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        updateDatasetDataIndex({
+          data: nullUpdateItem,
+          indexDataId: replaced.index.dataId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'stale replace',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(mockVectorDelete).toHaveBeenCalledWith({
+        teamId: String(dataItem.teamId),
+        idList: ['id_1']
+      });
+    });
+
     it('should allow manually updating generated non-protected index types', async () => {
       const editableTypes = [
         DatasetDataIndexTypeEnum.summary,

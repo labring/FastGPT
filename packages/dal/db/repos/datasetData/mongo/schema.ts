@@ -18,7 +18,7 @@ export const DatasetDataCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetDatas
 export type DatasetDataHistoryMongoDoc = {
   q?: string | null;
   a?: string | null;
-  updateTime: Date;
+  updateTime?: Date | null;
 };
 
 export type DatasetDataIndexMongoDoc = {

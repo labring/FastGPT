@@ -24,7 +24,8 @@ import {
   clampQueryLimit,
   dedupeNonEmptyStrings,
   nullishToDefault,
-  omitUndefinedFields
+  omitUndefinedFields,
+  PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
@@ -429,7 +430,7 @@ const buildChatTimeWindowFilter = ({
 const buildExpectedUpdateTimeFilter = (
   expectedUpdateTime: Date | null
 ): FilterQuery<DatasetDataMongoDoc> => ({
-  updateTime: expectedUpdateTime
+  updateTime: expectedUpdateTime === null ? null : PersistedDateSchema.parse(expectedUpdateTime)
 });
 
 /** DatasetData MongoDB 领域仓储实现（Phase 1A 单库实现）。 */
@@ -2405,7 +2406,7 @@ export class MongoDatasetDataRepository
     metadata?: Record<string, unknown>;
     imageDescMap?: Record<string, string>;
     history?: readonly DatasetDataHistoryWriteInput[];
-    expectedUpdateTime?: Date;
+    expectedUpdateTime?: Date | null;
     expectedIndexStatus?: string;
     expectedIndexErrorMode?: 'error' | 'notError';
     synonymVersion?: number;
@@ -2523,7 +2524,7 @@ export class MongoDatasetDataRepository
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
-    expectedUpdateTime?: Date;
+    expectedUpdateTime?: Date | null;
     expectedIndexStatus?: string;
     requireIndexError?: boolean;
     synonymVersion?: number;
@@ -2591,7 +2592,7 @@ export class MongoDatasetDataRepository
     id: string;
     oldVectorId: string;
     newIndex: DatasetDataIndexItemWriteInput;
-    expectedUpdateTime?: Date;
+    expectedUpdateTime?: Date | null;
     updateTime?: Date;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
@@ -2627,7 +2628,7 @@ export class MongoDatasetDataRepository
   }: {
     id: string;
     newIndex: DatasetDataIndexItemWriteInput;
-    expectedUpdateTime?: Date;
+    expectedUpdateTime?: Date | null;
     updateTime?: Date;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);

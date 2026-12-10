@@ -163,7 +163,7 @@ const DatasetDataBaseReadSchema = z.object({
   indexes: TolerantIndexesReadSchema,
   draftIndexes: TolerantDraftIndexesReadSchema,
   createTime: OptionalTolerantPersistedDateSchema,
-  updateTime: TolerantPersistedDateWithFallbackSchema,
+  updateTime: OptionalTolerantPersistedDateSchema,
   chunkIndex: nullishToDefault(z.number(), 0),
   indexStatus: DatasetDataStoredIndexStatusReadSchema,
   indexError: optionalNullToUndefined(z.boolean()),
@@ -181,7 +181,6 @@ export const DatasetDataReadSchema = DatasetDataBaseReadSchema.transform((row) =
   collectionId: row.collectionId,
   q: row.q,
   indexes: row.indexes,
-  updateTime: row.updateTime,
   chunkIndex: row.chunkIndex,
   ...omitUndefinedFields({
     a: row.a,
@@ -191,6 +190,7 @@ export const DatasetDataReadSchema = DatasetDataBaseReadSchema.transform((row) =
     history: row.history,
     draftIndexes: row.draftIndexes,
     createTime: row.createTime,
+    updateTime: row.updateTime,
     indexStatus: row.indexStatus,
     indexError: row.indexError,
     indexErrorMsg: row.indexErrorMsg,
@@ -225,23 +225,20 @@ export const DatasetDataRebuildSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   teamId: true,
   datasetId: true,
   collectionId: true,
+  updateTime: true,
   indexes: true,
   synonymVersion: true
-})
-  .extend({
-    updateTime: OptionalTolerantPersistedDateSchema
+}).transform((row) => ({
+  _id: row._id,
+  teamId: row.teamId,
+  datasetId: row.datasetId,
+  collectionId: row.collectionId,
+  indexes: row.indexes,
+  ...omitUndefinedFields({
+    updateTime: row.updateTime,
+    synonymVersion: row.synonymVersion
   })
-  .transform((row) => ({
-    _id: row._id,
-    teamId: row.teamId,
-    datasetId: row.datasetId,
-    collectionId: row.collectionId,
-    indexes: row.indexes,
-    ...omitUndefinedFields({
-      updateTime: row.updateTime,
-      synonymVersion: row.synonymVersion
-    })
-  }));
+}));
 export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema>;
 
 /** 向量与全文召回结果回表窄读模型（对应 `datasetDataSelectField`）。 */
@@ -249,7 +246,6 @@ export const DatasetDataRecallItemReadSchema = DatasetDataBaseReadSchema.pick({
   _id: true,
   datasetId: true,
   collectionId: true,
-  updateTime: true,
   q: true,
   synonymVersion: true,
   teamId: true,
@@ -259,23 +255,27 @@ export const DatasetDataRecallItemReadSchema = DatasetDataBaseReadSchema.pick({
   chunkIndex: true,
   indexes: true,
   metadata: true
-}).transform((row) => ({
-  _id: row._id,
-  datasetId: row.datasetId,
-  collectionId: row.collectionId,
-  updateTime: row.updateTime,
-  q: row.q,
-  teamId: row.teamId,
-  chunkIndex: row.chunkIndex,
-  indexes: row.indexes,
-  ...omitUndefinedFields({
-    synonymVersion: row.synonymVersion,
-    a: row.a,
-    imageId: row.imageId,
-    imageDescMap: row.imageDescMap,
-    metadata: row.metadata
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
   })
-}));
+  .transform((row) => ({
+    _id: row._id,
+    datasetId: row.datasetId,
+    collectionId: row.collectionId,
+    updateTime: row.updateTime,
+    q: row.q,
+    teamId: row.teamId,
+    chunkIndex: row.chunkIndex,
+    indexes: row.indexes,
+    ...omitUndefinedFields({
+      synonymVersion: row.synonymVersion,
+      a: row.a,
+      imageId: row.imageId,
+      imageDescMap: row.imageDescMap,
+      metadata: row.metadata
+    })
+  }));
 export type DatasetDataRecallItemDTO = z.infer<typeof DatasetDataRecallItemReadSchema>;
 
 /** 对话引用及集合引用分页窄读模型（对应 `quoteDataFieldSelector`）。 */
@@ -287,21 +287,24 @@ export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
   a: true,
   imageId: true,
   history: true,
-  updateTime: true,
   chunkIndex: true
-}).transform((row) => ({
-  _id: row._id,
-  teamId: row.teamId,
-  datasetId: row.datasetId,
-  q: row.q,
-  updateTime: row.updateTime,
-  chunkIndex: row.chunkIndex,
-  ...omitUndefinedFields({
-    a: row.a,
-    imageId: row.imageId,
-    history: row.history
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
   })
-}));
+  .transform((row) => ({
+    _id: row._id,
+    teamId: row.teamId,
+    datasetId: row.datasetId,
+    q: row.q,
+    updateTime: row.updateTime,
+    chunkIndex: row.chunkIndex,
+    ...omitUndefinedFields({
+      a: row.a,
+      imageId: row.imageId,
+      history: row.history
+    })
+  }));
 export type DatasetDataQuoteItemDTO = z.infer<typeof DatasetDataQuoteItemReadSchema>;
 
 /** 分块列表页窄读模型（对应 `data/v2/list`，缺失 `createTime` 交由上层按 ID 时间戳兜底）。 */
@@ -342,20 +345,23 @@ export const DatasetDataSynonymSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   synonymVersion: true,
   q: true,
   a: true,
-  imageDescMap: true,
-  updateTime: true
-}).transform((row) => ({
-  _id: row._id,
-  teamId: row.teamId,
-  datasetId: row.datasetId,
-  q: row.q,
-  updateTime: row.updateTime,
-  ...omitUndefinedFields({
-    synonymVersion: row.synonymVersion,
-    a: row.a,
-    imageDescMap: row.imageDescMap
+  imageDescMap: true
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
   })
-}));
+  .transform((row) => ({
+    _id: row._id,
+    teamId: row.teamId,
+    datasetId: row.datasetId,
+    q: row.q,
+    updateTime: row.updateTime,
+    ...omitUndefinedFields({
+      synonymVersion: row.synonymVersion,
+      a: row.a,
+      imageDescMap: row.imageDescMap
+    })
+  }));
 export type DatasetDataSynonymSnapshotDTO = z.infer<typeof DatasetDataSynonymSnapshotReadSchema>;
 
 /** 删除知识库/集合前的图片 key 收集窄读模型。 */
@@ -578,7 +584,7 @@ export type DatasetDataDraftIndexWriteInput = z.input<typeof DatasetDataDraftInd
 export const DatasetDataHistoryWriteSchema = z.object({
   q: z.string().optional(),
   a: z.string().optional(),
-  updateTime: PersistedDateSchema
+  updateTime: PersistedDateSchema.nullable().optional()
 });
 export type DatasetDataHistoryWriteInput = z.input<typeof DatasetDataHistoryWriteSchema>;
 
@@ -1042,7 +1048,7 @@ export type DatasetDataRepository = {
       metadata?: Record<string, unknown>;
       imageDescMap?: Record<string, string>;
       history?: readonly DatasetDataHistoryWriteInput[];
-      expectedUpdateTime?: Date;
+      expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       expectedIndexErrorMode?: 'error' | 'notError';
       synonymVersion?: number;
@@ -1070,7 +1076,7 @@ export type DatasetDataRepository = {
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];
-      expectedUpdateTime?: Date;
+      expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       requireIndexError?: boolean;
       synonymVersion?: number;
@@ -1084,7 +1090,7 @@ export type DatasetDataRepository = {
       id: string;
       oldVectorId: string;
       newIndex: DatasetDataIndexItemWriteInput;
-      expectedUpdateTime?: Date;
+      expectedUpdateTime?: Date | null;
       updateTime?: Date;
     } & DbWriteOptions
   ) => Promise<number>;
@@ -1093,7 +1099,7 @@ export type DatasetDataRepository = {
     params: {
       id: string;
       newIndex: DatasetDataIndexItemWriteInput;
-      expectedUpdateTime?: Date;
+      expectedUpdateTime?: Date | null;
       updateTime?: Date;
     } & DbWriteOptions
   ) => Promise<number>;
