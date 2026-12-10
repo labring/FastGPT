@@ -3,6 +3,10 @@ import type { DatasetModelIssueWriteInput } from '@fastgpt/dal/db/repos/dataset/
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { Types } from '@fastgpt/service/common/mongo';
+import {
+  getZodError,
+  getZodParseErrorInputSource
+} from '@fastgpt/service/common/zod/requestParseError';
 import { selectPersonalReplacement } from '@/pageComponents/model/personalReplacement';
 import issues from '@/pages/api/core/ai/model/references/issues';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
@@ -337,17 +341,19 @@ describe('GET /api/core/ai/model/references/issues', () => {
       [...select(resource.issues[2]).values()].flatMap((items) => [...items.values()])
     ).toEqual([{ from: knownId, to: 'new-llm', slot: 'vlm' }]);
 
-    const mixed = await callIssues({
+    const filtered = await callIssues({
       auth,
-      query: { ...query, statuses: 'legacy-status,disabled,invalid' }
+      query: { ...query, statuses: 'disabled,invalid' }
     });
-    expect(mixed.data.resources[0].issues.map(({ modelId }) => modelId)).toEqual([
+    expect(filtered.data.resources[0].issues.map(({ modelId }) => modelId)).toEqual([
       legacySlotId,
       knownId
     ]);
-    const unknownOnly = await callIssues({ auth, query: { ...query, statuses: 'legacy-status' } });
-    expect(unknownOnly.code).toBe(200);
-    expect(unknownOnly.data.resources).toEqual([]);
+    for (const statuses of ['disabled,legacy-status', 'legacy-status']) {
+      const invalid = await callIssues({ auth, query: { ...query, statuses } });
+      expect(getZodParseErrorInputSource(invalid.error)).toEqual({ inputSource: 'query' });
+      expect(getZodError(invalid.error)?.issues[0]?.path[0]).toBe('statuses');
+    }
   });
 
   it('keeps all slots for the dataset creator and crops the vector slot for a manager without owner bypass', async () => {

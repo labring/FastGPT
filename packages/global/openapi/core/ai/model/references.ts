@@ -10,7 +10,8 @@ import { ModelScopeEnum } from '../../../../core/ai/constants';
 import {
   datasetModelSlotValues,
   modelIssueStatuses,
-  ModelIssueStatusSchema,
+  ModelIssueStatusReadSchema,
+  ModelIssueStatusWriteSchema,
   replaceableModelTypes,
   ReplaceableModelTypeSchema,
   teamModelImpactStatuses
@@ -204,17 +205,11 @@ export const GetModelIssuesQuerySchema = z.object({
     example: 'agent',
     description: '查询类别：agent（应用与工作流）、tool（工作流插件）、dataset（知识库）'
   }),
-  statuses: queryArrayParam(
-    z
-      .array(optionalFallbackEnum(modelIssueStatuses))
-      .min(1)
-      // 仅传未知状态时保留空筛选结果，避免把有筛选条件的查询扩成全量。
-      .transform((statuses) => statuses.filter((status) => status !== undefined))
-  )
+  statuses: queryArrayParam(z.array(ModelIssueStatusWriteSchema).min(1))
     .optional()
     .meta({
       example: ['invalid', 'disabled'],
-      description: '按问题状态筛选，支持单值、逗号分隔和重复查询参数'
+      description: '按问题状态筛选，支持单值、逗号分隔和重复查询参数，未知状态返回参数错误'
     }),
   modelId: StableModelIdSchema.optional().meta({
     example: 'model-a',
@@ -231,7 +226,7 @@ export type GetModelIssuesQuery = z.infer<typeof GetModelIssuesQuerySchema>;
 
 const ModelIssueItemSchema = z.object({
   modelId: ModelIdSchema.meta({ example: 'model-a', description: '存在问题的模型 ID' }),
-  status: ModelIssueStatusSchema.meta({ example: 'invalid', description: '模型问题状态' }),
+  status: ModelIssueStatusReadSchema.meta({ example: 'invalid', description: '模型问题状态' }),
   slot: optionalFallbackEnum(datasetModelSlotValues).meta({
     example: 'agent',
     description: '知识库模型槽位'

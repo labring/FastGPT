@@ -3,6 +3,7 @@ import {
   fallbackEnum,
   optionalFallbackEnum,
   requiredFallbackEnum,
+  strictEnum,
   UNKNOWN_ENUM_VALUE
 } from '../../../common/zod/enum';
 import { ModelTypeEnum } from '../constants';
@@ -14,7 +15,10 @@ const modelAvailabilityIssueStatuses = ['disabled', 'upcoming_deprecation'] as c
 export const modelIssueStatuses = ['invalid', ...modelAvailabilityIssueStatuses] as const;
 export const teamModelImpactStatuses = [...modelAvailabilityIssueStatuses, 'active'] as const;
 export type ModelIssueStatus = (typeof modelIssueStatuses)[number];
-export const ModelIssueStatusSchema = requiredFallbackEnum(modelIssueStatuses);
+export const ModelIssueStatusReadSchema = requiredFallbackEnum(modelIssueStatuses);
+export const ModelIssueStatusWriteSchema = strictEnum(modelIssueStatuses, {
+  reason: '问题状态筛选决定返回范围，必须拒绝未知状态'
+});
 
 export const datasetModelSlotValues = ['agent', 'vlm', 'embedding'] as const;
 export type DatasetModelSlot = (typeof datasetModelSlotValues)[number];
@@ -35,7 +39,7 @@ export const AppReplaceableModelTypeSchema = optionalFallbackEnum(appReplaceable
 export const AppModelIssueSchema = z
   .object({
     modelId: z.string(),
-    status: ModelIssueStatusSchema,
+    status: ModelIssueStatusReadSchema,
     modelType: AppReplaceableModelTypeSchema
   })
   .refine(
@@ -49,7 +53,7 @@ export type AppModelIssue = Omit<z.infer<typeof AppModelIssueSchema>, 'status'> 
 
 export const DatasetModelIssueSchema = z.object({
   modelId: z.string(),
-  status: ModelIssueStatusSchema,
+  status: ModelIssueStatusReadSchema,
   slot: DatasetModelSlotSchema
 });
 export type DatasetModelIssue = Omit<z.infer<typeof DatasetModelIssueSchema>, 'status' | 'slot'> & {
