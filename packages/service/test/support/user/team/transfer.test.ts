@@ -21,7 +21,10 @@ import {
   TeamManagePermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
@@ -35,6 +38,8 @@ import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -42,7 +47,6 @@ import {
   insertResourcePermissionDocs,
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
@@ -490,18 +494,24 @@ describe('transferTeamMemberResources', () => {
     const seed = createTeamHelpers(teamA.owner.teamId);
     const otherUser = await MongoUser.create({ username: `cross-${Date.now()}`, password: 'pwd' });
     const otherTeam = await MongoTeam.create({ name: 'Other Team', ownerId: otherUser._id });
-    const otherMember = await MongoTeamMember.create({
-      teamId: otherTeam._id,
-      userId: otherUser._id,
-      name: 'Other Owner',
-      role: 'owner',
-      status: TeamMemberStatusEnum.active
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const otherMember = await teamMemberRepo.create({
+      data: {
+        teamId: String(otherTeam._id),
+        userId: String(otherUser._id),
+        name: 'Other Owner',
+        nameSortKey: buildTeamMemberNameSortKey('Other Owner'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
     const [leaving, inactive] = teamA.members;
-    await MongoTeamMember.updateOne(
-      { _id: inactive.tmbId },
-      { $set: { status: TeamMemberStatusEnum.leave } }
-    );
+    await teamMemberRepo.updateStatusByTeamAndId({
+      teamId: teamA.owner.teamId,
+      id: inactive.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
     const app = await seed.app(leaving.tmbId, 'Protected');
     const personalKey = await seed.key(leaving.tmbId, ApiKeyTypeEnum.personal, 'Protected');
     const mcpKeyRepo = injectRepo(McpKeyRepoToken);

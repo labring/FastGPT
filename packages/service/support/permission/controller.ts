@@ -15,10 +15,10 @@ import type {
   CollaboratorItemDetailType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
 import { MongoUser } from '../../support/user/schema';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 
 /**
@@ -222,7 +222,10 @@ export const getClbsInfo = async ({
 
   const [tmbInfos, orgInfos, groupInfos] = await Promise.all([
     tmbIds.length > 0
-      ? MongoTeamMember.find({ _id: { $in: tmbIds }, teamId }, '_id name avatar userId').lean()
+      ? injectRepo(TeamMemberRepoToken).listDisplaysWithUserByIds({
+          teamId: String(teamId),
+          ids: tmbIds.map(String)
+        })
       : [],
     orgIds.length > 0
       ? injectRepo(OrgRepoToken).listDisplaysByIds({

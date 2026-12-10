@@ -1,11 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   pluginNodes2InputSchema,
   workflow2InputSchema,
   getMcpServerTools,
   callMcpServerTool
 } from '@/service/support/mcp/utils';
-import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -13,25 +15,31 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 
-const { mockMcpKeyFindByKey } = vi.hoisted(() => ({
-  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>()
+const { mockMcpKeyFindByKey, teamMemberRepoOverrides } = vi.hoisted(() => ({
+  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
 }));
 
-vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  return {
-    ...actual,
-    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) =>
-      token.name === 'McpKeyRepository'
-        ? { findByKey: mockMcpKeyFindByKey }
-        : actual.injectRepo(token)
-  };
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  const withMcpKey = createDalRepoContainerMock({
+    actual,
+    tokenName: 'McpKeyRepository',
+    overrides: { findByKey: mockMcpKeyFindByKey }
+  });
+  return createDalRepoContainerMock({
+    actual: withMcpKey,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
 });
 
 vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
@@ -63,10 +71,6 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
 
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
   MongoTeam: { exists: vi.fn() }
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: { findOne: vi.fn() }
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
@@ -104,9 +108,14 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'test-team' } as any);
-  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-    lean: vi.fn().mockResolvedValue({ userId: '507f1f77bcf86cd799439011' })
-  } as any);
+  teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
+    _id: 'test-tmb',
+    userId: '507f1f77bcf86cd799439011'
+  }));
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
 describe('pluginNodes2InputSchema', () => {
@@ -461,9 +470,8 @@ describe('callMcpServerTool profiling', () => {
       authProxy: true,
       apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
     });
-    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    } as any);
+    const findPublisherMock = vi.fn(async () => null);
+    teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = findPublisherMock;
 
     await expect(getMcpServerTools('test-key')).rejects.toBe(ERROR_ENUM.unAuthorization);
     await expect(
@@ -474,17 +482,10 @@ describe('callMcpServerTool profiling', () => {
         authProxy: { tmbId: 'active-proxy-tmb' }
       } as any)
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
-    expect(MongoTeamMember.findOne).toHaveBeenCalledWith(
-      {
-        _id: 'inactive-tmb',
-        teamId: 'test-team',
-        $or: [
-          { status: 'active' },
-          { status: 'pendingLeave', forbiddenBeforePendingLeave: { $ne: true } }
-        ]
-      },
-      'userId'
-    );
+    expect(findPublisherMock).toHaveBeenCalledWith({
+      id: 'inactive-tmb',
+      teamId: 'test-team'
+    });
     expect(MongoApp.find).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });

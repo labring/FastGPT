@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { serviceEnv } from '../../env';
-import { MongoTeamMember } from './team/teamMemberSchema';
 import { buildTeamMemberNameSortKey } from './team/sortKey';
 import { MongoUser } from './schema';
 import { hashStr } from '@fastgpt/global/common/string/tools';
@@ -7,7 +8,7 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { createDefaultTeam } from './team/controller';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { getLogger, LogCategories } from '../../common/logger';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 
@@ -129,18 +130,18 @@ const executeSystemUserCreation = async (): Promise<void> => {
       );
 
       const now = new Date();
-      await MongoTeamMember.create(
-        createdUsers.map((user) => ({
+      await injectRepo(TeamMemberRepoToken).createMany({
+        items: createdUsers.map((user) => ({
           teamId: rootTeamId,
-          userId: user._id,
+          userId: String(user._id),
           name: user.username,
           nameSortKey: buildTeamMemberNameSortKey(user.username),
           isSetMemberName: true,
           status: TeamMemberStatusEnum.active,
           createTime: now
         })),
-        { session, ordered: true }
-      );
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       logger.info('Agent users created', {
         createdCount: missingUsernames.length,
@@ -152,15 +153,15 @@ const executeSystemUserCreation = async (): Promise<void> => {
     const allAgentUsers = await MongoUser.find({ username: { $in: agentUsernames } }, '_id', {
       session
     }).lean();
-    const allAgentUserIds = allAgentUsers.map((user) => user._id);
-    const teamMembers = await MongoTeamMember.find(
-      { teamId: rootTeamId, userId: { $in: allAgentUserIds } },
-      '_id',
-      { session }
-    ).lean();
+    const allAgentUserIds = allAgentUsers.map((user) => String(user._id));
+    const teamMemberIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndUserIds({
+      teamId: rootTeamId,
+      userIds: allAgentUserIds,
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
 
     return {
-      agentUserTmbIds: new Set(teamMembers.map((member) => String(member._id)))
+      agentUserTmbIds: new Set(teamMemberIds)
     };
   });
 

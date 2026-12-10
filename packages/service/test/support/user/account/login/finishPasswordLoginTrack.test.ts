@@ -7,12 +7,16 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { resolveCRMVisitorId } from '@fastgpt/service/support/marketing/attribution';
 import { getUserDetail } from '@fastgpt/service/support/user/controller';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import {
   finishPasswordLogin,
   getPasswordLoginUser
@@ -69,11 +73,13 @@ describe('finishPasswordLogin track uid persistence', () => {
       name: 'Track Login Team',
       ownerId: createdUser._id
     });
-    const createdTmb = await MongoTeamMember.create({
-      teamId: createdTeam._id,
-      userId: createdUser._id,
-      status: 'active',
-      role: 'owner'
+    const createdTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(createdTeam._id),
+        userId: String(createdUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     await MongoUser.findByIdAndUpdate(createdUser._id, {
       lastLoginTmbId: createdTmb._id

@@ -5,9 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UpdateRootPasswordBody } from '@fastgpt/global/openapi/support/user/account/password/api';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updateRootPasswordApi from '@/pages/api/support/user/account/password/updateRoot';
 import { Call } from '@test/utils/request';
@@ -72,11 +77,13 @@ describe('password/updateRoot API', () => {
       ownerId: rootUser._id
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: rootUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(rootUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     vi.clearAllMocks();
   });

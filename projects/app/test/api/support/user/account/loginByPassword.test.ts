@@ -4,13 +4,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as loginApi from '@/pages/api/support/user/account/session/loginByPassword';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  TeamMemberCollectionName,
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import {
@@ -69,11 +74,13 @@ describe('loginByPassword API', () => {
       teamId: String(testTeam._id)
     });
 
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: testUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(testUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
 
     await MongoUser.findByIdAndUpdate(testUser._id, {
@@ -269,7 +276,10 @@ describe('loginByPassword API', () => {
     expect(res.data.user.team.role).toBe('owner');
     await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(1);
     await expect(
-      MongoTeamMember.countDocuments({ userId: loginUser._id, status: 'active' })
+      injectRepo(TeamMemberRepoToken).countByUserAndStatuses({
+        userId: String(loginUser._id),
+        statuses: [TeamMemberStatusEnum.active]
+      })
     ).resolves.toBe(1);
     await expect(
       injectRepo(MemberGroupRepoToken).findIdByTeamAndName({
@@ -383,7 +393,11 @@ describe('loginByPassword API', () => {
         expect(res.code).toBe(500);
         expect(res.error).toBe(consumeError);
         await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
-        await expect(MongoTeamMember.countDocuments({ userId: loginUser._id })).resolves.toBe(0);
+        await expect(
+          connectionMongo.connection
+            .collection(TeamMemberCollectionName)
+            .countDocuments({ userId: loginUser._id })
+        ).resolves.toBe(0);
         await expect(
           connectionMongo.connection.collection('team_member_groups').countDocuments({})
         ).resolves.toBe(0);
@@ -510,7 +524,7 @@ describe('loginByPassword API', () => {
 
     const updatedUser = await MongoUser.findById(testUser._id);
     expect(updatedUser?.language).toBe('en');
-    expect(updatedUser?.lastLoginTmbId).toEqual(testTmb._id);
+    expect(String(updatedUser?.lastLoginTmbId)).toBe(testTmb._id);
   });
 
   it('should persist visitor_id on successful login', async () => {
@@ -571,11 +585,13 @@ describe('loginByPassword API', () => {
       teamId: String(rootTeam._id)
     });
 
-    const rootTmb = await MongoTeamMember.create({
-      teamId: rootTeam._id,
-      userId: rootUser._id,
-      status: 'active',
-      role: 'owner'
+    const rootTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(rootTeam._id),
+        userId: String(rootUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
 
     await MongoUser.findByIdAndUpdate(rootUser._id, {

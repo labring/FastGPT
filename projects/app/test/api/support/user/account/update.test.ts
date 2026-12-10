@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as updateApi from '@/pages/api/support/user/account/update';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import { Call } from '@test/utils/request';
@@ -25,11 +30,13 @@ describe('update (user account) API', () => {
       ownerId: testUser._id
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: testUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(testUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     vi.clearAllMocks();
   });
@@ -85,7 +92,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedTmb = await MongoTeamMember.findById(testTmb._id);
+    const updatedTmb = await injectRepo(TeamMemberRepoToken).findById({ id: testTmb._id });
     expect(updatedTmb?.avatar).toBe(newAvatar);
   });
 

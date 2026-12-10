@@ -55,6 +55,7 @@ import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { teamMemberMongoCollection } from './teamMember/mongo/schema';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -122,6 +123,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   teamAuditMongoCollection,
   teamDiscountCouponMongoCollection,
   teamInstalledPluginMongoCollection,
+  teamMemberMongoCollection,
   teamSubCouponMongoCollection,
   teamSubscriptionMongoCollection,
   timerLockMongoCollection,

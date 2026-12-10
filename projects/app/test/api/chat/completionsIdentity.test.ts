@@ -1,15 +1,20 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -36,22 +41,28 @@ describe.each([
     vi.clearAllMocks();
     const user = await MongoUser.create({ username: 'identity-owner', password: 'password' });
     const team = await MongoTeam.create({ name: 'Identity team', ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Owner',
-      role: 'owner',
-      status: 'active'
-    });
     const proxyUser = await MongoUser.create({ username: 'identity-proxy', password: 'password' });
-    const proxy = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: proxyUser._id,
-      name: 'Proxy',
-      role: 'owner',
-      status: 'active'
+    const [member, proxy] = await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(team._id),
+          userId: String(user._id),
+          name: 'Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Owner'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId: String(team._id),
+          userId: String(proxyUser._id),
+          name: 'Proxy',
+          nameSortKey: buildTeamMemberNameSortKey('Proxy'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      ]
     });
-    proxyId = String(proxy._id);
+    proxyId = proxy._id;
     const app = await MongoApp.create({
       teamId: team._id,
       tmbId: member._id,

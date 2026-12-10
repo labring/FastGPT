@@ -41,11 +41,15 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import { failChatRound } from '@fastgpt/service/core/chat/saveChat';
@@ -118,14 +122,16 @@ describe('prepare chat round', () => {
     });
     testTeamId = String(team._id);
 
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 

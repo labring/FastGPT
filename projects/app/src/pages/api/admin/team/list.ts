@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -8,12 +10,14 @@ import {
   type AdminTeamSelectorQueryType,
   type AdminTeamSelectorResponseType
 } from '@fastgpt/global/openapi/admin/team/api';
-import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberCollectionName,
+  effectiveTeamMemberStatuses
+} from '@fastgpt/global/support/user/team/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 
 type TeamSelectorItemDoc = {
@@ -64,7 +68,7 @@ async function handler(
       { $match: { $and: [baseFilter, { ownerId: currentUserObjectId }] } },
       {
         $lookup: {
-          from: MongoTeamMember.collection.name,
+          from: TeamMemberCollectionName,
           let: { teamId: '$_id' },
           pipeline: [
             {
@@ -130,53 +134,16 @@ async function handler(
   // 3. 当当前页未填满时，在数据库内对“最近切换过的非自有团队”分页并统计分段总数。
   const visitedLimit = pageSize - ownedSlice.length - currentSlice.length;
   const visitedSkip = Math.max(0, offset - ownedCount - currentCount);
-  const [visitedFacet] =
+  const { total: visitedCount, list: visitedSlice } =
     visitedLimit > 0
-      ? await MongoTeamMember.aggregate<TeamSelectorFacetResult>([
-          {
-            $match: {
-              userId: currentUserObjectId,
-              status: { $in: [...effectiveTeamMemberStatuses] },
-              lastSwitchTime: { $exists: true, $ne: null },
-              ...(currentTeamObjectId ? { teamId: { $ne: currentTeamObjectId } } : {})
-            }
-          },
-          {
-            $lookup: {
-              from: MongoTeam.collection.name,
-              let: { teamId: { $ifNull: ['$teamId', null] } },
-              pipeline: [
-                {
-                  $match: {
-                    $and: [
-                      { $expr: { $eq: ['$_id', '$$teamId'] } },
-                      baseFilter,
-                      { ownerId: { $ne: currentUserObjectId } }
-                    ]
-                  }
-                },
-                { $project: { _id: 1, name: 1, avatar: 1, createTime: 1 } }
-              ],
-              as: 'team'
-            }
-          },
-          { $unwind: '$team' },
-          { $sort: { lastSwitchTime: -1, 'team.createTime': -1, 'team._id': -1 } },
-          {
-            $facet: {
-              total: [{ $count: 'count' }],
-              list: [
-                { $skip: visitedSkip },
-                { $limit: visitedLimit },
-                { $project: { _id: '$team._id', name: '$team.name', avatar: '$team.avatar' } }
-              ]
-            }
-          }
-        ])
-      : [undefined];
-
-  const visitedCount = visitedFacet?.total[0]?.count ?? 0;
-  const visitedSlice = visitedFacet?.list ?? [];
+      ? await injectRepo(TeamMemberRepoToken).findSwitchedNonOwnedTeamsPage({
+          userId: String(currentUserId),
+          ...(currentTeamObjectId ? { excludeTeamId: String(currentTeamObjectId) } : {}),
+          ...(search ? { searchKey: search } : {}),
+          offset: visitedSkip,
+          limit: visitedLimit
+        })
+      : { total: 0, list: [] };
 
   // 4. 若仍未填满当前页，按创建时间倒序补齐剩余未切换团队（同样在数据库内完成过滤与 skip/limit）。
   const restLimit = visitedLimit - visitedSlice.length;
@@ -196,7 +163,7 @@ async function handler(
           { $sort: { createTime: -1, _id: -1 } },
           {
             $lookup: {
-              from: MongoTeamMember.collection.name,
+              from: TeamMemberCollectionName,
               let: { teamId: '$_id' },
               pipeline: [
                 {

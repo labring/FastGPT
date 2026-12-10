@@ -16,11 +16,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
@@ -694,7 +694,7 @@ describe('App Delete Data Cleanup Verification', () => {
         await appLogKeysService.deleteByAppId({ appId: targetAppId });
         await appLogKeysService.deleteByAppId({ appId: siblingAppId });
         await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
-        await MongoTeamMember.deleteMany({ teamId: ownerAuth.teamId });
+        await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: ownerAuth.teamId });
         await MongoTeam.deleteOne({ _id: ownerAuth.teamId });
         await MongoUser.deleteOne({ _id: ownerAuth.userId });
       }

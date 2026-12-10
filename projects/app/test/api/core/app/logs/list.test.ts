@@ -16,12 +16,17 @@ import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberCollectionName,
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { Call, StreamCall } from '@test/utils/request';
 import type {
   getAppChatLogsBody,
@@ -33,7 +38,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 vi.unmock('@fastgpt/service/common/response');
 const chatItemResponseRepoOverrides = vi.hoisted((): Partial<ChatItemResponseRepository> => ({}));
@@ -93,14 +98,16 @@ describe('logs list API - errorFilter', () => {
     testTeamId = String(team._id);
 
     // Create team member
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member Logs List',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member Logs List',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member Logs List'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 
@@ -619,14 +626,16 @@ describe('logs list API - errorFilter', () => {
       username: 'test-user-2',
       password: 'test-password'
     });
-    const teamMember2 = await MongoTeamMember.create({
-      teamId: testTeamId,
-      userId: user2._id,
-      name: 'Test Member 2',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: false
+    const teamMember2 = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(user2._id),
+        name: 'Test Member 2',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member 2'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
 
     // Create chats for different users
@@ -792,26 +801,31 @@ describe('logs list API - errorFilter', () => {
       createTime: new Date(),
       balance: 0
     });
-    const foreignMember = await MongoTeamMember.create({
-      teamId: foreignTeam._id,
-      userId: foreignUser._id,
-      name: 'Foreign Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const foreignMember = await teamMemberRepo.create({
+      data: {
+        teamId: String(foreignTeam._id),
+        userId: String(foreignUser._id),
+        name: 'Foreign Member',
+        nameSortKey: buildTeamMemberNameSortKey('Foreign Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     const inactiveUser = await MongoUser.create({
       username: 'inactive-user-logs-list',
       password: 'test-password'
     });
-    const inactiveMember = await MongoTeamMember.create({
-      teamId: testTeamId,
-      userId: inactiveUser._id,
-      name: 'Inactive Member',
-      status: 'leave',
-      createTime: new Date(),
-      defaultTeam: false
+    const inactiveMember = await teamMemberRepo.create({
+      data: {
+        teamId: testTeamId,
+        userId: String(inactiveUser._id),
+        name: 'Inactive Member',
+        nameSortKey: buildTeamMemberNameSortKey('Inactive Member'),
+        status: TeamMemberStatusEnum.leave,
+        createTime: new Date()
+      }
     });
     const now = new Date();
     const foreignTmbId = String(foreignMember._id);
@@ -871,15 +885,19 @@ describe('logs list API - errorFilter', () => {
       username: 'nameless-share-visitor',
       password: 'test-password'
     });
-    const visitorMember = await MongoTeamMember.create({
-      teamId: testTeamId,
-      userId: visitor._id,
-      name: 'Temporary name',
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: false
+    const visitorMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(visitor._id),
+        name: 'Temporary name',
+        nameSortKey: buildTeamMemberNameSortKey('Temporary name'),
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
-    await MongoTeamMember.updateOne({ _id: visitorMember._id }, { $unset: { name: 1 } });
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne({ _id: new Types.ObjectId(visitorMember._id) }, { $unset: { name: 1 } });
 
     const now = new Date();
     await MongoChat.create({
@@ -918,12 +936,15 @@ describe('logs list API - errorFilter', () => {
       password: 'password'
     });
     const foreignTeam = await MongoTeam.create({ name: 'Foreign', ownerId: foreignUser._id });
-    const foreign = await MongoTeamMember.create({
-      teamId: foreignTeam._id,
-      userId: foreignUser._id,
-      name: 'Foreign secret',
-      role: 'owner',
-      status: 'active'
+    const foreign = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(foreignTeam._id),
+        userId: String(foreignUser._id),
+        name: 'Foreign secret',
+        nameSortKey: buildTeamMemberNameSortKey('Foreign secret'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
     await MongoChat.create([
       {
@@ -1052,10 +1073,12 @@ describe('logs list API - errorFilter', () => {
     ]);
 
     for (const name of ['   ', undefined]) {
-      await MongoTeamMember.updateOne(
-        { _id: testTmbId },
-        name === undefined ? { $unset: { name: 1 } } : { $set: { name } }
-      );
+      await connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .updateOne(
+          { _id: new Types.ObjectId(testTmbId) },
+          name === undefined ? { $unset: { name: 1 } } : { $set: { name } }
+        );
       const nameless = await exportIdentities();
       expect(nameless.code).toBe(200);
       expectXlsxRows(readXlsxRows(nameless.buffer), [

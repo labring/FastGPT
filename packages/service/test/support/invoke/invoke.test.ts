@@ -15,9 +15,10 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { addDays } from 'date-fns';
 
@@ -678,12 +679,15 @@ describe('InvokeProcessor.handleGetUserInfo', () => {
       name: 'Invoke UserInfo Team',
       ownerId: user._id
     });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Invoke Member',
-      role: TeamMemberRoleEnum.owner,
-      status: TeamMemberStatusEnum.active
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Invoke Member',
+        nameSortKey: buildTeamMemberNameSortKey('Invoke Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
 
     const legacyOrgId = new Types.ObjectId();

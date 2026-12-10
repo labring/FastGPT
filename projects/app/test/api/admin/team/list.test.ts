@@ -1,18 +1,26 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as listTeamsApi from '@/pages/api/admin/team/list';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
+  TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Call } from '@test/utils/request';
 
 describe('GET /api/admin/team/list', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   let rootUser: any;
   let normalUser: any;
   let rootTeam: any;
@@ -47,12 +55,15 @@ describe('GET /api/admin/team/list', () => {
       deleteTime: new Date()
     });
 
-    normalTmb = await MongoTeamMember.create({
-      teamId: alphaTeam._id,
-      userId: normalUser._id,
-      name: 'Bob',
-      role: TeamMemberRoleEnum.owner,
-      status: TeamMemberStatusEnum.active
+    normalTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(alphaTeam._id),
+        userId: String(normalUser._id),
+        name: 'Bob',
+        nameSortKey: buildTeamMemberNameSortKey('Bob'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
   });
 
@@ -153,22 +164,26 @@ describe('GET /api/admin/team/list', () => {
       ownerId: normalUser._id,
       createTime: new Date('2026-08-01T00:00:00Z')
     });
-    await MongoTeamMember.create([
-      {
-        teamId: alphaTeam._id,
-        userId: rootUser._id,
-        name: 'root',
-        status: TeamMemberStatusEnum.active,
-        lastSwitchTime: new Date('2026-04-17T09:00:00Z')
-      },
-      {
-        teamId: betaTeam._id,
-        userId: rootUser._id,
-        name: 'root',
-        status: TeamMemberStatusEnum.active,
-        lastSwitchTime: new Date('2026-04-17T08:00:00Z')
-      }
-    ]);
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(alphaTeam._id),
+          userId: String(rootUser._id),
+          name: 'root',
+          nameSortKey: buildTeamMemberNameSortKey('root'),
+          status: TeamMemberStatusEnum.active,
+          lastSwitchTime: new Date('2026-04-17T09:00:00Z')
+        },
+        {
+          teamId: String(betaTeam._id),
+          userId: String(rootUser._id),
+          name: 'root',
+          nameSortKey: buildTeamMemberNameSortKey('root'),
+          status: TeamMemberStatusEnum.active,
+          lastSwitchTime: new Date('2026-04-17T08:00:00Z')
+        }
+      ]
+    });
 
     const recentRes = await Call(listTeamsApi.default, {
       method: 'GET',
@@ -203,11 +218,12 @@ describe('GET /api/admin/team/list', () => {
         createTime: new Date(`2026-01-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
       }))
     );
-    await MongoTeamMember.create(
-      visitedTeams.map((team, index) => ({
-        teamId: team._id,
-        userId: rootUser._id,
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: visitedTeams.map((team, index) => ({
+        teamId: String(team._id),
+        userId: String(rootUser._id),
         name: 'root',
+        nameSortKey: buildTeamMemberNameSortKey('root'),
         status:
           index === 0
             ? TeamMemberStatusEnum.leave
@@ -216,7 +232,7 @@ describe('GET /api/admin/team/list', () => {
               : TeamMemberStatusEnum.active,
         lastSwitchTime: new Date(`2026-05-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
       }))
-    );
+    });
 
     const rootAuth = {
       userId: String(rootUser._id),
@@ -226,7 +242,8 @@ describe('GET /api/admin/team/list', () => {
       sessionId: 'root-session'
     } as any;
 
-    const aggregateSpy = vi.spyOn(MongoTeamMember, 'aggregate');
+    const teamMemberModel = connectionMongo.connection.models[TeamMemberCollectionName];
+    const aggregateSpy = vi.spyOn(teamMemberModel, 'aggregate');
     const pageSize1Res = await Call(listTeamsApi.default, {
       method: 'GET',
       query: { offset: '2', pageSize: '1' },

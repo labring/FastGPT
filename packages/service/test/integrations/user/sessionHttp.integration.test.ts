@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
@@ -26,7 +28,6 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
-import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import {
@@ -97,11 +98,14 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       status: UserStatusEnum.active
     });
     const team = await MongoTeam.create({ name: `session-${runId}`, ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      userId: user._id,
-      teamId: team._id,
-      name: 'Session tester',
-      status: TeamMemberStatusEnum.active
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        userId: String(user._id),
+        teamId: String(team._id),
+        name: 'Session tester',
+        nameSortKey: buildTeamMemberNameSortKey('Session tester'),
+        status: TeamMemberStatusEnum.active
+      }
     });
     userId = String(user._id);
     teamId = String(team._id);
@@ -190,7 +194,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     if (userId) await delUserAllSession(userId);
     if (connectionMongo.connection.readyState === 1) {
-      await MongoTeamMember.deleteMany({ _id: tmbId });
+      await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId });
       await MongoTeam.deleteMany({ _id: teamId });
       await MongoUser.deleteMany({ _id: userId });
       await injectRepo(OpenApiRepoToken).deleteByTeam({ teamId });

@@ -2,9 +2,13 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import {
+  TeamMemberCollectionName,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/support/openapi/list';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
@@ -15,7 +19,6 @@ import {
   insertRawOpenApiDocs
 } from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 
 const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 const openApiRepo = injectRepo(OpenApiRepoToken);
@@ -23,12 +26,12 @@ const openApiRepo = injectRepo(OpenApiRepoToken);
 describe('support/openapi/list', () => {
   it('团队级 APIKey 列表对有复制权限的记录返回脱敏值和复制权限', async () => {
     const user = await getRootUser();
-    await MongoTeamMember.updateOne(
-      { _id: user.tmbId },
-      {
-        $set: { name: '当前成员', avatar: '/imgs/member.png' }
-      }
-    );
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne(
+        { _id: new Types.ObjectId(user.tmbId) },
+        { $set: { name: '当前成员', avatar: '/imgs/member.png' } }
+      );
     await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
@@ -89,12 +92,14 @@ describe('support/openapi/list', () => {
   it('应用列表包括其他成员的绑定 Key，个人列表不包括应用 Key', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [member] = members;
-    await MongoTeamMember.updateOne(
-      { _id: member.tmbId },
-      {
-        $set: { name: '归属成员', avatar: '/imgs/owner.png', status: 'leave' }
-      }
-    );
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne(
+        { _id: new Types.ObjectId(member.tmbId) },
+        {
+          $set: { name: '归属成员', avatar: '/imgs/owner.png', status: TeamMemberStatusEnum.leave }
+        }
+      );
     const app = await MongoApp.create({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -194,7 +199,9 @@ describe('support/openapi/list', () => {
       appId: String(app._id),
       apiKey: 'missing-member-key'
     });
-    await MongoTeamMember.deleteOne({ _id: member.tmbId });
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .deleteOne({ _id: new Types.ObjectId(member.tmbId) });
     const result = await Call(handler, {
       auth: owner,
       query: { type: 'app', appId: String(app._id) }

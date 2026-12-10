@@ -1,11 +1,10 @@
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { buildActiveOrPendingLeaveMemberFilter } from '@fastgpt/service/support/user/team/controller';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -64,21 +63,17 @@ const assertMcpTeamUsable = async (mcp: { teamId: string; tmbId: string }) => {
   // 同步投影 userId 供注销检查复用，省去一次查询。
   const [team, publisher] = await Promise.all([
     MongoTeam.exists({ _id: mcp.teamId, deleteTime: null }),
-    MongoTeamMember.findOne(
-      {
-        _id: mcp.tmbId,
-        teamId: mcp.teamId,
-        ...buildActiveOrPendingLeaveMemberFilter()
-      },
-      'userId'
-    ).lean()
+    injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveUserId({
+      id: String(mcp.tmbId),
+      teamId: String(mcp.teamId)
+    })
   ]);
   if (!team || !publisher) {
     return Promise.reject(ERROR_ENUM.unAuthorization);
   }
   await assertCancellation({
     teamId: mcp.teamId,
-    userId: String(publisher.userId)
+    userId: publisher.userId
   });
 };
 
