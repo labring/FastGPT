@@ -4,6 +4,7 @@ import { PublishChannelEnum } from '../../../support/outLink/constant';
 import { WechatAppSchema, WechatConnectionErrorSchema } from '../../../support/outLink/type';
 import { OutLinkBrandConfigSchema } from '../../../support/outLink/branding';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { SourceMemberSchema } from '../../../support/user/type';
 
 const OptionalDateSchema = z.preprocess((value) => {
   if (value === undefined || value === null || value === '') return undefined;
@@ -65,6 +66,12 @@ export const OutLinkSchema = z.object({
   shareId: z.string().meta({ description: '发布渠道访问 ID' }),
   teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
   tmbId: ObjectIdSchema.meta({ description: '团队成员 ID' }),
+  sourceMember: SourceMemberSchema.optional()
+    .catch(undefined)
+    .meta({
+      description: '发布渠道列表展示的团队成员信息',
+      example: { name: '张三', status: 'active' }
+    }),
   appId: ObjectIdSchema.meta({ description: '应用 ID' }),
   name: z.string().meta({ description: '发布渠道名称' }),
   usagePoints: z.number().optional().default(0).meta({ description: '累计使用积分' }),
@@ -99,7 +106,13 @@ export const OutLinkSchema = z.object({
 });
 export type OutLinkSchemaType = z.infer<typeof OutLinkSchema>;
 
-// ============= OutLink List =============
+/* ============================================================================
+ * API: 获取应用的发布渠道列表
+ * Route: GET /api/support/outLink/list
+ * Method: GET
+ * Description: 获取发布渠道配置及创建成员。
+ * Tags: ['发布渠道']
+ * ============================================================================ */
 export const OutLinkListQuerySchema = z.object({
   appId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',

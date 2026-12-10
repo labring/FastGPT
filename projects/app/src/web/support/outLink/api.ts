@@ -27,6 +27,8 @@ import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 
 type OutLinkCreateRequestBodyType = z.input<typeof OutLinkCreateBodySchema>;
 type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
+type TypedOutLinkListItem<T extends OutlinkAppType> = CoreOutLinkSchemaType<T> &
+  Pick<OutLinkListResponseType[number], 'sourceMember'>;
 
 type LegacyOutLinkCreateBodyType =
   | Omit<
@@ -55,10 +57,10 @@ export function getShareChatList(
 export function getShareChatList(data: OutLinkListQueryType): Promise<OutLinkListResponseType>;
 export function getShareChatList<T extends OutlinkAppType>(
   data: OutLinkListQueryType
-): Promise<CoreOutLinkSchemaType<T>[]>;
+): Promise<TypedOutLinkListItem<T>[]>;
 export function getShareChatList(
   data: OutLinkListQueryType
-): Promise<OutLinkListResponseType | CoreOutLinkSchemaType<OutlinkAppType>[]> {
+): Promise<OutLinkListResponseType | TypedOutLinkListItem<OutlinkAppType>[]> {
   return GET<OutLinkListResponseType>({ url: `/support/outLink/list`, params: data });
 }
 

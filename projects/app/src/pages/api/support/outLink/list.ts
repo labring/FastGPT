@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { normalizeShareOutLinkAllowAnonymous } from '@fastgpt/service/support/outLink/compatibility';
+import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { WechatAppSchema, WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
 
@@ -27,22 +28,32 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     req,
     querySchema: OutLinkListQuerySchema
   }).query;
-  await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
     per: ManagePermissionVal
   });
 
-  const result = await injectRepo(OutLinkRepoToken).listByAppAndType({
+  const outLinks = await injectRepo(OutLinkRepoToken).listByAppAndType({
     appId,
     type
   });
+  const members = await getTeamMemberMap({
+    teamId: app.teamId,
+    memberIds: [...new Set(outLinks.map((item) => item.tmbId))],
+    fields: '_id name avatar status'
+  });
+  const list = outLinks.map((item) => ({
+    ...item,
+    sourceMember: members.get(item.tmbId)
+  }));
+
   // 配置列表只返回已保存的偏好，套餐约束由聊天初始化时计算，不在读取时修改记录。
   return OutLinkListResponseSchema.parse(
     type === PublishChannelEnum.share
-      ? result.map(normalizeShareOutLinkAllowAnonymous)
-      : result.map(({ allowAnonymous: _allowAnonymous, isShowBrand: _isShowBrand, ...item }) => {
+      ? list.map(normalizeShareOutLinkAllowAnonymous)
+      : list.map(({ allowAnonymous: _allowAnonymous, isShowBrand: _isShowBrand, ...item }) => {
           if (item.type !== PublishChannelEnum.wechat) return item;
 
           const { data: app } = StoredWechatListAppSchema.safeParse(item.app);

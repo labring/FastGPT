@@ -1,4 +1,5 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
+import UserBox from '@fastgpt/web/components/common/UserBox';
 import React, { useState } from 'react';
 import {
   Box,
@@ -150,6 +151,7 @@ const Wechat = ({
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>
           <Thead>
             <Tr>
+              <Th>{t('app:list_filter.creator')}</Th>
               <Th>{t('common:Name')}</Th>
               <Th>{t('publish:wechat.status')}</Th>
               <Th>{t('common:support.outlink.Usage points')}</Th>
@@ -160,6 +162,7 @@ const Wechat = ({
           <Tbody>
             {shareChatList.map((item) => (
               <Tr key={item._id}>
+                <Td>{item.sourceMember ? <UserBox sourceMember={item.sourceMember} /> : '-'}</Td>
                 <Td>{item.name}</Td>
                 <Td>{renderStatus(item.app)}</Td>
                 <Td>{Math.round(item.usagePoints)}</Td>
