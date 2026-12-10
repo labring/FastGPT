@@ -410,11 +410,16 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       }
     });
     const byDataset = await repo.listByDataset({ teamId, datasetId });
+    expect(byDataset.map((item) => item._id).sort()).toEqual([folderId, badPermId].sort());
     expect(byDataset.find((item) => item._id === badPermId)?.tags).toEqual([
       { tagId, value: 'kept' }
     ]);
 
-    // 2. listSyncDeleteSnapshotsByDataset 隔离 tags/training 脏字段，保留父目录与子节点完整关系
+    // 2. listSyncPlanSnapshotsByDataset 与 listSyncDeleteSnapshotsByDataset 隔离 tags/training 脏字段，保留父目录与子节点完整关系
+    const planSnapshots = await repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId });
+    expect(planSnapshots.map((item) => item._id).sort()).toEqual(
+      [folderId, childId, badPermId].sort()
+    );
     const syncSnapshots = await repo.listSyncDeleteSnapshotsByDataset({ teamId, datasetId });
     expect(syncSnapshots.map((item) => item._id).sort()).toEqual(
       [folderId, childId, badPermId].sort()
@@ -451,10 +456,179 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       [childId, badPermId].sort()
     );
 
-    // 4. listSyncDeleteSnapshotsByDataset 遇到核心树/清理字段损坏时必须 Fail-Fast 抛 DbRecordCorruptedError
+    // 4. listSyncPlanSnapshotsByDataset 与 listSyncDeleteSnapshotsByDataset 遇到核心规划/树/清理字段损坏时必须 Fail-Fast 抛 DbRecordCorruptedError
+    await expect(repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
     await expect(repo.listSyncDeleteSnapshotsByDataset({ teamId, datasetId })).rejects.toThrow(
       DbRecordCorruptedError
     );
+  });
+
+  it('returns complete sync plan snapshots across dirty training fields and fails fast on corrupted planning fields', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const folderId = createEntityId();
+    const localChildId = createEntityId();
+    const badStatusFileId = createEntityId();
+    const badUsageFileId = createEntityId();
+
+    await repo.createMany({
+      items: [
+        {
+          _id: folderId,
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'Plan Root',
+          nameSortKey: '0:p:1:plan root',
+          apiFileId: 'dir-plan',
+          inheritPermission: true,
+          syncChildren: false
+        },
+        {
+          // 非 API 集合也必须被规划快照读出，供父级去环与旧树关系校验消费
+          _id: localChildId,
+          teamId,
+          tmbId,
+          datasetId,
+          parentId: folderId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Manual Child',
+          nameSortKey: '0:m:1:manual child'
+        }
+      ]
+    });
+
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(badStatusFileId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        parentId: new Types.ObjectId(folderId),
+        type: DatasetCollectionTypeEnum.apiFile,
+        name: 'Dirty Status API File',
+        nameSortKey: '0:d:1:dirty status api file',
+        apiFileId: 'file-bad-status',
+        apiFileParentId: 'dir-plan',
+        training: {
+          status: 'corrupted_legacy_status',
+          usageId: new Types.ObjectId(),
+          revision: 1
+        },
+        tags: [{ tagId: 'bad-tag', value: null }]
+      }
+    });
+
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(badUsageFileId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        parentId: new Types.ObjectId(folderId),
+        type: DatasetCollectionTypeEnum.apiFile,
+        name: 'Dirty Usage API File',
+        nameSortKey: '0:d:1:dirty usage api file',
+        apiFileId: 'file-bad-usage',
+        apiFileParentId: 'dir-plan',
+        inheritPermission: false,
+        syncChildren: true,
+        metadata: { apiFileSourceId: 'file-bad-usage' },
+        training: {
+          status: 'active',
+          usageId: 'corrupted-usage-id',
+          revision: 1
+        }
+      }
+    });
+
+    // listByDataset 会跳过含非法 training.status / training.usageId 的既有 apiFile 记录
+    const fullList = await repo.listByDataset({ teamId, datasetId });
+    expect(fullList.map((item) => item._id).sort()).toEqual([folderId, localChildId].sort());
+
+    // listSyncPlanSnapshotsByDataset 隔离无关脏字段，完整保留既有 apiFile 与非 API 节点
+    const snapshots = await repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId });
+    expect(snapshots).toHaveLength(4);
+    expect(snapshots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          _id: folderId,
+          parentId: null,
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'Plan Root',
+          apiFileId: 'dir-plan',
+          inheritPermission: true,
+          syncChildren: false
+        }),
+        expect.objectContaining({
+          _id: localChildId,
+          parentId: folderId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Manual Child'
+        }),
+        expect.objectContaining({
+          _id: badStatusFileId,
+          parentId: folderId,
+          type: DatasetCollectionTypeEnum.apiFile,
+          name: 'Dirty Status API File',
+          apiFileId: 'file-bad-status',
+          apiFileParentId: 'dir-plan'
+        }),
+        expect.objectContaining({
+          _id: badUsageFileId,
+          parentId: folderId,
+          type: DatasetCollectionTypeEnum.apiFile,
+          name: 'Dirty Usage API File',
+          apiFileId: 'file-bad-usage',
+          apiFileParentId: 'dir-plan',
+          inheritPermission: false,
+          syncChildren: true,
+          metadata: { apiFileSourceId: 'file-bad-usage' }
+        })
+      ])
+    );
+
+    // 规划所需字段（如 type 或 name）损坏时必须 Fail-Fast 抛 DbRecordCorruptedError 而非静默丢行
+    const corruptedTypeDatasetId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(corruptedTypeDatasetId),
+        parentId: null,
+        type: 'corrupted_invalid_type',
+        name: 'Bad Type'
+      }
+    });
+    await expect(
+      repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId: corruptedTypeDatasetId })
+    ).rejects.toThrow(DbRecordCorruptedError);
+
+    const corruptedNameDatasetId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(corruptedNameDatasetId),
+        parentId: null,
+        type: DatasetCollectionTypeEnum.apiFile,
+        name: null,
+        apiFileId: 'file-bad-name'
+      }
+    });
+    await expect(
+      repo.listSyncPlanSnapshotsByDataset({ teamId, datasetId: corruptedNameDatasetId })
+    ).rejects.toThrow(DbRecordCorruptedError);
   });
 
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {
@@ -1037,6 +1211,9 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listSyncPlanSnapshotsByDataset({ teamId: 'invalid', datasetId: 'invalid', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findExistingIds({ teamId: 'invalid', ids: [], tx: obTx })

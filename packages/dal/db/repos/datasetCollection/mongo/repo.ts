@@ -60,9 +60,10 @@ import {
   DatasetCollectionRetryLockReadSchema,
   DatasetCollectionRootPermissionNodeReadSchema,
   DatasetCollectionSyncChildrenFlagReadSchema,
+  DatasetCollectionSyncPlanSnapshotReadSchema,
   DatasetCollectionTagCandidateReadSchema,
   DatasetCollectionTagSnapshotReadSchema,
-  DatasetCollectionTrainingPausedStatusStrictSchema,
+  DatasetCollectionTrainingPausedStatusWriteSchema,
   DatasetCollectionTrainingStatusReadSchema,
   DatasetCollectionTrainingAdmissionReadSchema,
   DatasetCollectionTreeNodeReadSchema,
@@ -106,6 +107,7 @@ import {
   type DatasetCollectionSyncChildrenFlagDTO,
   DatasetCollectionSyncDeleteSnapshotReadSchema,
   type DatasetCollectionSyncDeleteSnapshotDTO,
+  type DatasetCollectionSyncPlanSnapshotDTO,
   type DatasetCollectionTagCandidateDTO,
   type DatasetCollectionTagLeafPrefilter,
   type DatasetCollectionTagPrefilterClause,
@@ -248,6 +250,17 @@ const PERMISSION_SYNC_ROW_PROJECTION = {
   metadata: 1
 } as const;
 const SYNC_CHILDREN_FLAG_PROJECTION = { _id: 1, syncChildren: 1 } as const;
+const SYNC_PLAN_SNAPSHOT_PROJECTION = {
+  _id: 1,
+  parentId: 1,
+  type: 1,
+  name: 1,
+  apiFileId: 1,
+  apiFileParentId: 1,
+  inheritPermission: 1,
+  syncChildren: 1,
+  metadata: 1
+} as const;
 const SYNC_DELETE_SNAPSHOT_PROJECTION = {
   _id: 1,
   teamId: 1,
@@ -2066,6 +2079,36 @@ export class MongoDatasetCollectionRepository
       )
       .lean();
     return this.parseList(rows.map(normalizeRawTrainingRunningItems));
+  }
+
+  async listSyncPlanSnapshotsByDataset({
+    teamId,
+    datasetId,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    datasetId: string;
+  } & DbReadOptions): Promise<DatasetCollectionSyncPlanSnapshotDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (teamOid === null || datasetOid === null) {
+      return [];
+    }
+
+    const rows = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid
+        },
+        SYNC_PLAN_SNAPSHOT_PROJECTION,
+        readOpts
+      )
+      .lean();
+    // 同步规划必须读取全量本地树关系与同步范围，遇规划字段损坏立即 Fail-Fast 中止结构写入，防止漏读后误判为 missingFiles 重复建档。
+    return rows.map((row) => this.parseRow(row, DatasetCollectionSyncPlanSnapshotReadSchema));
   }
 
   async listSyncDeleteSnapshotsByDataset({
@@ -4217,7 +4260,7 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    const validStatus = DatasetCollectionTrainingPausedStatusStrictSchema.parse(status);
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
     const res = await this.model.updateOne(
       {
@@ -4248,7 +4291,7 @@ export class MongoDatasetCollectionRepository
       return 0;
     }
 
-    const validStatus = DatasetCollectionTrainingPausedStatusStrictSchema.parse(status);
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
     const res = await this.model.updateMany(
       {
@@ -4326,7 +4369,7 @@ export class MongoDatasetCollectionRepository
       return 0;
     }
 
-    const validStatus = DatasetCollectionTrainingPausedStatusStrictSchema.parse(status);
+    const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
     const update = buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt });
     let modifiedCount = 0;
@@ -4385,7 +4428,7 @@ export class MongoDatasetCollectionRepository
     const rawValues = await query;
     const valid: DatasetCollectionTrainingPausedStatus[] = [];
     for (const value of rawValues) {
-      const parsed = DatasetCollectionTrainingPausedStatusStrictSchema.safeParse(value);
+      const parsed = DatasetCollectionTrainingPausedStatusWriteSchema.safeParse(value);
       if (parsed.success) {
         valid.push(parsed.data);
       }

@@ -22,29 +22,29 @@ import {
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-/** 集合类型严格枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
-const DatasetCollectionTypeStrictSchema = strictEnum(DatasetCollectionTypeEnum, {
+/** 集合类型写契约枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
+const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
   reason: '集合类型决定目录树结构、删除清理、同步和训练分发路径，不可静默降级'
 });
 
-/** 文档训练轮次状态严格枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
-const DatasetCollectionTrainingStatusStrictSchema = strictEnum(
+/** 文档训练轮次状态写契约枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
+const DatasetCollectionTrainingStatusWriteSchema = strictEnum(
   DatasetCollectionTrainingStatusSchema.enum,
   {
     reason: '文档训练轮次状态决定 Worker 领取、暂停与恢复状态机，不可静默降级'
   }
 );
 
-/** 文档训练暂停状态严格枚举。 */
-export const DatasetCollectionTrainingPausedStatusStrictSchema = strictEnum(
+/** 文档训练暂停状态写契约枚举。 */
+export const DatasetCollectionTrainingPausedStatusWriteSchema = strictEnum(
   DatasetCollectionTrainingPausedStatusSchema.enum,
   {
     reason: '文档训练暂停状态用于额度暂停与恢复分发，不可静默降级'
   }
 );
 
-/** 文档解析状态严格枚举。 */
-const DatasetCollectionParseStatusStrictSchema = strictEnum(
+/** 文档解析状态写契约枚举。 */
+const DatasetCollectionParseStatusWriteSchema = strictEnum(
   DatasetCollectionParseStatusSchema.enum,
   {
     reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
@@ -61,8 +61,8 @@ const DatasetCollectionParseStatusReadFallbackSchema = optionalFallbackEnum(
   DatasetCollectionParseStatusSchema.enum
 );
 
-/** 文档训练运行阶段严格枚举。 */
-const DatasetCollectionTrainingModeStrictSchema = strictEnum(TrainingModeEnum, {
+/** 文档训练运行阶段写契约枚举。 */
+const DatasetCollectionTrainingModeWriteSchema = strictEnum(TrainingModeEnum, {
   reason: '文档训练运行阶段用于进度统计与 Worker 标记，不可静默降级'
 });
 
@@ -106,18 +106,18 @@ export const DatasetCollectionReadTagsSchema = optionalNullToUndefined(
 
 /** 文档本轮训练持久化状态读模型。 */
 export const DatasetCollectionTrainingReadSchema = z.object({
-  status: DatasetCollectionTrainingStatusStrictSchema,
+  status: DatasetCollectionTrainingStatusWriteSchema,
   pausedAt: optionalNullToUndefined(PersistedDateSchema),
   parse: optionalNullToUndefined(
     z.object({
-      status: DatasetCollectionParseStatusStrictSchema,
+      status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: optionalNullToUndefined(z.string())
     })
   ),
   usageId: EntityIdSchema,
   runId: optionalNullToUndefined(z.string()),
   runningItems: optionalNullToUndefined(
-    z.record(z.string(), DatasetCollectionTrainingModeStrictSchema)
+    z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
   ),
   revision: z.number().int().nonnegative()
 });
@@ -125,17 +125,17 @@ export type DatasetCollectionTrainingDTO = z.infer<typeof DatasetCollectionTrain
 
 /** 文档训练状态写契约（用于批量创建预置解析任务）。 */
 export const DatasetCollectionTrainingWriteSchema = z.object({
-  status: DatasetCollectionTrainingStatusStrictSchema,
+  status: DatasetCollectionTrainingStatusWriteSchema,
   pausedAt: PersistedDateSchema.optional(),
   parse: z
     .object({
-      status: DatasetCollectionParseStatusStrictSchema,
+      status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: z.string().optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
   runId: z.string().optional(),
-  runningItems: z.record(z.string(), DatasetCollectionTrainingModeStrictSchema).optional(),
+  runningItems: z.record(z.string(), DatasetCollectionTrainingModeWriteSchema).optional(),
   revision: z.number().int().nonnegative()
 });
 
@@ -158,7 +158,7 @@ export const DatasetCollectionReadSchema = z.object({
   tmbId: EntityIdSchema,
   datasetId: EntityIdSchema,
 
-  type: DatasetCollectionTypeStrictSchema,
+  type: DatasetCollectionTypeWriteSchema,
   name: z.string(),
   tags: DatasetCollectionReadTagsSchema,
 
@@ -426,6 +426,22 @@ export const DatasetCollectionListItemReadSchema = DatasetCollectionReadSchema.p
 });
 export type DatasetCollectionListItemDTO = z.infer<typeof DatasetCollectionListItemReadSchema>;
 
+/** API 知识库结构规划阶段使用的最小树关系与同步范围窄 Read Schema（隔离 tags/training 等无关历史脏字段）。 */
+export const DatasetCollectionSyncPlanSnapshotReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  parentId: true,
+  type: true,
+  name: true,
+  apiFileId: true,
+  apiFileParentId: true,
+  inheritPermission: true,
+  syncChildren: true,
+  metadata: true
+});
+export type DatasetCollectionSyncPlanSnapshotDTO = z.infer<
+  typeof DatasetCollectionSyncPlanSnapshotReadSchema
+>;
+
 /** API 知识库同步删除阶段使用的最小树关系与资源清理窄 Read Schema（隔离 tags/training 等无关脏字段）。 */
 export const DatasetCollectionSyncDeleteSnapshotReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -562,7 +578,7 @@ export const DatasetCollectionTrainingStatusReadSchema = z.object({
       ),
       runId: optionalNullToUndefined(z.string()),
       runningItems: optionalNullToUndefined(
-        z.record(z.string(), DatasetCollectionTrainingModeStrictSchema)
+        z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
       )
     })
   )
@@ -646,7 +662,7 @@ export const CreateDatasetCollectionWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   datasetId: EntityIdStringSchema,
-  type: DatasetCollectionTypeStrictSchema,
+  type: DatasetCollectionTypeWriteSchema,
   name: z.string(),
   nameSortKey: z.string().min(1),
   tags: z.array(DatasetCollectionStoredTagSchema).optional(),
@@ -993,6 +1009,9 @@ export type DatasetCollectionRepository = {
       types?: readonly DatasetCollectionTypeEnum[];
     } & DbReadOptions
   ) => Promise<DatasetCollectionDTO[]>;
+  listSyncPlanSnapshotsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionSyncPlanSnapshotDTO[]>;
   listSyncDeleteSnapshotsByDataset: (
     params: { teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetCollectionSyncDeleteSnapshotDTO[]>;
