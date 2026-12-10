@@ -4,7 +4,7 @@ import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
-import type { MongoReadOpts } from '../../../mongo/session';
+import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, dedupeNonEmptyStrings, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -107,19 +107,6 @@ const ORG_UPDATE_BEFORE_PROJECTION = {
 } as const;
 
 const MAX_OR_BRANCHES_PER_QUERY = 100;
-
-type MongoLocalReadOpts = MongoReadOpts & {
-  readConcern?: { level: 'local' };
-};
-
-/** 显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
-const withLocalReplicaReadOpts = (
-  readOpts: MongoReadOpts,
-  useReadReplica?: boolean
-): MongoLocalReadOpts =>
-  useReadReplica === true && readOpts.session === undefined
-    ? { ...readOpts, readConcern: { level: 'local' } }
-    : readOpts;
 
 /** 构造区分大小写的锚定前缀正则，使 MongoDB 在 `{ teamId: 1, path: 1 }` 索引上走范围 IXSCAN。 */
 const buildPathPrefixRegex = (pathPrefix: string): RegExp =>

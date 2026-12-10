@@ -1,11 +1,10 @@
-import { Mongoose, Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import {
   CreateOrgWriteSchema,
@@ -13,12 +12,10 @@ import {
   type OrgRepository
 } from '@fastgpt/dal/db/repos/org/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
-  buildWorkerIsolatedDatabaseName,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
@@ -716,36 +713,15 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
   }, 60_000);
 
   it('enforces explicit local readConcern on replica search and audit lookups under majority connection while preserving tx readConcern', async () => {
-    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
-    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
-    if (externalUri.length === 0) {
-      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
-      replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    }
-
-    const baseUri = externalUri.length > 0 ? externalUri : replSet!.getUri();
-    const dbName = buildWorkerIsolatedDatabaseName('fg_dal_org_rc');
-    const majorityClient = new Mongoose();
-    majorityClient.set('strictQuery', 'throw');
-    majorityClient.set('autoIndex', false);
-
-    try {
-      await majorityClient.connect(baseUri, {
-        dbName,
+    const harness = await createMongoTestHarness({
+      collections: [orgMongoCollection],
+      connectOptions: {
         readConcern: { level: 'majority' },
         monitorCommands: true
-      });
-      await closeDbRuntime();
-      configureDbRuntime({
-        dialect: 'mongo',
-        mainWriteUrl: baseUri,
-        ...createMongoRuntimeDeps({ getMainClient: () => majorityClient })
-      });
-      await syncMongoCollectionIndexes({
-        client: majorityClient,
-        collections: [orgMongoCollection]
-      });
+      }
+    });
 
+    try {
       const repo = injectRepo(OrgRepoToken);
       const teamId = createEntityId();
       const org = await repo.create({
@@ -756,7 +732,7 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
       const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
         started.push({ commandName: event.commandName, command: event.command });
       };
-      const nativeClient = majorityClient.connection.getClient();
+      const nativeClient = harness.client.connection.getClient();
       nativeClient.on('commandStarted', listener);
       const findOrgQueries = () =>
         started.filter(
@@ -830,10 +806,7 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
         nativeClient.off('commandStarted', listener);
       }
     } finally {
-      await closeDbRuntime();
-      await majorityClient.connection.dropDatabase().catch(() => undefined);
-      await majorityClient.disconnect().catch(() => undefined);
-      await replSet?.stop().catch(() => undefined);
+      await harness.close();
     }
   }, 60_000);
 });

@@ -2,7 +2,7 @@ import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
-import type { MongoReadOpts } from '../../../mongo/session';
+import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import { resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
@@ -39,19 +39,6 @@ const ORG_MEMBER_TMB_ID_PROJECTION = {
   _id: 1,
   tmbId: 1
 } as const;
-
-type MongoLocalReadOpts = MongoReadOpts & {
-  readConcern?: { level: 'local' };
-};
-
-/** 显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
-const withLocalReplicaReadOpts = (
-  readOpts: MongoReadOpts,
-  useReadReplica?: boolean
-): MongoLocalReadOpts =>
-  useReadReplica === true && readOpts.session === undefined
-    ? { ...readOpts, readConcern: { level: 'local' } }
-    : readOpts;
 
 /** `team_org_members` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
 export class MongoOrgMemberRepository
