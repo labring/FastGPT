@@ -32,10 +32,12 @@ import {
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import {
-  TeamMemberListGroupRoleReadSchema,
+  GroupMemberRoleReadSchema,
+  type GroupMemberRoleReadType
+} from '@fastgpt/global/support/permission/memberGroup/type';
+import {
   TeamMemberListStatusReadSchema,
   type DeleteTeamMemberQueryType,
-  type TeamMemberListGroupRoleReadType,
   type TeamMemberListStatusReadType
 } from '@fastgpt/global/openapi/support/user/team/member/api';
 
@@ -50,7 +52,7 @@ export type TeamMemberReadItemType<
   status: TeamMemberListStatusReadType;
 } & (Options['withGroupRole'] extends true
     ? {
-        groupRole?: TeamMemberListGroupRoleReadType;
+        groupRole?: GroupMemberRoleReadType;
       }
     : unknown);
 
@@ -101,9 +103,7 @@ export const getTeamMembers = async (
   });
   return normalizeListResponse(response, (item) => {
     const groupRole =
-      item.groupRole !== undefined
-        ? TeamMemberListGroupRoleReadSchema.parse(item.groupRole)
-        : undefined;
+      item.groupRole !== undefined ? GroupMemberRoleReadSchema.parse(item.groupRole) : undefined;
     const { groupRole: _rawGroupRole, ...rest } = item;
     return {
       ...rest,

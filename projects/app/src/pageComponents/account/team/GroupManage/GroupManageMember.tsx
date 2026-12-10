@@ -9,12 +9,14 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { putUpdateGroup } from '@/web/support/user/team/group/api';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
-import { type TeamMemberListGroupRoleReadType } from '@fastgpt/global/openapi/support/user/team/member/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
-import { type MemberGroupListItemType } from '@fastgpt/global/support/permission/memberGroup/type';
+import {
+  type GroupMemberRoleReadType,
+  type MemberGroupListItemType
+} from '@fastgpt/global/support/permission/memberGroup/type';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
@@ -31,7 +33,7 @@ export type GroupMemberSelectedType = {
 
 /** 检查群组编辑视图中是否存在未识别的跨版本角色；存在时禁止全量替换提交，防止未知角色被静默降级为普通成员。 */
 export const hasUnknownGroupMemberRole = (
-  members: readonly { groupRole?: TeamMemberListGroupRoleReadType; role?: string }[]
+  members: readonly { groupRole?: GroupMemberRoleReadType; role?: string }[]
 ) =>
   members.some((item) => item.groupRole === UNKNOWN_ENUM_VALUE || item.role === UNKNOWN_ENUM_VALUE);
 

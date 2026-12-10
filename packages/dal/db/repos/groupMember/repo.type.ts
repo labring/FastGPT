@@ -1,7 +1,8 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { GroupMemberRoleReadSchema } from '@fastgpt/global/support/permission/memberGroup/type';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
@@ -13,10 +14,6 @@ export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
   reason: '群组成员角色直接控制鉴权与写库，不可静默降级'
 });
 export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
-
-/** 群组成员展示/编辑视图角色读契约：保留跨版本未知角色为 `'unknown'`，避免列表编辑漏行导致全量覆盖删除成员。 */
-export const GroupMemberDisplayRoleSchema = fallbackEnum(GroupMemberRole);
-export type GroupMemberDisplayRoleValue = z.infer<typeof GroupMemberDisplayRoleSchema>;
 
 /**
  * 群组成员关系领域读模型契约：
@@ -36,7 +33,7 @@ export const GroupMemberDisplayReadSchema = z.object({
   _id: EntityIdSchema,
   groupId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  role: nullishToDefault(GroupMemberDisplayRoleSchema, GroupMemberRole.member)
+  role: nullishToDefault(GroupMemberRoleReadSchema, GroupMemberRole.member)
 });
 export type GroupMemberDisplayDTO = z.infer<typeof GroupMemberDisplayReadSchema>;
 
