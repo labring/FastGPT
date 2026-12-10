@@ -1,9 +1,10 @@
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { SystemMigrationDependencyErrorResponseSchema } from '@fastgpt/global/migration/schema';
-import type {
-  SystemMigrationListItem,
-  SystemMigrationProgressListItem
+import {
+  SystemMigrationDependencyErrorResponseSchema,
+  type SystemMigrationListItem,
+  type SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 
 /** API 依赖错误携带名称 key；展示时翻译正文与名称，普通错误沿用通用错误文本。 */
@@ -18,7 +19,10 @@ export const getSystemMigrationErrorText = (
   return t(getErrText(error, 'common:error.unKnow'));
 };
 
-export type SystemMigrationDisplayStatus = SystemMigrationStatusEnum | 'reclaiming';
+export type SystemMigrationDisplayStatus =
+  | SystemMigrationStatusEnum
+  | 'reclaiming'
+  | typeof UNKNOWN_ENUM_VALUE;
 
 const displayStatusPriority: Record<SystemMigrationDisplayStatus, number> = {
   [SystemMigrationStatusEnum.failed]: 0,
@@ -26,7 +30,8 @@ const displayStatusPriority: Record<SystemMigrationDisplayStatus, number> = {
   [SystemMigrationStatusEnum.waiting]: 2,
   [SystemMigrationStatusEnum.running]: 3,
   [SystemMigrationStatusEnum.pending]: 4,
-  [SystemMigrationStatusEnum.succeeded]: 5
+  [SystemMigrationStatusEnum.succeeded]: 5,
+  [UNKNOWN_ENUM_VALUE]: 6
 };
 
 /** 将过期 running 映射为等待接管态，避免页面仍把失联节点展示为正常执行中。 */

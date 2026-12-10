@@ -1,4 +1,5 @@
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import z from 'zod';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -20,7 +21,9 @@ const ChatInputDraftFileSchema = z.object({
   key: z.string().min(1),
   url: z.string().min(1),
   name: z.string(),
-  type: z.enum(ChatFileTypeEnum)
+  type: strictEnum(ChatFileTypeEnum, {
+    reason: '草稿写入序列化仅保留受支持的聊天文件类型；读取时在数组层按项容错过滤'
+  })
 });
 export type ChatInputDraftFile = z.infer<typeof ChatInputDraftFileSchema>;
 
@@ -32,6 +35,16 @@ const ChatInputDraftSchema = z.object({
   updatedAt: z.number().finite().nonnegative()
 });
 export type ChatInputDraft = z.infer<typeof ChatInputDraftSchema>;
+
+/** 读路径逐项容错过滤未知/损坏附件，避免单个跨版本文件类型枚举炸丢整条文字草稿与合法附件。 */
+const ChatInputDraftReadSchema = ChatInputDraftSchema.extend({
+  files: z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const parsed = ChatInputDraftFileSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    })
+  )
+});
 
 const ChatInputDraftStorageSchema = z.object({
   version: z.literal(1),
@@ -92,7 +105,7 @@ const readEntries = (): ChatInputDraft[] => {
 
   const unique = new Map<string, ChatInputDraft>();
   for (const rawEntry of rawEntries) {
-    const parsed = ChatInputDraftSchema.safeParse(rawEntry);
+    const parsed = ChatInputDraftReadSchema.safeParse(rawEntry);
     if (!parsed.success) continue;
     const entry = parsed.data;
     if (

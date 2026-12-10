@@ -12,6 +12,7 @@ import {
 } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   SystemMigrationListItem,
   SystemMigrationProgressListItem
@@ -78,6 +79,12 @@ const statusVisual: Record<
     color: 'green.700',
     background: 'green.50',
     border: 'green.200'
+  },
+  [UNKNOWN_ENUM_VALUE]: {
+    labelKey: i18nT('common:UnKnow'),
+    color: 'myGray.600',
+    background: 'myGray.100',
+    border: 'myGray.250'
   }
 };
 

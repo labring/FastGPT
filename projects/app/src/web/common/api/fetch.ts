@@ -34,6 +34,7 @@ import {
   type StreamNoNeedToBeResumeType
 } from '@fastgpt/global/openapi/core/ai/api';
 import { z } from 'zod';
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
@@ -105,7 +106,10 @@ export const createStreamFetchError = ({
 };
 
 const ResumeUnavailableSchema = z.object({
-  reason: z.enum(StreamResumeUnavailableReasonEnum)
+  reason: fallbackEnum(
+    StreamResumeUnavailableReasonEnum,
+    StreamResumeUnavailableReasonEnum.mirrorUnavailable
+  )
 });
 
 export type ResumeUnavailableType = {

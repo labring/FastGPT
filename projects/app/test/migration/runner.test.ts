@@ -5,6 +5,7 @@ import {
   systemConfigMigrationId,
   systemMigrationLimits
 } from '@fastgpt/global/migration/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
@@ -1689,6 +1690,137 @@ describe('system migration runner', () => {
             .collection('migration_20261125_dataset_training_tasks')
             .countDocuments({})
         ).toBe(0);
+      } finally {
+        runner.stop();
+        await runner.tick();
+      }
+    });
+  });
+
+  describe('unknown persisted status rescan', () => {
+    it('keeps startup blocked while a blocking migration has unknown status, runs siblings, and auto-advances once DB recovers to pending without wake()', async () => {
+      const unknownRun = vi.fn(async () => undefined);
+      const siblingRun = vi.fn(async () => undefined);
+      const unknownBlocking: SystemMigration = {
+        ...createMigration('20261210_runner_unknown_blocking', unknownRun),
+        blockStartup: true
+      };
+      const siblingBlocking: SystemMigration = {
+        ...createMigration('20261210_runner_unknown_sibling', siblingRun),
+        blockStartup: true
+      };
+      const now = new Date();
+      await getStateCollection().insertOne({
+        _id: unknownBlocking.id,
+        status: 'paused_future',
+        createdAt: now,
+        updatedAt: now
+      });
+
+      const runner = createSystemMigrationRunner({
+        migrations: [unknownBlocking, siblingBlocking],
+        timing: { scanIntervalMs: 20, blockingPollIntervalMs: 10 },
+        logger
+      });
+
+      let startupReady = false;
+      let waitingPromise: Promise<void> | undefined;
+      try {
+        await runner.start();
+        waitingPromise = runner.waitForBlockingMigrations().then(() => {
+          startupReady = true;
+        });
+        void waitingPromise.catch(() => undefined);
+
+        // 同队列可执行兄弟任务不被未知状态阻塞。
+        await vi.waitFor(
+          async () => {
+            expect(siblingRun).toHaveBeenCalledTimes(1);
+            expect((await findState(siblingBlocking.id))?.status).toBe(
+              SystemMigrationStatusEnum.succeeded
+            );
+          },
+          { timeout: 5_000 }
+        );
+
+        // 经过多个扫描周期，未知状态任务不得被领取，启动门禁保持阻塞。
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(unknownRun).not.toHaveBeenCalled();
+        expect(startupReady).toBe(false);
+        expect((await findState(unknownBlocking.id))?.status).toBe(UNKNOWN_ENUM_VALUE);
+        expect((await getStateCollection().findOne({ _id: unknownBlocking.id }))?.status).toBe(
+          'paused_future'
+        );
+
+        // 直接把库中状态恢复为 pending（不调用 wake/tick），低频重扫必须自动接管并放行启动门禁。
+        await getStateCollection().updateOne(
+          { _id: unknownBlocking.id },
+          { $set: { status: SystemMigrationStatusEnum.pending } }
+        );
+
+        await vi.waitFor(() => expect(startupReady).toBe(true), { timeout: 5_000 });
+        await waitingPromise;
+        expect(unknownRun).toHaveBeenCalledTimes(1);
+        expect((await findState(unknownBlocking.id))?.status).toBe(
+          SystemMigrationStatusEnum.succeeded
+        );
+      } finally {
+        runner.stop();
+        await runner.tick();
+        await waitingPromise?.catch(() => undefined);
+      }
+    });
+
+    it('keeps scanning a queued dependent task until an independent prerequisite recovers from unknown status without wake()', async () => {
+      const prerequisiteRun = vi.fn(async () => undefined);
+      const dependentRun = vi.fn(async () => undefined);
+      const prerequisite: SystemMigration = {
+        ...createMigration('20261210_runner_unknown_indep_prereq', prerequisiteRun),
+        independent: true
+      };
+      const dependent: SystemMigration = {
+        ...createMigration('20261210_runner_unknown_dep_after_prereq', dependentRun),
+        dependsOn: [prerequisite.id]
+      };
+      const now = new Date();
+      await getStateCollection().insertOne({
+        _id: prerequisite.id,
+        status: 'paused_future',
+        createdAt: now,
+        updatedAt: now
+      });
+
+      const runner = createSystemMigrationRunner({
+        migrations: [prerequisite, dependent],
+        timing: { scanIntervalMs: 20 },
+        logger
+      });
+
+      try {
+        await runner.start();
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(prerequisiteRun).not.toHaveBeenCalled();
+        expect(dependentRun).not.toHaveBeenCalled();
+
+        // 仅在库内恢复独立前置为 pending，不调用 wake：独立队列与普通依赖队列都应自动推进完成。
+        await getStateCollection().updateOne(
+          { _id: prerequisite.id },
+          { $set: { status: SystemMigrationStatusEnum.pending } }
+        );
+
+        await vi.waitFor(
+          async () => {
+            expect((await findState(prerequisite.id))?.status).toBe(
+              SystemMigrationStatusEnum.succeeded
+            );
+            expect((await findState(dependent.id))?.status).toBe(
+              SystemMigrationStatusEnum.succeeded
+            );
+          },
+          { timeout: 5_000 }
+        );
+        expect(prerequisiteRun).toHaveBeenCalledTimes(1);
+        expect(dependentRun).toHaveBeenCalledTimes(1);
       } finally {
         runner.stop();
         await runner.tick();
