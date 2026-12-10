@@ -1,4 +1,7 @@
-import { type ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
+import type {
+  ChatFeedbackPatch,
+  ChatSiteItemType
+} from '@/components/core/chat/ChatContainer/ChatBox/type';
 import type { LinkedPaginationProps } from '@fastgpt/global/openapi/api';
 import {
   useLinkedScroll,
@@ -62,14 +65,14 @@ const ChatRecordContextProvider = ({
   children,
   params,
   feedbackRecordId,
-  feedbackReadChanges,
+  feedbackChanges,
   fetchFn,
   showPrevLoading = true
 }: {
   children: ReactNode;
   params: ChatRecordProviderParams;
   feedbackRecordId?: string;
-  feedbackReadChanges?: ReadonlyMap<string, boolean>;
+  feedbackChanges?: ReadonlyMap<string, ChatFeedbackPatch>;
   fetchFn?: (
     data: LinkedPaginationProps<ChatRecordProviderParams>
   ) => Promise<GetRecordsV2ResponseType>;
@@ -167,12 +170,10 @@ const ChatRecordContextProvider = ({
       isLoadingRecords: isLoading,
       isInitialLoadingRecords: isInitialLoading,
       paginationLoading,
-      chatRecords: feedbackReadChanges?.size
+      chatRecords: feedbackChanges?.size
         ? chatRecords.map((record) => {
-            const isFeedbackRead = feedbackReadChanges.get(record.dataId);
-            return record.obj === ChatRoleEnum.AI && isFeedbackRead !== undefined
-              ? { ...record, isFeedbackRead }
-              : record;
+            const patch = feedbackChanges.get(record.dataId);
+            return patch && record.obj === ChatRoleEnum.AI ? { ...record, ...patch } : record;
           })
         : chatRecords,
       setChatRecords,
@@ -188,7 +189,7 @@ const ChatRecordContextProvider = ({
     isInitialLoading,
     paginationLoading,
     chatRecords,
-    feedbackReadChanges,
+    feedbackChanges,
     setChatRecords,
     refreshChatRecords,
     truncateChatRecords,

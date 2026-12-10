@@ -25,7 +25,8 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getAppChatSourceKey } from '@/web/core/chat/utils';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import type { ChatFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
+import type { LogFeedbackActions } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
+import type { ChatFeedbackPatch } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
 const PluginRunBox = dynamic(() => import('@/components/core/chat/ChatContainer/PluginRunBox'));
 const ChatBox = dynamic(() => import('@/components/core/chat/ChatContainer/ChatBox'));
@@ -34,8 +35,8 @@ type Props = {
   appId: string;
   chatId: string;
   feedbackUserName?: string;
-  readChanges: ReadonlyMap<string, boolean>;
-  onFeedbackSaved: (change: ChatFeedbackChange) => void;
+  feedbackChanges: ReadonlyMap<string, ChatFeedbackPatch>;
+  logFeedback: LogFeedbackActions;
   onClose: () => void;
 };
 
@@ -43,8 +44,8 @@ const DetailLogsModal = ({
   appId,
   chatId,
   feedbackUserName,
-  readChanges,
-  onFeedbackSaved,
+  feedbackChanges,
+  logFeedback,
   onClose,
 
   feedbackRecordId,
@@ -231,7 +232,7 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  onFeedbackSaved={onFeedbackSaved}
+                  logFeedback={logFeedback}
                 />
               ) : null}
             </Box>
@@ -274,7 +275,7 @@ const DetailLogsModal = ({
                 feedbackType={feedbackType}
                 setFeedbackType={setFeedbackType}
                 unreadOnly={unreadOnly}
-                readChanges={readChanges}
+                feedbackChanges={feedbackChanges}
                 setUnreadOnly={setUnreadOnly}
                 appId={appId}
                 chatId={chatId}
@@ -327,7 +328,7 @@ const Render = (props: Props) => {
       <ChatRecordContextProvider
         params={params}
         feedbackRecordId={feedbackRecordId}
-        feedbackReadChanges={props.readChanges}
+        feedbackChanges={props.feedbackChanges}
         showPrevLoading={false}
       >
         <DetailLogsModal

@@ -1,4 +1,3 @@
-/* eslint-disable react/no-children-prop -- use-context-selector 的 Provider 类型要求显式传入 children。 */
 import { JSDOM } from 'jsdom';
 import React, { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -23,8 +22,7 @@ const mocks = vi.hoisted(() => ({
   updateAdmin: vi.fn(),
   closeCustom: vi.fn(),
   updateRead: vi.fn(),
-  toast: vi.fn(),
-  refresh: vi.fn()
+  toast: vi.fn()
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
@@ -86,17 +84,19 @@ describe('ChatFeedbackProvider', () => {
     records = chatRecords;
     setRecords = setChatRecords;
     // 不注册其他业务 Context，只隔离反馈 API，验证会话和记录依赖来自 props。
-    return React.createElement(ChatFeedbackProvider, {
-      fbTypes,
-      feedbackUserName: '访客',
-      active,
-      sourceKey,
-      chatId,
-      chatAuthTarget: target,
-      setChatRecords,
-      onFeedbackSaved: mocks.refresh,
-      children: React.createElement(Consumer)
-    });
+    return React.createElement(
+      ChatFeedbackProvider,
+      {
+        fbTypes,
+        feedbackUserName: '访客',
+        active,
+        sourceKey,
+        chatId,
+        chatAuthTarget: target,
+        setChatRecords
+      },
+      React.createElement(Consumer)
+    );
   };
   const render = async (props: Props = {}) => {
     await act(async () => root.render(React.createElement(Harness, props)));
@@ -479,7 +479,6 @@ describe('ChatFeedbackProvider', () => {
       ...adminFeedback
     });
     expect(ai().adminFeedback).toEqual(adminFeedback);
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith({ type: 'markAdded' });
     expect(records[1]).not.toHaveProperty('adminFeedback');
     await act(async () => result.onMark(ai(), { q: '默认问题', a: '默认回答' })?.());
     expect(result.adminMarkData).toEqual({ dataId: message.dataId, ...adminFeedback });
@@ -507,12 +506,10 @@ describe('ChatFeedbackProvider', () => {
       index: 1
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith({ type: 'customRemoved' });
     expect(result.onToggleFeedbackReadStatus(human)).toBeUndefined();
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(ai().isFeedbackRead).toBeUndefined();
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(mocks.updateRead).toHaveBeenLastCalledWith({
       ...requestTarget,
@@ -520,7 +517,6 @@ describe('ChatFeedbackProvider', () => {
       isRead: true
     });
     expect(ai().isFeedbackRead).toBe(true);
-    expect(mocks.refresh.mock.lastCall?.[0]).toMatchObject({ type: 'read', isRead: true });
     expect(records[1]).not.toHaveProperty('isFeedbackRead');
   });
 

@@ -6,11 +6,23 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
 import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
-import { getFeedbackRecordIds, updateFeedbackReadStatus } from '@/web/core/chat/feedback/api';
+import {
+  closeCustomFeedback,
+  getFeedbackRecordIds,
+  updateFeedbackReadStatus
+} from '@/web/core/chat/feedback/api';
+import { getChatRecords } from '@/web/core/chat/record/api';
+import type { ChatFeedbackContextValue } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
+import { FeedbackTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { useContextSelector } from 'use-context-selector';
+import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
 type ChatBoxProps = React.ComponentProps<
   typeof import('@/components/core/chat/ChatContainer/ChatBox').default
 >;
+
+const appId = '68ad85a7463006c963799a04';
 
 const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
@@ -24,58 +36,99 @@ vi.mock('next/dynamic', () => ({
       React.createElement(React.Suspense, null, React.createElement(Component, props));
   }
 }));
-vi.mock('@/components/core/chat/ChatContainer/ChatBox', () => ({
-  default: ({ chatId, onFeedbackSaved }: Pick<ChatBoxProps, 'chatId' | 'onFeedbackSaved'>) =>
+const FeedbackControls = ({
+  records,
+  feedback
+}: {
+  records: ChatSiteItemType[];
+  feedback?: ChatFeedbackContextValue;
+}) => {
+  const ai = records.filter((record) => record.obj === ChatRoleEnum.AI);
+  return React.createElement(
+    React.Fragment,
+    null,
     React.createElement(
-      React.Fragment,
-      null,
+      'output',
+      { 'data-testid': 'read-a' },
+      String(ai.find((record) => record.dataId === 'a')?.isFeedbackRead)
+    ),
+    ...ai.map((record) =>
       React.createElement(
         'button',
-        {
-          onClick: async () => {
-            await saveMark();
-            onFeedbackSaved?.({ type: 'markAdded' });
-          }
-        },
-        'mark'
-      ),
-      ...['a', 'b'].map((dataId) =>
-        [true, false].map((isRead) => {
-          const label = `${isRead ? 'read' : 'unread'}-${dataId}`;
-          return React.createElement(
-            'button',
-            {
-              key: label,
-              onClick: async () => {
-                await updateFeedbackReadStatus({ appId: 'app-1', chatId, dataId, isRead });
-                onFeedbackSaved?.({
-                  type: 'read',
-                  dataId,
-                  isRead
-                });
-              }
-            },
-            label
-          );
+        { key: record.dataId, onClick: feedback?.onToggleFeedbackReadStatus(record) },
+        `${record.isFeedbackRead ? 'unread' : 'read'}-${record.dataId}`
+      )
+    ),
+    ...ai.flatMap((record) =>
+      (record.customFeedbacks ?? []).map((label, index) =>
+        React.createElement('input', {
+          key: label,
+          type: 'checkbox',
+          'aria-label': label,
+          checked: false,
+          disabled: feedback?.pendingFeedbackIds.includes(record.dataId),
+          onChange: feedback?.onCloseCustomFeedback(record, index)
         })
       )
     )
-}));
+  );
+};
+
+vi.mock('@/components/core/chat/ChatContainer/ChatBox', async () => {
+  const { ChatRecordContext } = await import('@/web/core/chat/context/chatRecordContext');
+  const { ChatFeedbackContext, ChatFeedbackProvider } =
+    await import('@/components/core/chat/ChatContainer/context/chatFeedbackContext');
+  const Controls = ({ records }: { records: ChatSiteItemType[] }) => {
+    const feedback = useContextSelector(ChatFeedbackContext, (value) => value);
+    return React.createElement(FeedbackControls, { records, feedback });
+  };
+  return {
+    default: ({ chatId, logFeedback }: Pick<ChatBoxProps, 'chatId' | 'logFeedback'>) => {
+      const records = useContextSelector(ChatRecordContext, (value) => value.chatRecords);
+      const setChatRecords = useContextSelector(ChatRecordContext, (value) => value.setChatRecords);
+      return React.createElement(
+        ChatFeedbackProvider,
+        {
+          chatId,
+          sourceKey: `app:${appId}`,
+          chatAuthTarget: { appId },
+          fbTypes: [FeedbackTypeEnum.log, FeedbackTypeEnum.custom],
+          setChatRecords,
+          logFeedback
+        },
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(
+            'button',
+            {
+              onClick: () =>
+                logFeedback?.save({ dataId: 'mark', patch: {}, count: 'markCount' }, saveMark)
+            },
+            'mark'
+          ),
+          React.createElement(Controls, { records })
+        )
+      );
+    }
+  };
+});
 vi.mock('@/web/core/chat/api', () => ({
   getInitChatInfo: vi.fn(async () => ({ title: 'Details', app: { type: AppTypeEnum.simple } }))
 }));
 vi.mock('@/web/core/chat/feedback/api', () => ({
   getFeedbackRecordIds: vi.fn(async () => ({ dataIds: ['a', 'b'], total: 2 })),
-  updateFeedbackReadStatus: vi.fn(async () => undefined)
+  updateFeedbackReadStatus: vi.fn(async () => undefined),
+  closeCustomFeedback: vi.fn()
 }));
-vi.mock('@/web/core/chat/context/chatItemContext', () => ({
-  default: ({ children }: { children: React.ReactNode }) => children,
-  ChatItemContext: { resetVariables: vi.fn(), setChatBoxData: vi.fn() }
-}));
-vi.mock('@/web/core/chat/context/chatRecordContext', () => ({
-  default: ({ children }: { children: React.ReactNode }) => children,
-  ChatRecordContext: { chatRecords: [] }
-}));
+vi.mock('@/web/core/chat/context/chatItemContext', async () => {
+  const { createContext } = await import('use-context-selector');
+  return {
+    default: ({ children }: { children: React.ReactNode }) => children,
+    ChatItemContext: createContext({ resetVariables: vi.fn(), setChatBoxData: vi.fn() })
+  };
+});
+vi.mock('@/web/core/chat/record/api', () => ({ getChatRecords: vi.fn() }));
 vi.mock('@/pageComponents/chat/ChatQuoteList', () => ({ default: () => null }));
 vi.mock('@/pageComponents/chat/SandboxEditor/hook', () => ({
   useSandboxEditor: () => ({ SandboxEditorModal: () => null }),
@@ -90,37 +143,16 @@ vi.mock('ahooks', async (importOriginal) => ({
 vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: () => ({ feConfigs: {} })
 }));
-vi.mock('@/pageComponents/app/detail/context', () => ({
-  AppContext: { appDetail: { name: 'App' } }
-}));
-vi.mock('use-context-selector', () => ({
-  useContextSelector: <T, U>(context: T, selector: (value: T) => U) => selector(context)
-}));
+vi.mock('@/pageComponents/app/detail/context', async () => {
+  const { createContext } = await import('use-context-selector');
+  return { AppContext: createContext({ appDetail: { name: 'App' } }) };
+});
 vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
 vi.mock('@/web/core/app/api/log', () => ({
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
   searchAppChatLogs: vi.fn(),
   updateLogKeys: vi.fn()
 }));
-vi.mock('@fastgpt/web/hooks/useRequest', async () => {
-  const { useEffect, useRef, useState } = await import('react');
-  return {
-    useRequest: (fn: any, options: any = {}) => {
-      const [data, setData] = useState();
-      const runAsync = async (...args: any[]) => {
-        const result = await fn(...args);
-        setData(result);
-        await options.onSuccess?.(result);
-        return result;
-      };
-      const initial = useRef({ runAsync, manual: options.manual });
-      useEffect(() => {
-        if (initial.current.manual === false) void initial.current.runAsync();
-      }, []);
-      return { run: runAsync, runAsync, data };
-    }
-  };
-});
 vi.mock('@fastgpt/web/hooks/useTableMultipleSelect', () => ({
   useTableMultipleSelect: () => ({
     selectedItems: [],
@@ -151,7 +183,8 @@ vi.mock('@/pageComponents/app/detail/Logs/UserFilter', () => ({
   default: () => null,
   parseUserKey: () => ({})
 }));
-vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({
+vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/pageComponents/app/detail/Logs/FeedbackTypeFilter')>()),
   default: ({
     setFeedbackType,
     setUnreadOnly
@@ -175,12 +208,7 @@ vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({
           type === 'bad' ? 'unread-feedback' : 'unread-good'
         )
       )
-    ),
-  DetailLogsModalFeedbackTypeFilter: ({
-    readChanges
-  }: React.ComponentProps<
-    typeof import('@/pageComponents/app/detail/Logs/FeedbackTypeFilter').DetailLogsModalFeedbackTypeFilter
-  >) => React.createElement('output', { 'data-testid': 'read-a' }, String(readChanges.get('a')))
+    )
 }));
 vi.mock('@/pageComponents/app/detail/Logs/UserIpTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/ErrorCountFilter', () => ({ default: () => null }));
@@ -310,6 +338,23 @@ describe('LogTable identity columns UI', () => {
       .mockImplementation(async () => ({ list: getLogRows() }));
     vi.mocked(updateFeedbackReadStatus).mockReset().mockResolvedValue(undefined);
     vi.mocked(getFeedbackRecordIds).mockReset().mockResolvedValue({ dataIds: [], total: 0 });
+    vi.mocked(closeCustomFeedback).mockReset().mockResolvedValue(undefined);
+    vi.mocked(getChatRecords)
+      .mockReset()
+      .mockResolvedValue({
+        list: ['a', 'b'].map((dataId) => ({
+          id: dataId,
+          dataId,
+          obj: ChatRoleEnum.AI,
+          value: [],
+          customFeedbacks: dataId === 'a' ? ['First feedback', 'Second feedback'] : undefined
+        })),
+        total: 2,
+        hasMorePrev: false,
+        hasMoreNext: false,
+        prevCursor: null,
+        nextCursor: null
+      });
     saveMark.mockReset();
     getLogRows.mockReturnValue([
       {
@@ -340,7 +385,7 @@ describe('LogTable identity columns UI', () => {
           ChakraProvider,
           {},
           React.createElement(LogTable, {
-            appId: 'app-1',
+            appId,
             sourceFilter: { mode: 'all', values: [] },
             setSourceFilter: () => {},
             dateRange: { from: new Date(), to: new Date() },
@@ -374,6 +419,13 @@ describe('LogTable identity columns UI', () => {
     );
   const makeLogs = (...titles: string[]) =>
     titles.map((title) => ({ ...getLogRows()[0], _id: title, chatId: title, title }));
+  const openDetail = async (title: string) => {
+    await click(rowWithTitle(title));
+    await vi.waitFor(async () => {
+      await act(async () => vi.dynamicImportSettled());
+      expect(button('mark')).toBeDefined();
+    });
+  };
   const setSearch = async () => {
     const input = container.querySelector('button[aria-label="app:logs_search_title_placeholder"]');
     expect(input).toBeTruthy();
@@ -387,7 +439,10 @@ describe('LogTable identity columns UI', () => {
       button.parentElement?.textContent?.includes('app:logs_keys_auth_user')
     );
   it('shows a dash for internal entries and missing names, preserving actual channel names', async () => {
-    localStorage.setItem('app_log_keys_app-1', JSON.stringify([{ key: 'source', enable: true }]));
+    localStorage.setItem(
+      `app_log_keys_${appId}`,
+      JSON.stringify([{ key: 'source', enable: true }])
+    );
     const base = getLogRows()[0];
     getLogRows.mockReturnValue(
       [
@@ -462,7 +517,7 @@ describe('LogTable identity columns UI', () => {
   });
   it('adds authorizer disabled to old local settings without re-enabling hidden user', async () => {
     localStorage.setItem(
-      'app_log_keys_app-1',
+      `app_log_keys_${appId}`,
       JSON.stringify([
         { key: 'title', enable: true },
         { key: 'user', enable: false }
@@ -485,7 +540,7 @@ describe('LogTable identity columns UI', () => {
     expect(container.querySelector('thead')?.textContent).not.toContain('app:logs_keys_user');
   });
   it('normalizes columns when syncing team settings and saving personal settings to the team', async () => {
-    localStorage.setItem('app_log_keys_app-1', JSON.stringify([{ key: 'user', enable: true }]));
+    localStorage.setItem(`app_log_keys_${appId}`, JSON.stringify([{ key: 'user', enable: true }]));
     vi.mocked(getLogKeys).mockResolvedValue({
       logKeys: [
         { key: 'authUser' as any, enable: true },
@@ -512,7 +567,7 @@ describe('LogTable identity columns UI', () => {
       )
     );
     expect(updateLogKeys).toHaveBeenCalledWith({
-      appId: 'app-1',
+      appId,
       logKeys: expect.arrayContaining([
         { key: 'user', enable: false },
         { key: 'authUser', enable: false }
@@ -591,13 +646,13 @@ describe('LogTable identity columns UI', () => {
 
     const viewport = container.querySelector('table')!.parentElement!;
     viewport.scrollTop = 64;
-    await click(rowWithTitle('Editing'));
+    await openDetail('Editing');
     await click(button('read-a'));
     await closeDetail();
-    await click(rowWithTitle('Editing'));
+    await openDetail('Editing');
     await act(async () => firstSave.resolve(undefined));
     expect(getFeedbackRecordIds).toHaveBeenCalledWith({
-      appId: 'app-1',
+      appId,
       chatId: 'Editing',
       feedbackType: 'bad',
       unreadOnly: true
@@ -634,7 +689,7 @@ describe('LogTable identity columns UI', () => {
 
       await render();
       await click(button('unread-feedback'));
-      await click(rowWithTitle('needle'));
+      await openDetail('needle');
       await click(button('read-a'));
       await closeDetail();
       vi.mocked(searchAppChatLogs)
@@ -650,7 +705,7 @@ describe('LogTable identity columns UI', () => {
       await (saveFirst ? finishSearch() : finishSave());
       expect(logTitles()).toEqual(['another needle']);
       expect(getFeedbackRecordIds).toHaveBeenCalledWith({
-        appId: 'app-1',
+        appId,
         chatId: 'needle',
         feedbackType: change === 'title' ? 'bad' : 'good',
         unreadOnly: true
@@ -660,14 +715,18 @@ describe('LogTable identity columns UI', () => {
       expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
     }
   );
-  it.each([1, 2])(
-    'keeps the confirmed mark count when a late search reports %s',
-    async (markCount) => {
+  it.each([
+    { markCount: 1, reopenBeforeSave: false },
+    { markCount: 2, reopenBeforeSave: false },
+    { markCount: 2, reopenBeforeSave: true }
+  ])(
+    'keeps the confirmed mark count (search count: $markCount, reopened: $reopenBeforeSave)',
+    async ({ markCount, reopenBeforeSave }) => {
       const save = Promise.withResolvers<void>();
       const search = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
       saveMark.mockReturnValueOnce(save.promise);
       localStorage.setItem(
-        'app_log_keys_app-1',
+        `app_log_keys_${appId}`,
         JSON.stringify([
           { key: 'title', enable: true },
           { key: 'annotatedCount', enable: true }
@@ -676,20 +735,120 @@ describe('LogTable identity columns UI', () => {
       const row = { ...makeLogs('needle')[0], markCount: 1 };
       getLogRows.mockReturnValue([row]);
       await render();
-      await click(rowWithTitle('needle'));
+      await openDetail('needle');
       await click(button('mark'));
       await closeDetail();
       vi.mocked(searchAppChatLogs).mockReturnValueOnce(search.promise);
       await setSearch();
 
-      await act(async () => save.resolve());
-      await act(async () => search.resolve({ list: [{ ...row, markCount }] }));
+      const finishSave = () => act(async () => save.resolve());
+      const finishSearch = () => act(async () => search.resolve({ list: [{ ...row, markCount }] }));
+      if (reopenBeforeSave) {
+        await finishSearch();
+        await openDetail('needle');
+        await finishSave();
+      } else {
+        await finishSave();
+        await finishSearch();
+      }
       const column = [...container.querySelectorAll('thead th')].findIndex((cell) =>
         cell.textContent?.includes('app:mark_count')
       );
       expect(rowWithTitle('needle')?.cells[column]?.textContent).toBe('2');
     }
   );
+  it.each([true, false])(
+    'reads a new unread search after a pending restoration settles (saved: %s)',
+    async (saved) => {
+      const restore = Promise.withResolvers<Awaited<ReturnType<typeof updateFeedbackReadStatus>>>();
+      vi.mocked(updateFeedbackReadStatus)
+        .mockResolvedValueOnce(undefined)
+        .mockReturnValueOnce(restore.promise);
+      vi.mocked(getFeedbackRecordIds)
+        .mockResolvedValueOnce({ dataIds: [], total: 0 })
+        .mockResolvedValueOnce({ dataIds: ['a'], total: 1 });
+      const [row, other] = makeLogs('needle', 'another needle');
+      getLogRows.mockReturnValue([row, other]);
+      const nextCursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
+
+      await render();
+      await click(button('unread-feedback'));
+      await openDetail('needle');
+      await click(button('read-a'));
+      expect(logTitles()).toEqual(['another needle']);
+      await click(button('unread-a'));
+      await closeDetail();
+
+      let restored = false;
+      vi.mocked(searchAppChatLogs).mockImplementationOnce(async () => ({
+        list: restored ? [row, other] : [other],
+        nextCursor
+      }));
+      await setSearch();
+
+      await act(async () => {
+        if (saved) {
+          restored = true;
+          restore.resolve(undefined);
+        } else {
+          restore.reject(new Error('feedback write failed'));
+        }
+      });
+      expect(logTitles()).toEqual(saved ? ['needle', 'another needle'] : ['another needle']);
+      expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+      await click(button('common:request_more'));
+      expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
+    }
+  );
+
+  it('shares pending and confirmed custom feedback across reopened details', async () => {
+    const save = Promise.withResolvers<Awaited<ReturnType<typeof closeCustomFeedback>>>();
+    vi.mocked(closeCustomFeedback).mockReturnValueOnce(save.promise);
+    await render();
+    await openDetail('Question');
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+    await click(checkbox('First feedback'));
+    expect(closeCustomFeedback).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+    await closeDetail();
+    await openDetail('Question');
+    expect(checkbox('Second feedback')?.disabled).toBe(true);
+    await act(async () => save.resolve(undefined));
+    expect(checkbox('First feedback')).toBeNull();
+    expect(checkbox('Second feedback')?.disabled).toBe(false);
+    await click(checkbox('Second feedback'));
+    expect(closeCustomFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+  });
+
+  it('selects a remaining unread message when filtering a reopened detail', async () => {
+    const save = Promise.withResolvers<Awaited<ReturnType<typeof updateFeedbackReadStatus>>>();
+    const unread = Promise.withResolvers<Awaited<ReturnType<typeof getFeedbackRecordIds>>>();
+    vi.mocked(updateFeedbackReadStatus).mockReturnValueOnce(save.promise);
+    vi.mocked(getFeedbackRecordIds).mockImplementation((params) =>
+      params.unreadOnly ? unread.promise : Promise.resolve({ dataIds: ['b', 'a'], total: 2 })
+    );
+    await render();
+    await openDetail('Question');
+    await click(button('read-a'));
+    await closeDetail();
+    await openDetail('Question');
+    const menuItem = (label: string) =>
+      [...container.querySelectorAll('[role="menuitem"]')].find(
+        (item) => item.textContent === label
+      );
+    await click(button('app:logs_keys_feedback'));
+    await click(menuItem('app:logs_has_bad_feedback'));
+    const position = () => button('chat:Next')?.parentElement?.parentElement?.textContent;
+    expect(position()).toContain('2/2');
+    await click(menuItem('app:logs_unread_only'));
+    await act(async () => {
+      save.resolve(undefined);
+      unread.resolve({ dataIds: ['b', 'a'], total: 2 });
+    });
+    expect(position()).toContain('1/1');
+  });
+
   it('keeps a deleted row out of a late search response while accepting its cursor and other rows', async () => {
     const cursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
     const deletion = Promise.withResolvers<void>();
@@ -701,7 +860,7 @@ describe('LogTable identity columns UI', () => {
     await click(
       rowWithTitle('needle')?.querySelector('[data-testid="export-confirm-content"] + button')
     );
-    expect(batchDeleteChatHistories).toHaveBeenCalledWith({ appId: 'app-1', chatIds: ['needle'] });
+    expect(batchDeleteChatHistories).toHaveBeenCalledWith({ appId, chatIds: ['needle'] });
     vi.mocked(searchAppChatLogs)
       .mockReturnValueOnce(search.promise)
       .mockResolvedValueOnce({ list: [] });
@@ -715,7 +874,7 @@ describe('LogTable identity columns UI', () => {
     expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(cursor);
   });
   it('restores the selected ID mode and exports with the same filter', async () => {
-    localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));
+    localStorage.setItem(`app_log_search_type_${appId}`, JSON.stringify('chatId'));
     await render();
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchType: 'chatId' }),
@@ -742,7 +901,9 @@ describe('LogTable identity columns UI', () => {
   it('switches the search mode and remembers it', async () => {
     await render();
     await click(container.querySelector('button[aria-label="app:logs_search_type"]'));
-    expect(JSON.parse(localStorage.getItem('app_log_search_type_app-1') || 'null')).toBe('chatId');
+    expect(JSON.parse(localStorage.getItem(`app_log_search_type_${appId}`) || 'null')).toBe(
+      'chatId'
+    );
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchType: 'chatId', cursor: undefined }),
       expect.any(AbortController)

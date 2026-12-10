@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import type { ButtonProps, PlacementWithLogical } from '@chakra-ui/react';
 import {
   Checkbox,
@@ -16,6 +16,8 @@ import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
+import { useMemoizedFn } from 'ahooks';
+import type { ChatFeedbackPatch } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
 type FilterProps = {
   feedbackType: 'all' | 'has_feedback' | 'good' | 'bad';
@@ -173,7 +175,7 @@ const FeedbackTypeFilter = ({
 
 export default FeedbackTypeFilter;
 
-// Enhanced FeedbackTypeFilter with navigation for DetailLogsModal
+/** 日志详情使用同一份反馈记录计算位置并定位消息。 */
 export const DetailLogsModalFeedbackTypeFilter = ({
   feedbackType,
   setFeedbackType,
@@ -184,18 +186,17 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   chatId,
   currentRecordId,
   onRecordChange,
-  readChanges
+  feedbackChanges
 }: FilterProps & {
   appId?: string;
   chatId?: string;
   currentRecordId?: string;
   onRecordChange?: (recordId: string | undefined) => void;
-  readChanges: ReadonlyMap<string, boolean>;
+  feedbackChanges: ReadonlyMap<string, ChatFeedbackPatch>;
 }) => {
   const { t } = useTranslation();
 
-  // Get feedback record IDs when in feedback mode
-  const { data: records, runAsync: loadFeedbackRecords } = useRequest(
+  const { data: records, run: loadFeedbackRecords } = useRequest(
     async (_feedbackType = feedbackType, _unreadOnly: boolean = unreadOnly) => {
       if (!appId || !chatId || _feedbackType === 'all') return null;
       const params = { appId, chatId, feedbackType: _feedbackType };
@@ -212,49 +213,24 @@ export const DetailLogsModalFeedbackTypeFilter = ({
   );
 
   const feedbackRecords = useMemo(() => {
-    const unreadIds = new Set(records?.dataIds);
-    const dataIds = records?.orderedIds?.filter(
-      (id) => !(readChanges.get(id) ?? !unreadIds.has(id))
+    if (!records?.orderedIds) return records;
+    const unreadIds = new Set(records.dataIds);
+    const dataIds = records.orderedIds.filter(
+      (id) => !(feedbackChanges.get(id)?.isFeedbackRead ?? !unreadIds.has(id))
     );
-    return dataIds ? { dataIds, total: dataIds.length } : records;
-  }, [records, readChanges]);
+    return { dataIds, total: dataIds.length };
+  }, [records, feedbackChanges]);
+
+  const selectLatest = useMemoizedFn(() => onRecordChange?.(feedbackRecords?.dataIds.at(-1)));
+  // 按已渲染的记录定位，同批次确认的保存和查询结果在这里一起生效。
+  useEffect(() => {
+    if (records) selectLatest();
+  }, [records, selectLatest]);
 
   // Calculate current position
   const currentIndex = feedbackRecords?.dataIds.findIndex((id) => id === currentRecordId) ?? -1;
   const currentPosition = currentIndex >= 0 ? currentIndex + 1 : 0;
   const totalCount = feedbackRecords?.total ?? 0;
-
-  // Handle feedback type change
-  const handleFeedbackTypeChange = useCallback(
-    (type: 'all' | 'has_feedback' | 'good' | 'bad') => {
-      setFeedbackType(type);
-
-      if (type === 'all') {
-        // Switch to all records - no feedbackRecordId
-        loadFeedbackRecords(type);
-      } else {
-        loadFeedbackRecords(type).then((records) => {
-          if (!records) return;
-          // Select the last (latest) feedback record
-          const lastRecordId = records.dataIds[records.dataIds.length - 1];
-          onRecordChange?.(lastRecordId);
-        });
-      }
-    },
-    [setFeedbackType, onRecordChange, loadFeedbackRecords]
-  );
-  const handleUnreadOnlyChange = useCallback(
-    (unreadOnly: boolean) => {
-      setUnreadOnly(unreadOnly);
-      loadFeedbackRecords(feedbackType, unreadOnly).then((records) => {
-        if (!records) return;
-        // Select the last (latest) feedback record
-        const lastRecordId = records.dataIds[records.dataIds.length - 1];
-        onRecordChange?.(lastRecordId);
-      });
-    },
-    [setUnreadOnly, loadFeedbackRecords, feedbackType, onRecordChange]
-  );
 
   // Navigation handlers
   const handlePrev = useCallback(() => {
@@ -281,9 +257,15 @@ export const DetailLogsModalFeedbackTypeFilter = ({
     <Flex alignItems={'center'} gap={3} w={'100%'}>
       <FeedbackTypeFilter
         feedbackType={feedbackType}
-        setFeedbackType={handleFeedbackTypeChange}
+        setFeedbackType={(type) => {
+          setFeedbackType(type);
+          loadFeedbackRecords(type, unreadOnly);
+        }}
         unreadOnly={unreadOnly}
-        setUnreadOnly={handleUnreadOnlyChange}
+        setUnreadOnly={(value) => {
+          setUnreadOnly(value);
+          loadFeedbackRecords(feedbackType, value);
+        }}
         menuButtonProps={menuButtonProps}
       />
 
