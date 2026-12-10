@@ -20,7 +20,7 @@ services:
       - POSTGRES_PASSWORD=password
       - POSTGRES_DB=postgres
     volumes:
-      - ./local/pg/data:/var/lib/postgresql
+      - ./local/pg18/data:/var/lib/postgresql
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'username', '-d', 'postgres']
       interval: 5s
