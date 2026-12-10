@@ -82,7 +82,7 @@ export const AppCommonPath: OpenAPIPath = {
     get: {
       summary: '获取引用指定资源的应用',
       description:
-        '列出请求者可读取的引用应用及其当前发布版本名。引用范围包含指定资源或其文件夹内资源。',
+        '列出请求者可读取的引用应用及其当前发布版本名。引用范围包含指定资源或其文件夹内资源。传入 offset 或 pageSize 时按可读应用分页，返回可读总数及隐藏数量，隐藏创建者列表为空。省略两个参数时沿用最新 100 条及隐藏创建者列表。',
       tags: [DevApiTagsMap.appCommon],
       requestParams: { query: GetReferencedAppsQuerySchema },
       responses: {

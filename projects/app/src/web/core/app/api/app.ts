@@ -34,10 +34,15 @@ export const postCopyApp = (data: CopyAppBodyType) =>
 
 /* referenced apps */
 export const getReferencedApps = async (
-  params: GetReferencedAppsQuery
+  params: GetReferencedAppsQuery,
+  cancelToken?: AbortController
 ): Promise<ReferencedAppsResponse> => {
   const response = assertResponseObject(
-    await GET<ReferencedAppsResponse>({ url: '/core/app/referencedApps', params }),
+    await GET<ReferencedAppsResponse>({
+      url: '/core/app/referencedApps',
+      params,
+      config: { cancelToken }
+    }),
     'referenced apps'
   );
   return {
