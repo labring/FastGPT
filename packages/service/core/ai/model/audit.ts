@@ -119,13 +119,13 @@ export const diffModelUpdateAudit = ({
     model: string;
     name?: string;
     provider?: string;
-    isActive?: boolean;
-    isUpcomingDeprecation?: boolean;
-    testMode?: boolean;
+    isActive?: boolean | null;
+    isUpcomingDeprecation?: boolean | null;
+    testMode?: boolean | null;
     pricing?: unknown;
     config?: unknown;
-    requestUrl?: string;
-    requestAuth?: string;
+    requestUrl?: string | null;
+    requestAuth?: string | null;
   };
   next: {
     model: string;

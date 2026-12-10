@@ -1,3 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import type { AIModelScopeFilter } from '@fastgpt/dal/db/repos/aiModel/repo.type';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -11,7 +16,6 @@ import type {
   UpdateModelOrderBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   diffModelUpdateAudit,
@@ -20,7 +24,7 @@ import {
   type ModelAuditActor
 } from './audit';
 import { invalidateTeamModelCatalog } from './catalog/cache';
-import { incrementModelCatalogRevision, type ModelCatalogScope } from './catalog/entity';
+import type { ModelCatalogScope } from './catalog/entity';
 import { updatedReloadSystemModel } from './catalog/service';
 import { runModelTransaction } from './catalog/transaction';
 import {
@@ -30,7 +34,6 @@ import {
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
 import { importSystemModels as importSystemModelRecords } from './import';
-import { MongoAIModel } from './schema';
 import { refreshModelTemplates } from './template';
 import {
   assertTeamModelRequestUrlSafe,
@@ -52,16 +55,18 @@ type ModelMutationOwner =
  * 解析写入作用域：context 用于目录修订号，filter 同时作为所有读写查询条件。
  * 团队 filter 带上 tmbId，事务内的查询即可原子保证“只操作自己的模型”，避免鉴权与写入之间的竞态。
  */
-const getMutationScope = (owner: ModelMutationOwner) => {
+const getMutationScope = (
+  owner: ModelMutationOwner
+): { context: ModelCatalogScope; filter: AIModelScopeFilter } => {
   if (owner.channelType !== 'team') {
     return {
-      context: { scope: ModelScopeEnum.system } satisfies ModelCatalogScope,
+      context: { scope: ModelScopeEnum.system },
       filter: { scope: ModelScopeEnum.system }
     };
   }
   const { teamId, tmbId } = owner;
   return {
-    context: { scope: ModelScopeEnum.team, teamId } satisfies ModelCatalogScope,
+    context: { scope: ModelScopeEnum.team, teamId },
     filter: { scope: ModelScopeEnum.team, teamId, tmbId }
   };
 };
@@ -91,20 +96,20 @@ export const updateModel = async ({
   }
   const { change, existingSnapshot, persistedSnapshot, auditModel } = await runModelTransaction(
     context,
-    async (session) => {
-      const existing = await MongoAIModel.findOne({ _id: modelId, ...filter })
-        .session(session)
-        .lean();
+    async (tx) => {
+      const aiModelRepo = injectRepo(AIModelRepoToken);
+      const existing = await aiModelRepo.findByIdInScope({ modelId, scope: filter, tx });
       if (!existing) throw new UserError(ModelErrEnum.unExist);
       if (existing.type !== modelData.type) throw new UserError('Model type cannot be changed');
       const newModel = modelData.model?.trim() ?? existing.model;
       if (
         newModel !== existing.model &&
-        (await MongoAIModel.exists({
-          ...filter,
+        (await aiModelRepo.existsByModelNameInScope({
+          scope: filter,
           model: newModel,
-          _id: { $ne: modelId }
-        }).session(session))
+          excludeModelId: modelId,
+          tx
+        }))
       )
         throw new UserError(ModelErrEnum.alreadyExists);
       const normalizedModelData = normalizeModelReasoningEffortForSave(
@@ -114,11 +119,12 @@ export const updateModel = async ({
         context.scope === ModelScopeEnum.team
           ? sanitizeTeamModelData(normalizedModelData)
           : normalizedModelData;
-      await MongoAIModel.updateOne(
-        { _id: modelId, ...filter },
-        getModelConfigUpdate(persistedModelData),
-        { session }
-      );
+      await aiModelRepo.updateConfigInScope({
+        modelId,
+        scope: filter,
+        patch: getModelConfigUpdate(persistedModelData),
+        tx
+      });
       return {
         change: { modelId, oldModel: existing.model, newModel },
         existingSnapshot: existing,
@@ -170,14 +176,16 @@ export const restoreModelName = async ({
   newModel: string;
 } & ModelMutationOwner): Promise<boolean> => {
   const { context, filter } = getMutationScope(owner);
-  const result = await runModelTransaction(context, (session) =>
-    MongoAIModel.updateOne(
-      { _id: modelId, model: newModel, ...filter },
-      { $set: { model: oldModel } },
-      { session }
-    )
+  const modified = await runModelTransaction(context, (tx) =>
+    injectRepo(AIModelRepoToken).compareAndSetModelNameInScope({
+      modelId,
+      scope: filter,
+      expectedModel: newModel,
+      nextModel: oldModel,
+      tx
+    })
   );
-  if (result.modifiedCount > 0) {
+  if (modified) {
     await refreshMutationCatalog(context);
     return true;
   }
@@ -199,21 +207,20 @@ export const updateModelStatus = async ({
     'allTeamMembers' in owner
       ? {
           context: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies ModelCatalogScope,
-          filter: { scope: ModelScopeEnum.team, teamId: owner.teamId }
+          filter: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies AIModelScopeFilter
         }
       : getMutationScope(owner);
-  const changedModels = await runModelTransaction(context, async (session) => {
+  const changedModels = await runModelTransaction(context, async (tx) => {
+    const aiModelRepo = injectRepo(AIModelRepoToken);
     const existing = audit
-      ? await MongoAIModel.find({ _id: { $in: modelIds }, ...filter })
-          .select({ _id: 1, name: 1, model: 1, provider: 1, isActive: 1 })
-          .session(session)
-          .lean()
+      ? await aiModelRepo.listStatusSummariesByIdsInScope({ modelIds, scope: filter, tx })
       : [];
-    const result = await MongoAIModel.updateMany(
-      { _id: { $in: modelIds }, ...filter },
-      { $set: { isActive } },
-      { session }
-    );
+    const result = await aiModelRepo.updateActiveStatusByIdsInScope({
+      modelIds,
+      scope: filter,
+      isActive,
+      tx
+    });
     if (result.matchedCount !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
     return existing.filter((item) => Boolean(item.isActive) !== isActive);
   });
@@ -224,7 +231,7 @@ export const updateModelStatus = async ({
       channelType: 'allTeamMembers' in owner ? 'team' : (owner.channelType ?? 'system'),
       audit,
       models: changedModels.map((item) => ({
-        modelId: String(item._id),
+        modelId: item._id,
         name: item.name,
         model: item.model,
         provider: item.provider
@@ -245,16 +252,13 @@ export const updateModelOrder = async ({
 }: Omit<UpdateModelOrderBody, 'channelType'> &
   ModelMutationOwner & { audit?: ModelAuditActor }) => {
   const { context, filter } = getMutationScope(owner);
-  const changed = await mongoSessionRun(
-    async (session) => {
+  const changed = await runInTransaction(
+    async (tx) => {
+      const aiModelRepo = injectRepo(AIModelRepoToken);
       // 读取完整作用域列表；旧数据缺失或重复 rank 时，先按历史稳定顺序构造当前列表。
-      const modelDocuments = await MongoAIModel.find(filter)
-        .select({ _id: 1, sortOrder: 1 })
-        .sort({ _id: -1 })
-        .session(session)
-        .lean();
+      const modelDocuments = await aiModelRepo.listSortOrdersInScope({ scope: filter, tx });
       const currentIds = sortModelOrderItems(
-        modelDocuments.map(({ _id, sortOrder }) => ({ modelId: String(_id), sortOrder }))
+        modelDocuments.map(({ _id, sortOrder }) => ({ modelId: _id, sortOrder }))
       ).map(({ modelId }) => modelId);
       const currentIdSet = new Set(currentIds);
       if (
@@ -265,29 +269,24 @@ export const updateModelOrder = async ({
         throw new UserError(ModelErrEnum.unExist);
       }
 
-      const modelById = new Map(
-        modelDocuments.map(({ _id, sortOrder }) => [String(_id), { sortOrder }])
-      );
+      const modelById = new Map(modelDocuments.map(({ _id, sortOrder }) => [_id, { sortOrder }]));
       const updates = modelIds.flatMap((modelId, index) => {
         const sortOrder = index + 1;
         if (modelById.get(modelId)?.sortOrder === sortOrder) return [];
-        return [
-          {
-            updateOne: {
-              filter: { _id: modelId, ...filter },
-              update: { $set: { sortOrder } }
-            }
-          }
-        ];
+        return [{ modelId, sortOrder }];
       });
       if (updates.length === 0) return false;
 
       // 先写目录 revision 作为同作用域并发栅栏，再与完整 rank 更新一起提交。
-      await incrementModelCatalogRevision(context, session);
-      await MongoAIModel.bulkWrite(updates, { session });
+      await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: context, tx });
+      await aiModelRepo.bulkUpdateSortOrdersInScope({ scope: filter, items: updates, tx });
       return true;
     },
-    { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }
+    {
+      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      readConsistency: 'snapshot',
+      writeDurability: 'majority'
+    }
   );
 
   if (changed) {
@@ -324,22 +323,21 @@ export const createModel = async ({
     sortOrder: _sortOrder,
     ...data
   } = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(modelData));
-  const [model] = await runModelTransaction(context, async (session) => {
-    if (await MongoAIModel.exists({ ...filter, model: data.model }).session(session)) {
+  const model = await runModelTransaction(context, async (tx) => {
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    if (await aiModelRepo.existsByModelNameInScope({ scope: filter, model: data.model, tx })) {
       throw new UserError(ModelErrEnum.alreadyExists);
     }
 
-    return MongoAIModel.create(
-      [
-        {
-          ...(context.scope === ModelScopeEnum.team ? sanitizeTeamModelData(data) : data),
-          ...filter,
-          sortOrder: NEW_MODEL_SORT_ORDER,
-          isActive: data.isActive ?? false
-        }
-      ],
-      { session }
-    );
+    return aiModelRepo.create({
+      data: {
+        ...(context.scope === ModelScopeEnum.team ? sanitizeTeamModelData(data) : data),
+        ...filter,
+        sortOrder: NEW_MODEL_SORT_ORDER,
+        isActive: data.isActive ?? false
+      },
+      tx
+    });
   });
   await refreshMutationCatalog(context);
   const { boundChannelCount } = await bindCreatedModelsToChannels({
@@ -348,7 +346,7 @@ export const createModel = async ({
     owner,
     audit
   });
-  const modelId = String(model._id);
+  const modelId = model._id;
   if (audit) {
     await writeScopedModelAudit({
       action: 'createModel',
@@ -401,12 +399,11 @@ export const createModelsFromTemplates = async ({
       })
     ).values()
   );
-  const existing = await MongoAIModel.find({
-    ...filter,
-    model: { $in: selected.map(({ model }) => model) }
-  })
-    .select({ _id: 1, name: 1, model: 1, provider: 1 })
-    .lean();
+  const aiModelRepo = injectRepo(AIModelRepoToken);
+  const existing = await aiModelRepo.listSummariesByModelNamesInScope({
+    scope: filter,
+    models: selected.map(({ model }) => model)
+  });
   const existingByModel = new Map(existing.map((item) => [item.model, item]));
   const missing = selected.filter(({ model }) => !existingByModel.has(model));
   // 已安装模型只追加渠道，不写入模板配置，因此仅校验实际待新建的端点。
@@ -417,9 +414,9 @@ export const createModelsFromTemplates = async ({
   const models =
     missing.length === 0
       ? []
-      : await runModelTransaction(context, (session) =>
-          MongoAIModel.insertMany(
-            missing.map((template) => ({
+      : await runModelTransaction(context, (tx) =>
+          aiModelRepo.createMany({
+            items: missing.map((template) => ({
               ...(context.scope === ModelScopeEnum.team
                 ? sanitizeTeamModelData(template)
                 : template),
@@ -427,8 +424,8 @@ export const createModelsFromTemplates = async ({
               sortOrder: NEW_MODEL_SORT_ORDER,
               isActive: false
             })),
-            { session }
-          )
+            tx
+          })
         );
   if (models.length > 0) await refreshMutationCatalog(context);
   const uniqueTemplateModels = Array.from(new Set(templates.map(({ model }) => model)));
@@ -441,7 +438,7 @@ export const createModelsFromTemplates = async ({
         ...(existingItem
           ? {
               auditModel: {
-                modelId: String(existingItem._id),
+                modelId: existingItem._id,
                 name: existingItem.name,
                 provider: existingItem.provider
               }
@@ -459,7 +456,7 @@ export const createModelsFromTemplates = async ({
       channelType: owner.channelType ?? 'system',
       audit,
       models: models.map((item) => ({
-        modelId: String(item._id),
+        modelId: item._id,
         name: item.name,
         model: item.model,
         provider: item.provider
@@ -468,7 +465,7 @@ export const createModelsFromTemplates = async ({
         ...(models.length === 1
           ? {
               model: models[0].model,
-              modelType: models[0].type,
+              modelType: missing[0].type,
               provider: models[0].provider
             }
           : { count: String(models.length) }),
@@ -478,9 +475,9 @@ export const createModelsFromTemplates = async ({
     });
   }
   return {
-    models: models.map((model) => ({
-      modelId: String(model._id),
-      type: model.type,
+    models: models.map((model, index) => ({
+      modelId: model._id,
+      type: missing[index].type,
       model: model.model
     }))
   };
@@ -493,12 +490,14 @@ export const deleteModels = async ({
   ...owner
 }: { modelIds: string[]; audit?: ModelAuditActor } & ModelMutationOwner): Promise<string[]> => {
   const { context, filter } = getMutationScope(owner);
-  const models = await runModelTransaction(context, async (session) => {
-    const records = await MongoAIModel.find({ _id: { $in: modelIds }, ...filter })
-      .session(session)
-      .lean();
+  const models = await runModelTransaction(context, async (tx) => {
+    const records = await injectRepo(AIModelRepoToken).listSummariesByIdsInScope({
+      modelIds,
+      scope: filter,
+      tx
+    });
     if (records.length !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
-    await deleteModelRecords(modelIds, session);
+    await deleteModelRecords(modelIds, tx);
     return records;
   });
   await refreshMutationCatalog(context);
@@ -510,13 +509,13 @@ export const deleteModels = async ({
       channelType: owner.channelType ?? 'system',
       audit,
       models: models.map((item) => ({
-        modelId: String(item._id),
+        modelId: item._id,
         name: item.name,
         model: item.model,
         provider: item.provider
       })),
       params: {
-        modelIds: models.map((item) => String(item._id))
+        modelIds: models.map((item) => item._id)
       }
     });
   }

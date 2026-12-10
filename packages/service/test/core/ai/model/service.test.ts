@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
@@ -13,9 +15,14 @@ import {
   getCachedSystemModelHandle,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { readModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import {
+  clearAIModelCollections,
+  countAIModelDocs,
+  createAIModel,
+  findAIModelDocById,
+  findAIModelDocs,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import {
   createModel,
   createModelsFromTemplates,
@@ -67,8 +74,7 @@ const draft = {
 
 beforeEach(async () => {
   await Promise.all([
-    MongoAIModel.deleteMany({}),
-    MongoAIModelCatalog.deleteMany({}),
+    clearAIModelCollections(),
     clearResourcePermissionCollection(),
     connectionMongo.connection.collection('model_status_probe_records').deleteMany({})
   ]);
@@ -87,7 +93,7 @@ describe('model lifecycle', () => {
       ...owner,
       modelData: { ...draft, type: ModelTypeEnum.stt, config: {}, pricing }
     });
-    const stored = await MongoAIModel.findById(created.modelId).lean();
+    const stored = await findAIModelDocById(created.modelId);
     expect(stored?.pricing).toMatchObject(pricing);
     expect(
       getCachedSystemModelHandle()
@@ -103,18 +109,18 @@ describe('model lifecycle', () => {
       modelId: created.modelId,
       modelData: { ...draft, type: ModelTypeEnum.stt, config: {}, pricing: changed }
     });
-    expect((await MongoAIModel.findById(created.modelId).lean())?.pricing).toMatchObject(changed);
+    expect((await findAIModelDocById(created.modelId))?.pricing).toMatchObject(changed);
   });
 
   it('reads legacy STT database pricing without writing it back', async () => {
     const raw = { ...draft, type: ModelTypeEnum.stt, config: {}, pricing: { unitPrice: 0.2 } };
-    const { insertedId } = await MongoAIModel.collection.insertOne(raw);
-    const stored = await MongoAIModel.findById(insertedId).lean();
+    const { _id: insertedId } = await insertAIModelRawDoc(raw);
+    const stored = await findAIModelDocById(insertedId);
     expect(formatDbModelToRuntimeModel(stored!, { fallbackProvider: true }).pricing).toEqual({
       type: 'duration',
       unitPrice: 0.2
     });
-    expect((await MongoAIModel.findById(insertedId).lean())?.pricing).toEqual({ unitPrice: 0.2 });
+    expect((await findAIModelDocById(insertedId))?.pricing).toEqual({ unitPrice: 0.2 });
   });
 
   it('rewrites complete order with consecutive ranks without changing runtime fallback order', async () => {
@@ -127,9 +133,10 @@ describe('model lifecycle', () => {
       modelIds: [first.modelId, second.modelId]
     });
 
-    const orderedModels = await MongoAIModel.find({ scope: ModelScopeEnum.system })
-      .sort({ sortOrder: 1 })
-      .lean();
+    const orderedModels = await findAIModelDocs(
+      { scope: ModelScopeEnum.system },
+      { sort: { sortOrder: 1 } }
+    );
     expect(orderedModels.map(({ model }) => model)).toEqual(['original', 'second']);
     expect(orderedModels.map(({ sortOrder }) => sortOrder)).toEqual([1, 2]);
 
@@ -160,12 +167,12 @@ describe('model lifecycle', () => {
     });
 
     // 模拟历史未设置 sortOrder 的存量模型，应始终保留在末尾兜底。
-    await MongoAIModel.create({ ...draft, model: 'legacy-unranked' });
+    await createAIModel({ ...draft, model: 'legacy-unranked' });
 
     await createModel({ ...owner, modelData: { ...draft, model: 'newer' } });
     const newest = await createModel({ ...owner, modelData: { ...draft, model: 'newest' } });
     const afterSingleCreate = sortModelOrderItems(
-      await MongoAIModel.find({ scope: ModelScopeEnum.system }).sort({ _id: -1 }).lean()
+      await findAIModelDocs({ scope: ModelScopeEnum.system }, { sort: { _id: -1 } })
     );
     expect(afterSingleCreate.map(({ model, sortOrder }) => ({ model, sortOrder }))).toEqual([
       { model: 'newest', sortOrder: 0 },
@@ -191,7 +198,7 @@ describe('model lifecycle', () => {
     }
 
     const afterTemplateCreate = sortModelOrderItems(
-      await MongoAIModel.find({ scope: ModelScopeEnum.system }).sort({ _id: -1 }).lean()
+      await findAIModelDocs({ scope: ModelScopeEnum.system }, { sort: { _id: -1 } })
     );
     expect(afterTemplateCreate.map(({ model, sortOrder }) => ({ model, sortOrder }))).toEqual([
       { model: 'tpl-b', sortOrder: 0 },
@@ -218,9 +225,10 @@ describe('model lifecycle', () => {
       ]
     });
 
-    const runtimeOrderedModels = await MongoAIModel.find({ scope: ModelScopeEnum.system })
-      .sort({ _id: -1 })
-      .lean();
+    const runtimeOrderedModels = await findAIModelDocs(
+      { scope: ModelScopeEnum.system },
+      { sort: { _id: -1 } }
+    );
     const afterJsonImport = sortModelOrderItems(runtimeOrderedModels);
     expect(afterJsonImport.map(({ model, sortOrder }) => ({ model, sortOrder }))).toEqual([
       { model: 'json-b', sortOrder: 0 },
@@ -244,7 +252,7 @@ describe('model lifecycle', () => {
       modelId: model.modelId,
       modelData: { ...draft, model: 'renamed' }
     });
-    expect((await MongoAIModel.findById(model.modelId).lean())?.model).toBe('renamed');
+    expect((await findAIModelDocById(model.modelId))?.model).toBe('renamed');
     expect(proxy.rename).toHaveBeenCalledWith(
       expect.objectContaining({ oldModel: 'original', newModel: 'renamed', channelType: 'system' })
     );
@@ -252,7 +260,7 @@ describe('model lifecycle', () => {
   it('keeps a committed creation successful when the channel binding fails', async () => {
     proxy.append.mockRejectedValueOnce(new Error('proxy unavailable'));
     const created = await createModel({ ...owner, modelData: draft, channelIds: [1] });
-    expect(await MongoAIModel.exists({ _id: created.modelId })).toBeTruthy();
+    expect(await findAIModelDocById(created.modelId)).toBeTruthy();
     expect(proxy.append).toHaveBeenCalledWith({
       model: draft.model,
       addChannelIds: [1],
@@ -277,7 +285,7 @@ describe('model lifecycle', () => {
       });
       expect(result.models.map(({ model }) => model)).toEqual(['second']);
       expect(proxy.append.mock.calls.map(([arg]) => arg.model)).toEqual(['original', 'second']);
-      expect(await MongoAIModel.countDocuments({})).toBe(2);
+      expect(await countAIModelDocs({})).toBe(2);
     } finally {
       templateSpy.mockRestore();
     }
@@ -293,7 +301,7 @@ describe('model lifecycle', () => {
         modelData: { ...draft, model: 'renamed' }
       })
     ).rejects.toThrow('proxy unavailable');
-    expect((await MongoAIModel.findById(model.modelId).lean())?.model).toBe('original');
+    expect((await findAIModelDocById(model.modelId))?.model).toBe('original');
   });
   it('imports stable IDs through the same rename and deletion cleanup used by ordinary CRUD', async () => {
     const retained = await createModel({ ...owner, modelData: draft });
@@ -311,8 +319,8 @@ describe('model lifecycle', () => {
     await importSystemModels({
       config: [{ ...draft, modelId: retained.modelId, model: 'imported-name' }]
     });
-    expect(await MongoAIModel.countDocuments({})).toBe(1);
-    expect((await MongoAIModel.findById(retained.modelId).lean())?.model).toBe('imported-name');
+    expect(await countAIModelDocs({})).toBe(1);
+    expect((await findAIModelDocById(retained.modelId))?.model).toBe('imported-name');
     expect(await countResourcePermissionDocs({ resourceId: removed.modelId })).toBe(0);
     expect(proxy.rename).toHaveBeenCalledWith(
       expect.objectContaining({ oldModel: 'original', newModel: 'imported-name' })
@@ -350,8 +358,8 @@ describe('model lifecycle', () => {
           ]
         })
       ).rejects.toThrow('first rename failed');
-      expect((await MongoAIModel.findById(first.modelId).lean())?.model).toBe('original');
-      expect((await MongoAIModel.findById(second.modelId).lean())?.model).toBe('second-renamed');
+      expect((await findAIModelDocById(first.modelId))?.model).toBe('original');
+      expect((await findAIModelDocById(second.modelId))?.model).toBe('second-renamed');
       expect(proxy.rename).toHaveBeenCalledTimes(2);
       expect(proxy.remove).toHaveBeenCalledWith({
         models: ['removed'],
@@ -424,7 +432,7 @@ describe('model lifecycle', () => {
           audit
         })
       ).rejects.toThrow('channel rename failed');
-      expect((await MongoAIModel.findById(created.modelId).lean())?.model).toBe('original');
+      expect((await findAIModelDocById(created.modelId))?.model).toBe('original');
       expect(addAuditSpy).toHaveBeenCalledTimes(1);
       expect(addAuditSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -510,6 +518,42 @@ describe('model lifecycle', () => {
       resolveTmbSpy.mockRestore();
     }
   });
+  it('recognizes already-installed template models with non-boolean legacy isActive and still binds channels', async () => {
+    await insertAIModelRawDoc({
+      ...draft,
+      model: 'legacy-is-active-template',
+      name: 'Legacy Active Template',
+      isActive: 'yes'
+    });
+    const templates = await import('@fastgpt/service/core/ai/model/template');
+    const templateSpy = vi.spyOn(templates, 'refreshModelTemplates').mockResolvedValue([
+      {
+        ...draft,
+        model: 'legacy-is-active-template',
+        name: 'Legacy Active Template'
+      }
+    ]);
+    try {
+      const result = await createModelsFromTemplates({
+        ...owner,
+        templates: [{ type: draft.type, model: 'legacy-is-active-template' }],
+        channelIds: [1]
+      });
+
+      expect(result.models).toEqual([]);
+      expect(await countAIModelDocs({ model: 'legacy-is-active-template' })).toBe(1);
+      expect(proxy.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'legacy-is-active-template',
+          addChannelIds: [1],
+          channelType: 'system'
+        })
+      );
+    } finally {
+      templateSpy.mockRestore();
+    }
+  });
+
   it('cleans all teams ACL and probe history only for the deleted model', async () => {
     const removed = await createModel({ ...owner, modelData: draft });
     const retained = await createModel({
@@ -553,7 +597,7 @@ describe('model lifecycle', () => {
         .collection('model_status_probe_records')
         .countDocuments({ modelId: retained.modelId })
     ).toBe(1);
-    expect(await MongoAIModel.exists({ _id: retained.modelId })).toBeTruthy();
+    expect(await findAIModelDocById(retained.modelId)).toBeTruthy();
     expect(
       getCachedSystemModelHandle()
         ?.getAllModels()
@@ -566,7 +610,7 @@ describe('model lifecycle', () => {
     const model = await createModel({ ...owner, modelData: draft });
     proxy.remove.mockRejectedValueOnce(new Error('proxy unavailable'));
     expect(await deleteModels({ ...owner, modelIds: [model.modelId] })).toEqual(['original']);
-    expect(await MongoAIModel.countDocuments({})).toBe(0);
+    expect(await countAIModelDocs({})).toBe(0);
   });
 });
 
@@ -586,7 +630,7 @@ describe('team model writes', () => {
   };
 
   beforeEach(async () => {
-    await Promise.all([MongoAIModel.deleteMany({}), MongoAIModelCatalog.deleteMany({})]);
+    await clearAIModelCollections();
     clearTeamModelCatalogCache();
   });
 
@@ -596,9 +640,13 @@ describe('team model writes', () => {
         ...owner,
         modelData: { ...draft, teamId: new Types.ObjectId().toString() }
       });
-      expect(await MongoAIModel.findById(result.modelId).lean()).toMatchObject({ teamId, tmbId });
-      expect(await readModelCatalogRevision(context)).toBe(1);
-      expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+      expect(await findAIModelDocById(result.modelId)).toMatchObject({ teamId, tmbId });
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(1);
+      expect(
+        await injectRepo(AIModelCatalogRepoToken).readRevision({
+          scope: { scope: ModelScopeEnum.system }
+        })
+      ).toBe(0);
     });
     it('validates, persists and clears team custom endpoints across create, update and template install', async () => {
       const unsafeUrl = 'http://169.254.169.254/latest/meta-data';
@@ -620,7 +668,7 @@ describe('team model writes', () => {
       } finally {
         templateSpy.mockRestore();
       }
-      expect(await MongoAIModel.countDocuments({})).toBe(0);
+      expect(await countAIModelDocs({})).toBe(0);
 
       const created = await createModel({
         ...owner,
@@ -630,7 +678,7 @@ describe('team model writes', () => {
           requestAuth: 'sk-team'
         }
       });
-      expect(await MongoAIModel.findById(created.modelId).lean()).toMatchObject({
+      expect(await findAIModelDocById(created.modelId)).toMatchObject({
         requestUrl: 'https://93.184.216.34/v1',
         requestAuth: 'sk-team'
       });
@@ -648,7 +696,7 @@ describe('team model writes', () => {
         modelId: created.modelId,
         modelData: { ...draft, requestUrl: '', requestAuth: '' }
       });
-      const stored = await MongoAIModel.findById(created.modelId).lean();
+      const stored = await findAIModelDocById(created.modelId);
       expect(stored?.requestUrl).toBeUndefined();
       expect(stored?.requestAuth).toBeUndefined();
     });
@@ -670,7 +718,7 @@ describe('team model writes', () => {
         });
         expect(result.models.map(({ model }) => model)).toEqual(['second']);
         expect(proxy.append.mock.calls.map(([arg]) => arg.model)).toEqual(['custom', 'second']);
-        expect((await MongoAIModel.findById(installed.modelId).lean())?.requestUrl).toBeUndefined();
+        expect((await findAIModelDocById(installed.modelId))?.requestUrl).toBeUndefined();
       } finally {
         templateSpy.mockRestore();
       }
@@ -694,14 +742,15 @@ describe('team model writes', () => {
       });
 
       await expect(
-        MongoAIModel.find({ scope: ModelScopeEnum.team, tmbId: owner.tmbId })
-          .sort({ sortOrder: 1 })
-          .lean()
+        findAIModelDocs(
+          { scope: ModelScopeEnum.team, tmbId: owner.tmbId },
+          { sort: { sortOrder: 1 } }
+        )
       ).resolves.toMatchObject([
         { model: 'custom', sortOrder: 1 },
         { model: 'second', sortOrder: 2 }
       ]);
-      const otherModel = await MongoAIModel.findById(other.modelId).lean();
+      const otherModel = await findAIModelDocById(other.modelId);
       expect(otherModel).toMatchObject({ model: 'other', sortOrder: 0 });
       await expect(
         updateModelOrder({
@@ -727,8 +776,8 @@ describe('team model writes', () => {
           tmbId
         })
       ).rejects.toThrow('modelUnExist');
-      expect(await MongoAIModel.countDocuments({ isActive: true })).toBe(2);
-      expect(await readModelCatalogRevision(context)).toBe(2);
+      expect(await countAIModelDocs({ isActive: true })).toBe(2);
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(2);
     });
     it('rejects type changes and duplicate names without committing revisions', async () => {
       const a = await createModel({ ...owner, modelData: draft });
@@ -743,7 +792,7 @@ describe('team model writes', () => {
           modelData: { ...draft, type: ModelTypeEnum.stt, config: {} }
         })
       ).rejects.toThrow('Model type cannot be changed');
-      expect(await readModelCatalogRevision(context)).toBe(2);
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(2);
     });
     it('does not let rename compensation overwrite a subsequent rename and preserves audit when rollback matches zero rows', async () => {
       const a = await createModel({ ...owner, modelData: draft });
@@ -774,7 +823,7 @@ describe('team model writes', () => {
           })
         ).rejects.toThrow('stale rename sync failed');
 
-        expect((await MongoAIModel.findById(a.modelId).lean())?.model).toBe('third');
+        expect((await findAIModelDocById(a.modelId))?.model).toBe('third');
         await expect(
           restoreModelName({
             ...owner,
@@ -808,7 +857,7 @@ describe('team model writes', () => {
       await expect(
         deleteModels({ ...owner, teamId: new Types.ObjectId().toString(), modelIds: [a.modelId] })
       ).rejects.toThrow('modelUnExist');
-      expect(await MongoAIModel.countDocuments({})).toBe(1);
+      expect(await countAIModelDocs({})).toBe(1);
     });
   });
 });

@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { createAIModel, findAIModelDocById } from '@test/utils/aiModelFixture';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
@@ -105,8 +105,8 @@ describe('million-unit pricing with real HTTP/SSE and MongoDB', () => {
     'persists million-unit prices, parses usage and bills once, stream=%s',
     async (stream) => {
       const { modelId: _modelId, ...document } = createModel();
-      const saved = await MongoAIModel.create(document);
-      const stored = await MongoAIModel.findById(saved._id).lean();
+      const saved = await createAIModel(document);
+      const stored = await findAIModelDocById(saved._id);
       const storedModel = formatDbModelToRuntimeModel(stored!, { fallbackProvider: true });
       if (storedModel.type !== ModelTypeEnum.llm) throw new Error('Expected LLM model');
       const writes = vi.spyOn(recordController, 'saveLLMRequestRecord');

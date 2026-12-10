@@ -118,7 +118,7 @@ import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalRuntime from '@fastgpt/service/common/db/dalRuntime';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { findAIModelDocById, insertAIModelRawDoc } from '@test/utils/aiModelFixture';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import {
   connectionLogMongo,
@@ -252,7 +252,7 @@ describe('registerNodeInstrumentation', () => {
     'starts business with failed STT backfill and legacy pricing $pricing',
     async ({ pricing, expected }) => {
       vi.clearAllMocks();
-      const { insertedId: modelId } = await MongoAIModel.collection.insertOne({
+      const { _id: modelId } = await insertAIModelRawDoc({
         model: 'legacy-stt',
         name: 'STT',
         provider: 'openai',
@@ -262,7 +262,7 @@ describe('registerNodeInstrumentation', () => {
         pricing
       });
       mocks.loadModels.mockImplementation(async () => {
-        const model = await MongoAIModel.findById(modelId).lean();
+        const model = await findAIModelDocById(modelId);
         expect(formatDbModelToRuntimeModel(model!, { fallbackProvider: true }).pricing).toEqual(
           expected
         );
@@ -320,7 +320,7 @@ describe('registerNodeInstrumentation', () => {
           (await getMigrationStateCollection().findOne({ _id: '20261120_migrate_model_pricing' }))
             ?.status
         ).toBe(SystemMigrationStatusEnum.failed);
-        expect((await MongoAIModel.findById(modelId).lean())?.pricing).toEqual(pricing);
+        expect((await findAIModelDocById(modelId))?.pricing).toEqual(pricing);
         for (const consumer of [
           mocks.configPolling,
           mocks.workers,

@@ -34,7 +34,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelService from '@fastgpt/service/core/ai/model/service';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { createAIModel, findAIModelDocById } from '@test/utils/aiModelFixture';
 import * as appResourceService from '@fastgpt/service/core/app/resource/service';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -473,7 +473,7 @@ describe('replace team model references', () => {
       teamId: actor.teamId,
       tmbId: actor.tmbId
     };
-    await MongoAIModel.create({ ...teamModel, _id: teamModel.modelId });
+    await createAIModel({ ...teamModel, _id: teamModel.modelId });
     const { appId, published } = await createPublishedApp({
       nodes: [chatNode('source', teamModel.modelId)],
       modelIds: [teamModel.modelId]
@@ -769,7 +769,7 @@ describe('replace team model references', () => {
       teamId: actor.teamId,
       tmbId: String(new Types.ObjectId())
     };
-    await MongoAIModel.create({ ...privateTarget, _id: privateTarget.modelId });
+    await createAIModel({ ...privateTarget, _id: privateTarget.modelId });
     const scan = vi.spyOn(MongoApp, 'find');
     await expect(
       replaceTeamModelReferences(actor, {
@@ -823,7 +823,7 @@ describe('replace team model references', () => {
         teamId: actor.teamId,
         tmbId: actor.tmbId
       };
-      await MongoAIModel.create({ ...teamTarget, _id: teamTarget.modelId });
+      await createAIModel({ ...teamTarget, _id: teamTarget.modelId });
       const { appId, published } = await createPublishedApp({
         nodes: [chatNode('original', disabledLlm.modelId)],
         modelIds: [disabledLlm.modelId]
@@ -862,7 +862,7 @@ describe('replace team model references', () => {
         completed: false,
         error: i18nT('config_model:replace_conditions_changed')
       });
-      await expect(MongoAIModel.findById(teamTarget.modelId).lean()).resolves.toMatchObject({
+      await expect(findAIModelDocById(teamTarget.modelId)).resolves.toMatchObject({
         isActive: false
       });
       expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
@@ -1060,7 +1060,7 @@ describe('replace team model references', () => {
       tmbId: actor.tmbId,
       isActive: true
     };
-    await MongoAIModel.create({ ...teamEmbedding, _id: teamEmbedding.modelId });
+    await createAIModel({ ...teamEmbedding, _id: teamEmbedding.modelId });
 
     const dataset = await MongoDataset.create({
       ...actor,

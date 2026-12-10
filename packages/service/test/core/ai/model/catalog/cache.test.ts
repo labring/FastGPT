@@ -1,22 +1,16 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
   getScopedTeamModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAIModelCollections, createAIModel } from '@test/utils/aiModelFixture';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-beforeAll(async () => {
-  const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-    '@fastgpt/service/common/mongo/sessionRun'
-  );
-  vi.mocked(mongoSessionRun).mockImplementation(actual.mongoSessionRun);
-});
 const teamId = new Types.ObjectId().toString();
 const context = { scope: ModelScopeEnum.team, teamId } as const;
 const modelData = {
@@ -39,19 +33,22 @@ const systemHandle = createModelHandle({
 });
 
 beforeEach(async () => {
-  await Promise.all([MongoAIModel.deleteMany({}), MongoAIModelCatalog.deleteMany({})]);
+  await clearAIModelCollections();
   clearTeamModelCatalogCache();
 });
 
 describe('scoped team catalog cache', () => {
   it('observes another instance write without any local invalidation call', async () => {
-    const [model] = await runModelTransaction(context, (session) =>
-      MongoAIModel.create([modelData], { session })
-    );
+    const model = await runModelTransaction(context, (tx) => createAIModel(modelData, tx));
     const first = await getScopedTeamModelHandle({ teamId, systemHandle });
     expect(await getScopedTeamModelHandle({ teamId, systemHandle })).toBe(first);
-    await runModelTransaction(context, (session) =>
-      MongoAIModel.updateOne({ _id: model._id }, { $set: { name: 'Remote change' } }, { session })
+    await runModelTransaction(context, (tx) =>
+      injectRepo(AIModelRepoToken).updateConfigInScope({
+        modelId: model._id,
+        scope: context,
+        patch: { set: { name: 'Remote change' } },
+        tx
+      })
     );
     const second = await getScopedTeamModelHandle({ teamId, systemHandle });
     expect(second).not.toBe(first);
@@ -60,8 +57,8 @@ describe('scoped team catalog cache', () => {
   it('keeps unrelated teams cached and never exposes their models', async () => {
     const first = await getScopedTeamModelHandle({ teamId, systemHandle });
     const otherTeamId = new Types.ObjectId().toString();
-    await runModelTransaction({ scope: ModelScopeEnum.team, teamId: otherTeamId }, (session) =>
-      MongoAIModel.create([{ ...modelData, teamId: otherTeamId }], { session })
+    await runModelTransaction({ scope: ModelScopeEnum.team, teamId: otherTeamId }, (tx) =>
+      createAIModel({ ...modelData, teamId: otherTeamId }, tx)
     );
     expect(await getScopedTeamModelHandle({ teamId, systemHandle })).toBe(first);
     expect(first.getTeamModels()).toEqual([]);
