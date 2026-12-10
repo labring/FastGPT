@@ -9,7 +9,7 @@ import { buildLegacyApiFileDirSourceMap } from '../utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
@@ -29,7 +29,7 @@ const datasetRepo = injectRepo(DatasetRepoToken);
 const userRepo = injectRepo(UserLookupRepoToken);
 const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
 const memberGroupRepo = injectRepo(MemberGroupRepoToken);
-const orgRepo = injectRepo(OrgLookupRepoToken);
+const orgRepo = injectRepo(OrgRepoToken);
 
 type PermissionSyncCollectionRow = {
   _id: unknown;

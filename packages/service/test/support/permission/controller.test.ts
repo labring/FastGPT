@@ -15,7 +15,6 @@ import {
 } from '@fastgpt/service/support/permission/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -78,12 +77,14 @@ describe('test getClbsWithInfo', () => {
       data: { avatar: 'test avatar' }
     });
 
-    await MongoOrgModel.updateOne(
+    await connectionMongo.connection.collection('team_orgs').updateOne(
       {
-        _id: orgs[0]._id
+        _id: new Types.ObjectId(orgs[0]._id)
       },
       {
-        avatar: 'test avatar'
+        $set: {
+          avatar: 'test avatar'
+        }
       }
     );
 
@@ -264,6 +265,29 @@ describe('test getClbsInfo edge cases', () => {
     expect(result).toHaveLength(1);
     expect(result[0].name).toBe('Legacy Corrupted Date Group');
     expect(result[0].avatar).toBe('/imgs/legacy-clb-group.png');
+  });
+
+  it('should resolve name and avatar for legacy orgs with corrupted updateTime', async () => {
+    const users = await getFakeUsers(1);
+    const legacyOrgId = new Types.ObjectId();
+    await connectionMongo.connection.collection('team_orgs').insertOne({
+      _id: legacyOrgId,
+      teamId: new Types.ObjectId(users.owner.teamId),
+      pathId: 'legacy-corrupted-date-org',
+      path: '',
+      name: 'Legacy Corrupted Date Org',
+      avatar: '/imgs/legacy-clb-org.png',
+      updateTime: 'not-a-date'
+    });
+
+    const result = await getClbsInfo({
+      clbs: [{ orgId: legacyOrgId.toHexString(), permission: ReadRoleVal }],
+      teamId: users.owner.teamId
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].name).toBe('Legacy Corrupted Date Org');
+    expect(result[0].avatar).toBe('/imgs/legacy-clb-org.png');
   });
 });
 

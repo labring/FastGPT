@@ -7,7 +7,7 @@ import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/consta
 import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -186,14 +186,14 @@ export async function getFakeOrgs() {
   const pathIds = ['root', 'org1', 'org2', 'org3', 'org4', 'org5'];
   const paths = ['', '/root', '/root', '/root', '/root/org1', '/root/org1/org4'];
   const teamId = (await getFakeUser('Owner')).teamId;
-  return MongoOrgModel.create(
-    pathIds.map((pathId, i) => ({
+  return injectRepo(OrgRepoToken).createMany({
+    items: pathIds.map((pathId, i) => ({
       pathId,
       name: pathId,
       path: paths[i],
       teamId
     }))
-  ) as Promise<OrgSchemaType[]>;
+  }) as Promise<OrgSchemaType[]>;
 }
 
 export async function clean() {

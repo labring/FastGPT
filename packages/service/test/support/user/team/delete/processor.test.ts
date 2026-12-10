@@ -6,6 +6,8 @@ import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type'
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
@@ -252,6 +254,17 @@ describe('teamDeleteProcessor failure logging', () => {
         role: GroupMemberRole.owner
       }
     });
+    const org = await injectRepo(OrgRepoToken).create({
+      data: {
+        teamId,
+        pathId: 'cleanup-root',
+        path: '',
+        name: 'ROOT'
+      }
+    });
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, orgId: org._id, tmbId: memberA }]
+    });
 
     mocks.findTeamById.mockResolvedValueOnce({ save: vi.fn().mockResolvedValue(undefined) });
     mocks.countApps.mockResolvedValueOnce(0);
@@ -269,5 +282,7 @@ describe('teamDeleteProcessor failure logging', () => {
         groupIds: [corruptedDefaultGroupId.toHexString(), corruptedNormalGroupId.toHexString()]
       })
     ).toEqual([]);
+    expect(await injectRepo(OrgRepoToken).listPathIdsByTeam({ teamId })).toEqual([]);
+    expect(await injectRepo(OrgMemberRepoToken).listByTeam({ teamId })).toEqual([]);
   });
 });

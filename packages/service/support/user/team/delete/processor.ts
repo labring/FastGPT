@@ -2,8 +2,6 @@ import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { MongoApp } from '../../../../core/app/schema';
-import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
-import { MongoOrgModel } from '../../../permission/org/orgSchema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
@@ -14,6 +12,8 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
@@ -110,12 +110,8 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await memberGroupRepo.deleteByTeam({ teamId: normalizedTeamId });
 
       // 删除组织
-      await MongoOrgModel.deleteMany({
-        teamId
-      });
-      await MongoOrgMemberModel.deleteMany({
-        teamId
-      });
+      await injectRepo(OrgRepoToken).deleteByTeam({ teamId: normalizedTeamId });
+      await injectRepo(OrgMemberRepoToken).deleteByTeam({ teamId: normalizedTeamId });
 
       // 7. 删除成员 session 和成员信息
       const members = await MongoTeamMember.find({

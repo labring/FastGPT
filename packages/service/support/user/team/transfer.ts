@@ -27,7 +27,7 @@ import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/service';
 import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
-import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
+import { orgService } from '../../permission/org/service';
 import { resourcePermissionService } from '../../permission/resourcePermissionService';
 import { findActiveTeamMemberForTransfer } from './mongo/memberQuery';
 
@@ -226,13 +226,14 @@ export async function transferTeamMemberResources({
               tx: activeTx
             })
           ).map((groupId) => ({ groupId })),
-          ...(
-            await findMemberOrgIdsWithParents({
+          ...Array.from(
+            await orgService.getOrgIdSetWithParentByTmbId({
               teamId: normalizedTeamId,
               tmbId: targetTmbId,
               tx: activeTx
-            })
-          ).map((orgId) => ({ orgId }))
+            }),
+            (orgId) => ({ orgId })
+          )
         ];
 
     if (!isTargetTeamOwner) {

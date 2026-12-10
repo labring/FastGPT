@@ -3,19 +3,30 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import type { MemberGroupRepository } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import type { OrgRepository } from '@fastgpt/dal/db/repos/org/repo.type';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
 
-const memberGroupRepoOverrides = vi.hoisted(() => ({}) as Partial<MemberGroupRepository>);
+const { memberGroupRepoOverrides, orgRepoOverrides } = vi.hoisted(() => ({
+  memberGroupRepoOverrides: {} as Partial<MemberGroupRepository>,
+  orgRepoOverrides: {} as Partial<OrgRepository>
+}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [actual, { createDalRepoContainerMock }] = await Promise.all([
     importOriginal<typeof import('@fastgpt/dal/db/container')>(),
     import('../../../utils/dalRepoMock')
   ]);
-  return createDalRepoContainerMock({
+  const withMemberGroupMock = createDalRepoContainerMock({
     actual,
     tokenName: 'MemberGroupRepository',
     overrides: memberGroupRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withMemberGroupMock,
+    tokenName: 'OrgRepository',
+    overrides: orgRepoOverrides
   });
 });
 import {
@@ -26,8 +37,6 @@ import {
   getUsageFilterOptions,
   resolveUsageScope
 } from '@fastgpt/service/support/wallet/usage/filter/service';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -61,15 +70,23 @@ const fixture = async () => {
     { teamId, userId: id(), name: 'Both', status: 'forbidden' },
     { teamId: otherTeamId, userId: id(), name: 'Foreign', status: 'active' }
   ]);
-  await MongoOrgModel.create(tree.map((item) => ({ ...item, teamId })));
-  await MongoOrgMemberModel.create([
-    { teamId, orgId: parentId, tmbId: members[0]._id },
-    { teamId, orgId: aId, tmbId: members[1]._id },
-    { teamId, orgId: bId, tmbId: members[2]._id },
-    { teamId, orgId: aId, tmbId: members[3]._id },
-    { teamId, orgId: bId, tmbId: members[3]._id },
-    { teamId, orgId: bId, tmbId: members[4]._id }
-  ]);
+  await connectionMongo.connection.collection('team_orgs').insertMany(
+    tree.map((item) => ({
+      ...item,
+      _id: new Types.ObjectId(item._id),
+      teamId: new Types.ObjectId(teamId)
+    }))
+  );
+  await injectRepo(OrgMemberRepoToken).createMany({
+    items: [
+      { teamId, orgId: parentId, tmbId: String(members[0]._id) },
+      { teamId, orgId: aId, tmbId: String(members[1]._id) },
+      { teamId, orgId: bId, tmbId: String(members[2]._id) },
+      { teamId, orgId: aId, tmbId: String(members[3]._id) },
+      { teamId, orgId: bId, tmbId: String(members[3]._id) },
+      { teamId, orgId: bId, tmbId: String(members[4]._id) }
+    ]
+  });
   const base = {
     teamId,
     tmbId: String(members[0]._id),
@@ -134,9 +151,10 @@ describe('usage department subtree selection', () => {
 
 describe('usage scope resolution', () => {
   it('short circuits self before any organizational lookup', async () => {
-    const org = vi.spyOn(MongoOrgModel, 'find');
+    const listTreeDisplaysByTeamSpy = vi.fn<OrgRepository['listTreeDisplaysByTeam']>();
     const listDisplaysByIdsSpy = vi.fn<MemberGroupRepository['listDisplaysByIds']>();
     const findDisplayPageByTeamSpy = vi.fn<MemberGroupRepository['findDisplayPageByTeam']>();
+    orgRepoOverrides.listTreeDisplaysByTeam = listTreeDisplaysByTeamSpy;
     memberGroupRepoOverrides.listDisplaysByIds = listDisplaysByIdsSpy;
     memberGroupRepoOverrides.findDisplayPageByTeam = findDisplayPageByTeamSpy;
     try {
@@ -155,14 +173,14 @@ describe('usage scope resolution', () => {
         subjectFilter: { type: 'member', ids: [] },
         selectedItems: []
       });
-      expect(org).not.toHaveBeenCalled();
+      expect(listTreeDisplaysByTeamSpy).not.toHaveBeenCalled();
       expect(listDisplaysByIdsSpy).not.toHaveBeenCalled();
       expect(findDisplayPageByTeamSpy).not.toHaveBeenCalled();
       expect(
         (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).options
       ).toEqual([]);
     } finally {
-      org.mockRestore();
+      resetDalRepoOverrides(orgRepoOverrides);
       resetDalRepoOverrides(memberGroupRepoOverrides);
     }
   });
@@ -196,12 +214,16 @@ describe('usage scope resolution', () => {
   });
 
   it('queries current relationships for historical scope and never widens an empty department', async () => {
-    const { base, members } = await fixture();
+    const { base, teamId, members } = await fixture();
     const request = {
       ...base,
       subjectFilter: { type: 'department' as const, ids: [aId] }
     };
-    await MongoOrgMemberModel.updateOne({ orgId: aId, tmbId: members[1]._id }, { orgId: bId });
+    const orgMemberRepo = injectRepo(OrgMemberRepoToken);
+    await orgMemberRepo.deleteOne({ teamId, orgId: aId, tmbId: String(members[1]._id) });
+    await orgMemberRepo.createMany({
+      items: [{ teamId, orgId: bId, tmbId: String(members[1]._id) }]
+    });
     expect((await resolveUsageScope(request)).scope).toEqual({
       kind: 'members',
       ids: [String(members[3]._id)]
@@ -219,7 +241,7 @@ describe('usage scope resolution', () => {
   it('resets all department selection for a deleted browsing directory, but only removes invalid selected nodes in queries', async () => {
     const { base, teamId } = await fixture();
     const subjectFilter = { type: 'department' as const, ids: [aId, emptyId] };
-    await MongoOrgModel.deleteOne({ _id: aId });
+    await injectRepo(OrgRepoToken).deleteById({ id: aId, teamId });
     const queried = await resolveUsageScope({ ...base, subjectFilter });
     expect(queried.context).toMatchObject({
       subjectFilter: { type: 'department', ids: [emptyId] },
@@ -311,14 +333,16 @@ describe('usage scope resolution', () => {
   it('canonicalizes department IDs and browsing directories', async () => {
     const { base, teamId, members } = await fixture();
     const orgId = 'abcdef000000000000000003';
-    await MongoOrgModel.create({
-      _id: orgId,
-      teamId,
+    await connectionMongo.connection.collection('team_orgs').insertOne({
+      _id: new Types.ObjectId(orgId),
+      teamId: new Types.ObjectId(teamId),
       name: 'Selected department',
       path: '/root',
       pathId: 'selected'
     });
-    await MongoOrgMemberModel.create({ teamId, orgId, tmbId: members[0]._id });
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, orgId, tmbId: String(members[0]._id) }]
+    });
     const result = await resolveUsageScope({
       ...base,
       subjectFilter: { type: 'department', ids: [orgId.toUpperCase()] },

@@ -10,8 +10,8 @@ import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from '../../../permission/org/orgSchema';
-import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { MongoTeamMember } from '../../../user/team/teamMemberSchema';
 import { MongoTeam } from '../../../user/team/teamSchema';
 import { Types } from '../../../../common/mongo';
@@ -145,11 +145,10 @@ export const resolveUsageScope = async ({
   }
 
   // 1. 读取当前团队全部部门，并校验浏览目录与已选部门有效性。
-  const rawDepartments = await MongoOrgModel.find({ teamId })
-    .select('_id path pathId name avatar')
-    .read('primary')
-    .lean();
-  const departments = rawDepartments.map((item) => ({ ...item, _id: String(item._id) }));
+  const departments = await injectRepo(OrgRepoToken).listTreeDisplaysByTeam({
+    teamId: String(teamId),
+    useReadReplica: false
+  });
   const departmentMap = new Map(departments.map((item) => [item._id, item]));
   const directoryId = departmentDirectoryId?.toLowerCase();
   const pathReset =
@@ -188,12 +187,13 @@ export const resolveUsageScope = async ({
 
   // 3. 将所选部门展开为包含下属子部门的完整集合，再按团队交集解析成员范围。
   const subtreeIds = getUsageDepartmentSubtreeIds({ departments, ids });
-  const relations = await MongoOrgMemberModel.find({ teamId, orgId: { $in: [...subtreeIds] } })
-    .select('tmbId')
-    .read('primary')
-    .lean();
+  const relationTmbIds = await injectRepo(OrgMemberRepoToken).listTmbIdsByTeamAndOrgIds({
+    teamId: String(teamId),
+    orgIds: [...subtreeIds],
+    useReadReplica: false
+  });
   return {
-    scope: await memberScope([...new Set(relations.map((item) => String(item.tmbId)))]),
+    scope: await memberScope([...new Set(relationTmbIds)]),
     context,
     departments,
     directoryId: nextDirectoryId
