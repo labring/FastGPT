@@ -105,31 +105,28 @@ const buildEditFormValues = (item: listEvalItemsItem): Partial<updateEvalItemBod
   ...(item.globalVariables ? { variables: { ...item.globalVariables } } : {})
 });
 
-/** 单条评测项右侧详情与编辑面板：按 `evalItemId` 挂载以天然隔离不同记录的编辑态与表单状态。 */
+/** 单条评测项右侧详情与编辑面板：按 `evalItemId` 挂载以隔离表单与编辑态；写请求与列表刷新由外层常驻弹窗持有。 */
 const EvalItemDetailPanel = ({
   evalId,
   evalItem,
-  onMutated
+  onUpdate,
+  onRerun,
+  onDelete,
+  isLoadingUpdate,
+  isLoadingRerun,
+  isLoadingDelete
 }: {
   evalId: string;
   evalItem?: listEvalItemsItem;
-  onMutated: () => void;
+  onUpdate: (data: updateEvalItemBody) => Promise<void>;
+  onRerun: (data: { evalItemId: string }) => Promise<unknown>;
+  onDelete: (data: { evalId: string; itemId: string }) => Promise<unknown>;
+  isLoadingUpdate: boolean;
+  isLoadingRerun: boolean;
+  isLoadingDelete: boolean;
 }) => {
   const { t } = useSafeTranslation();
   const [editing, setEditing] = useState(false);
-
-  const { runAsync: delEvalItem, loading: isLoadingDelete } = useRequest(deleteEvalItem, {
-    onSuccess: onMutated
-  });
-  const { runAsync: rerunItem, loading: isLoadingRerun } = useRequest(retryEvalItem, {
-    onSuccess: onMutated
-  });
-  const { runAsync: updateItem, loading: isLoadingUpdate } = useRequest(
-    async (data: updateEvalItemBody) => {
-      await updateEvalItem(data);
-    },
-    { onSuccess: onMutated }
-  );
 
   const { register, handleSubmit, reset } = useForm<updateEvalItemBody>({
     defaultValues: evalItem ? buildEditFormValues(evalItem) : undefined
@@ -171,7 +168,7 @@ const EvalItemDetailPanel = ({
                     setEditing(false);
                     return;
                   }
-                  await updateItem({ ...data, evalItemId: evalItem.evalItemId });
+                  await onUpdate({ ...data, evalItemId: evalItem.evalItemId });
                   setEditing(false);
                 })}
               >
@@ -199,7 +196,7 @@ const EvalItemDetailPanel = ({
                     icon={<MyIcon name={'common/confirm/restoreTip'} w={4} />}
                     isLoading={isLoadingRerun}
                     onClick={() => {
-                      rerunItem({
+                      onRerun({
                         evalItemId: evalItem.evalItemId
                       });
                     }}
@@ -219,7 +216,7 @@ const EvalItemDetailPanel = ({
                     type="delete"
                     content={t('dashboard_evaluation:comfirm_delete_item')}
                     onConfirm={() =>
-                      delEvalItem({
+                      onDelete({
                         evalId,
                         itemId: evalItem.evalItemId
                       })
@@ -427,10 +424,23 @@ const EvaluationDetailModal = ({
     });
   });
 
-  const handleItemMutated = () => {
+  // 写请求挂载在常驻弹窗层，确保请求在途时切换评测项不会因右侧面板卸载而取消 onSuccess 刷新。
+  const refreshAfterMutation = () => {
     fetchData();
     fetchEvalList();
   };
+  const { runAsync: delEvalItem, loading: isLoadingDelete } = useRequest(deleteEvalItem, {
+    onSuccess: refreshAfterMutation
+  });
+  const { runAsync: rerunItem, loading: isLoadingRerun } = useRequest(retryEvalItem, {
+    onSuccess: refreshAfterMutation
+  });
+  const { runAsync: updateItem, loading: isLoadingUpdate } = useRequest(
+    async (data: updateEvalItemBody) => {
+      await updateEvalItem(data);
+    },
+    { onSuccess: refreshAfterMutation }
+  );
 
   return (
     <>
@@ -641,7 +651,12 @@ const EvaluationDetailModal = ({
               key={evalItem?.evalItemId ?? 'empty'}
               evalId={evalDetail._id}
               evalItem={evalItem}
-              onMutated={handleItemMutated}
+              onUpdate={updateItem}
+              onRerun={rerunItem}
+              onDelete={delEvalItem}
+              isLoadingUpdate={isLoadingUpdate}
+              isLoadingRerun={isLoadingRerun}
+              isLoadingDelete={isLoadingDelete}
             />
           </Flex>
         </ModalBody>

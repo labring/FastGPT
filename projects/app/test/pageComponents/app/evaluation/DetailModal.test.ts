@@ -11,22 +11,21 @@ const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
   items: [] as listEvalItemsItem[],
   pollingIntervals: [] as Array<number | undefined>,
-  updateEvalItem: vi.fn()
+  getData: vi.fn(),
+  deleteEvalItem: vi.fn(),
+  retryEvalItem: vi.fn(),
+  updateEvalItem: vi.fn(),
+  toast: vi.fn()
 }));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({ useModelSummary: mocks.detail }));
 vi.mock('@/web/core/app/api/evaluation', () => ({
-  deleteEvalItem: vi.fn(),
+  deleteEvalItem: mocks.deleteEvalItem,
   getEvalItemsList: vi.fn(),
-  retryEvalItem: vi.fn(),
+  retryEvalItem: mocks.retryEvalItem,
   updateEvalItem: mocks.updateEvalItem
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: (fn: (...args: unknown[]) => unknown) => ({
-    runAsync: (...args: unknown[]) => fn(...args),
-    loading: false
-  })
-}));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_fn: unknown, options?: { pollingInterval?: number }) => {
     mocks.pollingIntervals.push(options?.pollingInterval);
@@ -35,7 +34,7 @@ vi.mock('@fastgpt/web/hooks/usePagination', () => ({
       Pagination: () => null,
       pageSize: 10,
       total: mocks.items.length,
-      getData: vi.fn()
+      getData: mocks.getData
     };
   }
 }));
@@ -49,7 +48,17 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
-  default: ({ Trigger }: { Trigger: React.ReactNode }) => Trigger
+  default: ({ Trigger, onConfirm }: { Trigger: React.ReactNode; onConfirm?: () => void }) =>
+    React.createElement(
+      React.Fragment,
+      null,
+      Trigger,
+      React.createElement('button', {
+        type: 'button',
+        'data-testid': 'confirm-delete',
+        onClick: onConfirm
+      })
+    )
 }));
 
 const buildEvalDetail = (evalModelId?: string): evaluationType => ({
@@ -73,7 +82,11 @@ describe('evaluation model display', () => {
     mocks.detail.mockReset().mockReturnValue({ loading: false, error: false });
     mocks.items = [];
     mocks.pollingIntervals = [];
+    mocks.getData.mockReset();
+    mocks.deleteEvalItem.mockReset().mockResolvedValue(undefined);
+    mocks.retryEvalItem.mockReset().mockResolvedValue(undefined);
     mocks.updateEvalItem.mockReset().mockResolvedValue(undefined);
+    mocks.toast.mockReset();
   });
 
   afterEach(() => {
@@ -500,6 +513,151 @@ describe('evaluation model display', () => {
         question: 'Question C',
         expectedResponse: 'Answer C'
       });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+      Object.assign(globalThis, {
+        window: prevWindow,
+        document: prevDocument,
+        HTMLElement: prevHTMLElement,
+        HTMLInputElement: prevHTMLInputElement,
+        HTMLTextAreaElement: prevHTMLTextAreaElement
+      });
+    }
+  });
+
+  it('refreshes both detail items and outer eval list when switching items before save, retry, or delete completes', async () => {
+    const itemA: listEvalItemsItem = {
+      evalItemId: 'item-a-error',
+      evalId: 'eval',
+      question: 'Row A Question',
+      expectedResponse: 'Answer A',
+      response: '',
+      retry: 0,
+      status: EvaluationStatusEnum.completed,
+      errorMessage: 'upstream failed'
+    };
+    const itemB: listEvalItemsItem = {
+      evalItemId: 'item-b-completed',
+      evalId: 'eval',
+      question: 'Row B Question',
+      expectedResponse: 'Answer B',
+      response: 'ok',
+      retry: 0,
+      status: EvaluationStatusEnum.completed
+    };
+    mocks.items = [itemA, itemB];
+    const fetchEvalList = vi.fn();
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevHTMLInputElement = globalThis.HTMLInputElement;
+    const prevHTMLTextAreaElement = globalThis.HTMLTextAreaElement;
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      HTMLInputElement: dom.window.HTMLInputElement,
+      HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+      IS_REACT_ACT_ENVIRONMENT: true
+    });
+    dom.window.requestAnimationFrame = () => 0;
+    dom.window.cancelAnimationFrame = () => {};
+
+    const container = dom.window.document.getElementById('root')!;
+    const root = createRoot(container);
+    const clickRowByText = async (text: string) => {
+      const target = Array.from(container.querySelectorAll('div')).find(
+        (el) =>
+          el.textContent?.includes(text) &&
+          el.style.cursor !== undefined &&
+          el.getAttribute('class')
+      );
+      // 左侧列表行通过点击含题干的元素冒泡触发 onClick
+      const leaf = Array.from(container.querySelectorAll('div')).find(
+        (el) => el.childElementCount === 0 && el.textContent === text
+      );
+      expect(leaf ?? target).not.toBeUndefined();
+      await act(async () => {
+        (leaf ?? target)!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      });
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DetailModal, {
+            evalDetail: buildEvalDetail('id'),
+            onClose: vi.fn(),
+            fetchEvalList
+          })
+        );
+      });
+
+      const createDeferred = () => {
+        let resolve!: () => void;
+        const promise = new Promise<void>((r) => {
+          resolve = r;
+        });
+        return { promise, resolve };
+      };
+
+      // 1. 保存 A 挂起 -> 切到 B（卸载 A 的表单面板）-> 保存完成 -> 两个列表均刷新
+      const saveDeferred = createDeferred();
+      mocks.updateEvalItem.mockImplementationOnce(() => saveDeferred.promise);
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="edit"]')!.click();
+      });
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('common:Save')
+      );
+      await act(async () => {
+        saveBtn!.click();
+      });
+      await clickRowByText('Row B Question');
+      await act(async () => {
+        saveDeferred.resolve();
+        await saveDeferred.promise;
+      });
+      expect(mocks.updateEvalItem).toHaveBeenCalledTimes(1);
+      expect(mocks.getData).toHaveBeenCalledTimes(1);
+      expect(fetchEvalList).toHaveBeenCalledTimes(1);
+
+      // 2. 切回 A 发起重试挂起 -> 切到 B -> 重试完成 -> 两个列表均刷新
+      await clickRowByText('Row A Question');
+      const retryDeferred = createDeferred();
+      mocks.retryEvalItem.mockImplementationOnce(() => retryDeferred.promise);
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="restroe"]')!.click();
+      });
+      await clickRowByText('Row B Question');
+      await act(async () => {
+        retryDeferred.resolve();
+        await retryDeferred.promise;
+      });
+      expect(mocks.retryEvalItem).toHaveBeenCalledTimes(1);
+      expect(mocks.getData).toHaveBeenCalledTimes(2);
+      expect(fetchEvalList).toHaveBeenCalledTimes(2);
+
+      // 3. 切回 A 确认删除挂起 -> 切到 B -> 删除完成 -> 两个列表均刷新
+      await clickRowByText('Row A Question');
+      const deleteDeferred = createDeferred();
+      mocks.deleteEvalItem.mockImplementationOnce(() => deleteDeferred.promise);
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="confirm-delete"]')!.click();
+      });
+      await clickRowByText('Row B Question');
+      await act(async () => {
+        deleteDeferred.resolve();
+        await deleteDeferred.promise;
+      });
+      expect(mocks.deleteEvalItem).toHaveBeenCalledTimes(1);
+      expect(mocks.getData).toHaveBeenCalledTimes(3);
+      expect(fetchEvalList).toHaveBeenCalledTimes(3);
     } finally {
       await act(async () => {
         root.unmount();
