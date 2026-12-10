@@ -5,7 +5,7 @@ import { BoolSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod'
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetModelIssueSchema,
-  datasetModelSlotValues,
+  DatasetModelSlotWriteSchema,
   ModelIssueStatusWriteSchema
 } from '@fastgpt/global/core/ai/model/issue';
 import {
@@ -211,7 +211,7 @@ export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
 
 const DatasetModelIssueWriteSchema = DatasetModelIssueSchema.extend({
   status: ModelIssueStatusWriteSchema,
-  slot: strictEnum(datasetModelSlotValues, { reason: '禁止持久化未知模型槽位' })
+  slot: DatasetModelSlotWriteSchema
 });
 export type DatasetModelIssueWriteInput = z.input<typeof DatasetModelIssueWriteSchema>;
 export const DatasetModelIssueListWriteSchema = DatasetModelIssueWriteSchema.array();
