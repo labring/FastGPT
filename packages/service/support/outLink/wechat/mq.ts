@@ -9,11 +9,7 @@ import {
   type WechatReplyJobData
 } from '@fastgpt/dal/redis/bullmq';
 import { getLogger, LogCategories } from '../../../common/logger';
-import {
-  ILinkClient,
-  isWechatSessionExpiredResponse,
-  WechatSessionExpiredError
-} from './ilinkClient';
+import { ILinkClient, isWechatSessionExpiredResponse } from './ilinkClient';
 import { WechatRequestPolicyError } from './request';
 import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { wechatPollingFailureCache } from '@fastgpt/dal/redis/caches';
@@ -90,6 +86,15 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     ...(app.loginTime !== undefined ? { loginTime: app.loginTime } : {})
   };
 
+  const clearFailureCacheSafely = async () => {
+    await wechatPollingFailureCache.clear(shareId, bindingKey).catch((clearError) => {
+      logger.warn('Failed to clear Wechat polling failure cache', {
+        shareId,
+        error: String(clearError)
+      });
+    });
+  };
+
   const stopPollingWithError = async (lastError: WechatConnectionErrorType) => {
     signal.throwIfAborted();
     const updated = await outLinkRepo.markWechatPollingError({
@@ -97,8 +102,8 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
       binding,
       lastError
     });
-    signal.throwIfAborted();
-    await wechatPollingFailureCache.clear(shareId, bindingKey);
+    // 以已提交的 Mongo CAS 结果为准，清理失败仅记录 warn 并依赖 300 秒 TTL 兜底，不覆盖停用告警或状态。
+    await clearFailureCacheSafely();
     return updated;
   };
 
@@ -156,8 +161,7 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     logger.warn('Wechat session expired, stop polling', {
       shareId,
       ret: resp.ret,
-      errcode: resp.errcode,
-      errmsg: resp.errmsg
+      errcode: resp.errcode
     });
     await stopPollingWithError('session_expired');
     return 'stopped';
@@ -170,15 +174,14 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
   if (isError) {
     await recordPollingFailure({
       ret: resp.ret,
-      errcode: resp.errcode,
-      errmsg: resp.errmsg
+      errcode: resp.errcode
     });
 
     // 抛错走 'failed' 事件 → 续链带退避
     throw new Error(`getUpdates API error: ret=${resp.ret} errcode=${resp.errcode}`);
   }
 
-  await wechatPollingFailureCache.clear(shareId, bindingKey);
+  await clearFailureCacheSafely();
   signal.throwIfAborted();
 
   const messages = resp.msgs ?? [];
@@ -244,21 +247,18 @@ async function processWechatReplyJob(job: Job<WechatReplyJobData>): Promise<void
   try {
     await wechatOutlinkProvider(job.data);
   } catch (error) {
-    if (error instanceof WechatRequestPolicyError || error instanceof WechatSessionExpiredError) {
-      logger.warn('Wechat reply job skipped due to invalid channel session or policy', {
-        shareId: job.data.shareId,
-        userId: job.data.userId,
-        lastMsgId: job.data.lastMsgId,
-        error: String(error)
-      });
-      return;
-    }
-    logger.error('Reply job failed', {
+    const payload = {
       shareId: job.data.shareId,
       userId: job.data.userId,
       lastMsgId: job.data.lastMsgId,
       error: String(error)
-    });
+    };
+    if (error instanceof WechatRequestPolicyError) {
+      // 历史渠道地址策略拒绝不触发系统 error 告警，仍抛出以保留 BullMQ 失败记录。
+      logger.warn('Wechat reply job rejected by policy', payload);
+    } else {
+      logger.error('Reply job failed', payload);
+    }
     throw error;
   }
 }

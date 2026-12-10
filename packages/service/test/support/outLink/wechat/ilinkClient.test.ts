@@ -152,36 +152,46 @@ describe('ILinkClient', () => {
     expect(isWechatSessionExpiredResponse({ ret: 500 })).toBe(false);
   });
 
-  it.each(['{"errcode":-14,"errmsg":"session timeout"}', '{"ret":-14,"errmsg":"session timeout"}'])(
-    'does not retry sending when session is expired (%s)',
-    async (payload) => {
-      const client = new ILinkClient();
-      const post = vi.spyOn(client as any, 'post').mockResolvedValue(payload);
+  it.each([
+    '{"errcode":-14,"errmsg":"session timeout: upstream-secret"}',
+    '{"ret":-14,"errmsg":"session timeout: upstream-secret"}'
+  ])('does not retry sending or leak errmsg when session is expired (%s)', async (payload) => {
+    const client = new ILinkClient();
+    const post = vi.spyOn(client as any, 'post').mockResolvedValue(payload);
 
-      await expect(
-        client.sendMessage({ to_user_id: 'user-1', text: 'hello', context_token: 'context-1' })
-      ).rejects.toBeInstanceOf(WechatSessionExpiredError);
-      expect(post).toHaveBeenCalledTimes(1);
-    }
-  );
+    const caught = await client
+      .sendMessage({ to_user_id: 'user-1', text: 'hello', context_token: 'context-1' })
+      .catch((err) => err);
 
-  it('retries when Wechat returns a non-zero errcode without ret', async () => {
+    expect(caught).toBeInstanceOf(WechatSessionExpiredError);
+    expect(caught.message).toContain('iLink sendmessage session expired');
+    expect(caught.message).not.toContain('upstream-secret');
+    expect(JSON.stringify(caught)).not.toContain('upstream-secret');
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries when Wechat returns a non-zero errcode without ret and omits errmsg from error', async () => {
     vi.useFakeTimers();
     try {
       const client = new ILinkClient();
       const post = vi
         .spyOn(client as any, 'post')
-        .mockResolvedValueOnce('{"errcode":-1,"errmsg":"busy"}')
-        .mockResolvedValueOnce('{"ret":0}');
+        .mockResolvedValueOnce('{"errcode":-1,"errmsg":"upstream-busy-detail"}')
+        .mockResolvedValueOnce('{"errcode":-2,"errmsg":"upstream-second-detail"}');
 
-      const sending = client.sendMessage({
-        to_user_id: 'user-1',
-        text: 'hello',
-        context_token: 'context-1'
-      });
+      const sending = client
+        .sendMessage({
+          to_user_id: 'user-1',
+          text: 'hello',
+          context_token: 'context-1'
+        })
+        .catch((err) => err);
       await vi.advanceTimersByTimeAsync(500);
 
-      await expect(sending).resolves.toBeUndefined();
+      const caught = await sending;
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toContain('iLink sendmessage failed: ret=undefined errcode=-2');
+      expect(caught.message).not.toContain('upstream-');
       expect(post).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();

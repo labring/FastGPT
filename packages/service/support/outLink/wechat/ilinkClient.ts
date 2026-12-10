@@ -126,16 +126,29 @@ const optStringOrNumber = optionalNullToUndefined(
 export const isWechatSessionExpiredResponse = (resp: Pick<GetUpdatesResponse, 'ret' | 'errcode'>) =>
   resp.errcode === WECHAT_SESSION_EXPIRED_ERRCODE || resp.ret === WECHAT_SESSION_EXPIRED_ERRCODE;
 
-/** 表示微信 iLink 登录会话已过期或失效，需停止轮询/重试并重新扫码登录。 */
+/** 表示微信 iLink 登录会话已过期或失效，只暴露受控操作名与协议码，禁止携带上游错误原文。 */
 export class WechatSessionExpiredError extends UserError {
-  constructor(
-    public readonly details: Pick<GetUpdatesResponse, 'ret' | 'errcode' | 'errmsg'> = {}
-  ) {
+  readonly operation: string;
+  readonly ret?: number;
+  readonly errcode?: number;
+
+  constructor({
+    operation = 'ilink',
+    ret,
+    errcode
+  }: {
+    operation?: string;
+    ret?: number;
+    errcode?: number;
+  } = {}) {
     super(
-      `iLink session expired: ret=${details.ret} errcode=${details.errcode} errmsg=${details.errmsg ?? '(none)'}`,
+      `iLink ${operation} session expired: ret=${ret} errcode=${errcode}`,
       i18nT('publish:wechat.error.session_expired')
     );
     this.name = 'WechatSessionExpiredError';
+    this.operation = operation;
+    this.ret = ret;
+    this.errcode = errcode;
   }
 }
 
@@ -411,15 +424,17 @@ export class ILinkClient {
       const raw = await this.post('ilink/bot/sendmessage', body, SEND_TIMEOUT_MS);
       const resp = this.parseJson('sendmessage', raw, SendMessageResponseSchema);
       if (isWechatSessionExpiredResponse(resp)) {
-        throw new WechatSessionExpiredError(resp);
+        throw new WechatSessionExpiredError({
+          operation: 'sendmessage',
+          ret: resp.ret,
+          errcode: resp.errcode
+        });
       }
       if (
         (resp.ret !== undefined && resp.ret !== 0) ||
         (resp.errcode !== undefined && resp.errcode !== 0)
       ) {
-        throw new Error(
-          `sendMessage ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? '(none)'}`
-        );
+        throw new Error(`iLink sendmessage failed: ret=${resp.ret} errcode=${resp.errcode}`);
       }
     };
 
