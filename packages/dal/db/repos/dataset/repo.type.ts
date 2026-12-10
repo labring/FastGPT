@@ -222,15 +222,6 @@ export type DatasetPermissionSyncContextDTO = z.infer<
   typeof DatasetPermissionSyncContextReadSchema
 >;
 
-/** 清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息窄 Read Schema。 */
-export const DatasetLegacySystemRootMetaReadSchema = DatasetReadSchema.pick({
-  _id: true,
-  teamId: true,
-  collectionPermissionEnabled: true
-});
-/** 清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息窄 DTO。 */
-export type DatasetLegacySystemRootMetaDTO = z.infer<typeof DatasetLegacySystemRootMetaReadSchema>;
-
 /** 知识库检索目标窄 Read Schema（覆盖快照鉴权与模型解析所需字段）。 */
 export const DatasetSearchTargetReadSchema = DatasetReadSchema.pick({
   _id: true,
@@ -912,11 +903,6 @@ export type DatasetRepository = {
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<Set<string>>;
 
-  /** 读取清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息。 */
-  findLegacySystemRootMetaById: (
-    params: { datasetId: string } & DbReadOptions
-  ) => Promise<DatasetLegacySystemRootMetaDTO | null>;
-
   /** 列举全库开启自动同步且未软删除的知识库 ID（供调度对账使用）。 */
   listActiveAutoSyncIds: (params?: DbReadOptions) => Promise<string[]>;
 
@@ -1047,9 +1033,6 @@ export type DatasetRepository = {
   updateSyncScope: (
     params: { teamId: string; datasetId: string; syncAll?: boolean } & DbWriteOptions
   ) => Promise<void>;
-
-  /** 回填历史知识库的 `syncAll = true`。 */
-  markSyncAllEnabled: (params: { datasetId: string } & DbWriteOptions) => Promise<void>;
 
   /** 更新知识库自动同步开关 `autoSync`。 */
   setAutoSync: (

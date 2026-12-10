@@ -143,8 +143,6 @@
   "model.alias_tip": "Modelin sistemde görünen adı, kullanıcıların anlamasını kolaylaştırır",
   "model.basic_config_section": "Temel yapılandırma",
   "model.upcoming_deprecation": "Yakında kaldırılacak",
-  "model.censor": "Hassas içerik denetimini etkinleştir",
-  "model.censor_tip": "Hassas içerik denetimi gerekiyorsa bu anahtarı aç",
   "model.unitPrice": "Model fiyatı (puan)",
   "model.defaultConfig": "Ek Body parametreleri",
   "model.defaultConfig_tip": "Her istekte bu ek Body parametreleri gönderilir",

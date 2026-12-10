@@ -19,7 +19,6 @@ const configKeysMap: Record<ModelTypeEnum, string[]> = {
     'showTopP',
     'responseFormatList',
     'showStopSign',
-    'censor',
     'vision',
     'audio',
     'video',

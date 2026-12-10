@@ -429,7 +429,7 @@ describe('runSandboxLifecycleDeletion', () => {
     expect(latest?.versionId).toBeUndefined();
   });
 
-  it('rolls back deleteClaimedSandboxRecord when onDeleteTx fails and supports legacyTerminalPhases', async () => {
+  it('rolls back deleteClaimedSandboxRecord when onDeleteTx fails', async () => {
     const resource = await create();
     await expect(
       runSandboxLifecycleDeletion({
@@ -448,26 +448,5 @@ describe('runSandboxLifecycleDeletion', () => {
       })
     ).rejects.toThrow('delete tx abort');
     expect(await read()).not.toBeNull();
-
-    const deleting = (await read())!;
-    const legacyClaimed = (await injectRepo(SandboxInstanceRepoToken).advanceOperation({
-      resource: deleting,
-      operationId: deleting.operation!.id,
-      status: 'deleting',
-      phase: 'archiveDeleted'
-    }))!;
-    const stepRun = vi.fn<SandboxLifecycleDefinition['steps'][number]['run']>();
-    await runSandboxLifecycleDeletion({
-      resource: legacyClaimed,
-      lease,
-      definition: {
-        status: 'deleting',
-        steps: [{ fromPhase: 'claimed', toPhase: 'providerDeleted', run: stepRun }],
-        legacyTerminalPhases: ['archiveDeleted'],
-        finish: { type: 'delete' }
-      }
-    });
-    expect(stepRun).not.toHaveBeenCalled();
-    expect(await read()).toBeNull();
   });
 });

@@ -22,23 +22,22 @@ describe('service edition gating for Admin config APIs', () => {
   });
 
   it('strips pro-only fields from community edition reads but keeps them for pro', async () => {
-    // 历史 teamMode 不再向任何管理端暴露，openApiKeyMaxCount 仍可编辑。
     await updateDomainConfig({
       domain: 'auth',
       expectedRevision: 0,
-      submittedOverrides: { teamMode: 'multi', openApiKeyMaxCount: 200 },
+      submittedOverrides: { passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
       actor: { actor: 'system' }
     });
 
     const community = await getDomainConfigForAdmin('auth', 'community');
-    expect(community.effectiveConfig.teamMode).toBeUndefined();
-    expect(community.overrides.teamMode).toBeUndefined();
+    expect(community.effectiveConfig.passwordExpiredMonth).toBeUndefined();
+    expect(community.overrides.passwordExpiredMonth).toBeUndefined();
     expect(community.effectiveConfig.openApiKeyMaxCount).toBe(200);
     expect(community).not.toHaveProperty('secretKeys');
 
     const pro = await getDomainConfigForAdmin('auth', 'pro');
-    expect(pro.effectiveConfig.teamMode).toBeUndefined();
-    expect(pro.overrides.teamMode).toBeUndefined();
+    expect(pro.effectiveConfig.passwordExpiredMonth).toBe(6);
+    expect(pro.overrides.passwordExpiredMonth).toBe(6);
   });
 
   it('returns inline secret markers only for the current edition', async () => {
@@ -86,15 +85,18 @@ describe('service edition gating for Admin config APIs', () => {
   it('lists pro-only keys as offenders for community submissions', () => {
     const offenders = findOverridesNotAllowedByEdition({
       domain: 'auth',
-      submittedOverrides: { teamMode: 'multi', openApiKeyMaxCount: 100 },
+      submittedOverrides: { passwordExpiredMonth: 6, openApiKeyMaxCount: 100 },
       edition: 'community'
     });
 
-    expect(offenders).toEqual(['teamMode']);
+    expect(offenders).toEqual(['passwordExpiredMonth']);
 
     const proOffenders = findOverridesNotAllowedByEdition({
       domain: 'auth',
-      submittedOverrides: { teamMode: 'multi', loginProviders: { github: { clientId: 'cid' } } },
+      submittedOverrides: {
+        passwordExpiredMonth: 6,
+        loginProviders: { github: { clientId: 'cid' } }
+      },
       edition: 'pro'
     });
     expect(proOffenders).toEqual([]);

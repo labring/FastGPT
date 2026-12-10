@@ -23,7 +23,6 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { Volume } from '@alibaba-group/opensandbox';
 import { getInitialSandboxVolumeStorageSize } from '../../config';
-import { shouldForwardAllowLegacyUnlabeled } from '../../legacy';
 import type {
   SandboxStorageReadDTO,
   SandboxStorageType
@@ -202,17 +201,11 @@ export const createSessionVolumeClaimName = (params: {
 
 const requestInspectSessionVolume = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; allowNotFound?: boolean; signal?: AbortSignal }
+  options?: { allowNotFound?: boolean; signal?: AbortSignal }
 ): Promise<SandboxVolumeInspectResponse | null> => {
   const vmConfig = getVolumeManagerEnvConfig();
-  const allowLegacyUnlabeled = shouldForwardAllowLegacyUnlabeled({
-    claimName,
-    volumeNamePrefix: vmConfig.volumeNamePrefix,
-    allowLegacyUnlabeled: options?.allowLegacyUnlabeled
-  });
-  const query = allowLegacyUnlabeled ? '?allowLegacyUnlabeled=true' : '';
   const { res } = await requestVolumeManager({
-    path: `/v1/volumes/${encodeURIComponent(claimName)}${query}`,
+    path: `/v1/volumes/${encodeURIComponent(claimName)}`,
     method: 'GET',
     vmConfig,
     signal: options?.signal,
@@ -235,7 +228,7 @@ const requestInspectSessionVolume = async (
  */
 export const inspectSessionVolume = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+  options?: { signal?: AbortSignal }
 ): Promise<SandboxVolumeInspectResponse> => {
   const result = await requestInspectSessionVolume(claimName, options);
   if (!result) {
@@ -246,12 +239,10 @@ export const inspectSessionVolume = async (
 
 /**
  * 只读核验指定持久卷已存在且归属当前 volume-manager（绝不触发新建卷）。
- *
- * 用于 4.18.0 存量 `/workspace` 卷迁移前校验：避免旧卷缺失时停掉旧容器或隐式创建空卷后提交空归档。
  */
 export const assertSessionVolumeExists = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+  options?: { signal?: AbortSignal }
 ): Promise<string> => {
   const result = await inspectSessionVolume(claimName, options);
   return result.claimName;
@@ -262,7 +253,7 @@ export const assertSessionVolumeExists = async (
  */
 export const checkSessionVolumeExists = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+  options?: { signal?: AbortSignal }
 ): Promise<boolean> => {
   const result = await requestInspectSessionVolume(claimName, {
     ...options,
@@ -335,17 +326,11 @@ export const resizeSessionVolume = async (
  */
 export const deleteSessionVolume = async (
   claimName: string,
-  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+  options?: { signal?: AbortSignal }
 ): Promise<void> => {
   const vmConfig = getVolumeManagerEnvConfig();
-  const allowLegacyUnlabeled = shouldForwardAllowLegacyUnlabeled({
-    claimName,
-    volumeNamePrefix: vmConfig.volumeNamePrefix,
-    allowLegacyUnlabeled: options?.allowLegacyUnlabeled
-  });
-  const query = allowLegacyUnlabeled ? '?allowLegacyUnlabeled=true' : '';
   const { res } = await requestVolumeManager({
-    path: `/v1/volumes/${encodeURIComponent(claimName)}${query}`,
+    path: `/v1/volumes/${encodeURIComponent(claimName)}`,
     method: 'DELETE',
     vmConfig,
     signal: options?.signal,

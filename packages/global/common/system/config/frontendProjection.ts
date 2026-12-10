@@ -65,7 +65,7 @@ const hasEmailService = (auth: SystemInstanceConfig['auth']) => {
 /**
  * 从当前认证配置推导可用的邮箱/手机号登录（含验证码登录与自动建号）渠道。
  * - 邮箱：需开启邮箱开关（email.register）；
- * - 手机号：需同时具备短信通道与登录模板（sms.login.zh）；未配置登录模板时不回退已弃用的注册模板。
+ * - 手机号：需同时具备短信通道与登录模板（sms.login.zh）。
  */
 export const buildLoginMethods = ({
   auth

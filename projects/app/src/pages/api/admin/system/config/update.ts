@@ -95,14 +95,6 @@ async function handler(
     bodySchema: UpdateDomainConfigBodySchema
   }).body;
 
-  // 团队模式是部署 ENV，旧版管理客户端也不能重新写入已退役字段。
-  if (items.some((item) => item.domain === 'auth' && Object.hasOwn(item.overrides, 'teamMode'))) {
-    throw new ApiHttpError(
-      400,
-      'Team mode is configured through the Pro TEAM_MODE environment variable'
-    );
-  }
-
   // 1. 服务端版本边界：当前部署版本不允许的字段直接拒绝
   const edition = getServiceEdition();
   // 套餐虽存于 commercial，仍使用专用输入与版本边界；空对象也代表替换套餐的写入意图。
@@ -129,38 +121,30 @@ async function handler(
     }
   }
 
-  // 2. site 域（favicon/navbarItems）与 auth.sso.icon 涉及头像资源：
-  // 先校验本次提交形状，再按实际触及的域读取旧值做生命周期对比，避免无关域额外读库。
+  // 2. 在读库和 S3 头像复制前统一校验所有提交域的稀疏结构（剥离保留密钥标记），防止同批其它域存在非法或退役字段时提前触发 S3 写入；
+  // 再按实际触及的域读取 site 域（favicon/navbarItems）与 auth.sso.icon 旧值做头像生命周期对比，避免无关域额外读库。
+  for (const item of items) {
+    try {
+      parseDomainOverrides({
+        domain: item.domain,
+        overrides: stripDomainSecretMarkers(item.domain, item.overrides)
+      });
+    } catch (error) {
+      if (error instanceof ZodError) {
+        throw new ApiRequestInputParseError(
+          new ZodError(
+            error.issues.map((issue) => ({ ...issue, path: [item.domain, ...issue.path] }))
+          ),
+          { inputSource: 'body' }
+        );
+      }
+      throw error;
+    }
+  }
   const siteItem = items.find((item) => item.domain === 'site');
   const authAvatarItem = items.find(
     (item) => item.domain === 'auth' && isPlainObject(item.overrides) && 'sso' in item.overrides
   );
-  if (siteItem) {
-    try {
-      parseDomainOverrides({
-        domain: 'site',
-        overrides: stripDomainSecretMarkers('site', siteItem.overrides)
-      });
-    } catch (error) {
-      if (error instanceof ZodError) {
-        throw new ApiRequestInputParseError(error, { inputSource: 'body' });
-      }
-      throw error;
-    }
-  }
-  if (authAvatarItem) {
-    try {
-      parseDomainOverrides({
-        domain: 'auth',
-        overrides: stripDomainSecretMarkers('auth', authAvatarItem.overrides)
-      });
-    } catch (error) {
-      if (error instanceof ZodError) {
-        throw new ApiRequestInputParseError(error, { inputSource: 'body' });
-      }
-      throw error;
-    }
-  }
   const previousSiteConfig = siteItem ? (await getDomainConfig('site')).effectiveConfig : undefined;
   const previousAuthConfig = authAvatarItem
     ? (await getDomainConfig('auth')).effectiveConfig

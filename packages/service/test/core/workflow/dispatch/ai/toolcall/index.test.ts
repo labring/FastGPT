@@ -178,8 +178,7 @@ describe('dispatchRunTools', () => {
       config: {
         defaultSystemChatPrompt: 'default system prompt',
         vision: true,
-        reasoning: true,
-        censor: false
+        reasoning: true
       }
     });
     useToolNodeListMock.mockReturnValue([]);

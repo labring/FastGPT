@@ -143,8 +143,6 @@
   "model.alias_tip": "模型在系统中展示的名字，方便用户理解",
   "model.basic_config_section": "基本配置",
   "model.upcoming_deprecation": "即将下架",
-  "model.censor": "启用敏感校验",
-  "model.censor_tip": "如果需要进行敏感校验，则开启该开关",
   "model.unitPrice": "模型价格（积分）",
   "model.defaultConfig": "额外 Body 参数",
   "model.defaultConfig_tip": "每次请求时候，都会携带该额外 Body 参数",

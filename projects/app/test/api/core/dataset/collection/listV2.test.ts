@@ -1,5 +1,5 @@
 import listHandler from '@/pages/api/core/dataset/collection/listV2';
-import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -420,30 +420,6 @@ describe('collection listV2 sort', () => {
     expect(detailResponse.data).not.toHaveProperty('nameSortKey');
   });
 
-  it('falls back to lower(name) sorting while unmigrated collections exist in the folder', async () => {
-    const { root, dataset, createCollection, list } = await createFixture();
-    await createCollection('安全规范');
-    await createCollection('Apple');
-
-    // 绕过仓储写入缺失 nameSortKey 的存量集合
-    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
-      _id: new Types.ObjectId(),
-      teamId: new Types.ObjectId(root.teamId),
-      tmbId: new Types.ObjectId(root.tmbId),
-      datasetId: new Types.ObjectId(dataset._id),
-      parentId: null,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'beta',
-      createTime: new Date(),
-      updateTime: new Date()
-    });
-
-    const fallbackNames = (await list({ sortBy: 'name', sortOrder: 'asc' })).map(
-      (item) => item.name
-    );
-    expect(fallbackNames).toEqual(['Apple', 'beta', '安全规范']);
-  });
-
   it('supports sorting in simple mode', async () => {
     const { createCollection, list } = await createFixture();
     await createCollection('beta');
@@ -704,134 +680,5 @@ describe('collection listV2 sort', () => {
       apiFileId: 'remote-dir-active',
       syncChildren: true
     });
-  });
-
-  it('transparently hides legacy SYSTEM_ROOT sentinel and exposes its children at root in browse and search', async () => {
-    const { root, dataset } = await createFixture();
-    await connectionMongo.connection.collection('datasets').updateOne(
-      { _id: new Types.ObjectId(dataset._id) },
-      {
-        $set: {
-          type: DatasetTypeEnum.apiDataset,
-          apiDatasetServer: {
-            apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-          }
-        }
-      }
-    );
-
-    const sentinel = await createCollectionDoc({
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT',
-      teamId: String(root.teamId),
-      tmbId: String(root.tmbId),
-      datasetId: dataset._id
-    });
-    const topFolder = await createCollectionDoc({
-      name: 'top-folder',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'dir-top',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id,
-      teamId: String(root.teamId),
-      tmbId: String(root.tmbId),
-      datasetId: dataset._id
-    });
-    const directRootFile = await createCollectionDoc({
-      name: 'direct-root-file',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-root',
-      parentId: null,
-      teamId: String(root.teamId),
-      tmbId: String(root.tmbId),
-      datasetId: dataset._id
-    });
-
-    // 根目录浏览：隐藏 SYSTEM_ROOT，直接展示其子节点与原根级文件，且 parentId 归一化为 null
-    const rootRes = await Call(listHandler, {
-      auth: root,
-      body: { datasetId: dataset._id, pageSize: 10, offset: 0 }
-    });
-    expect(rootRes.code).toBe(200);
-    expect(rootRes.data.total).toBe(2);
-    expect(rootRes.data.list.map((item) => String(item._id)).sort()).toEqual(
-      [String(topFolder._id), String(directRootFile._id)].sort()
-    );
-    const listedTopFolder = rootRes.data.list.find(
-      (item) => String(item._id) === String(topFolder._id)
-    );
-    expect(listedTopFolder?.parentId ?? null).toBeNull();
-
-    // 根目录搜索：搜 ROOT_FOLDER 不应命中哨兵
-    const searchRes = await Call(listHandler, {
-      auth: root,
-      body: { datasetId: dataset._id, searchText: 'ROOT_FOLDER', pageSize: 10, offset: 0 }
-    });
-    expect(searchRes.code).toBe(200);
-    expect(searchRes.data.total).toBe(0);
-    expect(searchRes.data.list).toHaveLength(0);
-  });
-
-  it('transparently hides legacy SYSTEM_ROOT sentinel under collection-level permissions', async () => {
-    const users = await getFakeUsers(1);
-    const member = users.members[0];
-    const dataset = await injectRepo(DatasetRepoToken).create({
-      data: {
-        name: 'legacy-root-acl-dataset',
-        type: DatasetTypeEnum.apiDataset,
-        collectionPermissionEnabled: true,
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-        },
-        teamId: String(users.owner.teamId),
-        tmbId: String(users.owner.tmbId)
-      }
-    });
-    await insertResourcePermissionDoc({
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
-      resourceType: PerResourceTypeEnum.dataset,
-      resourceId: dataset._id,
-      permission: ReadPermissionVal
-    });
-
-    const sentinel = await createCollectionDoc({
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT',
-      inheritPermission: true,
-      teamId: String(users.owner.teamId),
-      tmbId: String(users.owner.tmbId),
-      datasetId: dataset._id
-    });
-    const topFolder = await createCollectionDoc({
-      name: 'acl-top-folder',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'dir-top',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id,
-      inheritPermission: false,
-      teamId: String(users.owner.teamId),
-      tmbId: String(users.owner.tmbId),
-      datasetId: dataset._id
-    });
-    await insertResourcePermissionDoc({
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
-      resourceType: PerResourceTypeEnum.collection,
-      resourceId: topFolder._id,
-      permission: ReadPermissionVal
-    });
-
-    const res = await Call(listHandler, {
-      auth: member,
-      body: { datasetId: String(dataset._id), pageSize: 10, offset: 0 }
-    });
-
-    expect(res.code).toBe(200);
-    expect(res.data.total).toBe(1);
-    expect(res.data.list.map((item) => String(item._id))).toEqual([String(topFolder._id)]);
-    expect(res.data.list[0]?.parentId ?? null).toBeNull();
   });
 });

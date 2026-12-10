@@ -39,7 +39,7 @@ const AIModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
 
 /**
  * `ai_models` 完整文档读契约（宽出归一化）：
- * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）、
+ * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）、
  * 显式写入的 `tmbId`/`teamId: null`，以及可选顶层字段（`sortOrder`/`isActive`/`isUpcomingDeprecation`/`requestUrl`/`requestAuth`/`testMode`）的原始 `null` 与缺省区分，
  * 交由业务边界 `formatDbModelToDocumentData` 统一规整或按文档合约校验（防 `parseList` 静默丢行，也防仓储层将显式非法 `null` 静默吞成缺省）。
  */

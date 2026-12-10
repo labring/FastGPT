@@ -27301,14 +27301,6 @@
                             "required": false
                           },
                           {
-                            "name": "censor",
-                            "schema": {
-                              "kind": "primitive",
-                              "type": "boolean"
-                            },
-                            "required": false
-                          },
-                          {
                             "name": "vision",
                             "schema": {
                               "kind": "primitive",
@@ -27712,14 +27704,6 @@
                           },
                           {
                             "name": "showStopSign",
-                            "schema": {
-                              "kind": "primitive",
-                              "type": "boolean"
-                            },
-                            "required": false
-                          },
-                          {
-                            "name": "censor",
                             "schema": {
                               "kind": "primitive",
                               "type": "boolean"
@@ -36079,14 +36063,6 @@
                                       },
                                       {
                                         "name": "showStopSign",
-                                        "schema": {
-                                          "kind": "primitive",
-                                          "type": "boolean"
-                                        },
-                                        "required": false
-                                      },
-                                      {
-                                        "name": "censor",
                                         "schema": {
                                           "kind": "primitive",
                                           "type": "boolean"
@@ -70518,14 +70494,6 @@
                         "required": false
                       },
                       {
-                        "name": "censor",
-                        "schema": {
-                          "kind": "primitive",
-                          "type": "boolean"
-                        },
-                        "required": false
-                      },
-                      {
                         "name": "vision",
                         "schema": {
                           "kind": "primitive",
@@ -70929,14 +70897,6 @@
                       },
                       {
                         "name": "showStopSign",
-                        "schema": {
-                          "kind": "primitive",
-                          "type": "boolean"
-                        },
-                        "required": false
-                      },
-                      {
-                        "name": "censor",
                         "schema": {
                           "kind": "primitive",
                           "type": "boolean"
@@ -74150,14 +74110,6 @@
                                   },
                                   {
                                     "name": "showStopSign",
-                                    "schema": {
-                                      "kind": "primitive",
-                                      "type": "boolean"
-                                    },
-                                    "required": false
-                                  },
-                                  {
-                                    "name": "censor",
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "boolean"

@@ -35,7 +35,6 @@ import {
   DatasetIdParentReadSchema,
   DatasetIdReadSchema,
   DatasetIndexModelRefReadSchema,
-  DatasetLegacySystemRootMetaReadSchema,
   DatasetListItemReadSchema,
   DatasetNameReadSchema,
   DatasetParentLinkReadSchema,
@@ -71,7 +70,6 @@ import {
   type DatasetFolderPathNodeDTO,
   type DatasetIdParentDTO,
   type DatasetIndexModelRefDTO,
-  type DatasetLegacySystemRootMetaDTO,
   type DatasetListItemDTO,
   type DatasetListParentScope,
   type DatasetListSort,
@@ -176,11 +174,6 @@ const PERMISSION_SYNC_CONTEXT_PROJECTION = {
   tmbId: 1,
   collectionPermissionEnabled: 1,
   apiDatasetServer: 1
-} as const;
-const LEGACY_SYSTEM_ROOT_META_PROJECTION = {
-  _id: 1,
-  teamId: 1,
-  collectionPermissionEnabled: 1
 } as const;
 const COLLECTION_PERMISSION_FLAG_PROJECTION = {
   _id: 1,
@@ -1959,23 +1952,6 @@ export class MongoDatasetRepository
     return new Set(rows.map((row) => row._id));
   }
 
-  async findLegacySystemRootMetaById({
-    datasetId,
-    tx,
-    useReadReplica
-  }: { datasetId: string } & DbReadOptions): Promise<DatasetLegacySystemRootMetaDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) {
-      return null;
-    }
-
-    const doc = await this.model
-      .findById(datasetOid, LEGACY_SYSTEM_ROOT_META_PROJECTION, readOpts)
-      .lean();
-    return this.parseNullable(doc, DatasetLegacySystemRootMetaReadSchema);
-  }
-
   async listActiveAutoSyncIds({ tx, useReadReplica }: DbReadOptions = {}): Promise<string[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const docs = await this.model
@@ -2706,19 +2682,6 @@ export class MongoDatasetRepository
       },
       txOpts
     );
-  }
-
-  async markSyncAllEnabled({
-    datasetId,
-    tx
-  }: { datasetId: string } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) {
-      return;
-    }
-
-    await this.model.updateOne({ _id: datasetOid }, { $set: { syncAll: true } }, txOpts);
   }
 
   async setAutoSync({

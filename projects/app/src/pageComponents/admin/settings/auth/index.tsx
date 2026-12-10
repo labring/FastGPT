@@ -179,9 +179,13 @@ const AuthSettingComponent = () => {
   const cancellationEnabled = useWatch({ control, name: 'accountCancellation.enabled' });
   const ssoAutoLogin = useWatch({ control, name: 'sso.autoLogin' });
   const ssoDisablePassword = useWatch({ control, name: 'sso.disablePasswordForSsoUsers' });
-  const [fastLoginText, setFastLoginText] = useState(() =>
-    JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2)
+  const defaultFastLoginText = useMemo(
+    () => JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2),
+    [effectiveConfig.fastLogin]
   );
+  const [fastLoginDraft, setFastLoginDraft] = useState<{ base: string; text: string } | null>(null);
+  const fastLoginText =
+    fastLoginDraft?.base === defaultFastLoginText ? fastLoginDraft.text : defaultFastLoginText;
 
   useEffect(() => {
     if (effectiveConfig && Object.keys(effectiveConfig).length > 0) {
@@ -191,8 +195,6 @@ const AuthSettingComponent = () => {
           security.effectiveConfig?.passwordLoginMinuteLimitCount ?? 10,
         maxLoginSession: security.effectiveConfig?.maxLoginSession ?? 10
       });
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setFastLoginText(JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2));
     }
   }, [effectiveConfig, security.effectiveConfig, reset]);
 
@@ -229,13 +231,8 @@ const AuthSettingComponent = () => {
 
       // 单次请求、单个数据库事务原子保存 auth 与 security 两个域，避免分步提交导致半写状态。
       // 深度合并保留同域未在当前页编辑的字段（如 OpenAPI Key 上限等）及密钥；
-      // 团队模式由 Pro ENV 控制，不提交历史 teamMode。
-      const { teamMode: _preservedTeamMode, ...preservedAuthOverrides } = filterConfigDataByEdition(
-        'auth',
-        auth.overrides
-      ) as Record<string, unknown>;
       const authOverrides = deepMergeConfig(
-        preservedAuthOverrides,
+        filterConfigDataByEdition('auth', auth.overrides) as Record<string, unknown>,
         filterConfigData('auth', {
           passwordExpiredMonth:
             rest.passwordExpiredMonth && Number(rest.passwordExpiredMonth) > 0
@@ -275,14 +272,14 @@ const AuthSettingComponent = () => {
       successToast: 'admin:settings_saved',
       errorToast: 'admin:failed_to_save_settings',
       onSuccess: () => {
+        setFastLoginDraft(null);
         void auth.refetch();
         void security.refetch();
       }
     }
   );
 
-  const isFastLoginDirty =
-    showFastLogin && fastLoginText !== JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2);
+  const isFastLoginDirty = showFastLogin && fastLoginText !== defaultFastLoginText;
 
   return (
     <AdminSettingPage
@@ -939,7 +936,12 @@ const AuthSettingComponent = () => {
                 <Textarea
                   isInvalid={Boolean(form.getFieldState('fastLogin', form.formState).error)}
                   value={fastLoginText}
-                  onChange={(event) => setFastLoginText(event.target.value)}
+                  onChange={(event) =>
+                    setFastLoginDraft({
+                      base: defaultFastLoginText,
+                      text: event.target.value
+                    })
+                  }
                   rows={8}
                   fontFamily={'mono'}
                   placeholder='[{"key":"sso","authUrl":"https://example.com/login"}]'

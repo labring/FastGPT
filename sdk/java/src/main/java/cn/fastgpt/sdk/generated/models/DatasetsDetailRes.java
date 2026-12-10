@@ -1730,9 +1730,6 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     private Boolean showStopSign;
 
-    @JsonProperty("censor")
-    private Boolean censor;
-
     @JsonProperty("vision")
     private Boolean vision;
 
@@ -1803,11 +1800,6 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     public Boolean showStopSign() {
       return showStopSign;
-    }
-
-    @JsonProperty("censor")
-    public Boolean censor() {
-      return censor;
     }
 
     @JsonProperty("vision")
@@ -2184,9 +2176,6 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     private Boolean showStopSign;
 
-    @JsonProperty("censor")
-    private Boolean censor;
-
     @JsonProperty("vision")
     private Boolean vision;
 
@@ -2257,11 +2246,6 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     public Boolean showStopSign() {
       return showStopSign;
-    }
-
-    @JsonProperty("censor")
-    public Boolean censor() {
-      return censor;
     }
 
     @JsonProperty("vision")

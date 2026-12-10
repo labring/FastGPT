@@ -25,11 +25,6 @@ import {
   getAgentSandboxLifecycleConcurrency,
   isAgentSandboxOpenSandboxConfigured
 } from '../config';
-import {
-  findExistingSandboxVolumeClaimNames,
-  findLegacySandboxInstanceBySandboxId,
-  findLegacySandboxInstancesBySandboxIds
-} from '../infrastructure/instance/legacy';
 import { getOpenSandboxClientConfig } from '../infrastructure/opensandbox/config';
 import {
   createOpenSandboxResourceClient,
@@ -81,12 +76,11 @@ export class SandboxBatchDeleteError extends Error {
   }
 }
 
-/** 仅销毁 OpenSandbox 容器实例，持久卷与 S3 清理由外层 checkpoint 保证幂等，供删除、归档与迁移复用。 */
+/** 仅销毁 OpenSandbox 容器实例，持久卷与 S3 清理由外层 checkpoint 保证幂等，供删除、归档复用。 */
 export async function deleteOpenSandboxContainer(params: {
   sandboxId: string;
   instanceId?: string;
   signal?: AbortSignal;
-  allowLegacyUnlabeled?: boolean;
 }): Promise<void> {
   const client = createOpenSandboxResourceClient({
     sandboxId: params.sandboxId,
@@ -94,8 +88,7 @@ export async function deleteOpenSandboxContainer(params: {
   });
   try {
     await client.delete({
-      signal: params.signal,
-      allowLegacyUnlabeled: params.allowLegacyUnlabeled
+      signal: params.signal
     });
   } finally {
     await disconnectSandbox(client);
@@ -269,8 +262,6 @@ export async function deleteSandboxResourceWithinLease({
     definition: {
       status: SandboxInstanceStatusEnum.deleting,
       steps,
-      // 滚动升级兼容：允许续跑升级前已推进到 `archiveDeleted` 阶段的删除记录，避免重放前置容器/卷删除。
-      legacyTerminalPhases: ['archiveDeleted'],
       finish: {
         type: 'delete',
         onDeleteTx: async ({ resource, tx }) => {
@@ -512,16 +503,6 @@ async function reconcileOrphanSandboxContainers({
       ? await sandboxRepo.findOrphanReconcileSnapshotsBySandboxIds({ sandboxIds: sessionIds })
       : [];
   const docBySandboxId = new Map(docs.map((doc) => [doc.sandboxId, doc]));
-  // v3 未命中的会话继续只读回查 v2 遗留表，防止迁入完成前误杀未迁移运行中的 4.17.x OpenSandbox 容器。
-  const missingSessionIds = sessionIds.filter((id) => !docBySandboxId.has(id));
-  if (missingSessionIds.length > 0) {
-    const legacyDocs = await findLegacySandboxInstancesBySandboxIds(missingSessionIds);
-    for (const legacyDoc of legacyDocs) {
-      if (!docBySandboxId.has(legacyDoc.sandboxId)) {
-        docBySandboxId.set(legacyDoc.sandboxId, legacyDoc);
-      }
-    }
-  }
 
   const candidates = managed.filter((item) => {
     const doc = item.sessionId ? docBySandboxId.get(item.sessionId) : undefined;
@@ -561,12 +542,9 @@ async function reconcileOrphanSandboxContainers({
           label: `reconcile-orphan-container:${targetSessionId}`,
           waitTimeoutMs: 0,
           fn: async (lease) => {
-            const [v3Latest] = await sandboxRepo.findOrphanReconcileSnapshotsBySandboxIds({
+            const [latest] = await sandboxRepo.findOrphanReconcileSnapshotsBySandboxIds({
               sandboxIds: [targetSessionId]
             });
-            const latest =
-              v3Latest ??
-              (await findLegacySandboxInstanceBySandboxId({ sandboxId: targetSessionId }));
             lease.assertValid();
             if (!isOrphanManagedContainer(item, latest)) return;
 
@@ -622,7 +600,11 @@ export async function reconcileOrphanSandboxVolumes({
   if (rawVolumes.length === 0) return;
 
   const { volumeNamePrefix } = getVolumeManagerEnvConfig();
-  const referencedClaims = await findExistingSandboxVolumeClaimNames(rawVolumes);
+  const referencedClaims = new Set(
+    await injectRepo(SandboxInstanceRepoToken).findExistingVolumeClaimNames({
+      claimNames: rawVolumes
+    })
+  );
 
   type CandidateOrphanVolume = {
     claimName: string;
@@ -718,7 +700,11 @@ export async function reconcileOrphanSandboxVolumes({
           waitTimeoutMs: 0,
           fn: async (lease) => {
             lease.assertValid();
-            const stillReferenced = await findExistingSandboxVolumeClaimNames([claimName]);
+            const stillReferenced = new Set(
+              await injectRepo(SandboxInstanceRepoToken).findExistingVolumeClaimNames({
+                claimNames: [claimName]
+              })
+            );
             if (stillReferenced.has(claimName)) {
               await redisCacheAdapter.delete(markerKey).catch(() => undefined);
               return;

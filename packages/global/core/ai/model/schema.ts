@@ -119,7 +119,6 @@ export const LLMModelConfigSchema = z.object({
   showTopP: z.boolean().optional(),
   responseFormatList: z.array(z.string()).optional(),
   showStopSign: z.boolean().optional(),
-  censor: z.boolean().optional(),
   vision: z.boolean().optional(),
   audio: z.boolean().optional(),
   video: z.boolean().optional(),

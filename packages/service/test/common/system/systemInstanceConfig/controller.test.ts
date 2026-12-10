@@ -1030,7 +1030,7 @@ describe('systemInstanceConfig controller', () => {
             {
               domain: 'performance',
               expectedRevision: 1,
-              overrides: { dataset: { parseMaxProcess: 3 } }
+              overrides: { dataset: { documentMaxProcess: 3 } }
             }
           ],
           actor: { actor: 'admin' }

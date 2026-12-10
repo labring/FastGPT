@@ -143,8 +143,6 @@
   "model.alias_tip": "The name of the model displayed in the system is convenient for users to understand.",
   "model.basic_config_section": "Basic config",
   "model.upcoming_deprecation": "Upcoming deprecation",
-  "model.censor": "Censor check",
-  "model.censor_tip": "If sensitive verification is required, turn on this switch",
   "model.unitPrice": "Model price (credits)",
   "model.defaultConfig": "Additional Body parameters",
   "model.defaultConfig_tip": "Each request will carry this additional Body parameter.",

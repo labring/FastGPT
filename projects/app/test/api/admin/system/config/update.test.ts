@@ -588,7 +588,7 @@ describe('instance config update API', () => {
             ]
           }
         } as any)
-      ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('TEAM_MODE') });
+      ).rejects.toBeInstanceOf(ApiRequestInputParseError);
       expect(mocks.copyForSiteReference).not.toHaveBeenCalled();
       expect(await countSystemInstanceConfigDocs({})).toBe(0);
     }

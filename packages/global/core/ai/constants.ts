@@ -65,7 +65,6 @@ export const defaultQAModels: LLMModelDataType[] = [
       maxResponse: 16000,
       quoteMaxToken: 13000,
       maxTemperature: 1.2,
-      censor: false,
       vision: true,
       toolChoice: true,
       functionCall: false,

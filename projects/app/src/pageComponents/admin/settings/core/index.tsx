@@ -358,11 +358,10 @@ const CoreSettingComponent = () => {
               : (providers.effectiveConfig.documentParse?.sangfor?.url ?? '')
         }
       };
-      // 排除历史团队模式字段：部署 ENV 是唯一权威，页面不能将旧值重新提交。
-      const { teamMode: _preservedTeamMode, ...preservedAuthOverrides } = filterConfigDataByEdition(
-        'auth',
-        auth.overrides
-      ) as Record<string, unknown>;
+      const preservedAuthOverrides = filterConfigDataByEdition('auth', auth.overrides) as Record<
+        string,
+        unknown
+      >;
 
       // 跨域原子提交：site、auth、feature、storage、providers 五个域合并为单个事务请求，避免多域分步提交留下半写
       await updateDomainConfigApi({
