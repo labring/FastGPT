@@ -181,7 +181,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     await pgAdmin?.end();
   });
 
-  it('keeps Mongo reads and dual writes through a paused migration and switches reads and writes only after flag removal', async () => {
+  it('backfills historical tokens across pause and retry while serving concurrent native reads and writes', async () => {
     const examples = [
       ['南京市长江大桥通行指南', '长江大桥'],
       ['FastGPT authentication token', 'authentication'],

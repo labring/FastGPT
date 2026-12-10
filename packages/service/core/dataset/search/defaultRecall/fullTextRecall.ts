@@ -1,7 +1,6 @@
 import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   DatasetCollectionSchemaType,
-  DatasetDataSchemaType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
 import { readFromSecondary } from '../../../../common/mongo/utils';

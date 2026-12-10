@@ -43,7 +43,6 @@ const CheckpointSchema = z.object({
  * 手动迁移 SQL 全文，采用分批断点续跑；执行前必须排空旧 App/Pro/训练写入方。
  * 每条记录先校验源文本与历史同义词，再补 NULL。物理缺失的向量行通过 embedding 补建并 CAS 更新引用。
  * 坏记录按批保存并在重试时优先处理。回填后完整验收，由 Runner 保存任务结果。
- * 管理员确认任务成功后，通过 TMP_MIGRATE_FULL_TEXT 切换读写模式。
  */
 export const migrateSqlFullTextMigration = async (
   context: SystemMigrationContext
