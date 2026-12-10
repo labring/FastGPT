@@ -9,23 +9,24 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetCollectionParseStatusSchema,
   DatasetCollectionTrainingStatusSchema,
-  type CollectionTagValueType
+  type CollectionTagValueType,
+  type DatasetCollectionParseStatus,
+  type DatasetCollectionTrainingStatus
 } from '@fastgpt/global/core/dataset/type';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollections;
 
-const COLLECTION_PARSE_STATUS_VALUES = ['active', 'error'] as const;
-
 export type DatasetCollectionParseMongoDoc = {
-  status: 'active' | 'error';
+  status: DatasetCollectionParseStatus;
   errorMsg?: string;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
-  status: 'active' | 'paused_unpaid' | 'paused_capacity';
+  status: DatasetCollectionTrainingStatus;
   pausedAt?: Date;
   parse?: DatasetCollectionParseMongoDoc;
   usageId: string;
@@ -125,7 +126,7 @@ const CollectionParseMongoSchema = new Schema(
   {
     status: {
       type: String,
-      enum: COLLECTION_PARSE_STATUS_VALUES,
+      enum: DatasetCollectionParseStatusSchema.options,
       required: true
     },
     errorMsg: String

@@ -10,7 +10,6 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { listActiveTeamTrainingCollectionsPage } from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -425,23 +424,32 @@ describe('team-level dataset training progress locks', () => {
       })
     ]);
 
-    const page1 = await listActiveTeamTrainingCollectionsPage({ teamId: String(teamA), limit: 2 });
-    const page2 = await listActiveTeamTrainingCollectionsPage({
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const page1 = await collectionRepo.listActiveTeamTrainingPage({
       teamId: String(teamA),
-      afterId: page1[page1.length - 1]?.collectionId,
       limit: 2
     });
-    const page3 = await listActiveTeamTrainingCollectionsPage({
+    const page2 = await collectionRepo.listActiveTeamTrainingPage({
       teamId: String(teamA),
-      afterId: page2[page2.length - 1]?.collectionId,
+      afterId: page1.nextCursor,
       limit: 2
     });
-    expect(page1).toHaveLength(2);
-    expect(page2).toHaveLength(2);
-    expect(page3).toHaveLength(1);
-    expect([...page1, ...page2, ...page3].map(({ collectionId }) => collectionId).sort()).toEqual(
-      [owned._id, parseSibling._id, col1._id, col2._id, col3._id].map(String).sort()
-    );
+    const page3 = await collectionRepo.listActiveTeamTrainingPage({
+      teamId: String(teamA),
+      afterId: page2.nextCursor,
+      limit: 2
+    });
+    expect(page1.items).toHaveLength(2);
+    expect(page1.nextCursor).toBe(page1.items[page1.items.length - 1]?.collectionId);
+    expect(page2.items).toHaveLength(2);
+    expect(page2.nextCursor).toBe(page2.items[page2.items.length - 1]?.collectionId);
+    expect(page3.items).toHaveLength(1);
+    expect(page3.nextCursor).toBeUndefined();
+    expect(
+      [...page1.items, ...page2.items, ...page3.items]
+        .map(({ collectionId }) => collectionId)
+        .sort()
+    ).toEqual([owned._id, parseSibling._id, col1._id, col2._id, col3._id].map(String).sort());
 
     // 删除无解析工作的 3 个集合，验证待解析兄弟集合直接原地暂停、不会进入分页拉取。
     await injectRepo(DatasetCollectionRepoToken).deleteByIds({

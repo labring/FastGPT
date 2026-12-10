@@ -183,28 +183,6 @@ export const pauseTeamActiveParseTrainingRuns = async (
     tx
   });
 
-/** 按稳定 _id 游标分页读取团队内仍处于 active 轮次的集合，供有界筛选可执行工作。 */
-export const listActiveTeamTrainingCollectionsPage = async (
-  {
-    teamId,
-    afterId,
-    limit
-  }: {
-    teamId: string;
-    afterId?: string;
-    limit: number;
-  },
-  tx?: DbSession
-): Promise<Array<{ collectionId: string; datasetId: string }>> => {
-  const { items } = await injectRepo(DatasetCollectionRepoToken).listActiveTeamTrainingPage({
-    teamId: String(teamId),
-    ...(afterId !== undefined ? { afterId: String(afterId) } : {}),
-    limit,
-    tx
-  });
-  return items;
-};
-
 /** 查询指定候选集合中仍存在可执行索引/重建分块的集合 ID。 */
 export const findCollectionIdsWithRunnableDatasetIndex = async (
   {

@@ -11,10 +11,13 @@ import {
   ParagraphChunkAIModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type {
-  CollectionTagFilterItem,
-  CollectionTagValueType,
-  DatasetCollectionTrainingPausedStatus
+import {
+  DatasetCollectionParseStatusSchema,
+  DatasetCollectionTrainingPausedStatusSchema,
+  DatasetCollectionTrainingStatusSchema,
+  type CollectionTagFilterItem,
+  type CollectionTagValueType,
+  type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -26,7 +29,7 @@ const DatasetCollectionTypeStrictSchema = strictEnum(DatasetCollectionTypeEnum, 
 
 /** 文档训练轮次状态严格枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
 const DatasetCollectionTrainingStatusStrictSchema = strictEnum(
-  ['active', 'paused_unpaid', 'paused_capacity'] as const,
+  DatasetCollectionTrainingStatusSchema.enum,
   {
     reason: '文档训练轮次状态决定 Worker 领取、暂停与恢复状态机，不可静默降级'
   }
@@ -34,16 +37,29 @@ const DatasetCollectionTrainingStatusStrictSchema = strictEnum(
 
 /** 文档训练暂停状态严格枚举。 */
 export const DatasetCollectionTrainingPausedStatusStrictSchema = strictEnum(
-  ['paused_unpaid', 'paused_capacity'] as const,
+  DatasetCollectionTrainingPausedStatusSchema.enum,
   {
     reason: '文档训练暂停状态用于额度暂停与恢复分发，不可静默降级'
   }
 );
 
 /** 文档解析状态严格枚举。 */
-const DatasetCollectionParseStatusStrictSchema = strictEnum(['active', 'error'] as const, {
-  reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
-});
+const DatasetCollectionParseStatusStrictSchema = strictEnum(
+  DatasetCollectionParseStatusSchema.enum,
+  {
+    reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
+  }
+);
+
+/** 读侧可选训练轮次状态（历史或跨版本未知状态降级为 undefined，保留列表/状态展示记录）。 */
+const DatasetCollectionTrainingStatusReadFallbackSchema = optionalFallbackEnum(
+  DatasetCollectionTrainingStatusSchema.enum
+);
+
+/** 读侧可选解析状态（历史或跨版本未知状态降级为 undefined，保留列表/状态展示记录）。 */
+const DatasetCollectionParseStatusReadFallbackSchema = optionalFallbackEnum(
+  DatasetCollectionParseStatusSchema.enum
+);
 
 /** 文档训练运行阶段严格枚举。 */
 const DatasetCollectionTrainingModeStrictSchema = strictEnum(TrainingModeEnum, {
@@ -73,6 +89,20 @@ export const DatasetCollectionStoredTagSchema = z.union([
   DatasetCollectionStoredTagValueSchema
 ]);
 export type DatasetCollectionStoredTag = string | CollectionTagValueType;
+
+/**
+ * 集合读侧标签列表（逐元素兼容历史空标签值或脏元素）：
+ * 对 `{ tagId, value: null }`、`null` 等无法匹配 `DatasetCollectionStoredTagSchema` 的历史元素
+ * 仅跳过该元素本身，保留同记录中其余合法标签且不淘汰整条集合记录；写路径仍使用严格 `DatasetCollectionStoredTagSchema`。
+ */
+export const DatasetCollectionReadTagsSchema = optionalNullToUndefined(
+  z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const parsed = DatasetCollectionStoredTagSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    })
+  )
+);
 
 /** 文档本轮训练持久化状态读模型。 */
 export const DatasetCollectionTrainingReadSchema = z.object({
@@ -130,7 +160,7 @@ export const DatasetCollectionReadSchema = z.object({
 
   type: DatasetCollectionTypeStrictSchema,
   name: z.string(),
-  tags: optionalNullToUndefined(z.array(DatasetCollectionStoredTagSchema)),
+  tags: DatasetCollectionReadTagsSchema,
 
   createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   updateTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
@@ -385,16 +415,31 @@ export const DatasetCollectionListItemReadSchema = DatasetCollectionReadSchema.p
 }).extend({
   training: optionalNullToUndefined(
     z.object({
-      status: optionalFallbackEnum(['active', 'paused_unpaid', 'paused_capacity'] as const),
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
       parse: optionalNullToUndefined(
         z.object({
-          status: optionalFallbackEnum(['active', 'error'] as const)
+          status: DatasetCollectionParseStatusReadFallbackSchema
         })
       )
     })
   )
 });
 export type DatasetCollectionListItemDTO = z.infer<typeof DatasetCollectionListItemReadSchema>;
+
+/** API 知识库同步删除阶段使用的最小树关系与资源清理窄 Read Schema（隔离 tags/training 等无关脏字段）。 */
+export const DatasetCollectionSyncDeleteSnapshotReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  parentId: true,
+  type: true,
+  apiFileId: true,
+  fileId: true,
+  metadata: true
+});
+export type DatasetCollectionSyncDeleteSnapshotDTO = z.infer<
+  typeof DatasetCollectionSyncDeleteSnapshotReadSchema
+>;
 
 /** API 集合导入快照窄 Read Schema。 */
 export const DatasetCollectionApiImportRowReadSchema = DatasetCollectionReadSchema.pick({
@@ -509,10 +554,10 @@ export const DatasetCollectionTrainingStatusReadSchema = z.object({
   _id: EntityIdSchema,
   training: optionalNullToUndefined(
     z.object({
-      status: optionalFallbackEnum(['active', 'paused_unpaid', 'paused_capacity'] as const),
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
       parse: optionalNullToUndefined(
         z.object({
-          status: optionalFallbackEnum(['active', 'error'] as const)
+          status: DatasetCollectionParseStatusReadFallbackSchema
         })
       ),
       runId: optionalNullToUndefined(z.string()),
@@ -576,7 +621,7 @@ export const DatasetCollectionPausedTrainingItemReadSchema = z.object({
   datasetId: EntityIdSchema,
   training: optionalNullToUndefined(
     z.object({
-      status: optionalFallbackEnum(['active', 'paused_unpaid', 'paused_capacity'] as const),
+      status: DatasetCollectionTrainingStatusReadFallbackSchema,
       pausedAt: optionalNullToUndefined(PersistedDateSchema)
     })
   )
@@ -834,7 +879,7 @@ export type DatasetCollectionRepository = {
       datasetIds?: readonly string[];
       excludeFolder?: boolean;
     } & DbReadOptions
-  ) => Promise<DatasetCollectionPermissionItemDTO[]>;
+  ) => Promise<{ items: DatasetCollectionPermissionItemDTO[]; skippedCount: number }>;
   listPermissionItemsByIds: (
     params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionPermissionItemDTO[]>;
@@ -948,6 +993,9 @@ export type DatasetCollectionRepository = {
       types?: readonly DatasetCollectionTypeEnum[];
     } & DbReadOptions
   ) => Promise<DatasetCollectionDTO[]>;
+  listSyncDeleteSnapshotsByDataset: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionSyncDeleteSnapshotDTO[]>;
   listApiFileIdsByDataset: (
     params: { teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<string[]>;
@@ -1060,9 +1108,6 @@ export type DatasetCollectionRepository = {
   listPermissionCandidates: (
     params: { filter: DatasetCollectionListFilter } & DbReadOptions
   ) => Promise<DatasetCollectionPermissionItemDTO[]>;
-  hasUnmigratedNameSortKey: (
-    params: { filter: DatasetCollectionListFilter } & DbReadOptions
-  ) => Promise<boolean>;
   listPage: (
     params: {
       filter: DatasetCollectionListFilter;

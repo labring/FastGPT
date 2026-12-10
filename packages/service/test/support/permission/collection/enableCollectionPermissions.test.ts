@@ -502,6 +502,33 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
     ).rejects.toThrow(/cycle/);
     expect(await datasetSwitchState(String(dataset._id))).toBe(false);
   });
+
+  it('rejects materializing permissions when unparseable collection rows exist (fail-closed)', async () => {
+    const users = await getFakeUsers(1);
+    const dataset = await createDataset({ user: users.owner });
+    await createCollection({
+      user: users.owner,
+      datasetId: String(dataset._id),
+      name: 'healthy'
+    });
+    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(String(users.owner.teamId)),
+      tmbId: new Types.ObjectId(String(users.owner.tmbId)),
+      datasetId: new Types.ObjectId(String(dataset._id)),
+      parentId: null,
+      type: 'corrupted_invalid_type',
+      name: 'Corrupted Collection'
+    });
+
+    await expect(
+      enableDatasetCollectionPermissions({
+        teamId: String(users.owner.teamId),
+        datasetId: String(dataset._id)
+      })
+    ).rejects.toThrow(/failed validation/);
+    expect(await datasetSwitchState(String(dataset._id))).toBe(false);
+  });
 });
 
 describe.sequential('disableDatasetCollectionPermissions', () => {

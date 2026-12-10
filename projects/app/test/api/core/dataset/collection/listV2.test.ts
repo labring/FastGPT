@@ -8,6 +8,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
@@ -521,6 +522,62 @@ describe('collection listV2 sort', () => {
       expect(response.data.total).toBe(1);
       expect(response.data.list.map((item) => String(item._id))).toEqual([String(upper._id)]);
     }
+  });
+
+  it('retains collections with legacy nullable tag elements in listV2 and detail responses', async () => {
+    const { root, dataset } = await createFixture();
+    const tagRepo = injectRepo(DatasetCollectionTagV2RepoToken);
+    const validTag = await tagRepo.create({
+      teamId: String(root.teamId),
+      datasetId: String(dataset._id),
+      tag: 'department'
+    });
+    const nullValueTag = await tagRepo.create({
+      teamId: String(root.teamId),
+      datasetId: String(dataset._id),
+      tag: 'nullable-legacy'
+    });
+
+    const colId = new Types.ObjectId();
+    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
+      _id: colId,
+      teamId: new Types.ObjectId(root.teamId),
+      tmbId: new Types.ObjectId(root.tmbId),
+      datasetId: new Types.ObjectId(dataset._id),
+      parentId: null,
+      type: DatasetCollectionTypeEnum.file,
+      name: 'legacy-null-tag-doc',
+      nameSortKey: buildDatasetCollectionNameSortKey('legacy-null-tag-doc'),
+      tags: [
+        { tagId: String(validTag._id), value: 'R&D' },
+        { tagId: String(nullValueTag._id), value: null },
+        null
+      ],
+      createTime: new Date(),
+      updateTime: new Date()
+    });
+
+    const listRes = await Call(listHandler, {
+      auth: root,
+      body: { datasetId: String(dataset._id), pageSize: 10, offset: 0 }
+    });
+    expect(listRes.code).toBe(200);
+    expect(listRes.data.total).toBe(1);
+    expect(listRes.data.list).toHaveLength(1);
+    expect(listRes.data.list[0]).toMatchObject({
+      _id: String(colId),
+      tags: [{ tag: 'department', value: 'R&D' }]
+    });
+
+    const detailRes = await Call(detailHandler, {
+      auth: root,
+      query: { id: String(colId) }
+    });
+    expect(detailRes.code).toBe(200);
+    expect(detailRes.data).toMatchObject({
+      _id: String(colId),
+      tags: [{ tag: 'department', value: 'R&D' }]
+    });
   });
 
   it('keeps search filtering consistent with name sorting', async () => {

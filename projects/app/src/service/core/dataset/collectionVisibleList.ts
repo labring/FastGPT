@@ -22,12 +22,14 @@ export const findDatasetCollectionsForVisibility = async ({
 }: {
   teamId: string;
   datasetId: string;
-}): Promise<CollectionPermissionItemType[]> =>
-  injectRepo(DatasetCollectionRepoToken).listPermissionItems({
+}): Promise<CollectionPermissionItemType[]> => {
+  const { items } = await injectRepo(DatasetCollectionRepoToken).listPermissionItems({
     teamId: String(teamId),
     datasetId: String(datasetId),
     useReadReplica: true
   });
+  return items;
+};
 
 /**
  * 计算 currentFolderId 下的可见直接子级。

@@ -164,17 +164,6 @@ export const bulkRenameDatasetCollections = async ({
 };
 
 /**
- * 探测本次名称排序范围内是否仍存在未回填 `nameSortKey` 的存量集合。
- */
-export const hasUnmigratedDatasetCollectionSortKey = async (
-  filter: DatasetCollectionListFilter
-): Promise<boolean> =>
-  injectRepo(DatasetCollectionRepoToken).hasUnmigratedNameSortKey({
-    filter,
-    useReadReplica: true
-  });
-
-/**
  * 查询知识库集合列表当前页。
  * - `sortBy === 'name'`：常态直接按持久化拼音排序键 `nameSortKey` + `_id` 双向扫描；
  *   若过渡期仍存在未回填 `nameSortKey` 的存量集合，自动回落到旧的 `lower(name)` 聚合排序。

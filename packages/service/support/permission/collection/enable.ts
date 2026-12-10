@@ -171,11 +171,16 @@ const enableWithinSession = async ({
   }
 
   // 每次事务重试都重读集合和 dataset ACL，避免复用并发创建前的旧快照。
-  const collections = await datasetCollectionRepo.listPermissionItems({
+  const { items: collections, skippedCount } = await datasetCollectionRepo.listPermissionItems({
     teamId: normalizedTeamId,
     datasetId: normalizedDatasetId,
     tx
   });
+  if (skippedCount > 0) {
+    throw new Error(
+      `Cannot materialize collection permissions for dataset ${datasetId}: ${skippedCount} collection record(s) failed validation`
+    );
+  }
 
   assertValidCollectionTree(collections, datasetId);
 

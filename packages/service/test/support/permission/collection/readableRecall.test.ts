@@ -3,6 +3,7 @@ import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permis
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
@@ -269,5 +270,66 @@ describe.sequential('resolveReadableCollectionIds', () => {
         tmbId: String(users.manager.tmbId)
       })
     ).resolves.toEqual([String(grantedFile._id)]);
+  });
+
+  it('keeps strict filtering (returns []) when only unparseable collection rows exist', async () => {
+    const users = await getFakeUsers(2);
+    const teamId = String(users.owner.teamId);
+    const dataset = await createDataset({ user: users.owner });
+    const datasetId = String(dataset._id);
+
+    await enableDatasetCollectionPermissions({ teamId, datasetId });
+    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(String(users.owner.tmbId)),
+      datasetId: new Types.ObjectId(datasetId),
+      parentId: null,
+      type: 'corrupted_invalid_type',
+      name: 'Corrupted Only Row'
+    });
+
+    // 候选集读取不完整（skippedCount > 0）时绝不短路返回 undefined，必须保留严过滤（[]）
+    await expect(
+      resolveReadableCollectionIds({
+        teamId,
+        datasetIds: [datasetId],
+        tmbId: String(users.members[0].tmbId)
+      })
+    ).resolves.toEqual([]);
+  });
+
+  it('keeps strict filtering when valid readable collections coexist with unparseable rows', async () => {
+    const users = await getFakeUsers(2);
+    const teamId = String(users.owner.teamId);
+    const dataset = await createDataset({ user: users.owner });
+    const datasetId = String(dataset._id);
+    const validFile = await createCollection({ user: users.owner, datasetId, name: 'valid-file' });
+
+    await enableDatasetCollectionPermissions({ teamId, datasetId });
+    await grantCollectionRead({
+      teamId,
+      collectionId: String(validFile._id),
+      tmbId: String(users.members[0].tmbId)
+    });
+
+    await connectionMongo.connection.db!.collection('dataset_collections').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(String(users.owner.tmbId)),
+      datasetId: new Types.ObjectId(datasetId),
+      parentId: null,
+      type: 'corrupted_invalid_type',
+      name: 'Corrupted Coexisting Row'
+    });
+
+    // 即使已读出的合法行全部可读，因 skippedCount > 0 仍不得短路为 undefined，只返回已确认可读集合 ID
+    await expect(
+      resolveReadableCollectionIds({
+        teamId,
+        datasetIds: [datasetId],
+        tmbId: String(users.members[0].tmbId)
+      })
+    ).resolves.toEqual([String(validFile._id)]);
   });
 });

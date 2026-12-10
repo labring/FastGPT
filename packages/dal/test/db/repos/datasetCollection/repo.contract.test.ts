@@ -8,7 +8,7 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
@@ -189,7 +189,6 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       datasetId,
       parentScope: { kind: 'root' as const }
     };
-    expect(await repo.hasUnmigratedNameSortKey({ filter: baseFilter })).toBe(false);
     const ascPage = await repo.listPage({
       filter: baseFilter,
       sortBy: 'name',
@@ -284,9 +283,178 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       repo.listAuditDisplaysByIds({ teamId: 'not-an-oid', ids: [col1._id] })
     ).rejects.toThrow();
 
-    // 过渡期未回填 nameSortKey 探测生效
-    expect(await repo.hasUnmigratedNameSortKey({ filter: baseFilter })).toBe(true);
+    // 插入中文已回填记录与未回填 nameSortKey 的存量英文记录，直接验证 listPage 回退到 lower(name) 排序
+    await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: '安全文档',
+          nameSortKey: '0:a:0:an quan wen dang'
+        }
+      ]
+    });
+    const unmigratedFallbackPage = await repo.listPage({
+      filter: baseFilter,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      offset: 0,
+      limit: 10
+    });
+    // 回落到 lower(name) 排序时 ASCII 字符排在中文之前；dirtyColId 非法行在读边界被安全跳过
+    expect(unmigratedFallbackPage.map((row) => row.name)).toEqual([
+      'Alpha',
+      'Beta',
+      'Folder Z',
+      '安全文档'
+    ]);
     expect(col3._id).toBeDefined();
+  });
+
+  it('reports skippedCount on listPermissionItems, preserves legacy nullable tags on list/detail, and isolates/fails-fast sync delete snapshots', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const tagId = createEntityId();
+    const folderId = createEntityId();
+    const childId = createEntityId();
+    const badPermId = createEntityId();
+
+    await repo.createMany({
+      items: [
+        {
+          _id: folderId,
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'Parent Dir',
+          nameSortKey: '0:p:1:parent dir',
+          apiFileId: 'dir-1'
+        }
+      ]
+    });
+
+    // 1. 插入含历史空标签值 { tagId, value: null }、null 元素与损坏 training 字段的子节点
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(childId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        parentId: new Types.ObjectId(folderId),
+        type: DatasetCollectionTypeEnum.apiFile,
+        name: 'Child With Legacy Tags',
+        nameSortKey: '0:c:1:child with legacy tags',
+        apiFileId: 'file-1',
+        tags: [
+          { tagId: new Types.ObjectId(tagId), value: 'valid-val' },
+          { tagId, value: null },
+          null,
+          'legacy-string-tag'
+        ],
+        training: {
+          status: 'corrupted_legacy_status',
+          usageId: new Types.ObjectId(),
+          revision: 1
+        },
+        createTime: new Date(),
+        updateTime: new Date()
+      }
+    });
+
+    // 列表、详情与 listByDataset 仅跳过损坏的标签元素，保留集合记录本身及同记录中的合法标签
+    const listFilter = {
+      teamId,
+      datasetId,
+      parentScope: { kind: 'parent' as const, parentId: folderId }
+    };
+    expect(await repo.countByListFilter({ filter: listFilter })).toBe(1);
+    const listedPage = await repo.listPage({
+      filter: listFilter,
+      sortBy: 'updateTime',
+      sortOrder: 'desc',
+      offset: 0,
+      limit: 10
+    });
+    expect(listedPage).toHaveLength(1);
+    expect(listedPage[0]).toMatchObject({
+      _id: childId,
+      tags: [{ tagId, value: 'valid-val' }, 'legacy-string-tag']
+    });
+
+    const detailDoc = await repo.findById({ id: childId, excludeTraining: true });
+    expect(detailDoc).toMatchObject({
+      _id: childId,
+      tags: [{ tagId, value: 'valid-val' }, 'legacy-string-tag']
+    });
+
+    // 移除损坏 training 字段后 listByDataset 亦能完整保留含历史空标签值的集合
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(badPermId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        parentId: null,
+        type: DatasetCollectionTypeEnum.file,
+        name: 'Clean Training Legacy Tags',
+        nameSortKey: '0:c:1:clean training legacy tags',
+        tags: [{ tagId, value: null }, null, { tagId, value: 'kept' }],
+        createTime: new Date(),
+        updateTime: new Date()
+      }
+    });
+    const byDataset = await repo.listByDataset({ teamId, datasetId });
+    expect(byDataset.find((item) => item._id === badPermId)?.tags).toEqual([
+      { tagId, value: 'kept' }
+    ]);
+
+    // 2. listSyncDeleteSnapshotsByDataset 隔离 tags/training 脏字段，保留父目录与子节点完整关系
+    const syncSnapshots = await repo.listSyncDeleteSnapshotsByDataset({ teamId, datasetId });
+    expect(syncSnapshots.map((item) => item._id).sort()).toEqual(
+      [folderId, childId, badPermId].sort()
+    );
+
+    // 3. listPermissionItems 完整读出时 skippedCount === 0；写入无法解析行时准确上报 skippedCount > 0
+    const cleanPermRes = await repo.listPermissionItems({
+      teamId,
+      datasetId,
+      excludeFolder: true
+    });
+    expect(cleanPermRes.skippedCount).toBe(0);
+    expect(cleanPermRes.items.map((item) => item._id).sort()).toEqual([childId, badPermId].sort());
+
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: 'corrupted-tmb-id',
+        datasetId: new Types.ObjectId(datasetId),
+        parentId: null,
+        type: 'corrupted_invalid_type',
+        name: 'Corrupted Row'
+      }
+    });
+    const partialPermRes = await repo.listPermissionItems({
+      teamId,
+      datasetId,
+      excludeFolder: true
+    });
+    expect(partialPermRes.skippedCount).toBe(1);
+    expect(partialPermRes.items.map((item) => item._id).sort()).toEqual(
+      [childId, badPermId].sort()
+    );
+
+    // 4. listSyncDeleteSnapshotsByDataset 遇到核心树/清理字段损坏时必须 Fail-Fast 抛 DbRecordCorruptedError
+    await expect(repo.listSyncDeleteSnapshotsByDataset({ teamId, datasetId })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
   });
 
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {

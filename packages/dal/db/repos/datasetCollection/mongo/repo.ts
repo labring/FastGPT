@@ -104,6 +104,8 @@ import {
   type DatasetCollectionSubtreeNodeView,
   type DatasetCollectionSubtreeNodeViewMap,
   type DatasetCollectionSyncChildrenFlagDTO,
+  DatasetCollectionSyncDeleteSnapshotReadSchema,
+  type DatasetCollectionSyncDeleteSnapshotDTO,
   type DatasetCollectionTagCandidateDTO,
   type DatasetCollectionTagLeafPrefilter,
   type DatasetCollectionTagPrefilterClause,
@@ -246,6 +248,16 @@ const PERMISSION_SYNC_ROW_PROJECTION = {
   metadata: 1
 } as const;
 const SYNC_CHILDREN_FLAG_PROJECTION = { _id: 1, syncChildren: 1 } as const;
+const SYNC_DELETE_SNAPSHOT_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  datasetId: 1,
+  parentId: 1,
+  type: 1,
+  apiFileId: 1,
+  fileId: 1,
+  metadata: 1
+} as const;
 const ARCHIVE_ITEM_PROJECTION = {
   _id: 1,
   parentId: 1,
@@ -1211,11 +1223,14 @@ export class MongoDatasetCollectionRepository
     datasetId?: string;
     datasetIds?: readonly string[];
     excludeFolder?: boolean;
-  } & DbReadOptions): Promise<DatasetCollectionPermissionItemDTO[]> {
+  } & DbReadOptions): Promise<{
+    items: DatasetCollectionPermissionItemDTO[];
+    skippedCount: number;
+  }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {
-      return [];
+      return { items: [], skippedCount: 0 };
     }
 
     const scopeFilter = this.buildEntityScopeFilter({
@@ -1223,7 +1238,7 @@ export class MongoDatasetCollectionRepository
       multiIds: datasetIds
     });
     if (scopeFilter === null) {
-      return [];
+      return { items: [], skippedCount: 0 };
     }
 
     const rows = await this.model
@@ -1237,7 +1252,11 @@ export class MongoDatasetCollectionRepository
         readOpts
       )
       .lean();
-    return this.parseList(rows, DatasetCollectionPermissionItemReadSchema);
+    const items = this.parseList(rows, DatasetCollectionPermissionItemReadSchema);
+    return {
+      items,
+      skippedCount: rows.length - items.length
+    };
   }
 
   async listPermissionItemsByIds({
@@ -2047,6 +2066,36 @@ export class MongoDatasetCollectionRepository
       )
       .lean();
     return this.parseList(rows.map(normalizeRawTrainingRunningItems));
+  }
+
+  async listSyncDeleteSnapshotsByDataset({
+    teamId,
+    datasetId,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    datasetId: string;
+  } & DbReadOptions): Promise<DatasetCollectionSyncDeleteSnapshotDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (teamOid === null || datasetOid === null) {
+      return [];
+    }
+
+    const rows = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid
+        },
+        SYNC_DELETE_SNAPSHOT_PROJECTION,
+        readOpts
+      )
+      .lean();
+    // 同步删除前必须读取完整最小树关系，遇损坏行立即 Fail-Fast 中止删除，防止漏读子节点导致误删父目录。
+    return rows.map((row) => this.parseRow(row, DatasetCollectionSyncDeleteSnapshotReadSchema));
   }
 
   async listApiFileIdsByDataset({
@@ -2993,22 +3042,6 @@ export class MongoDatasetCollectionRepository
 
     const rows = await this.model.find(built.match, PERMISSION_ITEM_PROJECTION, readOpts).lean();
     return this.parseList(rows, DatasetCollectionPermissionItemReadSchema);
-  }
-
-  async hasUnmigratedNameSortKey({
-    filter,
-    tx,
-    useReadReplica = true
-  }: { filter: DatasetCollectionListFilter } & DbReadOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const built = this.buildListFilterMatch(filter);
-    if (built === null) {
-      return false;
-    }
-
-    const probeFilter = this.buildUnmigratedNameSortKeyProbeFilter(built);
-    const missing = await this.model.findOne(probeFilter, ID_PROJECTION, readOpts).lean();
-    return missing !== null;
   }
 
   async listPage({

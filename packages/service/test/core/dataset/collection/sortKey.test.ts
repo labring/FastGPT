@@ -10,7 +10,6 @@ import { isValidPinyinNameSortKey } from '@fastgpt/service/common/string/sortKey
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   bulkRenameDatasetCollections,
-  hasUnmigratedDatasetCollectionSortKey,
   queryDatasetCollectionListPage
 } from '@fastgpt/service/core/dataset/collection/mongo/collectionQuery';
 
@@ -228,8 +227,6 @@ describe('DatasetCollection nameSortKey persistence and collectionQuery', () => 
     };
     const selectField = { _id: 1, name: 1 } as const;
 
-    expect(await hasUnmigratedDatasetCollectionSortKey(filter)).toBe(false);
-
     const asc = await queryDatasetCollectionListPage({
       filter,
       sortBy: 'name',
@@ -274,8 +271,6 @@ describe('DatasetCollection nameSortKey persistence and collectionQuery', () => 
       createTime: new Date(),
       updateTime: new Date()
     });
-
-    expect(await hasUnmigratedDatasetCollectionSortKey(filter)).toBe(true);
 
     const fallbackAsc = await queryDatasetCollectionListPage({
       filter,
