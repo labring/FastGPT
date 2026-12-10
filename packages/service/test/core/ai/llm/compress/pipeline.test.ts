@@ -213,7 +213,7 @@ describe('Context Compression Pipeline (P1 & P2 modules)', () => {
     expect(singleTurnRes.prunedToolCalls['t:1:step_3#0']).toBeUndefined();
   });
 
-  it('splits prefix/tail cleanly, sanitizes checkpoint tail (<=128 KiB, no base64/reasoning), and caps summary prompt', async () => {
+  it('splits prefix/tail cleanly, sanitizes checkpoint tail (<=128 KiB, strips base64, preserves reasoning_content), and caps summary prompt', async () => {
     const messages: ChatCompletionMessageParam[] = [
       { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 1' },
       {
@@ -232,7 +232,7 @@ describe('Context Compression Pipeline (P1 & P2 modules)', () => {
       },
       {
         role: ChatCompletionRequestMessageRoleEnum.Assistant,
-        reasoning_content: 'tail reasoning to strip',
+        reasoning_content: 'tail reasoning preserved for tool replay',
         content: 'turn 2 reply'
       }
     ];
@@ -248,8 +248,36 @@ describe('Context Compression Pipeline (P1 & P2 modules)', () => {
     const sanitized = sanitizeCheckpointTailForPersistence({ messages: retainedTail });
     const serialized = JSON.stringify(sanitized);
     expect(serialized).not.toContain('data:image/png;base64');
-    expect(serialized).not.toContain('tail reasoning to strip');
+    expect(serialized).toContain('tail reasoning preserved for tool replay');
     expect(Buffer.byteLength(serialized, 'utf-8')).toBeLessThanOrEqual(128 * 1024);
+
+    // Oversized reasoning_content on an older tail unit causes that whole unit to be dropped cleanly under maxBytes
+    // instead of leaving an assistant message missing reasoning_content.
+    const capped = sanitizeCheckpointTailForPersistence({
+      messages: [
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'old turn' },
+        {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          reasoning_content: 'R'.repeat(2000),
+          content: 'old reply'
+        },
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'latest turn' },
+        {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          reasoning_content: 'short latest reasoning',
+          content: 'latest reply'
+        }
+      ],
+      maxBytes: 400
+    });
+    expect(capped).toEqual([
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'latest turn' },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        reasoning_content: 'short latest reasoning',
+        content: 'latest reply'
+      }
+    ]);
 
     // Bounded checkpoint user prompt falls back and truncates cleanly when history is huge.
     const hugePrompt = await buildBoundedCheckpointUserPrompt({

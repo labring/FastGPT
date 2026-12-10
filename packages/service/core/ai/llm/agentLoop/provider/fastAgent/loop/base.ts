@@ -486,21 +486,27 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     // 本轮产生的 assistantMessages，包括 tool 内产生的
     const assistantMessages: ChatCompletionMessageParam[] = [];
     // 多轮运行时候的请求 messages
-    let requestMessages = stripCompletedTurnReasoning({
-      messages: messages.map((item) => {
-        if (item.role === 'assistant' && item.tool_calls) {
-          return {
-            ...item,
-            tool_calls: item.tool_calls.map((tool) => ({
-              id: tool.id,
-              type: tool.type,
-              function: tool.function
-            }))
-          };
-        }
-        return item;
-      })
-    }).messages;
+    const normalizedInputMessages = messages.map((item) => {
+      if (item.role === 'assistant' && item.tool_calls) {
+        return {
+          ...item,
+          tool_calls: item.tool_calls.map((tool) => ({
+            id: tool.id,
+            type: tool.type,
+            function: tool.function
+          }))
+        };
+      }
+      return item;
+    });
+    // DeepSeek 等思考模型在请求携带 tools 时强校验所有历史 assistant 必须回传 reasoning_content（缺失会报 400）；
+    // 仅在无工具调用或模型不支持 reasoning 时才在轮次边界清理已完成轮次的 reasoning_content。
+    const shouldPreserveHistoryReasoning = Boolean(
+      modelData.config.reasoning && body.tools && body.tools.length > 0
+    );
+    let requestMessages = shouldPreserveHistoryReasoning
+      ? normalizedInputMessages
+      : stripCompletedTurnReasoning({ messages: normalizedInputMessages }).messages;
     let requestMessagesTokenCount: number | undefined;
     const contextBudget = calculateContextBudget({
       maxContext: modelData.config.maxContext,

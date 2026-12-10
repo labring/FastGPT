@@ -327,4 +327,104 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
     expect(partialResult.status).toBe('error');
     expect(createLLMResponseMock).toHaveBeenCalledTimes(2);
   });
+
+  it('preserves completed-turn reasoning_content for reasoning models carrying tools (DeepSeek spec) and strips when tools are absent', async () => {
+    const reasoningModel = {
+      ...tightModel,
+      config: {
+        ...tightModel.config,
+        reasoning: true
+      }
+    };
+    const historyMessages: ChatCompletionMessageParam[] = [
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 1 question' },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        reasoning_content: 'turn 1 chain of thought',
+        tool_calls: [
+          {
+            id: 'call_hist_1',
+            type: 'function' as const,
+            function: { name: 'lookup_weather', arguments: '{"city":"Hangzhou"}' }
+          }
+        ]
+      },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Tool,
+        tool_call_id: 'call_hist_1',
+        content: 'Sunny 22C'
+      },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        reasoning_content: 'turn 1 final thought',
+        content: 'Hangzhou is sunny.'
+      },
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 2 question' }
+    ];
+
+    const capturedWithTools: any[] = [];
+    createLLMResponseMock.mockImplementationOnce(async (args: any) => {
+      capturedWithTools.push(args.body.messages);
+      return {
+        answerText: 'done with tools',
+        reasoningText: '',
+        finish_reason: 'stop',
+        requestId: 'req-ds-1',
+        usage: { inputTokens: 100, outputTokens: 20, usedUserOpenAIKey: true },
+        requestMessages: [],
+        completeMessages: []
+      };
+    });
+
+    await runFastAgentLoop({
+      input: { messages: historyMessages },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: reasoningModel, stream: false },
+        toolCatalog: {
+          runtimeTools: [
+            {
+              type: 'function',
+              function: {
+                name: 'lookup_weather',
+                description: 'Lookup weather',
+                parameters: { type: 'object', properties: {} }
+              }
+            }
+          ]
+        },
+        executeTool: vi.fn()
+      }
+    });
+
+    expect(capturedWithTools[0][1].reasoning_content).toBe('turn 1 chain of thought');
+    expect(capturedWithTools[0][3].reasoning_content).toBe('turn 1 final thought');
+
+    const capturedWithoutTools: any[] = [];
+    createLLMResponseMock.mockImplementationOnce(async (args: any) => {
+      capturedWithoutTools.push(args.body.messages);
+      return {
+        answerText: 'done without tools',
+        reasoningText: '',
+        finish_reason: 'stop',
+        requestId: 'req-ds-2',
+        usage: { inputTokens: 80, outputTokens: 15, usedUserOpenAIKey: true },
+        requestMessages: [],
+        completeMessages: []
+      };
+    });
+
+    await runFastAgentLoop({
+      input: { messages: historyMessages },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: reasoningModel, stream: false },
+        toolCatalog: { runtimeTools: [] },
+        executeTool: vi.fn()
+      }
+    });
+
+    expect(capturedWithoutTools[0][1].reasoning_content).toBeUndefined();
+    expect(capturedWithoutTools[0][3].reasoning_content).toBeUndefined();
+  });
 });

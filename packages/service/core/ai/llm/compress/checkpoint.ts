@@ -300,13 +300,9 @@ const stripInlineBase64FromMessage = (
   message: ChatCompletionMessageParam
 ): ChatCompletionMessageParam => {
   const { dataId: _droppedDataId, ...withoutDataId } = message;
-  const baseMessage = (() => {
-    if (withoutDataId.role === ChatCompletionRequestMessageRoleEnum.Assistant) {
-      const { reasoning_content: _droppedReasoning, ...rest } = withoutDataId;
-      return rest as ChatCompletionMessageParam;
-    }
-    return withoutDataId as ChatCompletionMessageParam;
-  })();
+  // 保留热尾 assistant 上的 reasoning_content，满足 DeepSeek 等思考模型在带 tools 回放时的字段强校验；
+  // 整体仍受 sanitizeCheckpointTailForPersistence 的 128 KiB 字节上限约束，不支持思考的模型在 adapt/utils 层按 reserveReason/supportReason 过滤。
+  const baseMessage = withoutDataId as ChatCompletionMessageParam;
 
   if (!('content' in baseMessage) || !Array.isArray(baseMessage.content)) {
     return baseMessage;
@@ -357,7 +353,7 @@ const prepareCheckpointTailMessages = (
 
 /**
  * 规整用于写入 `ChatItem.value.contextCheckpointTail` 的自包含尾部快照：
- * - 仅去除旧 `<context_checkpoint>` 消息、历史 reasoning 与内联 base64，保留服务端续跑 userMessage；
+ * - 去除旧 `<context_checkpoint>` 消息、`dataId` 与内联 base64，保留服务端续跑 userMessage 与 assistant `reasoning_content`（兼容 DeepSeek 等带 tools 思考模型回放）；
  * - 强制受 `maxBytes`（默认 128 KiB）约束，超限时从最旧原子单元开始裁剪，保证不会撑爆 MongoDB 单文档。
  */
 export const sanitizeCheckpointTailForPersistence = ({

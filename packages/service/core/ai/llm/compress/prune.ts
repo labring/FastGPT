@@ -22,7 +22,8 @@ const MIN_PRUNABLE_TOOL_CHARS_AGGRESSIVE = 360; // ~120 tokens
  * 轮次边界清理已完成历史轮的 `reasoning_content`。
  *
  * 只剥离最后一个 `user` 消息之前的历史 assistant 思考过程，完整保留当前活跃轮工具调用之间的
- * interleaved thinking。这样从第 2 轮起即可直接节省 30%~60% 输入 token 且不击穿当前轮 KV-Cache。
+ * interleaved thinking。注意：DeepSeek 等思考模型在请求携带 `tools` 时强校验所有历史 assistant
+ * 必须回传 `reasoning_content`，因此调用方仅应在无 `tools` 或模型不支持 reasoning 时启用本函数。
  */
 export const stripCompletedTurnReasoning = ({
   messages
