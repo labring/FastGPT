@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ModerationCheckInputSchema, ModerationResultSchema } from '@fastgpt-plugin/sdk-client';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import {
   ModerationExceptionActionEnum,
   ModerationRiskActionEnum
@@ -9,7 +10,8 @@ import {
   DefaultSystemModerationPolicy,
   ModerationPluginConfigSchema,
   SystemModerationPolicyReadSchema,
-  SystemModerationPolicySchema
+  SystemModerationPolicySchema,
+  SystemModerationPolicyUpdateSchema
 } from '../../../../core/plugin/moderation/type';
 import {
   DeleteModerationPluginBodySchema,
@@ -149,7 +151,7 @@ describe('moderation admin OpenAPI contracts', () => {
     ).toBe(true);
   });
 
-  it('splits policy read fallback from strict write validation while preserving missing defaults', () => {
+  it('splits policy read unknown sentinel from strict write validation while preserving missing defaults and omitted updates', () => {
     expect(SystemModerationPolicyReadSchema.parse({ hooks: {}, strategy: {} })).toEqual(
       DefaultSystemModerationPolicy
     );
@@ -179,8 +181,8 @@ describe('moderation admin OpenAPI contracts', () => {
       },
       strategy: {
         streamInterval: 40,
-        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
-        serviceExceptionAction: ModerationExceptionActionEnum.block
+        suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+        serviceExceptionAction: UNKNOWN_ENUM_VALUE
       }
     });
 
@@ -195,7 +197,7 @@ describe('moderation admin OpenAPI contracts', () => {
       }).strategy
     ).toEqual({
       streamInterval: 40,
-      suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+      suspectedRiskAction: UNKNOWN_ENUM_VALUE,
       serviceExceptionAction: ModerationExceptionActionEnum.pass
     });
     expect(
@@ -210,11 +212,47 @@ describe('moderation admin OpenAPI contracts', () => {
     ).toEqual({
       streamInterval: 40,
       suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
-      serviceExceptionAction: ModerationExceptionActionEnum.block
+      serviceExceptionAction: UNKNOWN_ENUM_VALUE
     });
 
+    // 写路径允许省略未编辑的动作字段，但显式传入任何未知值或 'unknown' 必须严格拒绝
+    expect(
+      SystemModerationPolicyUpdateSchema.parse({
+        enabled: false,
+        activePluginId: 'baidu-moderation',
+        hooks: enabledPolicyWithUnknownActions.hooks,
+        strategy: { streamInterval: 40 }
+      }).strategy
+    ).toEqual({
+      streamInterval: 40,
+      suspectedRiskAction: undefined,
+      serviceExceptionAction: undefined
+    });
     expect(SystemModerationPolicySchema.safeParse(enabledPolicyWithUnknownActions).success).toBe(
       false
     );
+    expect(
+      SystemModerationPolicyUpdateSchema.safeParse(enabledPolicyWithUnknownActions).success
+    ).toBe(false);
+    expect(
+      SystemModerationPolicyUpdateSchema.safeParse({
+        ...enabledPolicyWithUnknownActions,
+        strategy: {
+          streamInterval: 40,
+          suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+          serviceExceptionAction: ModerationExceptionActionEnum.pass
+        }
+      }).success
+    ).toBe(false);
+    expect(
+      SystemModerationPolicyUpdateSchema.safeParse({
+        ...enabledPolicyWithUnknownActions,
+        strategy: {
+          streamInterval: 40,
+          suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+          serviceExceptionAction: UNKNOWN_ENUM_VALUE
+        }
+      }).success
+    ).toBe(false);
   });
 });

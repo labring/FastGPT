@@ -98,17 +98,22 @@ export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
 const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
 const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
 const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
-const ModerationRiskActionReadSchema = fallbackEnum(
-  ModerationRiskActionEnum,
+const ModerationRiskActionWriteSchema = strictEnum(ModerationRiskActionEnum, {
+  reason: '全局内容审核策略写路径入参，非法疑似风险处理方式必须拒绝并返回 400'
+});
+const ModerationExceptionActionWriteSchema = strictEnum(ModerationExceptionActionEnum, {
+  reason: '全局内容审核策略写路径入参，非法服务异常处理方式必须拒绝并返回 400'
+});
+// 缺省沿用 DefaultSystemModerationPolicy 默认值；显式存在未知动作时在读契约中保持为 'unknown'，
+// 避免在管理端伪装成具体选项并在保存时改写持久化原值，运行时由 checker 按 fail-closed 保守处理。
+const ModerationRiskActionReadSchema = fallbackEnum(ModerationRiskActionEnum).default(
   ModerationRiskActionEnum.blockAndLog
 );
-// 缺省沿用 DefaultSystemModerationPolicy 的 pass；显式存在未知动作时按 fail-closed 保守降级为 block。
-const ModerationExceptionActionReadSchema = z.preprocess(
-  (value) => (value === undefined ? ModerationExceptionActionEnum.pass : value),
-  fallbackEnum(ModerationExceptionActionEnum, ModerationExceptionActionEnum.block)
+const ModerationExceptionActionReadSchema = fallbackEnum(ModerationExceptionActionEnum).default(
+  ModerationExceptionActionEnum.pass
 );
 
-/** 全局内容审核策略写路径 Schema（严格拒绝未知动作，供 POST 入参与写入边界校验） */
+/** 全局内容审核策略完整契约（含默认动作与严格枚举） */
 export const SystemModerationPolicySchema = z.object({
   /** 是否开启内容审核 */
   enabled: BoolSchema.default(false).meta({ description: '是否开启内容审核' }),
@@ -125,21 +130,33 @@ export const SystemModerationPolicySchema = z.object({
     streamInterval: IntSchema.min(1)
       .default(DEFAULT_MODERATION_STREAM_INTERVAL)
       .meta({ description: '流式审核间隔（字符/次）' }),
-    suspectedRiskAction: strictEnum(ModerationRiskActionEnum, {
-      reason: '全局内容审核策略写路径入参，非法疑似风险处理方式必须拒绝并返回 400'
-    })
-      .default(ModerationRiskActionEnum.blockAndLog)
-      .meta({ description: '疑似风险处理方式' }),
-    serviceExceptionAction: strictEnum(ModerationExceptionActionEnum, {
-      reason: '全局内容审核策略写路径入参，非法服务异常处理方式必须拒绝并返回 400'
-    })
-      .default(ModerationExceptionActionEnum.pass)
-      .meta({ description: '服务异常处理方式' })
+    suspectedRiskAction: ModerationRiskActionWriteSchema.default(
+      ModerationRiskActionEnum.blockAndLog
+    ).meta({ description: '疑似风险处理方式' }),
+    serviceExceptionAction: ModerationExceptionActionWriteSchema.default(
+      ModerationExceptionActionEnum.pass
+    ).meta({ description: '服务异常处理方式' })
   })
 });
 export type SystemModerationPolicyType = z.infer<typeof SystemModerationPolicySchema>;
 
-/** 全局内容审核策略读路径 Schema（未知历史/新版本动作按 fail-closed 保守降级，保留其余有效字段） */
+/**
+ * 全局内容审核策略写路径 Schema（供 POST 入参与写入边界校验）。
+ * 动作字段省略时保留数据库持久化原值（含滚动升级中的未知动作）；显式传入时严格校验并拒绝非法值。
+ */
+export const SystemModerationPolicyUpdateSchema = SystemModerationPolicySchema.extend({
+  strategy: SystemModerationPolicySchema.shape.strategy.extend({
+    suspectedRiskAction: ModerationRiskActionWriteSchema.optional().meta({
+      description: '疑似风险处理方式；省略时保留当前持久化值'
+    }),
+    serviceExceptionAction: ModerationExceptionActionWriteSchema.optional().meta({
+      description: '服务异常处理方式；省略时保留当前持久化值'
+    })
+  })
+});
+export type SystemModerationPolicyUpdateType = z.infer<typeof SystemModerationPolicyUpdateSchema>;
+
+/** 全局内容审核策略读路径 Schema（显式未知动作保持为 'unknown'，缺省沿用默认值并保留其余有效字段） */
 export const SystemModerationPolicyReadSchema = SystemModerationPolicySchema.extend({
   strategy: SystemModerationPolicySchema.shape.strategy.extend({
     suspectedRiskAction: ModerationRiskActionReadSchema.meta({
@@ -150,6 +167,7 @@ export const SystemModerationPolicyReadSchema = SystemModerationPolicySchema.ext
     })
   })
 });
+export type SystemModerationPolicyReadType = z.infer<typeof SystemModerationPolicyReadSchema>;
 
 export const DefaultSystemModerationPolicy: SystemModerationPolicyType = {
   enabled: false,
@@ -265,7 +283,7 @@ export type CheckContentByPolicyParams = {
   /** 具体被审字段 */
   targetField?: string;
   /** 全局审核策略（可选；若未传入则自动读取最新配置） */
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   /** 违规时的实际执行动作（默认 block；当上层将违规内容替换为脱敏文本时传 replace） */
   actionOnBlock?: ModerationActionEnum.block | ModerationActionEnum.replace;
   /** 流式窗口上下文关联 ID（流式审查复用同一 sessionId） */

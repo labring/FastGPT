@@ -3,7 +3,7 @@ import { ProEnvConfigSchema } from './proEnv';
 import { ModelStatusProbeConfigSchema } from './modelStatus';
 import {
   DefaultSystemModerationPolicy,
-  SystemModerationPolicySchema
+  SystemModerationPolicyReadSchema
 } from '../../../core/plugin/moderation/type';
 
 /** 运营内容按独立子对象保存，局部更新不得覆盖同域其他公告或广告。 */
@@ -44,7 +44,7 @@ export const systemInstanceConfigScopeSchemaMap = {
       value && typeof value === 'object' && !Array.isArray(value)
         ? { ...DefaultSystemModerationPolicy, ...value }
         : value,
-    SystemModerationPolicySchema.passthrough()
+    SystemModerationPolicyReadSchema.passthrough()
   ),
   operations: OperationsConfigSchema
 };

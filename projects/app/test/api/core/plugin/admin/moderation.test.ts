@@ -1,13 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationExceptionActionEnum,
   ModerationRiskActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import { DefaultSystemModerationPolicy } from '@fastgpt/global/core/plugin/moderation/type';
+import {
+  DefaultSystemModerationPolicy,
+  type SystemModerationPolicyReadType
+} from '@fastgpt/global/core/plugin/moderation/type';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
@@ -356,9 +361,16 @@ describe('admin moderation check handler', () => {
 });
 
 describe('admin moderation policy handler', () => {
+  const createPolicyContext = (params: { method: 'GET' | 'POST'; body?: unknown }) =>
+    createNextHttpContext({
+      url: '/api/core/plugin/admin/moderation/policy',
+      ...params
+    });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authSystemAdmin.mockResolvedValue({ tmbId: 'tmb-1', userId: 'user-1' });
+    mocks.getLocale.mockReturnValue('zh-CN');
   });
 
   it('handles GET request and returns policy', async () => {
@@ -368,19 +380,20 @@ describe('admin moderation policy handler', () => {
       hooks: { userInput: true, modelInput: false, finalOutput: true },
       strategy: {
         streamInterval: 50,
-        suspectedRiskAction: 'blockAndLog' as any,
-        serviceExceptionAction: 'pass' as any
+        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.pass
       }
     });
 
-    const result = await policyHandler({ method: 'GET', body: {}, query: {} } as any, res);
+    const { req, res: policyRes } = createPolicyContext({ method: 'GET' });
+    const result = await policyHandler(req, policyRes);
 
     expect(result.enabled).toBe(true);
-    expect((result as any).activePluginId).toBe('test-plugin');
+    expect(result.activePluginId).toBe('test-plugin');
   });
 
   it('handles POST request and updates policy', async () => {
-    const policy = {
+    const policy: SystemModerationPolicyReadType = {
       enabled: false,
       activePluginId: undefined,
       hooks: { userInput: true, modelInput: false, finalOutput: true },
@@ -395,29 +408,26 @@ describe('admin moderation policy handler', () => {
       auditSnapshot
     });
 
-    const result = await policyHandler(
-      {
-        method: 'POST',
-        body: {
-          enabled: false,
-          hooks: { userInput: true, modelInput: false, finalOutput: true },
-          strategy: {
-            streamInterval: 50,
-            suspectedRiskAction: 'blockAndLog',
-            serviceExceptionAction: 'pass'
-          }
-        },
-        query: {}
-      } as any,
-      res
-    );
+    const { req, res: policyRes } = createPolicyContext({
+      method: 'POST',
+      body: {
+        enabled: false,
+        hooks: { userInput: true, modelInput: false, finalOutput: true },
+        strategy: {
+          streamInterval: 50,
+          suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+          serviceExceptionAction: ModerationExceptionActionEnum.pass
+        }
+      }
+    });
+    const result = await policyHandler(req, policyRes);
 
     expect(updateSpy).toHaveBeenCalled();
     expect(mocks.recordModerationPolicyAudit).toHaveBeenCalledWith({
       operator: { tmbId: 'tmb-1', userId: 'user-1' },
       snapshot: auditSnapshot,
       nextPolicy: expect.objectContaining({ enabled: false }),
-      lang: undefined
+      lang: 'zh-CN'
     });
     expect(result).toEqual(policy);
   });
@@ -426,78 +436,133 @@ describe('admin moderation policy handler', () => {
     vi.mocked(moderationService.updateModerationPolicy).mockRejectedValueOnce(
       new Error('transaction aborted')
     );
-    await expect(
-      policyHandler({ method: 'POST', body: DefaultSystemModerationPolicy, query: {} } as any, res)
-    ).rejects.toThrow('transaction aborted');
+    const { req, res: policyRes } = createPolicyContext({
+      method: 'POST',
+      body: DefaultSystemModerationPolicy
+    });
+    await expect(policyHandler(req, policyRes)).rejects.toThrow('transaction aborted');
     expect(mocks.recordModerationPolicyAudit).not.toHaveBeenCalled();
   });
 
   it.each([
     {
       label: 'unknown suspectedRiskAction',
-      strategyOverrides: {
-        suspectedRiskAction: 'future_risk_action',
+      normalizedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: UNKNOWN_ENUM_VALUE,
         serviceExceptionAction: ModerationExceptionActionEnum.pass
       },
-      expectedStrategy: {
+      partialUpdateStrategy: {
         streamInterval: 40,
-        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.pass
+      },
+      untrustedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: 'future_risk_action',
         serviceExceptionAction: ModerationExceptionActionEnum.pass
       }
     },
     {
       label: 'unknown serviceExceptionAction',
-      strategyOverrides: {
-        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
-        serviceExceptionAction: 'future_exception_action'
-      },
-      expectedStrategy: {
+      normalizedStrategy: {
         streamInterval: 40,
         suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
-        serviceExceptionAction: ModerationExceptionActionEnum.block
+        serviceExceptionAction: UNKNOWN_ENUM_VALUE
+      },
+      partialUpdateStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog
+      },
+      untrustedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: 'future_exception_action'
       }
     },
     {
       label: 'both unknown actions',
-      strategyOverrides: {
+      normalizedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+        serviceExceptionAction: UNKNOWN_ENUM_VALUE
+      },
+      partialUpdateStrategy: {
+        streamInterval: 40
+      },
+      untrustedStrategy: {
+        streamInterval: 40,
         suspectedRiskAction: 'future_risk_action',
         serviceExceptionAction: 'future_exception_action'
-      },
-      expectedStrategy: {
-        streamInterval: 40,
-        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
-        serviceExceptionAction: ModerationExceptionActionEnum.block
       }
     }
   ])(
-    'allows GET with conservative fail-closed degradation while rejecting POST with 400 input error for $label',
-    async ({ strategyOverrides, expectedStrategy }) => {
-      const policyWithUnknownAction = {
+    'returns normalized unknown sentinel on GET, allows omitted untouched actions on POST, and rejects untrusted POST body for $label',
+    async ({ normalizedStrategy, partialUpdateStrategy, untrustedStrategy }) => {
+      const normalizedPolicy: SystemModerationPolicyReadType = {
         enabled: true,
         activePluginId: 'aliyun-moderation',
         hooks: { userInput: true, modelInput: false, finalOutput: true },
-        strategy: {
-          streamInterval: 40,
-          ...strategyOverrides
-        }
+        strategy: normalizedStrategy
       };
 
-      vi.spyOn(moderationService, 'getModerationPolicy').mockResolvedValueOnce(
-        policyWithUnknownAction as any
-      );
-      const getResult = await policyHandler({ method: 'GET', body: {}, query: {} } as any, res);
-      expect(getResult).toEqual({
-        enabled: true,
-        activePluginId: 'aliyun-moderation',
-        hooks: { userInput: true, modelInput: false, finalOutput: true },
-        strategy: expectedStrategy
-      });
+      vi.spyOn(moderationService, 'getModerationPolicy').mockResolvedValueOnce(normalizedPolicy);
+      const getCtx = createPolicyContext({ method: 'GET' });
+      const getResult = await policyHandler(getCtx.req, getCtx.res);
+      expect(getResult).toEqual(normalizedPolicy);
 
-      await expect(
-        policyHandler({ method: 'POST', body: policyWithUnknownAction, query: {} } as any, res)
-      ).rejects.toBeInstanceOf(ApiRequestInputParseError);
+      // 显式提交原始未知动作或 'unknown' 哨兵都必须返回 400 输入校验错误
+      for (const invalidStrategy of [untrustedStrategy, normalizedStrategy]) {
+        const invalidCtx = createPolicyContext({
+          method: 'POST',
+          body: {
+            enabled: false,
+            activePluginId: 'aliyun-moderation',
+            hooks: normalizedPolicy.hooks,
+            strategy: invalidStrategy
+          }
+        });
+        await expect(policyHandler(invalidCtx.req, invalidCtx.res)).rejects.toBeInstanceOf(
+          ApiRequestInputParseError
+        );
+      }
       expect(moderationService.updateModerationPolicy).not.toHaveBeenCalled();
       expect(mocks.recordModerationPolicyAudit).not.toHaveBeenCalled();
+
+      // 省略未编辑的未知动作允许保存其他字段，并原样返回归一化读结构
+      const updatedPolicy: SystemModerationPolicyReadType = {
+        ...normalizedPolicy,
+        enabled: false
+      };
+      const updateSpy = vi
+        .spyOn(moderationService, 'updateModerationPolicy')
+        .mockResolvedValueOnce({
+          policy: updatedPolicy,
+          auditSnapshot: {
+            prevPolicy: normalizedPolicy,
+            prevEnabledPluginId: 'aliyun-moderation'
+          }
+        });
+      const partialCtx = createPolicyContext({
+        method: 'POST',
+        body: {
+          enabled: false,
+          activePluginId: 'aliyun-moderation',
+          hooks: normalizedPolicy.hooks,
+          strategy: partialUpdateStrategy
+        }
+      });
+      const postResult = await policyHandler(partialCtx.req, partialCtx.res);
+      expect(updateSpy).toHaveBeenCalledWith({
+        enabled: false,
+        activePluginId: 'aliyun-moderation',
+        hooks: normalizedPolicy.hooks,
+        strategy: {
+          suspectedRiskAction: undefined,
+          serviceExceptionAction: undefined,
+          ...partialUpdateStrategy
+        }
+      });
+      expect(postResult).toEqual(updatedPolicy);
     }
   );
 });
@@ -506,6 +571,7 @@ describe('admin moderation records handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authSystemAdmin.mockResolvedValue({ tmbId: 'tmb-1', userId: 'user-1' });
+    mocks.getLocale.mockReturnValue('zh-CN');
   });
 
   it('handles query and forwards parameters to service', async () => {

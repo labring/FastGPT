@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationExceptionActionEnum,
@@ -285,6 +286,8 @@ describe('moderation checker (checkContentByPolicy)', () => {
           serviceExceptionAction: 'future_exception_action'
         }
       });
+      expect(unknownActionPolicy.strategy.suspectedRiskAction).toBe(UNKNOWN_ENUM_VALUE);
+      expect(unknownActionPolicy.strategy.serviceExceptionAction).toBe(UNKNOWN_ENUM_VALUE);
 
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValueOnce({
         verdict: 'suspected',
@@ -314,6 +317,18 @@ describe('moderation checker (checkContentByPolicy)', () => {
       });
       expect(errorRes.isPass).toBe(false);
       expect(errorRes.action).toBe(ModerationActionEnum.block);
+
+      // 服务端抛错路径同样对 'unknown' 动作按 fail-closed 拦截
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockRejectedValueOnce(
+        new Error('upstream unavailable')
+      );
+      const thrownRes = await checkContentByPolicy({
+        text: 'thrown text',
+        stage: ModerationStageEnum.entry,
+        policy: unknownActionPolicy
+      });
+      expect(thrownRes.isPass).toBe(false);
+      expect(thrownRes.action).toBe(ModerationActionEnum.block);
     });
   });
 

@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "放行未审核内容",
   "moderation.exception_block": "拦截未审核内容",
   "moderation.exception_block_desc": "审核服务故障时，应用将不可用，请谨慎选择",
+  "moderation.unknown_action_keep_current": "未知（保留当前配置）",
   "moderation.configure_params_first": "请先完成插件配置",
   "moderation.enable": "启用",
   "moderation.in_use": "使用中",

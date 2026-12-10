@@ -5,7 +5,7 @@ import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   SystemModerationPolicyReadSchema,
-  SystemModerationPolicySchema
+  SystemModerationPolicyUpdateSchema
 } from '@fastgpt/global/core/plugin/moderation/type';
 import type {
   GetModerationPolicyResponseType,
@@ -31,8 +31,8 @@ export type AdminModerationPolicyResponse =
  * POST: 保存全局策略，并在开启时保证生效插件状态同步。需要系统管理员权限。
  */
 export async function handler(
-  req: ApiRequestProps<AdminModerationPolicyBody, AdminModerationPolicyQuery>,
-  _res: ApiResponseType<any>
+  req: ApiRequestProps,
+  _res: ApiResponseType<AdminModerationPolicyResponse>
 ): Promise<AdminModerationPolicyResponse> {
   const authResult = await authSystemAdmin({ req });
 
@@ -43,7 +43,7 @@ export async function handler(
 
   const { body } = parseApiInput({
     req,
-    bodySchema: SystemModerationPolicySchema
+    bodySchema: SystemModerationPolicyUpdateSchema
   });
 
   const lang = req.headers ? getLocale(req) : undefined;
@@ -55,7 +55,7 @@ export async function handler(
     lang
   });
 
-  return SystemModerationPolicySchema.parse(updated);
+  return SystemModerationPolicyReadSchema.parse(updated);
 }
 
 export default NextAPI(handler);

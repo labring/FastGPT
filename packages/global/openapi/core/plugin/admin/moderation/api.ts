@@ -8,7 +8,8 @@ import {
   type AdminModerationPluginItemType,
   ModerationRecordSchema,
   ModerationVerdictValues,
-  type SystemModerationPolicyType
+  type SystemModerationPolicyReadType,
+  type SystemModerationPolicyUpdateType
 } from '../../../../../core/plugin/moderation/type';
 
 /* ============================================================================
@@ -110,7 +111,7 @@ export type DeleteModerationPluginBodyType = z.infer<typeof DeleteModerationPlug
  * Tags: ['PluginAdmin', 'Read']
  * ============================================================================ */
 
-export type GetModerationPolicyResponseType = SystemModerationPolicyType;
+export type GetModerationPolicyResponseType = SystemModerationPolicyReadType;
 
 /* ============================================================================
  * API: 更新全局内容审核策略
@@ -120,8 +121,8 @@ export type GetModerationPolicyResponseType = SystemModerationPolicyType;
  * Tags: ['PluginAdmin', 'Write']
  * ============================================================================ */
 
-export type UpdateModerationPolicyBodyType = SystemModerationPolicyType;
-export type UpdateModerationPolicyResponseType = SystemModerationPolicyType;
+export type UpdateModerationPolicyBodyType = SystemModerationPolicyUpdateType;
+export type UpdateModerationPolicyResponseType = SystemModerationPolicyReadType;
 
 /* ============================================================================
  * API: 分页查询内容审核记录
