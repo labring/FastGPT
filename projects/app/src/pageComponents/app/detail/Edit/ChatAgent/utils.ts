@@ -24,7 +24,11 @@ import { userFilesInput } from '@fastgpt/global/core/workflow/template/output';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { workflowStartNodeId } from '@/web/core/app/constants';
 import { AgentNode } from '@fastgpt/global/core/workflow/template/system/agent/index';
-import { getDefaultAppForm, hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
+import {
+  getDefaultAppForm,
+  hasDebugToolInNodes,
+  hasEnabledFileSelect
+} from '@fastgpt/global/core/app/utils';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { Input_Template_File_Link } from '@fastgpt/global/core/workflow/template/input';
@@ -46,6 +50,31 @@ import {
   getAgentToolIdentityKey,
   getPromptRefToolId
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
+import { CanonicalSelectedAgentToolSchema } from '@fastgpt/global/core/workflow/migration/schema';
+import type { TFunction } from 'next-i18next';
+
+const agentImportToolsSchema = CanonicalSelectedAgentToolSchema.array();
+
+/** 校验导入后需要回填 V2 表单的工具列表和首版的调试工具引用。 */
+export const validateAgentImportNodes = (nodes: StoreNodeItemType[], t: TFunction) => {
+  if (
+    nodes.some(
+      (node) =>
+        node.flowNodeType === FlowNodeTypeEnum.agent &&
+        node.inputs.some(
+          ({ key, value }) =>
+            key === NodeInputKeyEnum.selectedTools &&
+            !agentImportToolsSchema.safeParse(value).success
+        )
+    )
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  if (hasDebugToolInNodes(nodes)) {
+    throw new Error(t('app:publish_remove_debug_tool_tip'));
+  }
+};
 
 /* format app nodes to edit form */
 export const appWorkflow2AgentForm = ({

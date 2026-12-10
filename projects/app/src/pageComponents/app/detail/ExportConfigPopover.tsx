@@ -1,7 +1,7 @@
 import { fileDownload } from '@/web/common/file/utils';
 import { getModelList } from '@/web/core/ai/model/modelData';
 import { addModelNamesToAppForm, filterSensitiveFormData } from '@/web/core/app/utils';
-import { filterSensitiveChatConfig, filterSensitiveNodesData } from '@/web/core/workflow/utils';
+import { filterSensitiveChatConfig } from '@/web/core/workflow/utils';
 import { Box, Checkbox, Divider, Flex } from '@chakra-ui/react';
 import { type RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -28,7 +28,8 @@ type ExportConfigPopoverProps = {
   filterSensitiveInfo?: boolean;
   onFilterSensitiveInfoChange?: (value: boolean) => void;
 } & RequireOnlyOne<{
-  getWorkflowData: () =>
+  /** 调用方按导出选项完成节点侧脱敏。 */
+  getWorkflowData: (filterSensitiveInfo: boolean) =>
     | {
         nodes: StoreNodeItemType[];
         edges: StoreEdgeItemType[];
@@ -91,11 +92,9 @@ const ExportConfigPopover = ({
           2
         );
       } else if (getWorkflowData) {
-        const workflowData = getWorkflowData();
+        const workflowData = getWorkflowData(filterSensitiveInfo);
         if (!workflowData) return;
-        const nodes = cloneDeep(
-          filterSensitiveInfo ? filterSensitiveNodesData(workflowData.nodes) : workflowData.nodes
-        );
+        const nodes = cloneDeep(workflowData.nodes);
         const sourceChatConfig = workflowData.chatConfig ?? chatConfig;
         const exportChatConfig = cloneDeep(
           filterSensitiveInfo && sourceChatConfig

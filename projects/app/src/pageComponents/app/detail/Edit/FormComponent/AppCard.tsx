@@ -27,17 +27,22 @@ import { ChatSidebarPaneEnum } from '@/pageComponents/chat/constants';
 import type { Form2WorkflowFnType } from './type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
-const AppCard = ({
-  appForm,
-  setPast,
-  form2WorkflowFn,
-  configToWorkflow = true
-}: {
+type AppCardProps = {
   appForm: AppFormEditFormType;
-  setPast: (value: React.SetStateAction<SimpleAppSnapshotType[]>) => void;
-  form2WorkflowFn: Form2WorkflowFnType;
-  configToWorkflow?: boolean;
-}) => {
+} & (
+  | {
+      setPast: (value: React.SetStateAction<SimpleAppSnapshotType[]>) => void;
+      form2WorkflowFn: Form2WorkflowFnType;
+      getWorkflowData?: never;
+    }
+  | {
+      getWorkflowData: (filterSensitiveInfo: boolean) => ReturnType<Form2WorkflowFnType>;
+      form2WorkflowFn?: never;
+      setPast?: never;
+    }
+);
+
+const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCardProps) => {
   const router = useRouter();
   const { t } = useTranslation();
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
@@ -52,6 +57,7 @@ const AppCard = ({
   const [transitionCreateNew, setTransitionCreateNew] = useState<boolean>();
   const { runAsync: onTransition, loading: transiting } = useRequest(
     async () => {
+      if (!form2WorkflowFn) return;
       const { nodes, edges } = form2WorkflowFn(appForm, t);
       const saved = await onSaveApp({
         nodes,
@@ -73,7 +79,7 @@ const AppCard = ({
             }
           });
         } else {
-          setPast([]);
+          setPast?.([]);
           router.reload();
         }
       },
@@ -128,67 +134,56 @@ const AppCard = ({
               />
             )}
             {appDetail.permission.isOwner && (
-              <>
-                {configToWorkflow ? (
-                  <MyMenu
-                    size={'xs'}
-                    Button={
-                      <IconButton
-                        variant={'whitePrimary'}
-                        size={'mdSquare'}
-                        icon={<MyIcon name={'more'} w={'18px'} />}
-                        aria-label={'more'}
-                      />
-                    }
-                    menuList={[
-                      {
-                        children: [
-                          {
-                            label: (
-                              <Flex>
-                                <ExportConfigPopover
-                                  appType={appDetail.type}
-                                  appName={appDetail.name}
-                                  appIntro={appDetail.intro}
-                                  appForm={appForm}
-                                  chatConfig={appDetail.chatConfig}
-                                  filterSensitiveInfo={filterSensitiveInfo}
-                                  onFilterSensitiveInfoChange={setFilterSensitiveInfo}
-                                />
-                              </Flex>
-                            )
-                          },
-                          {
-                            icon: 'core/app/type/workflow',
-                            label: t('app:transition_to_workflow'),
-                            onClick: () => setTransitionCreateNew(true)
-                          }
-                        ]
-                      },
-                      {
-                        children: [
-                          {
-                            icon: 'delete',
-                            type: 'danger',
-                            label: t('common:Delete'),
-                            onClick: onDelApp
-                          }
-                        ]
-                      }
-                    ]}
+              <MyMenu
+                size={'xs'}
+                Button={
+                  <IconButton
+                    variant={'whitePrimary'}
+                    size={'mdSquare'}
+                    icon={<MyIcon name={'more'} w={'18px'} />}
+                    aria-label={'more'}
                   />
-                ) : (
-                  <>
-                    <IconButton
-                      variant={'whiteDanger'}
-                      size={'mdSquare'}
-                      icon={<MyIcon name={'delete'} w={'18px'} />}
-                      aria-label={'settings'}
-                      onClick={onDelApp}
-                    />
-                  </>
-                )}
-              </>
+                }
+                menuList={[
+                  {
+                    children: [
+                      {
+                        label: (
+                          <Flex>
+                            <ExportConfigPopover
+                              appType={appDetail.type}
+                              appName={appDetail.name}
+                              appIntro={appDetail.intro}
+                              {...(getWorkflowData ? { getWorkflowData } : { appForm })}
+                              filterSensitiveInfo={filterSensitiveInfo}
+                              onFilterSensitiveInfoChange={setFilterSensitiveInfo}
+                            />
+                          </Flex>
+                        )
+                      },
+                      ...(form2WorkflowFn
+                        ? [
+                            {
+                              icon: 'core/app/type/workflow',
+                              label: t('app:transition_to_workflow'),
+                              onClick: () => setTransitionCreateNew(true)
+                            }
+                          ]
+                        : [])
+                    ]
+                  },
+                  {
+                    children: [
+                      {
+                        icon: 'delete',
+                        type: 'danger',
+                        label: t('common:Delete'),
+                        onClick: onDelApp
+                      }
+                    ]
+                  }
+                ]}
+              />
             )}
           </HStack>
         </Flex>

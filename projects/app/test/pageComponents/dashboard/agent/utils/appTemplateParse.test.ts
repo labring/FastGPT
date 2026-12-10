@@ -4,6 +4,7 @@ import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 
 vi.mock('@/pageComponents/app/detail/Edit/SimpleApp/utils', () => ({
   form2AppWorkflow: vi.fn((data) => ({
@@ -58,6 +59,22 @@ const createWorkflowNode = (flowNodeType: string, nodeId = flowNodeType) => ({
   flowNodeType,
   inputs: [],
   outputs: []
+});
+
+const createAgentV2Config = (inputs: FlowNodeInputItemType[] = []) => ({
+  type: AppTypeEnum.chatAgent,
+  nodes: [
+    createWorkflowNode('workflowStart', 'imported-start'),
+    { ...createWorkflowNode('agent', 'imported-agent'), inputs }
+  ],
+  edges: [
+    {
+      source: 'imported-start',
+      sourceHandle: 'imported-start-source-right',
+      target: 'imported-agent',
+      targetHandle: 'imported-agent-target-left'
+    }
+  ]
 });
 
 describe('normalizeSimpleImportForm', () => {
@@ -145,8 +162,10 @@ describe('resolveImportAppType', () => {
     ).toBe(AppTypeEnum.workflow);
   });
 
-  it('should reject chatAgent and unknown top-level type', () => {
-    expect(resolveImportAppType({ type: AppTypeEnum.chatAgent })).toBe('');
+  it('recognizes chatAgent only with an explicit type and rejects unknown explicit types', () => {
+    const { type, ...graph } = createAgentV2Config();
+    expect(resolveImportAppType({ ...graph, type })).toBe(AppTypeEnum.chatAgent);
+    expect(resolveImportAppType(graph)).toBe(AppTypeEnum.workflow);
     expect(resolveImportAppType({ type: 'workflow' })).toBe('');
   });
 
@@ -265,10 +284,11 @@ describe('parseDashboardImportConfig', () => {
     );
 
     const withoutRole = await parseDashboardImportConfig({
-      config: createSimpleConfig({ type: AppTypeEnum.simple }),
+      config: createSimpleConfig(),
       scene: 'agent',
       t
     });
+    expect(withoutRole.appType).toBe(AppTypeEnum.simple);
     expect(
       (withoutRole.workflow.nodes[0] as any).formData.aiSettings.aiChatQuoteRole
     ).toBeUndefined();
@@ -488,15 +508,7 @@ describe('parseDashboardImportConfig', () => {
     ).rejects.toThrow('app:type_not_recognized');
   });
 
-  it('should reject chatAgent and unknown typed JSON with existing type_not_recognized text', async () => {
-    await expect(
-      parseDashboardImportConfig({
-        config: { type: AppTypeEnum.chatAgent },
-        scene: 'agent',
-        t
-      })
-    ).rejects.toThrow('app:type_not_recognized');
-
+  it('rejects unknown typed JSON with the existing error text', async () => {
     await expect(
       parseDashboardImportConfig({
         config: { type: 'workflow' },
@@ -542,6 +554,165 @@ describe('parseDashboardImportConfig', () => {
         t
       })
     ).rejects.toThrow('app:type_not_recognized');
+  });
+});
+
+describe('Agent V2 JSON import', () => {
+  const config = createAgentV2Config();
+  const [startNode, agentNode] = config.nodes;
+  const [edge] = config.edges;
+
+  it('migrates and imports the graph and matches system models by name across environments', async () => {
+    const input = createAgentV2Config([
+      {
+        key: NodeInputKeyEnum.aiModelId,
+        label: 'Model',
+        value: 'source-model-id',
+        renderTypeList: [FlowNodeInputTypeEnum.settingLLMModel]
+      },
+      {
+        key: NodeInputKeyEnum.aiModel,
+        label: 'Model',
+        value: 'gpt-4o',
+        renderTypeList: [FlowNodeInputTypeEnum.settingLLMModel]
+      },
+      {
+        key: NodeInputKeyEnum.selectedTools,
+        label: '',
+        value: [
+          {
+            id: 'systemTool-search',
+            inputs: [{ key: 'query', mode: 'manual' }],
+            config: { query: 'test' }
+          }
+        ],
+        renderTypeList: [FlowNodeInputTypeEnum.hidden]
+      }
+    ]);
+    const result = await parseDashboardImportConfig({
+      config: { ...input, nodes: input.nodes.toReversed() },
+      scene: 'agent',
+      t,
+      models: [{ modelId: 'target-model-id', model: 'gpt-4o', type: ModelTypeEnum.llm }],
+      modelCatalogLoaded: true
+    });
+
+    expect(result.appType).toBe(AppTypeEnum.chatAgent);
+    expect(result.workflow.edges).toEqual([edge]);
+    expect(result.workflow.chatConfig).toMatchObject({});
+    expect(result.workflow.nodes[0].inputs).toEqual([
+      expect.objectContaining({ key: NodeInputKeyEnum.aiModelId, value: 'target-model-id' }),
+      expect.objectContaining({
+        key: NodeInputKeyEnum.selectedTools,
+        value: [
+          {
+            id: 'systemTool-search',
+            inputs: [{ key: 'query', mode: 'manual' }],
+            config: { query: 'test' }
+          }
+        ]
+      })
+    ]);
+  });
+
+  it.each([
+    { name: 'missing Agent node', change: { nodes: [startNode] } },
+    {
+      name: 'missing Start node',
+      change: { nodes: [agentNode, createWorkflowNode('answerNode')] }
+    }
+  ])('rejects an Agent V2 graph with $name', async ({ change }) => {
+    await expect(
+      parseDashboardImportConfig({ config: { ...config, ...change }, scene: 'agent', t })
+    ).rejects.toThrow('app:type_not_recognized');
+  });
+
+  it('retains additional nodes and valid edges through shared workflow normalization', async () => {
+    const answer = createWorkflowNode('answerNode', 'after-agent');
+    const nextEdge = {
+      source: agentNode.nodeId,
+      sourceHandle: `${agentNode.nodeId}-source-right`,
+      target: answer.nodeId,
+      targetHandle: `${answer.nodeId}-target-left`
+    };
+    const result = await parseDashboardImportConfig({
+      config: {
+        ...config,
+        nodes: [...config.nodes, answer],
+        edges: [edge, nextEdge, { ...nextEdge, target: 'missing' }]
+      },
+      scene: 'agent',
+      t
+    });
+
+    expect(result.appType).toBe(AppTypeEnum.chatAgent);
+    expect(result.workflow.nodes.map((node) => node.nodeId)).toEqual([
+      startNode.nodeId,
+      agentNode.nodeId,
+      answer.nodeId
+    ]);
+    expect(result.workflow.edges).toEqual([edge, nextEdge]);
+  });
+
+  it('accepts the required nodes without an edge', async () => {
+    const result = await parseDashboardImportConfig({
+      config: { ...config, edges: [] },
+      scene: 'agent',
+      t
+    });
+
+    expect(result.appType).toBe(AppTypeEnum.chatAgent);
+    expect(result.workflow.edges).toEqual([]);
+  });
+
+  it('rejects a valid V2 graph in the tool list and workflow details', async () => {
+    await expect(parseDashboardImportConfig({ config, scene: 'tool', t })).rejects.toThrow(
+      'app:type_not_recognized'
+    );
+    await expect(parseWorkflowImportConfig({ config, t })).rejects.toThrow(
+      'app:type_not_recognized'
+    );
+    await expect(
+      parseWorkflowImportConfig({ config, appType: AppTypeEnum.workflowTool, t })
+    ).rejects.toThrow('app:type_not_recognized');
+  });
+
+  it.each([{ value: { id: 'tool-object' } }, { value: ['start-id', 'output-id'] }])(
+    'rejects selectedTools without a tool array (%j)',
+    async ({ value }) => {
+      await expect(
+        parseDashboardImportConfig({
+          config: createAgentV2Config([
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: '',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value
+            }
+          ]),
+          scene: 'agent',
+          t
+        })
+      ).rejects.toThrow('app:type_not_recognized');
+    }
+  );
+
+  it.each([
+    {
+      key: NodeInputKeyEnum.selectedTools,
+      value: [{ id: 'systemTool-debug', source: 'debug:tmbId:local', config: {} }]
+    },
+    { key: NodeInputKeyEnum.aiSystemPrompt, value: 'Use {{@plugin:debug:local:search@}}' }
+  ])('blocks debug tool references in $key before creation', async ({ key, value }) => {
+    await expect(
+      parseDashboardImportConfig({
+        config: createAgentV2Config([
+          { key, value, label: '', renderTypeList: [FlowNodeInputTypeEnum.hidden] }
+        ]),
+        scene: 'agent',
+        t
+      })
+    ).rejects.toThrow('app:publish_remove_debug_tool_tip');
   });
 });
 
