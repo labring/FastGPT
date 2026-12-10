@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Box,
   Flex,
@@ -53,6 +53,7 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const onOpenInfoEdit = useContextSelector(AppContext, (v) => v.onOpenInfoEdit);
   const onDelApp = useContextSelector(AppContext, (v) => v.onDelApp);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   const appId = appDetail._id;
   const [filterSensitiveInfo, setFilterSensitiveInfo] = useState(true);
@@ -93,10 +94,12 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
 
   const moreButton = (
     <IconButton
+      ref={moreButtonRef}
       variant={'whitePrimary'}
       size={'mdSquare'}
       icon={<MyIcon name={'more'} w={'18px'} />}
       aria-label={t('common:More')}
+      _focusVisible={{ boxShadow: 'focus' }}
     />
   );
   const exportConfig = (
@@ -164,7 +167,14 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
                     <>
                       <PopoverTrigger>{moreButton}</PopoverTrigger>
                       <Portal>
-                        <PopoverContent w={'fit-content'} p={1.5}>
+                        <PopoverContent
+                          w={'fit-content'}
+                          p={1.5}
+                          aria-label={t('common:More')}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') moreButtonRef.current?.focus();
+                          }}
+                        >
                           {exportConfig}
                           <Button
                             variant={'ghost'}
@@ -173,6 +183,7 @@ const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCard
                             justifyContent={'flex-start'}
                             color={'red.600'}
                             leftIcon={<MyIcon name={'delete'} w={'16px'} />}
+                            _focusVisible={{ boxShadow: 'focus' }}
                             onClick={() => {
                               onClose();
                               onDelApp();

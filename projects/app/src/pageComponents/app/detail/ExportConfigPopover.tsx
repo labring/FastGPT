@@ -18,7 +18,7 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { cloneDeep } from 'lodash-es';
 import { useTranslation } from 'next-i18next';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 
 type ExportConfigPopoverProps = {
   appType: AppTypeEnum;
@@ -54,6 +54,7 @@ const ExportConfigPopover = ({
 }: ExportConfigPopoverProps) => {
   const { t } = useTranslation();
   const { copyData } = useCopyData();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const [localFilterSensitiveInfo, setLocalFilterSensitiveInfo] = useState<boolean>(true);
   const filterSensitiveInfo = filterSensitiveInfoProp ?? localFilterSensitiveInfo;
@@ -175,9 +176,22 @@ const ExportConfigPopover = ({
       zIndex={2000}
       data-my-menu-ignore-outside-click
       w={'8.8rem'}
+      aria-label={trigger === 'click' ? t('app:export_configs') : undefined}
+      onKeyDown={(event) => {
+        // 浮层内切换过焦点后，按 Escape 关闭仍应回到导出按钮。
+        if (trigger === 'click' && event.key === 'Escape') triggerRef.current?.focus();
+      }}
       Trigger={
         trigger === 'click' ? (
-          <Button variant={'ghost'} size={'sm'} w={'full'} px={2} textAlign={'left'}>
+          <Button
+            ref={triggerRef}
+            variant={'ghost'}
+            size={'sm'}
+            w={'full'}
+            px={2}
+            textAlign={'left'}
+            _focusVisible={{ boxShadow: 'focus' }}
+          >
             {triggerLabel}
           </Button>
         ) : (
@@ -214,7 +228,7 @@ const ExportConfigPopover = ({
               color: 'primary.600',
               cursor: 'pointer'
             }}
-            _focusVisible={{ boxShadow: 'outline' }}
+            _focusVisible={{ boxShadow: 'focus' }}
             borderRadius={'xs'}
             onClick={() => onExportWorkflow('copy')}
           >
@@ -236,7 +250,7 @@ const ExportConfigPopover = ({
               color: 'primary.600',
               cursor: 'pointer'
             }}
-            _focusVisible={{ boxShadow: 'outline' }}
+            _focusVisible={{ boxShadow: 'focus' }}
             borderRadius={'xs'}
             onClick={() => onExportWorkflow('json')}
           >
@@ -267,6 +281,13 @@ const ExportConfigPopover = ({
               colorScheme="primary"
               isChecked={filterSensitiveInfo}
               onChange={(e) => setFilterSensitiveInfo(e.target.checked)}
+              sx={{
+                '& .chakra-checkbox__control[data-focus-visible]': {
+                  outline: '2px solid',
+                  outlineColor: 'primary.600',
+                  outlineOffset: '2px'
+                }
+              }}
             >
               <Box fontSize={'mini'}>{t('common:filter_sensitive_info')}</Box>
             </Checkbox>
