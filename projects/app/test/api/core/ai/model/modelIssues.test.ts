@@ -9,6 +9,8 @@ import {
 } from '@fastgpt/service/common/zod/requestParseError';
 import { selectPersonalReplacement } from '@/pageComponents/model/personalReplacement';
 import issues from '@/pages/api/core/ai/model/references/issues';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -30,8 +32,6 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { getTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/controllers';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getUser } from '@test/datas/users';
 import type { MockReqType } from '@test/mocks/request';
@@ -110,13 +110,15 @@ describe('GET /api/core/ai/model/references/issues', () => {
     const member = await getUser('model-issues-app-member', owner.teamId);
     const { teamId } = owner;
     const group = await getTeamDefaultGroup({ teamId });
-    const parentOrg = await MongoOrgModel.create({ teamId, name: 'Engineering', path: '' });
-    const org = await MongoOrgModel.create({
-      teamId,
-      name: 'Platform',
-      path: `/${parentOrg.pathId}/`
+    const [parentOrg, org] = await injectRepo(OrgRepoToken).createMany({
+      items: [
+        { teamId, name: 'Engineering', pathId: 'engineering', path: '' },
+        { teamId, name: 'Platform', pathId: 'platform', path: '/engineering' }
+      ]
     });
-    await MongoOrgMemberModel.create({ teamId, orgId: org._id, tmbId: member.tmbId });
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, orgId: org._id, tmbId: member.tmbId }]
+    });
     const { llm } = getModelTestDefaults();
     if (!llm) throw new Error('Expected the default language model');
     const retiredId = createEntityId();
