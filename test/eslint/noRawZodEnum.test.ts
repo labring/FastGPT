@@ -104,17 +104,15 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     ]);
     expect(newApiMessages.every((m) => m.severity === 2)).toBe(true);
 
-    const baselineMarketplace = legacyZodEnumFiles.find((file) =>
-      file.startsWith('projects/marketplace/')
-    );
-    expect(baselineMarketplace).toBeTruthy();
-    const baselineMessages = await lintText(
+    // 市场存量基线已清零，市场内所有文件均按 error 拦截裸写 z.enum。
+    expect(legacyZodEnumFiles.some((file) => file.startsWith('projects/marketplace/'))).toBe(false);
+    const migratedMarketplaceMessages = await lintText(
       "import z from 'zod';\nexport const s = z.enum(['tool', 'moderation']);\n",
-      baselineMarketplace!
+      'projects/marketplace/src/global/admin/type.ts'
     );
-    expect(baselineMessages).toHaveLength(1);
-    expect(baselineMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
-    expect(baselineMessages[0].severity).toBe(1);
+    expect(migratedMarketplaceMessages).toHaveLength(1);
+    expect(migratedMarketplaceMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
+    expect(migratedMarketplaceMessages[0].severity).toBe(2);
 
     const testMessages = await lintText(
       "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",

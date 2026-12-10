@@ -206,10 +206,10 @@ export const strictEnum = <
   - [x] 升级 `.agents/code/syntax.md` 的 Zod 枚举规范章节
   - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs` + 含 `projects/marketplace` 在内的 201 文件存量基线 `scripts/eslint/zodEnumBaseline.mjs`，主仓与市场新增文件强制 `error`、存量基线与 `pro/` 暂按 `warn`，附门禁单测 `test/eslint/noRawZodEnum.test.ts`）
   - [ ] 同步在含 `pro/` 子模块的环境补扫商业版存量基线，并将 `pro/` 升级为 `error` 门禁
-- [ ] **P1：高爆雷读路径快速止血（优先改 37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理）**
-  - [ ] 系统持久化配置（`packages/global/common/system/config/schemas/*` 10 处）与前端本地缓存/筛选（`inputDraft`、`filters/utils.ts` 6 处）全部补 `.catch()`
-  - [ ] 收口 5 个部分合规枚举（`ChatSourceEnum`、`TeamAuditEventList`、`DatasetSearchModeFilterValues`、`DatasetIndexScaleValues`、`VectorEngineMetricValues`）与 18 处 `z.nativeEnum`
-  - [ ] 推进 **143 个 S 级** + **61 个 M 级**低风险读路径与 23 组重复内联枚举收口
+- [x] **P1：高爆雷读路径快速止血（优先改 37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理 + S/M 枚举收口）**
+  - [x] 系统持久化配置（`packages/global/common/system/config/schemas/*` 10 处）、迁移状态、启动 ENV 与前端本地缓存/筛选（`inputDraft`、`filters/utils.ts`、`useInvitationResultToast`）全部补 `.catch()` 或显式 `strictEnum`
+  - [x] 收口 5 个部分合规枚举（`ChatSourceEnum`、`TeamAuditEventList`、`DatasetSearchModeFilterValues`、`DatasetIndexScaleValues`、`VectorEngineMetricValues`）、全仓清零 `z.nativeEnum` 与裸 `z.enum().default()`
+  - [x] 完成全部纯 S/M 文件迁移与业务消费方适配，ESLint 基线由 201 文件缩减至 46 文件（155 文件永久升级为 `error` 门禁，`cli/`、`projects/marketplace/`、`packages/workflow-core/`、`packages/dal/redis/` 全量清零）
 - [ ] **P2：高危业务与高频领域收口（31 个 L 级）**
   - [ ] 按域拆分改造：对话发布渠道 → 知识库检索 → 商业化计费（严格读写分离）→ 用户权限审计（严格 fail-closed）→ 插件审核
   - [ ] 集中处理 7 个待改数字枚举与 8 处结构特殊位点（7 处 `discriminatedUnion` 外层容错 + 1 处 `TrainingCountsSchema` `partialRecord`/清洗）
