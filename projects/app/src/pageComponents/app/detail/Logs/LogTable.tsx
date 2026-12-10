@@ -77,7 +77,8 @@ import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelec
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import MyLoading from '@fastgpt/web/components/common/MyLoading';
-import type { DetailLogChange } from './DetailLogsModal';
+import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
+import type { ChatFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
 
 const DetailLogsModal = dynamic(() => import('./DetailLogsModal'));
 const logRowHeight = 57;
@@ -144,6 +145,7 @@ const LogSearchInput = React.memo(
 LogSearchInput.displayName = 'LogSearchInput';
 
 type LogTableProps = HeaderControlProps;
+type LogRow = AppLogsListItemType & { hidden?: boolean };
 
 const LogTable = ({
   appId,
@@ -189,15 +191,18 @@ const LogTable = ({
   );
   const searchType: AppChatLogSearchType = storedSearchType === 'chatId' ? 'chatId' : 'title';
   const [searchResult, setSearchResult] = useState<{
-    list: (AppLogsListItemType & { hidden?: boolean })[];
+    list: LogRow[];
     nextCursor?: AppChatLogsSearchCursor;
     loading: boolean;
     error: boolean;
   }>({ list: [], loading: false, error: false });
   const searchNextCursorRef = useRef<AppChatLogsSearchCursor>();
-  const searchLoadingRef = useRef(false);
-  const searchRequestIdRef = useRef(0);
-  const searchControllerRef = useRef<AbortController>();
+  const pendingSearch = useRef<{
+    appId: string;
+    controller: AbortController;
+    deletedChatIds: Set<string>;
+  }>();
+  const unreadIdsByChat = useRef(new Map<string, Set<string>>());
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -315,22 +320,22 @@ const LogTable = ({
 
   /**
    * 加载一页搜索结果。重置请求会取消旧搜索；追加请求保留已有列表。
-   * 使用请求序号拦截取消后迟到的响应，避免覆盖新关键词结果。
+   * 只接收当前请求的响应，并排除查询期间已确认删除的会话。
    */
   const loadSearchPage = useCallback(
     async ({ reset = false }: { reset?: boolean } = {}) => {
-      if (!reset && (searchLoadingRef.current || !searchNextCursorRef.current)) return;
+      if (!reset && (pendingSearch.current || !searchNextCursorRef.current)) return;
 
       if (reset) {
-        searchControllerRef.current?.abort();
+        pendingSearch.current?.controller.abort();
         searchNextCursorRef.current = undefined;
+        unreadIdsByChat.current = new Map();
         if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
       }
 
       const controller = new AbortController();
-      const requestId = ++searchRequestIdRef.current;
-      searchControllerRef.current = controller;
-      searchLoadingRef.current = true;
+      const request = { appId: params.appId, controller, deletedChatIds: new Set<string>() };
+      pendingSearch.current = request;
       setSearchResult((prev) => ({
         list: reset ? [] : prev.list,
         nextCursor: reset ? undefined : prev.nextCursor,
@@ -347,21 +352,21 @@ const LogTable = ({
           },
           controller
         );
-        if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
+        if (pendingSearch.current !== request) return;
 
+        const page = res.list.filter((item) => !request.deletedChatIds.has(item.chatId));
         searchNextCursorRef.current = res.nextCursor;
         setSearchResult((prev) => ({
-          list: reset ? res.list : [...prev.list, ...res.list],
+          list: reset ? page : [...prev.list, ...page],
           nextCursor: res.nextCursor,
           loading: false,
           error: false
         }));
       } catch {
-        if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
+        if (pendingSearch.current !== request) return;
         setSearchResult((prev) => ({ ...prev, loading: false, error: true }));
       } finally {
-        if (requestId === searchRequestIdRef.current && searchControllerRef.current === controller)
-          searchLoadingRef.current = false;
+        if (pendingSearch.current === request) pendingSearch.current = undefined;
       }
     },
     [params, searchQuery]
@@ -371,9 +376,8 @@ const LogTable = ({
     searchNextCursorRef.current = undefined;
     loadSearchPage({ reset: true });
     return () => {
-      searchRequestIdRef.current += 1;
-      searchControllerRef.current?.abort();
-      searchLoadingRef.current = false;
+      pendingSearch.current?.controller.abort();
+      pendingSearch.current = undefined;
     };
   }, [loadSearchPage]);
 
@@ -383,7 +387,7 @@ const LogTable = ({
       const container = virtualContainerRef.current;
       if (
         !container ||
-        searchLoadingRef.current ||
+        pendingSearch.current ||
         searchResult.error ||
         !searchNextCursorRef.current
       ) {
@@ -414,25 +418,54 @@ const LogTable = ({
   }, [params, setSelectedItems]);
   const chatIds = useMemoEnhance(() => selectedItems.map((item) => item.chatId), [selectedItems]);
   const { loading, error, nextCursor } = searchResult;
-  const unreadFeedbackType = detailLogData?.params.unreadOnly
-    ? detailLogData.params.feedbackType
-    : undefined;
-
-  const applyDetailChange = (change: DetailLogChange) => {
+  /** 同一轮搜索内，同一会话的详情实例共用完整未读集合。 */
+  const loadUnreadFeedback = async () => {
     if (!detailLogData || latestParams.current !== detailLogData.params) return;
-    const { chatId } = detailLogData;
-    if (change.type === 'unread' && !change.hasUnread) {
-      setSelectedItems((items) => items.filter((item) => item.chatId !== chatId));
-    }
+    const {
+      chatId,
+      params: { appId, feedbackType, unreadOnly }
+    } = detailLogData;
+    if (!unreadOnly || !feedbackType || feedbackType === 'all') return;
+
+    const byChat = unreadIdsByChat.current;
+    if (byChat.has(chatId)) return;
+    const { dataIds } = await getFeedbackRecordIds({ appId, chatId, feedbackType, unreadOnly });
+    // 快速重开可发起两次读取，后返回的快照不能覆盖已接收的保存结果。
+    if (!byChat.has(chatId)) byChat.set(chatId, new Set(dataIds));
+  };
+
+  const updateLogRow = (chatId: string, update: (item: LogRow) => LogRow) => {
     setSearchResult((prev) => ({
       ...prev,
-      list: prev.list.map((item) => {
-        if (item.chatId !== chatId) return item;
-        if (change.type === 'unread') return { ...item, hidden: !change.hasUnread };
-        if (change.type === 'markAdded') return { ...item, markCount: (item.markCount ?? 0) + 1 };
-        return { ...item, customFeedbacksCount: Math.max(0, (item.customFeedbacksCount ?? 0) - 1) };
-      })
+      list: prev.list.map((item) => (item.chatId === chatId ? update(item) : item))
     }));
+  };
+
+  const applyDetailChange = (change: ChatFeedbackChange) => {
+    if (!detailLogData || latestParams.current !== detailLogData.params) return;
+    const {
+      chatId,
+      params: { feedbackType }
+    } = detailLogData;
+    if (change.type === 'read') {
+      const unreadIds = unreadIdsByChat.current.get(chatId);
+      if (!unreadIds) return;
+      const { record, isRead } = change;
+      const good = feedbackType !== 'bad' && typeof record.userGoodFeedback === 'string';
+      const bad = feedbackType !== 'good' && typeof record.userBadFeedback === 'string';
+      if (isRead) unreadIds.delete(record.dataId);
+      else if (good || bad) unreadIds.add(record.dataId);
+
+      const hidden = unreadIds.size === 0;
+      if (hidden) setSelectedItems((items) => items.filter((item) => item.chatId !== chatId));
+      return updateLogRow(chatId, (item) => ({ ...item, hidden }));
+    }
+
+    updateLogRow(chatId, (item) =>
+      change.type === 'markAdded'
+        ? { ...item, markCount: (item.markCount ?? 0) + 1 }
+        : { ...item, customFeedbacksCount: Math.max(0, (item.customFeedbacksCount ?? 0) - 1) }
+    );
   };
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
@@ -445,6 +478,11 @@ const LogTable = ({
       if (latestParams.current?.appId !== appId) return;
 
       const deleted = new Set(chatIds);
+      const request = pendingSearch.current;
+      for (const chatId of deleted) {
+        unreadIdsByChat.current.delete(chatId);
+        if (request?.appId === appId) request.deletedChatIds.add(chatId);
+      }
       setSearchResult((prev) => ({
         ...prev,
         list: prev.list.filter((item) => !deleted.has(item.chatId))
@@ -876,8 +914,8 @@ const LogTable = ({
           appId={detailLogData.params.appId}
           chatId={detailLogData.chatId}
           feedbackUserName={detailLogData.feedbackUserName}
-          unreadFeedbackType={unreadFeedbackType === 'all' ? undefined : unreadFeedbackType}
-          onLogChange={applyDetailChange}
+          loadUnreadFeedback={loadUnreadFeedback}
+          onFeedbackSaved={applyDetailChange}
           onClose={() => setDetailLogData(undefined)}
         />
       )}

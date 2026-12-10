@@ -1,9 +1,8 @@
-import React, { useMemo, useState, useCallback, useRef } from 'react';
+import React, { useMemo, useState, useCallback } from 'react';
 import { Flex, Box, IconButton } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import { HUMAN_ICON } from '@fastgpt/global/common/system/constants';
 import { getInitChatInfo } from '@/web/core/chat/api';
-import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
@@ -27,21 +26,16 @@ import { getAppChatSourceKey } from '@/web/core/chat/utils';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import type { ChatFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
-import type { GetFeedbackRecordIdsBodyType } from '@fastgpt/global/openapi/core/chat/feedback/api';
 
 const PluginRunBox = dynamic(() => import('@/components/core/chat/ChatContainer/PluginRunBox'));
 const ChatBox = dynamic(() => import('@/components/core/chat/ChatContainer/ChatBox'));
-
-export type DetailLogChange =
-  | Exclude<ChatFeedbackChange, { type: 'read' }>
-  | { type: 'unread'; hasUnread: boolean };
 
 type Props = {
   appId: string;
   chatId: string;
   feedbackUserName?: string;
-  unreadFeedbackType?: GetFeedbackRecordIdsBodyType['feedbackType'];
-  onLogChange: (change: DetailLogChange) => void;
+  loadUnreadFeedback: () => Promise<void>;
+  onFeedbackSaved: (change: ChatFeedbackChange) => void;
   onClose: () => void;
 };
 
@@ -49,8 +43,8 @@ const DetailLogsModal = ({
   appId,
   chatId,
   feedbackUserName,
-  unreadFeedbackType,
-  onLogChange,
+  loadUnreadFeedback,
+  onFeedbackSaved,
   onClose,
 
   feedbackRecordId,
@@ -63,7 +57,6 @@ const DetailLogsModal = ({
   const { isPc } = useSystem();
 
   const [readChanges, setReadChanges] = useState(() => new Map<string, boolean>());
-  const unreadIdsRef = useRef<Set<string>>();
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
 
@@ -78,12 +71,9 @@ const DetailLogsModal = ({
 
   const { data: chat } = useRequest(
     async () => {
-      // 消息详情分批加载，打开时取得筛选所需的完整未读 ID。
-      const target = { appId, chatId };
-      const [res, unread] = await Promise.all([
-        getInitChatInfo({ ...target, loadCustomFeedbacks: true }),
-        unreadFeedbackType &&
-          getFeedbackRecordIds({ ...target, feedbackType: unreadFeedbackType, unreadOnly: true })
+      const [res] = await Promise.all([
+        getInitChatInfo({ appId, chatId, loadCustomFeedbacks: true }),
+        loadUnreadFeedback()
       ]);
       res.userAvatar = HUMAN_ICON;
 
@@ -97,7 +87,6 @@ const DetailLogsModal = ({
         variableList: res.app?.chatConfig?.variables
       });
 
-      unreadIdsRef.current = unread ? new Set(unread.dataIds) : undefined;
       return res;
     },
     {
@@ -109,19 +98,11 @@ const DetailLogsModal = ({
     }
   );
 
-  const onFeedbackSaved = (change: ChatFeedbackChange) => {
-    if (change.type !== 'read') return onLogChange(change);
-
-    const { record, isRead } = change;
-    setReadChanges((previous) => new Map(previous).set(record.dataId, isRead));
-    const unreadIds = unreadIdsRef.current;
-    if (!unreadIds) return;
-
-    const good = unreadFeedbackType !== 'bad' && record.userGoodFeedback !== undefined;
-    const bad = unreadFeedbackType !== 'good' && record.userBadFeedback !== undefined;
-    if (isRead) unreadIds.delete(record.dataId);
-    else if (good || bad) unreadIds.add(record.dataId);
-    onLogChange({ type: 'unread', hasUnread: unreadIds.size > 0 });
+  const handleFeedbackSaved = (change: ChatFeedbackChange) => {
+    if (change.type === 'read') {
+      setReadChanges((previous) => new Map(previous).set(change.record.dataId, change.isRead));
+    }
+    onFeedbackSaved(change);
   };
 
   const title = chat?.title || '';
@@ -261,7 +242,7 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  onFeedbackSaved={onFeedbackSaved}
+                  onFeedbackSaved={handleFeedbackSaved}
                 />
               ) : null}
             </Box>

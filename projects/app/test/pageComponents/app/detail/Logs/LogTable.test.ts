@@ -2,18 +2,83 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
+import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
+import { getFeedbackRecordIds, updateFeedbackReadStatus } from '@/web/core/chat/feedback/api';
+
+type ChatBoxProps = React.ComponentProps<
+  typeof import('@/components/core/chat/ChatContainer/ChatBox').default
+>;
 
 const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('next/dynamic', () => {
-  const Detail = ({ onClose }: { onClose: () => void }) =>
-    React.createElement('button', { onClick: onClose }, 'close-detail');
-  return { default: () => Detail };
-});
+vi.mock('next/dynamic', () => ({
+  default: (load: () => Promise<{ default: React.ComponentType }>) => {
+    const Component = React.lazy(load);
+    return (props: React.ComponentProps<typeof Component>) =>
+      React.createElement(React.Suspense, null, React.createElement(Component, props));
+  }
+}));
+vi.mock('@/components/core/chat/ChatContainer/ChatBox', () => ({
+  default: ({ chatId, onFeedbackSaved }: Pick<ChatBoxProps, 'chatId' | 'onFeedbackSaved'>) =>
+    React.createElement(
+      React.Fragment,
+      null,
+      ...['a', 'b'].map((dataId) =>
+        [true, false].map((isRead) => {
+          const label = `${isRead ? 'read' : 'unread'}-${dataId}`;
+          return React.createElement(
+            'button',
+            {
+              key: label,
+              onClick: async () => {
+                await updateFeedbackReadStatus({ appId: 'app-1', chatId, dataId, isRead });
+                onFeedbackSaved?.({
+                  type: 'read',
+                  record: {
+                    id: dataId,
+                    dataId,
+                    obj: ChatRoleEnum.AI,
+                    status: ChatStatusEnum.finish,
+                    value: [],
+                    userBadFeedback: 'test feedback'
+                  },
+                  isRead
+                });
+              }
+            },
+            label
+          );
+        })
+      )
+    )
+}));
+vi.mock('@/web/core/chat/api', () => ({
+  getInitChatInfo: vi.fn(async () => ({ title: 'Details', app: { type: AppTypeEnum.simple } }))
+}));
+vi.mock('@/web/core/chat/feedback/api', () => ({
+  getFeedbackRecordIds: vi.fn(async () => ({ dataIds: ['a', 'b'], total: 2 })),
+  updateFeedbackReadStatus: vi.fn(async () => undefined)
+}));
+vi.mock('@/web/core/chat/context/chatItemContext', () => ({
+  default: ({ children }: { children: React.ReactNode }) => children,
+  ChatItemContext: { resetVariables: vi.fn(), setChatBoxData: vi.fn() }
+}));
+vi.mock('@/web/core/chat/context/chatRecordContext', () => ({
+  default: ({ children }: { children: React.ReactNode }) => children,
+  ChatRecordContext: { chatRecords: [] }
+}));
+vi.mock('@/pageComponents/chat/ChatQuoteList', () => ({ default: () => null }));
+vi.mock('@/pageComponents/chat/SandboxEditor/hook', () => ({
+  useSandboxEditor: () => ({ SandboxEditorModal: () => null }),
+  useSandboxStatus: () => ({ SandboxEntryIcon: () => null })
+}));
+vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: true }) }));
 vi.mock('@/web/core/chat/history/api', () => ({ batchDeleteChatHistories: vi.fn() }));
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
@@ -22,8 +87,12 @@ vi.mock('ahooks', async (importOriginal) => ({
 vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: () => ({ feConfigs: {} })
 }));
-vi.mock('@/pageComponents/app/detail/context', () => ({ AppContext: {} }));
-vi.mock('use-context-selector', () => ({ useContextSelector: () => 'App' }));
+vi.mock('@/pageComponents/app/detail/context', () => ({
+  AppContext: { appDetail: { name: 'App' } }
+}));
+vi.mock('use-context-selector', () => ({
+  useContextSelector: <T, U>(context: T, selector: (value: T) => U) => selector(context)
+}));
 vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
 vi.mock('@/web/core/app/api/log', () => ({
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
@@ -79,7 +148,26 @@ vi.mock('@/pageComponents/app/detail/Logs/UserFilter', () => ({
   default: () => null,
   parseUserKey: () => ({})
 }));
-vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({ default: () => null }));
+vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({
+  default: ({
+    setFeedbackType,
+    setUnreadOnly
+  }: {
+    setFeedbackType: (type: 'bad') => void;
+    setUnreadOnly: (unreadOnly: boolean) => void;
+  }) =>
+    React.createElement(
+      'button',
+      {
+        onClick: () => {
+          setFeedbackType('bad');
+          setUnreadOnly(true);
+        }
+      },
+      'unread-feedback'
+    ),
+  DetailLogsModalFeedbackTypeFilter: () => null
+}));
 vi.mock('@/pageComponents/app/detail/Logs/UserIpTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/ErrorCountFilter', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', async () => {
@@ -247,7 +335,26 @@ describe('LogTable identity columns UI', () => {
   const click = async (element: Element | undefined | null) => {
     expect(element).toBeTruthy();
     await act(async () => element!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => vi.dynamicImportSettled());
   };
+  const button = (label: string) =>
+    [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+  const closeDetail = () => click(container.querySelector('button[aria-label="common:Close"]'));
+  const logTitles = () => {
+    const column = [...container.querySelectorAll('thead th')].findIndex(
+      (cell) => cell.textContent === 'app:logs_title'
+    );
+    return [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')].flatMap((row) => {
+      const title = row.cells[column]?.textContent;
+      return title ? [title] : [];
+    });
+  };
+  const rowWithTitle = (title: string) =>
+    [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')].find((row) =>
+      [...row.cells].some((cell) => cell.textContent === title)
+    );
+  const makeLogs = (...titles: string[]) =>
+    titles.map((title) => ({ ...getLogRows()[0], _id: title, chatId: title, title }));
   const setSearch = async () => {
     const input = container.querySelector('button[aria-label="app:logs_search_title_placeholder"]');
     expect(input).toBeTruthy();
@@ -429,14 +536,81 @@ describe('LogTable identity columns UI', () => {
       expect.any(AbortController)
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
-    const button = (label: string) =>
-      [...container.querySelectorAll('button')].find((item) => item.textContent === label);
     const row = container.querySelector('tbody tr')!;
     await click(row);
-    await click(button('close-detail'));
+    await closeDetail();
     await click(row.querySelector('[data-testid="export-confirm-content"] + button'));
     expect(row.isConnected).toBe(false);
     expect(searchAppChatLogs).toHaveBeenCalledTimes(1);
+    await click(button('common:request_more'));
+    expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(cursor);
+  });
+  it('hides and restores a second-page row after saving feedback across reopened details', async () => {
+    const cursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
+    const nextCursor = { timestamp: 1767311900000, id: '68ad85a7463006c963799a06' };
+    const firstSave = Promise.withResolvers<Awaited<ReturnType<typeof updateFeedbackReadStatus>>>();
+    vi.mocked(updateFeedbackReadStatus).mockReturnValueOnce(firstSave.promise);
+
+    await render();
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({ list: makeLogs('First page'), nextCursor: cursor })
+      .mockResolvedValueOnce({ list: makeLogs('Before', 'Editing', 'After'), nextCursor })
+      .mockResolvedValueOnce({ list: [] });
+    await click(button('unread-feedback'));
+    await click(button('common:request_more'));
+    expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0]).toMatchObject({
+      cursor,
+      feedbackType: 'bad',
+      unreadOnly: true
+    });
+
+    const viewport = container.querySelector('table')!.parentElement!;
+    viewport.scrollTop = 64;
+    await click(rowWithTitle('Editing'));
+    await click(button('read-a'));
+    await closeDetail();
+    await click(rowWithTitle('Editing'));
+    expect(getFeedbackRecordIds).toHaveBeenCalledWith({
+      appId: 'app-1',
+      chatId: 'Editing',
+      feedbackType: 'bad',
+      unreadOnly: true
+    });
+
+    await act(async () => firstSave.resolve(undefined));
+    expect(logTitles()).toEqual(['First page', 'Before', 'Editing', 'After']);
+    await click(button('read-b'));
+    expect(logTitles()).toEqual(['First page', 'Before', 'After']);
+    await click(button('unread-b'));
+    await closeDetail();
+    expect(logTitles()).toEqual(['First page', 'Before', 'Editing', 'After']);
+    expect(viewport.scrollTop).toBe(64);
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+
+    await click(button('common:request_more'));
+    expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
+  });
+  it('keeps a deleted row out of a late search response while accepting its cursor and other rows', async () => {
+    const cursor = { timestamp: 1767312000000, id: '68ad85a7463006c963799a05' };
+    const deletion = Promise.withResolvers<void>();
+    const search = Promise.withResolvers<Awaited<ReturnType<typeof searchAppChatLogs>>>();
+    vi.mocked(batchDeleteChatHistories).mockReturnValueOnce(deletion.promise);
+
+    getLogRows.mockReturnValue(makeLogs('needle', 'another needle'));
+    await render();
+    await click(
+      rowWithTitle('needle')?.querySelector('[data-testid="export-confirm-content"] + button')
+    );
+    expect(batchDeleteChatHistories).toHaveBeenCalledWith({ appId: 'app-1', chatIds: ['needle'] });
+    vi.mocked(searchAppChatLogs)
+      .mockReturnValueOnce(search.promise)
+      .mockResolvedValueOnce({ list: [] });
+    await setSearch();
+    expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].chatSearch).toBe('needle');
+
+    await act(async () => deletion.resolve());
+    await act(async () => search.resolve({ list: getLogRows(), nextCursor: cursor }));
+    expect(logTitles()).toEqual(['another needle']);
     await click(button('common:request_more'));
     expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(cursor);
   });
