@@ -3,7 +3,10 @@ import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { SystemModerationPolicySchema } from '@fastgpt/global/core/plugin/moderation/type';
+import {
+  SystemModerationPolicyReadSchema,
+  SystemModerationPolicySchema
+} from '@fastgpt/global/core/plugin/moderation/type';
 import type {
   GetModerationPolicyResponseType,
   UpdateModerationPolicyBodyType,
@@ -35,7 +38,7 @@ export async function handler(
 
   if (req.method === 'GET') {
     const policy = await getModerationPolicy();
-    return SystemModerationPolicySchema.parse(policy);
+    return SystemModerationPolicyReadSchema.parse(policy);
   }
 
   const { body } = parseApiInput({

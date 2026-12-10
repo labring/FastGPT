@@ -16,6 +16,7 @@ import { decryptSecret, encryptSecret } from '../../../common/secret/aes256gcm';
 import type { AdminModerationPluginItemType } from '@fastgpt/global/core/plugin/moderation/type';
 import {
   DefaultSystemModerationPolicy,
+  SystemModerationPolicyReadSchema,
   SystemModerationPolicySchema,
   type SystemModerationPolicyType
 } from '@fastgpt/global/core/plugin/moderation/type';
@@ -624,9 +625,27 @@ export const checkModerationForTest = async ({
 };
 
 /**
+ * 归一化读取全局内容审核策略：保留其余合法字段，并将未知历史/新版本动作按 fail-closed 保守降级，
+ * 避免单个动作枚举不识别时把整份策略回退成关闭态默认值。
+ */
+const parseModerationPolicyForRead = (raw: unknown): SystemModerationPolicyType => {
+  const rawConfigValue = toPlainRecord(raw);
+  const parsed = SystemModerationPolicyReadSchema.safeParse({
+    ...DefaultSystemModerationPolicy,
+    ...rawConfigValue,
+    hooks: toPlainRecord(rawConfigValue.hooks),
+    strategy: toPlainRecord(rawConfigValue.strategy),
+    activePluginId:
+      typeof rawConfigValue.activePluginId === 'string' ? rawConfigValue.activePluginId : undefined
+  });
+
+  return parsed.success ? parsed.data : DefaultSystemModerationPolicy;
+};
+
+/**
  * 在事务中读取全局策略及实际启用插件，作为更新的审计前态。
  *
- * 从实例配置读取，若不存在或校验失败则回退到默认值，
+ * 从实例配置读取，未知动作按读契约保守降级，仅整份结构不可解析时回退到默认值；
  * 优先使用数据库中实际启用的审查插件作为 activePluginId。
  */
 const readModerationPolicyState = async (tx?: DbSession) => {
@@ -637,15 +656,7 @@ const readModerationPolicyState = async (tx?: DbSession) => {
   });
   const enabledPlugin = await getModerationRepo().findEnabled({ tx });
 
-  const rawConfigValue = toPlainRecord(configRecord?.overrides);
-  const parsed = SystemModerationPolicySchema.safeParse({
-    ...DefaultSystemModerationPolicy,
-    ...rawConfigValue,
-    activePluginId:
-      typeof rawConfigValue.activePluginId === 'string' ? rawConfigValue.activePluginId : undefined
-  });
-
-  const basePolicy = parsed.success ? parsed.data : DefaultSystemModerationPolicy;
+  const basePolicy = parseModerationPolicyForRead(configRecord?.overrides);
 
   // 优先以实际已启用的插件作为生效插件；若无启用插件则沿用保存的 activePluginId
   const activePluginId = enabledPlugin?.pluginId ?? basePolicy.activePluginId;
@@ -656,9 +667,9 @@ const readModerationPolicyState = async (tx?: DbSession) => {
   };
 };
 
-/** 获取全局内容审核策略，以实际启用的插件校正生效插件，缺失或无效配置回退到默认值。 */
+/** 获取全局内容审核策略，以实际启用的插件校正生效插件，未知动作按读契约保守降级。 */
 export const getModerationPolicy = async (): Promise<SystemModerationPolicyType> => {
-  const policy = getSystemInstanceConfig().moderationPolicy;
+  const policy = parseModerationPolicyForRead(getSystemInstanceConfig().moderationPolicy);
   const enabledPlugin = await getModerationRepo().findEnabled();
   return { ...policy, activePluginId: enabledPlugin?.pluginId ?? policy.activePluginId };
 };

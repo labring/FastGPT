@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { ModerationCheckInputSchema, ModerationResultSchema } from '@fastgpt-plugin/sdk-client';
 import {
+  ModerationExceptionActionEnum,
+  ModerationRiskActionEnum
+} from '../../../../core/plugin/moderation/constants';
+import {
   DefaultSystemModerationPolicy,
   ModerationPluginConfigSchema,
+  SystemModerationPolicyReadSchema,
   SystemModerationPolicySchema
 } from '../../../../core/plugin/moderation/type';
 import {
@@ -142,5 +147,74 @@ describe('moderation admin OpenAPI contracts', () => {
         limit: 10
       }).success
     ).toBe(true);
+  });
+
+  it('splits policy read fallback from strict write validation while preserving missing defaults', () => {
+    expect(SystemModerationPolicyReadSchema.parse({ hooks: {}, strategy: {} })).toEqual(
+      DefaultSystemModerationPolicy
+    );
+
+    const enabledPolicyWithUnknownActions = {
+      enabled: true,
+      activePluginId: 'baidu-moderation',
+      hooks: {
+        userInput: true,
+        modelInput: false,
+        finalOutput: true
+      },
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: 'future_risk_action',
+        serviceExceptionAction: 'future_exception_action'
+      }
+    };
+
+    expect(SystemModerationPolicyReadSchema.parse(enabledPolicyWithUnknownActions)).toEqual({
+      enabled: true,
+      activePluginId: 'baidu-moderation',
+      hooks: {
+        userInput: true,
+        modelInput: false,
+        finalOutput: true
+      },
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.block
+      }
+    });
+
+    // 单个字段为未知动作时，保留同级合法字段与缺省字段语义（缺省 serviceExceptionAction 仍为 pass）
+    expect(
+      SystemModerationPolicyReadSchema.parse({
+        ...enabledPolicyWithUnknownActions,
+        strategy: {
+          streamInterval: 40,
+          suspectedRiskAction: 'future_risk_action'
+        }
+      }).strategy
+    ).toEqual({
+      streamInterval: 40,
+      suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+      serviceExceptionAction: ModerationExceptionActionEnum.pass
+    });
+    expect(
+      SystemModerationPolicyReadSchema.parse({
+        ...enabledPolicyWithUnknownActions,
+        strategy: {
+          streamInterval: 40,
+          suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+          serviceExceptionAction: 'future_exception_action'
+        }
+      }).strategy
+    ).toEqual({
+      streamInterval: 40,
+      suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+      serviceExceptionAction: ModerationExceptionActionEnum.block
+    });
+
+    expect(SystemModerationPolicySchema.safeParse(enabledPolicyWithUnknownActions).success).toBe(
+      false
+    );
   });
 });

@@ -98,8 +98,17 @@ export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
 const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
 const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
 const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
+const ModerationRiskActionReadSchema = fallbackEnum(
+  ModerationRiskActionEnum,
+  ModerationRiskActionEnum.blockAndLog
+);
+// 缺省沿用 DefaultSystemModerationPolicy 的 pass；显式存在未知动作时按 fail-closed 保守降级为 block。
+const ModerationExceptionActionReadSchema = z.preprocess(
+  (value) => (value === undefined ? ModerationExceptionActionEnum.pass : value),
+  fallbackEnum(ModerationExceptionActionEnum, ModerationExceptionActionEnum.block)
+);
 
-/** 全局内容审核策略 Schema */
+/** 全局内容审核策略写路径 Schema（严格拒绝未知动作，供 POST 入参与写入边界校验） */
 export const SystemModerationPolicySchema = z.object({
   /** 是否开启内容审核 */
   enabled: BoolSchema.default(false).meta({ description: '是否开启内容审核' }),
@@ -129,6 +138,18 @@ export const SystemModerationPolicySchema = z.object({
   })
 });
 export type SystemModerationPolicyType = z.infer<typeof SystemModerationPolicySchema>;
+
+/** 全局内容审核策略读路径 Schema（未知历史/新版本动作按 fail-closed 保守降级，保留其余有效字段） */
+export const SystemModerationPolicyReadSchema = SystemModerationPolicySchema.extend({
+  strategy: SystemModerationPolicySchema.shape.strategy.extend({
+    suspectedRiskAction: ModerationRiskActionReadSchema.meta({
+      description: '疑似风险处理方式'
+    }),
+    serviceExceptionAction: ModerationExceptionActionReadSchema.meta({
+      description: '服务异常处理方式'
+    })
+  })
+});
 
 export const DefaultSystemModerationPolicy: SystemModerationPolicyType = {
   enabled: false,

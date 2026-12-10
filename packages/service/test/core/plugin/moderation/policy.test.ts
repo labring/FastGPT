@@ -6,6 +6,7 @@ import {
   countSystemInstanceConfigDocs,
   createSystemInstanceConfigContainerMock,
   findOneSystemInstanceConfigDoc,
+  seedSystemInstanceConfigDocs,
   withSystemInstanceConfigRepoOverride
 } from '@test/utils/systemInstanceConfigFixture';
 import {
@@ -109,6 +110,87 @@ describe('moderation policy service', () => {
         }
       });
     });
+
+    it.each([
+      {
+        label: 'unknown suspectedRiskAction',
+        strategyOverrides: {
+          suspectedRiskAction: 'future_risk_action',
+          serviceExceptionAction: ModerationExceptionActionEnum.pass
+        },
+        expectedStrategy: {
+          streamInterval: 40,
+          suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+          serviceExceptionAction: ModerationExceptionActionEnum.pass
+        }
+      },
+      {
+        label: 'unknown serviceExceptionAction',
+        strategyOverrides: {
+          suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+          serviceExceptionAction: 'future_exception_action'
+        },
+        expectedStrategy: {
+          streamInterval: 40,
+          suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+          serviceExceptionAction: ModerationExceptionActionEnum.block
+        }
+      },
+      {
+        label: 'both unknown actions',
+        strategyOverrides: {
+          suspectedRiskAction: 'future_risk_action',
+          serviceExceptionAction: 'future_exception_action'
+        },
+        expectedStrategy: {
+          streamInterval: 40,
+          suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+          serviceExceptionAction: ModerationExceptionActionEnum.block
+        }
+      }
+    ])(
+      'preserves enabled policy fields and degrades $label fail-closed across snapshot read, audit pre-state, and strict write',
+      async ({ strategyOverrides, expectedStrategy }) => {
+        const persistedUnknownPolicy = {
+          enabled: true,
+          activePluginId: 'aliyun-moderation',
+          hooks: { userInput: true, modelInput: false, finalOutput: true },
+          strategy: {
+            streamInterval: 40,
+            ...strategyOverrides
+          }
+        };
+
+        await seedSystemInstanceConfigDocs({
+          domain: 'moderationPolicy',
+          revision: 1,
+          overrides: persistedUnknownPolicy
+        });
+        await systemInstanceConfig.refresh();
+
+        const loadedPolicy = await getModerationPolicy();
+        expect(loadedPolicy).toEqual({
+          enabled: true,
+          activePluginId: 'aliyun-moderation',
+          hooks: { userInput: true, modelInput: false, finalOutput: true },
+          strategy: expectedStrategy
+        });
+
+        await expect(updateModerationPolicy(persistedUnknownPolicy as any)).rejects.toThrow();
+
+        const { auditSnapshot } = await updateModerationPolicy({
+          ...loadedPolicy,
+          enabled: false
+        });
+        expect(auditSnapshot.prevPolicy).toEqual({
+          enabled: true,
+          activePluginId: 'aliyun-moderation',
+          hooks: { userInput: true, modelInput: false, finalOutput: true },
+          strategy: expectedStrategy
+        });
+        expect(auditSnapshot.prevEnabledPluginId).toBe('aliyun-moderation');
+      }
+    );
   });
 
   describe('updateModerationPolicy', () => {

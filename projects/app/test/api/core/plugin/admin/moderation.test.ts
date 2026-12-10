@@ -2,9 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   ModerationActionEnum,
+  ModerationExceptionActionEnum,
+  ModerationRiskActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import { DefaultSystemModerationPolicy } from '@fastgpt/global/core/plugin/moderation/type';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
@@ -209,7 +212,7 @@ describe('admin moderation config handler', () => {
   });
 
   it('rejects a body without pluginId', async () => {
-    await expect(configHandler(makeReq({ body: {} }), res)).rejects.toBeTruthy();
+    await expect(configHandler(makeReq({ body: {} as any }), res)).rejects.toBeTruthy();
     expect(mocks.saveModerationConfig).not.toHaveBeenCalled();
   });
 });
@@ -428,6 +431,75 @@ describe('admin moderation policy handler', () => {
     ).rejects.toThrow('transaction aborted');
     expect(mocks.recordModerationPolicyAudit).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      label: 'unknown suspectedRiskAction',
+      strategyOverrides: {
+        suspectedRiskAction: 'future_risk_action',
+        serviceExceptionAction: ModerationExceptionActionEnum.pass
+      },
+      expectedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.pass
+      }
+    },
+    {
+      label: 'unknown serviceExceptionAction',
+      strategyOverrides: {
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: 'future_exception_action'
+      },
+      expectedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.block
+      }
+    },
+    {
+      label: 'both unknown actions',
+      strategyOverrides: {
+        suspectedRiskAction: 'future_risk_action',
+        serviceExceptionAction: 'future_exception_action'
+      },
+      expectedStrategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.blockAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.block
+      }
+    }
+  ])(
+    'allows GET with conservative fail-closed degradation while rejecting POST with 400 input error for $label',
+    async ({ strategyOverrides, expectedStrategy }) => {
+      const policyWithUnknownAction = {
+        enabled: true,
+        activePluginId: 'aliyun-moderation',
+        hooks: { userInput: true, modelInput: false, finalOutput: true },
+        strategy: {
+          streamInterval: 40,
+          ...strategyOverrides
+        }
+      };
+
+      vi.spyOn(moderationService, 'getModerationPolicy').mockResolvedValueOnce(
+        policyWithUnknownAction as any
+      );
+      const getResult = await policyHandler({ method: 'GET', body: {}, query: {} } as any, res);
+      expect(getResult).toEqual({
+        enabled: true,
+        activePluginId: 'aliyun-moderation',
+        hooks: { userInput: true, modelInput: false, finalOutput: true },
+        strategy: expectedStrategy
+      });
+
+      await expect(
+        policyHandler({ method: 'POST', body: policyWithUnknownAction, query: {} } as any, res)
+      ).rejects.toBeInstanceOf(ApiRequestInputParseError);
+      expect(moderationService.updateModerationPolicy).not.toHaveBeenCalled();
+      expect(mocks.recordModerationPolicyAudit).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('admin moderation records handler', () => {
@@ -456,7 +528,7 @@ describe('admin moderation records handler', () => {
     const result = await recordsHandler(
       makeReq({
         body: {
-          stage: 'entry',
+          stage: ModerationStageEnum.entry,
           verdict: 'pass',
           offset: 0,
           limit: 20
