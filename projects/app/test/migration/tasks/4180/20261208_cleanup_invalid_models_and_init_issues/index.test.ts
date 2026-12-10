@@ -115,7 +115,11 @@ const seedModel = async (
   return String(_id);
 };
 
-const seedDefaults = async (slots?: { vision?: boolean; emptyVoice?: boolean }) => {
+const seedDefaults = async (slots?: {
+  vision?: boolean;
+  emptyVoice?: boolean;
+  datasetTextLLM?: string;
+}) => {
   const llm = await seedModel(ModelTypeEnum.llm);
   const tts = await seedModel(ModelTypeEnum.tts, {
     config: {
@@ -135,6 +139,7 @@ const seedDefaults = async (slots?: { vision?: boolean; emptyVoice?: boolean }) 
     tts,
     rerank,
     embedding,
+    ...(slots?.datasetTextLLM ? { datasetTextLLM: slots.datasetTextLLM } : {}),
     ...(vision ? { datasetImageLLM: vision } : {})
   };
   await insertAIModelCatalogRawDoc({ scope: ModelScopeEnum.system, defaultModelIds: defaults });
@@ -196,7 +201,8 @@ describe('existing model reference migration on a MongoDB replica set', () => {
   it.each([
     { mode: 'disabled explicit default', expectedSlot: 'llm' },
     { mode: 'no usable voice', expectedSlot: 'tts' },
-    { mode: 'invalid knowledge base VLM', expectedSlot: 'datasetImageLLM' }
+    { mode: 'invalid knowledge base VLM', expectedSlot: 'datasetImageLLM' },
+    { mode: 'invalid legacy knowledge base VLM', expectedSlot: 'datasetImageLLM' }
   ])('fails preflight without business writes for $mode', async ({ mode, expectedSlot }) => {
     const defaults = await seedDefaults({ emptyVoice: mode === 'no usable voice' });
     if (mode === 'disabled explicit default') {
@@ -211,7 +217,8 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     const versionId = await addVersion({ nodes: [chatNode(missing)] });
     const datasetId = await addDataset(new Types.ObjectId(), {
       agentModelId: missing,
-      ...(mode === 'invalid knowledge base VLM' ? { vlmModelId: defaults.llm } : {})
+      ...(mode === 'invalid knowledge base VLM' ? { vlmModelId: defaults.llm } : {}),
+      ...(mode === 'invalid legacy knowledge base VLM' ? { vlmModel: defaults.llm } : {})
     });
     const { context } = createContext();
     const writes = [
@@ -411,6 +418,44 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(current).not.toHaveProperty('modelIssues');
   });
 
+  it('repairs invalid legacy language references with the dataset defaults and replays safely', async () => {
+    const datasetTextLLM = await seedModel(ModelTypeEnum.llm);
+    const { llm, embedding, vision } = await seedDefaults({ vision: true, datasetTextLLM });
+    const teamId = new Types.ObjectId();
+    const deletedName = 'legacy-deleted-text-model';
+    await seedModel(ModelTypeEnum.llm, {
+      model: deletedName,
+      isActive: false,
+      deleteTime: new Date()
+    });
+    await seedModel(ModelTypeEnum.llm, { model: deletedName, teamId });
+    const datasetId = await addDataset(teamId, {
+      agentModel: deletedName,
+      vlmModel: llm,
+      vectorModelId: embedding
+    });
+    const withoutVision = await addDataset(teamId, { agentModelId: llm, vectorModelId: embedding });
+
+    await cleanupInvalidModelsAndInitIssues(createContext().context);
+
+    const migrated = await findDatasetRawDoc(datasetId);
+    expect(migrated).toMatchObject({
+      agentModel: deletedName,
+      agentModelId: datasetTextLLM,
+      vlmModel: llm,
+      vlmModelId: vision,
+      vectorModelId: embedding
+    });
+    expect(migrated).not.toHaveProperty('modelIssues');
+    const withoutVisionRow = await getDatasetRawCollection().findOne({ _id: withoutVision });
+    expect(withoutVisionRow).toMatchObject({ _id: withoutVision });
+    expect(withoutVisionRow).not.toHaveProperty('vlmModelId');
+
+    const writeDataset = vi.spyOn(getDatasetRawCollection(), 'bulkWrite');
+    await cleanupInvalidModelsAndInitIssues(createContext().context);
+    expect(writeDataset).not.toHaveBeenCalled();
+  });
+
   it('repairs numeric Agent tool model bindings even when the saved resources omit them', async () => {
     const { llm } = await seedDefaults();
     const getToolDetail = vi
@@ -536,7 +581,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       injected = true;
       await getDatasetRawCollection().updateOne(
         { _id: datasetId },
-        { $set: { agentModelId: gone } }
+        { $unset: { agentModelId: '' }, $set: { agentModel: 'late-legacy-model' } }
       );
       await getAppVersionCollection().updateOne(
         { _id: versionId },

@@ -47,14 +47,14 @@ export type VersionModelSource = Pick<
   'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots' | 'resources'
 > & { resourceRefs?: unknown };
 
-export class MissingDefaultModelError extends Error {
+/** 此类错误可按版本或知识库定位，详情不保存工作流或工具的原始配置。 */
+export class MigrationRecordError extends Error {}
+
+export class MissingDefaultModelError extends MigrationRecordError {
   constructor(slot: keyof Omit<MigrationDefaults, 'ttsVoice'>) {
     super(errorMessage('missingDefaultModel', slot));
   }
 }
-
-/** 此类错误可按版本或知识库定位，详情不保存工作流或工具的原始配置。 */
-export class MigrationRecordError extends Error {}
 
 export const getDatasetSlotModelId = (value: unknown) =>
   typeof value === 'string' ? value.trim() || undefined : extractStaticModelId(value);

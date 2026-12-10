@@ -102,6 +102,7 @@ type VersionMongoRow = Omit<VersionRow, '_id' | 'appId' | 'teamId' | 'appType'> 
 type ModelUpdate = { $set?: Record<string, unknown>; $unset?: { modelIssues: '' } };
 type ReadRows<Row> = (ids: string[], session?: ClientSession) => Promise<Row[]>;
 type ReadCursor = { endId: string | null; lastId: string | null };
+type BatchCatalog = Awaited<ReturnType<typeof readBatchCatalog>>;
 
 /** 固定每段的扫描上界，防止实时写入不断延长后台任务。 */
 export const readStageEndId = async (stage: WriteStage) => {
@@ -147,16 +148,14 @@ export const prepareMigration = async (assertActive: () => Promise<void>) => {
       if (!last) break;
       await mongoSessionRun(
         async (session) => {
-          const rows = (await readDatasetRows(ids, session)).filter(({ vlmModelId }) =>
-            getDatasetSlotModelId(vlmModelId)
-          );
+          const rows = (await readDatasetRows(ids, session)).filter((row) => {
+            const { modelId, model } = getDatasetSlotReference(row, 'vlm');
+            return modelId || model;
+          });
           if (rows.length === 0) return;
           const catalog = await readBatchCatalog(rows, session);
-          if (
-            !catalog.defaults.datasetImageLLM &&
-            rows.some((row) => needsDatasetReplacement(row, 'vlm', catalog.lookup(row.teamId)))
-          ) {
-            throw new MissingDefaultModelError('datasetImageLLM');
+          for (const row of rows) {
+            getDatasetSlotUpdate(row, 'vlm', catalog);
           }
         },
         { readConcern: { level: 'snapshot' } }
@@ -337,8 +336,7 @@ export const createBatchWriter =
         readRows: readDatasetRows,
         assertActive,
         signal,
-        propose: (row, { lookup, defaults, systemModelIdsByName }) =>
-          getDatasetUpdate(row, lookup(row.teamId), defaults, systemModelIdsByName)
+        propose: getDatasetUpdate
       });
     }
     return writeBatch({
@@ -367,23 +365,26 @@ export const validateBatch = async (
 ): Promise<SystemMigrationFailedRecord[]> => {
   const targets =
     stage === 'datasets'
-      ? (await readDatasetRows(ids)).map((row) => ({
-          target: 'datasets',
-          id: row._id,
-          appId: undefined,
-          teamId: row.teamId,
-          hasLegacyEmbedding: !!getLegacyDatasetModelName(row, 'embedding'),
-          modelIds: Object.values(datasetModelSlots).flatMap((field) => {
-            const modelId = getDatasetSlotModelId(row[field]);
-            return modelId ? [modelId] : [];
-          })
-        }))
+      ? (await readDatasetRows(ids)).map((row) => {
+          const references = datasetModelSlotValues.map((slot) => ({
+            slot,
+            ...getDatasetSlotReference(row, slot)
+          }));
+          return {
+            target: 'datasets',
+            id: row._id,
+            appId: undefined,
+            teamId: row.teamId,
+            legacySlot: references.find(({ model }) => model)?.slot,
+            modelIds: references.flatMap(({ modelId }) => (modelId ? [modelId] : []))
+          };
+        })
       : (await readPublishedAppRows(ids)).map((row) => ({
           target: row.version ? 'appVersions' : 'appIssues',
           id: row.version ? row.publishedVersionId : row._id,
           appId: row._id,
           teamId: row.teamId,
-          hasLegacyEmbedding: false,
+          legacySlot: undefined,
           modelIds: row.version ? getAppResourceModelIds(row.version.resources) : undefined
         }));
 
@@ -401,7 +402,7 @@ export const validateBatch = async (
       : []
   );
 
-  return targets.flatMap(({ target, id, appId, teamId, modelIds, hasLegacyEmbedding }) => {
+  return targets.flatMap(({ target, id, appId, teamId, modelIds, legacySlot }) => {
     const hasUnknownModel = modelIds?.some((id) => {
       const owner = owners.get(normalizeEntityId(id));
       return !(
@@ -409,17 +410,18 @@ export const validateBatch = async (
         (teamId && owner?.scope === ModelScopeEnum.team && String(owner.teamId) === teamId)
       );
     });
-    if (modelIds && !hasUnknownModel && !hasLegacyEmbedding) return [];
+    if (modelIds && !hasUnknownModel && !legacySlot) return [];
     return [
       {
         stageKey: 'validation',
         data: { target, id, ...(appId ? { appId } : {}) },
         reason: {
-          message: hasLegacyEmbedding
-            ? errorMessage('legacyEmbeddingWithoutModelId')
-            : modelIds
-              ? errorMessage('unknownModelReference')
-              : errorMessage('publishedVersionMissing')
+          message:
+            legacySlot === 'embedding'
+              ? errorMessage('legacyEmbeddingWithoutModelId')
+              : modelIds
+                ? errorMessage('unknownModelReference')
+                : errorMessage('publishedVersionMissing')
         }
       }
     ];
@@ -543,10 +545,13 @@ const datasetDefaults = {
   vlm: 'datasetImageLLM'
 } as const satisfies Record<Exclude<DatasetModelSlot, 'embedding'>, keyof MigrationDefaults>;
 
-const getLegacyDatasetModelName = (row: DatasetRow, slot: DatasetModelSlot) => {
-  if (getDatasetSlotModelId(row[datasetModelSlots[slot]])) return;
+const getDatasetSlotReference = (row: DatasetRow, slot: DatasetModelSlot) => {
+  const modelId = getDatasetSlotModelId(row[datasetModelSlots[slot]]);
   const { model } = getDatasetModelReference(row, slot);
-  return typeof model === 'string' && model.trim() ? model : undefined;
+  return {
+    modelId,
+    model: !modelId && typeof model === 'string' && model.trim() ? model : undefined
+  };
 };
 
 const matchesDatasetModelSlot = (model: CatalogModel | undefined, slot: DatasetModelSlot) =>
@@ -554,51 +559,44 @@ const matchesDatasetModelSlot = (model: CatalogModel | undefined, slot: DatasetM
     ? isUsableVlm(model)
     : model?.type === (slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm);
 
-const needsDatasetReplacement = (
+/** 预检与写入共用槽位解析，按旧名称找到的停用模型仍保留原 ID 并标记问题。 */
+const getDatasetSlotUpdate = (
   row: DatasetRow,
   slot: DatasetModelSlot,
-  lookup: MigrationLookup
+  { lookup, defaults, systemModelIdsByName }: BatchCatalog
 ) => {
-  const modelId = getDatasetSlotModelId(row[datasetModelSlots[slot]]);
-  if (!modelId) return false;
-  if (slot === 'embedding' && normalizeEntityId(modelId) === deletedEmbeddingModelId) return false;
-  return !matchesDatasetModelSlot(lookup.find({ modelId }), slot);
+  const { modelId, model } = getDatasetSlotReference(row, slot);
+  if (!modelId && !model) return;
+  if (slot === 'embedding' && modelId && normalizeEntityId(modelId) === deletedEmbeddingModelId)
+    return;
+
+  const referencedId = modelId ?? (model ? systemModelIdsByName.get(model) : undefined);
+  if (matchesDatasetModelSlot(lookup(row.teamId).find({ modelId: referencedId }), slot)) {
+    return modelId ? undefined : referencedId;
+  }
+  if (slot === 'embedding') return deletedEmbeddingModelId;
+
+  const defaultSlot = datasetDefaults[slot];
+  const defaultId = defaults[defaultSlot];
+  if (!defaultId) throw new MissingDefaultModelError(defaultSlot);
+  return defaultId;
 };
 
-const getDatasetUpdate = (
-  row: DatasetRow,
-  lookup: MigrationLookup,
-  defaults: MigrationDefaults,
-  systemModelIdsByName: ReadonlyMap<string, string>
-): ModelUpdate | undefined => {
+const getDatasetUpdate = (row: DatasetRow, catalog: BatchCatalog): ModelUpdate | undefined => {
   const next = { ...row };
   const changedSlots: Partial<DatasetRow> = {};
   for (const slot of datasetModelSlotValues) {
-    const field = datasetModelSlots[slot];
-    const target = (() => {
-      const legacyName = getLegacyDatasetModelName(row, slot);
-      if (legacyName) {
-        // 沿用旧名称指向的系统模型，让引用扫描和个人替换使用同一个稳定 ID。
-        const modelId = systemModelIdsByName.get(legacyName);
-        if (modelId && matchesDatasetModelSlot(lookup.find({ modelId }), slot)) return modelId;
-        return slot === 'embedding' ? deletedEmbeddingModelId : undefined;
-      }
-
-      if (!needsDatasetReplacement(row, slot, lookup)) return;
-      const modelId =
-        slot === 'embedding' ? deletedEmbeddingModelId : defaults[datasetDefaults[slot]];
-      if (!modelId) {
-        // 前置扫描后并发写入了新的失效视觉引用。保留原值，管理员配置默认模型后可重试。
-        throw new MigrationRecordError(errorMessage('missingDefaultModel', 'datasetImageLLM'));
-      }
-      return modelId;
-    })();
+    const target = getDatasetSlotUpdate(row, slot, catalog);
     if (!target) continue;
 
+    const field = datasetModelSlots[slot];
     next[field] = target;
     changedSlots[field] = target;
   }
-  const update = getModelIssuesUpdate(row.modelIssues, computeDatasetModelIssues(next, lookup));
+  const update = getModelIssuesUpdate(
+    row.modelIssues,
+    computeDatasetModelIssues(next, catalog.lookup(row.teamId))
+  );
   if (Object.keys(changedSlots).length === 0) return update;
   return { ...update, $set: { ...changedSlots, ...update?.$set } };
 };
@@ -637,7 +635,7 @@ const writeBatch = async <Row extends OwnedRow>({
   signal: AbortSignal;
   propose: (
     row: Row,
-    catalog: Awaited<ReturnType<typeof readBatchCatalog>>
+    catalog: BatchCatalog
   ) => ModelUpdate | undefined | Promise<ModelUpdate | undefined>;
 }) => {
   const failures: SystemMigrationFailedRecord[] = [];
