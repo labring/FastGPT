@@ -11,7 +11,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getAppVariableRenderTypeList } from '@fastgpt/global/common/workflow/input';
 import { nodeInputs2JsonSchema } from '@fastgpt/global/core/app/jsonschema';
 import type { AppChatConfigType, AppSchemaType } from '@fastgpt/global/core/app/type';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum, McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
 import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
 import { normalizeVariableValueType } from '@fastgpt/global/core/app/variable/utils';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
@@ -153,9 +153,7 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
       MongoApp.find(
         {
           _id: { $in: callableApps.map((app) => app.appId) },
-          type: {
-            $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
-          }
+          type: { $in: McpPublishAppTypes }
         },
         { name: 1, intro: 1, publishedVersionId: 1 }
       ).lean()
@@ -207,8 +205,7 @@ export const runMcpApp = async ({
   inputs,
   effectiveTmbId,
   publishSource,
-  sourceName,
-  showCite = false
+  sourceName
 }: {
   app: AppSchemaType;
   version: Awaited<ReturnType<typeof getAppLatestVersion>>;
@@ -216,7 +213,6 @@ export const runMcpApp = async ({
   effectiveTmbId: string;
   publishSource: { type: ChatSourceEnum.mcp | ChatSourceEnum.mcpPublish; id: string };
   sourceName: string;
-  showCite?: boolean;
 }): Promise<{ text: string; workflowFailed: boolean; totalPoints?: number }> => {
   const isPlugin = app.type === AppTypeEnum.workflowTool;
   const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
@@ -306,6 +302,7 @@ export const runMcpApp = async ({
     // 保持在 dispatchWorkFlow 参数求值时的原始顺序：先读运行成员，再构建资源快照。
     const runningUserInfo = await profileStage({ event: 'runningUser.read' }, async () => ({
       ...(await getRunningUserInfoByTmbId(effectiveTmbId)),
+      // OutLink 代理用于当前应用，插件反向检索仍按发布快照授权。
       hasVerifiedMember: source === ChatSourceEnum.mcp
     }));
     const resourceContext = createWorkflowResourceContext({
@@ -404,7 +401,7 @@ export const runMcpApp = async ({
     })();
 
     return {
-      text: removeDatasetCiteText(responseContent.trim(), showCite),
+      text: removeDatasetCiteText(responseContent.trim(), false),
       workflowFailed,
       ...(source === ChatSourceEnum.mcpPublish
         ? { totalPoints: flowUsages.reduce((sum, item) => sum + (item.totalPoints ?? 0), 0) }
@@ -459,9 +456,7 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
     () =>
       MongoApp.find({
         _id: { $in: callableApps.map((app) => app.appId) },
-        type: {
-          $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
-        }
+        type: { $in: McpPublishAppTypes }
       }).lean()
   );
 

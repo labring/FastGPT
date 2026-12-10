@@ -22,6 +22,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { callOutLinkMcpTool, getOutLinkMcpTools } from '@/service/support/outLink/mcp/runtime';
 import { getMcpOutLinkPublicError } from '@/service/support/outLink/mcp/response';
+import { getMcpAuthProxyFromHeaders } from '@/service/support/mcp/auth';
 
 const logger = getLogger(LogCategories.MODULE.MCP.APP);
 
@@ -93,7 +94,10 @@ async function handleMcpRequest(
           },
           bodySchema: OutLinkMcpToolCallBodySchema
         });
-        const text = await callOutLinkMcpTool(body);
+        const text = await callOutLinkMcpTool({
+          ...body,
+          authProxy: getMcpAuthProxyFromHeaders(req.headers)
+        });
         return { content: [{ type: 'text', text }], isError: false };
       } catch (error) {
         const publicError = getMcpOutLinkPublicError(error);

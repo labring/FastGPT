@@ -338,7 +338,10 @@ describe('getMcpServerTools', () => {
 });
 
 describe('callMcpServerTool profiling', () => {
-  const setupToolCall = (workflowRuntimeSummary: Record<string, unknown>) => {
+  const setupToolCall = (
+    workflowRuntimeSummary: Record<string, unknown>,
+    appType = AppTypeEnum.workflow
+  ) => {
     mockMcpKeyFindByKey.mockResolvedValue({
       _id: 'test-mcp-id',
       name: 'test-mcp',
@@ -353,7 +356,7 @@ describe('callMcpServerTool profiling', () => {
       {
         _id: 'test-app',
         name: 'Test App',
-        type: AppTypeEnum.workflow,
+        type: appType,
         teamId: 'test-team',
         tmbId: 'test-tmb'
       }
@@ -383,7 +386,7 @@ describe('callMcpServerTool profiling', () => {
     } as any);
     vi.mocked(finalizeChatRound).mockResolvedValue(undefined as any);
     vi.mocked(dispatchWorkFlow).mockResolvedValue({
-      assistantResponses: [],
+      assistantResponses: [{ text: { content: 'Answer' } }],
       newVariables: {},
       durationSeconds: 1,
       system_memories: {},
@@ -403,17 +406,25 @@ describe('callMcpServerTool profiling', () => {
     expect(profilingMocks.markProfileError).toHaveBeenCalledWith('node failed');
   });
 
-  it('does not mark failures for a successful workflow', async () => {
-    setupToolCall({ hasError: false });
+  it.each([AppTypeEnum.workflow, AppTypeEnum.chatAgent])(
+    'runs a published %s tool without marking success as a failure',
+    async (appType) => {
+      setupToolCall({ hasError: false }, appType);
 
-    await callMcpServerTool({
-      key: 'test-key',
-      toolName: 'test-tool',
-      inputs: { question: 'hi' }
-    } as any);
+      await expect(
+        callMcpServerTool({
+          key: 'test-key',
+          toolName: 'test-tool',
+          inputs: { question: 'hi' }
+        })
+      ).resolves.toBe('Answer');
 
-    expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
-  });
+      expect(MongoApp.find).toHaveBeenCalledWith(
+        expect.objectContaining({ type: { $in: expect.arrayContaining([appType]) } })
+      );
+      expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects tools/list and authProxy tools/call when the MCP publisher is not active', async () => {
     mockMcpKeyFindByKey.mockResolvedValue({

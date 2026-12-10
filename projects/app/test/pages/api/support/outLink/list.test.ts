@@ -10,8 +10,8 @@ import {
 } from '@fastgpt/global/support/outLink/type';
 import { isActiveWechatConnection } from '@fastgpt/service/support/outLink/wechat/utils';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import { createNextHttpContext } from '@test/utils/httpFixture';
 import { handler } from '@/pages/api/support/outLink/list';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -108,6 +108,16 @@ describe('list outlink anonymous access', () => {
 
     expect(result[0].allowAnonymous).toBe(true);
     expect(result[0]).not.toHaveProperty('isShowBrand');
+  });
+
+  it('reports citations as disabled even when an MCP link previously enabled them', async () => {
+    const type = PublishChannelEnum.mcp;
+    const app = { toolName: 'support', description: 'Support', authProxy: true };
+    mocks.listByAppAndType.mockResolvedValue([{ ...baseOutLink, type, showCite: true, app }]);
+
+    const [item] = await invokeList({ appId: id, type });
+    expect(item).toMatchObject({ showCite: false, app });
+    expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
   it('only exposes WeChat binding status to the editor', async () => {

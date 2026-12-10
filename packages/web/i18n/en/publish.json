@@ -83,6 +83,7 @@
   "create_mcp_publish": "Create MCP link",
   "edit_mcp_publish": "Edit MCP link",
   "mcp_tool_config": "Tool configuration",
+  "mcp_auth_proxy_tip": "Allow callers to run tools as a team member through request headers. Only app owners or team owners can enable it.",
   "mcp_tool_name": "Tool name",
   "mcp_tool_name_placeholder": "English name recommended",
   "mcp_tool_description": "Tool description",

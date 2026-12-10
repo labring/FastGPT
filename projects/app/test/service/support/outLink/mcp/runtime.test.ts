@@ -7,6 +7,9 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
+import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -18,11 +21,13 @@ import {
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
 import { OutLinkMcpStreamableErrorSchema } from '@fastgpt/global/openapi/support/outLink/api';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 
@@ -411,6 +416,7 @@ describe('OutLink single-app MCP runtime', () => {
   });
 
   it('calls tool with mcpPublish sources, strips hookUrl during limit check, and records outLink usage', async () => {
+    mocks.loadOutlinkProviderConfig.mockResolvedValueOnce({ ...mockOutLink, showCite: true });
     const result = await callOutLinkMcpTool({
       shareId: 'abcdef0123456789abcdefgh',
       toolName: 'support_ask',
@@ -483,9 +489,32 @@ describe('OutLink single-app MCP runtime', () => {
 
   describe('published MCP over real HTTP transports', () => {
     const ssePathPrefix = '/gateway';
+    const protocols = ['streamable', 'sse'] as const;
     let appServer: HttpServer;
     let sseServer: HttpServer;
     let sseOrigin: string;
+
+    const createTransport = (protocol: (typeof protocols)[number], headers?: HeadersInit) => {
+      if (protocol === 'streamable') {
+        return new StreamableHTTPClientTransport(
+          new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin),
+          { requestInit: { headers } }
+        );
+      }
+
+      return new SSEClientTransport(
+        getOutLinkMcpSseUrl(`${sseOrigin}${ssePathPrefix}`, mockOutLink.shareId),
+        {
+          eventSourceInit: {
+            fetch: (url, init) => {
+              const requestHeaders = new Headers(init?.headers);
+              new Headers(headers).forEach((value, key) => requestHeaders.set(key, value));
+              return fetch(url, { ...init, headers: requestHeaders });
+            }
+          }
+        }
+      );
+    };
 
     beforeAll(async () => {
       // 使用 Next 的实际请求解析器和响应出口，保留 SDK 读取和写入的 Node 流。
@@ -606,69 +635,139 @@ describe('OutLink single-app MCP runtime', () => {
       }
     );
 
-    it.each(['streamable', 'sse'])(
-      'lists and calls tools with safe errors over %s',
+    it.each(protocols)('lists and calls an Agent V2 tool over %s', async (protocol) => {
+      const agent = { ...mockApp, type: AppTypeEnum.chatAgent };
+      mocks.findActiveTeamApp.mockResolvedValue(agent);
+      mocks.authAppByTmbId.mockResolvedValue({ app: agent });
+      mocks.getAppLatestVersion.mockResolvedValue({
+        ...publishedVersion,
+        nodes: [
+          ...publishedVersion.nodes,
+          { nodeId: 'agent', flowNodeType: FlowNodeTypeEnum.agent, inputs: [], outputs: [] }
+        ],
+        edges: [
+          {
+            source: 'start',
+            target: 'agent',
+            sourceHandle: 'start-source-right',
+            targetHandle: 'agent-target-left'
+          }
+        ]
+      });
+      const requestOptions = { timeout: 3000 };
+      const client = new Client({ name: 'outlink-test', version: '1' });
+      const transport = createTransport(protocol);
+
+      try {
+        await expect(client.connect(transport, requestOptions)).resolves.toBeUndefined();
+        await expect(client.listTools(undefined, requestOptions)).resolves.toMatchObject({
+          tools: [{ name: mockOutLink.app.toolName, inputSchema: { required: ['question'] } }]
+        });
+        await expect(
+          client.callTool(
+            { name: mockOutLink.app.toolName, arguments: { question: 42 } },
+            undefined,
+            requestOptions
+          )
+        ).resolves.toMatchObject({ isError: true });
+        expect(mocks.preChatRound).not.toHaveBeenCalled();
+
+        mocks.authOutLinkLimit.mockRejectedValueOnce(new OutLinkLimitError('测试渠道已达上限'));
+        const call = { name: mockOutLink.app.toolName, arguments: { question: 'hello' } };
+        await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+          isError: true,
+          content: [{ type: 'text', text: '测试渠道已达上限' }]
+        });
+        expect(mocks.preChatRound).not.toHaveBeenCalled();
+
+        await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+          isError: false,
+          content: [{ type: 'text', text: 'Answer' }]
+        });
+        expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+          expect.objectContaining({
+            runtimeNodes: expect.arrayContaining([
+              expect.objectContaining({ flowNodeType: FlowNodeTypeEnum.agent })
+            ])
+          })
+        );
+
+        mocks.dispatchWorkFlow.mockResolvedValueOnce({
+          ...workflowResult,
+          workflowRuntimeSummary: { errorCount: 1 }
+        });
+        await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+          isError: true
+        });
+        expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(2);
+        expect(mocks.addOutLinkUsage).toHaveBeenCalledTimes(2);
+        expect(mocks.addOutLinkUsage).toHaveBeenLastCalledWith({
+          shareId: mockOutLink.shareId,
+          totalPoints: 20
+        });
+        expect(mocks.failChatRound).not.toHaveBeenCalled();
+
+        mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('Internal diagnostic'));
+        await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+          isError: true,
+          content: [{ type: 'text', text: 'Internal server error' }]
+        });
+      } finally {
+        await client.close();
+      }
+    });
+
+    it.each(protocols)(
+      'gates MCP proxy calls and uses the proxy member over %s',
       async (protocol) => {
-        const requestOptions = { timeout: 3000 };
+        const member = await MongoTeamMember.create({
+          teamId: mockOutLink.teamId,
+          userId: '68ad85a7463006c963799a04',
+          status: TeamMemberStatusEnum.active
+        });
+        const tmbId = String(member._id);
         const client = new Client({ name: 'outlink-test', version: '1' });
-        const transport =
-          protocol === 'sse'
-            ? new SSEClientTransport(
-                getOutLinkMcpSseUrl(`${sseOrigin}${ssePathPrefix}`, mockOutLink.shareId)
-              )
-            : new StreamableHTTPClientTransport(
-                new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin)
-              );
+        const transport = createTransport(protocol, { [McpAuthProxyHeader.tmbId]: tmbId });
+        const options = { timeout: 3000 };
+        const call = { name: mockOutLink.app.toolName, arguments: { question: 'hello' } };
 
         try {
-          await expect(client.connect(transport, requestOptions)).resolves.toBeUndefined();
-          await expect(client.listTools(undefined, requestOptions)).resolves.toMatchObject({
-            tools: [{ name: mockOutLink.app.toolName, inputSchema: { required: ['question'] } }]
+          await client.connect(transport, options);
+          await expect(client.callTool(call, undefined, options)).resolves.toMatchObject({
+            isError: true
           });
-          await expect(
-            client.callTool(
-              { name: mockOutLink.app.toolName, arguments: { question: 42 } },
-              undefined,
-              requestOptions
-            )
-          ).resolves.toMatchObject({ isError: true });
-          expect(mocks.preChatRound).not.toHaveBeenCalled();
+          expect(mocks.authAppByTmbId).not.toHaveBeenCalled();
 
-          mocks.authOutLinkLimit.mockRejectedValueOnce(new OutLinkLimitError('测试渠道已达上限'));
-          const call = { name: mockOutLink.app.toolName, arguments: { question: 'hello' } };
-          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
-            isError: true,
-            content: [{ type: 'text', text: '测试渠道已达上限' }]
+          mocks.loadOutlinkProviderConfig.mockResolvedValue({
+            ...mockOutLink,
+            app: { ...mockOutLink.app, authProxy: true }
+          });
+          mocks.authAppByTmbId.mockRejectedValueOnce(AppErrEnum.unAuthApp);
+          await expect(client.callTool(call, undefined, options)).resolves.toMatchObject({
+            isError: true
           });
           expect(mocks.preChatRound).not.toHaveBeenCalled();
 
-          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+          await expect(client.callTool(call, undefined, options)).resolves.toMatchObject({
             isError: false,
             content: [{ type: 'text', text: 'Answer' }]
           });
-
-          mocks.dispatchWorkFlow.mockResolvedValueOnce({
-            ...workflowResult,
-            workflowRuntimeSummary: { errorCount: 1 }
+          expect(mocks.authAppByTmbId).toHaveBeenLastCalledWith({
+            tmbId,
+            appId: mockOutLink.appId,
+            per: ReadPermissionVal
           });
-          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
-            isError: true
-          });
-          expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(2);
-          expect(mocks.addOutLinkUsage).toHaveBeenCalledTimes(2);
-          expect(mocks.addOutLinkUsage).toHaveBeenLastCalledWith({
-            shareId: mockOutLink.shareId,
-            totalPoints: 20
-          });
-          expect(mocks.failChatRound).not.toHaveBeenCalled();
-
-          mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('Internal diagnostic'));
-          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
-            isError: true,
-            content: [{ type: 'text', text: 'Internal server error' }]
-          });
+          expect(mocks.getRunningUserInfoByTmbId).toHaveBeenCalledWith(tmbId);
+          expect(mocks.preChatRound).toHaveBeenCalledWith(expect.objectContaining({ tmbId }));
+          expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+            expect.objectContaining({
+              uid: tmbId,
+              runningUserInfo: expect.objectContaining({ hasVerifiedMember: false })
+            })
+          );
         } finally {
           await client.close();
+          await MongoTeamMember.deleteOne({ _id: member._id });
         }
       }
     );

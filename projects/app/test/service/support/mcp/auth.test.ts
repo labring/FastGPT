@@ -3,6 +3,7 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getMcpAuthProxyFromHeaders, resolveMcpEffectiveTmbId } from '@/service/support/mcp/auth';
 
 vi.mock('@fastgpt/service/support/user/schema', () => ({
@@ -53,6 +54,12 @@ describe('MCP auth proxy', () => {
     ).resolves.toBe('publisher-tmb-id');
 
     expect(MongoTeamMember.findOne).not.toHaveBeenCalled();
+  });
+
+  it('classifies malformed proxy headers as request input errors', () => {
+    expect(() => getMcpAuthProxyFromHeaders({ [McpAuthProxyHeader.tmbId]: 'invalid' })).toThrow(
+      ApiRequestInputParseError
+    );
   });
 
   it('rejects proxy identity when the publisher did not enable authProxy', async () => {

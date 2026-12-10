@@ -83,6 +83,7 @@
   "create_mcp_publish": "MCP yayını oluştur",
   "edit_mcp_publish": "MCP yayınını düzenle",
   "mcp_tool_config": "Araç yapılandırması",
+  "mcp_auth_proxy_tip": "Çağıranın istek başlığı üzerinden ekip üyesi kimliğiyle araçları çalıştırmasına izin verir. Yalnızca uygulama sahibi veya ekip sahibi açabilir.",
   "mcp_tool_name": "Araç adı",
   "mcp_tool_name_placeholder": "İngilizce ad önerilir",
   "mcp_tool_description": "Araç açıklaması",

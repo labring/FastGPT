@@ -8,6 +8,7 @@ import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { assertCanEnableOutLinkMcpAuthProxy } from '@/service/support/mcp/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -69,6 +70,15 @@ export async function handler(
     }
     mcpToolPatch = parsedApp.data;
   }
+  const authProxy = mcpToolPatch?.authProxy;
+  if (authProxy) {
+    await assertCanEnableOutLinkMcpAuthProxy({
+      tmbId,
+      teamId,
+      isAppOwner: logApp.permission.isOwner
+    });
+  }
+
   const repo = injectRepo(OutLinkRepoToken);
   const updated = await (async () => {
     if (isMcpLink) {
@@ -112,7 +122,8 @@ export async function handler(
     params: {
       appName: logApp.name,
       channelName: outLink.name,
-      appType: getI18nAppType(logApp.type)
+      appType: getI18nAppType(logApp.type),
+      ...(authProxy !== undefined && { authProxy })
     }
   });
   return shareId;

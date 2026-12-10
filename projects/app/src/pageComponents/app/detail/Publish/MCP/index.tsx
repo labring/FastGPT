@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import {
   Box,
   Button,
@@ -6,8 +6,6 @@ import {
   HStack,
   IconButton,
   Input,
-  ModalBody,
-  ModalFooter,
   Switch,
   Table,
   Tbody,
@@ -19,10 +17,11 @@ import {
 } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
+import { useContextSelector } from 'use-context-selector';
 import dayjs from 'dayjs';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import ModalV2 from '@fastgpt/web/components/v2/common/MyModal';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
@@ -46,7 +45,9 @@ import {
   putShareChat
 } from '@/web/support/outLink/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import { useUserStore } from '@/web/support/user/useUserStore';
 import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
+import { AppContext } from '../../context';
 import { formatOutLinkUsagePoints } from '../utils';
 
 type McpOutLinkItem = OutLinkSchemaType<McpOutLinkAppType>;
@@ -54,7 +55,6 @@ type McpOutLinkItem = OutLinkSchemaType<McpOutLinkAppType>;
 type McpOutLinkFormValues = {
   _id?: string;
   name: string;
-  showCite: boolean;
   limit: {
     expiredTime?: Date | null;
     QPM: number;
@@ -118,14 +118,14 @@ const MCP = ({
   const defaultFormValues = useMemo<McpOutLinkFormValues>(
     () => ({
       name: '',
-      showCite: false,
       limit: {
         QPM: 100,
         maxUsagePoints: -1
       },
       app: {
         toolName: appName.trim().slice(0, 100),
-        description: appIntro.trim().slice(0, 2000)
+        description: appIntro.trim().slice(0, 2000),
+        authProxy: false
       }
     }),
     [appName, appIntro]
@@ -238,7 +238,6 @@ const MCP = ({
                               setEditLinkData({
                                 _id: item._id,
                                 name: item.name,
-                                showCite: Boolean(item.showCite),
                                 limit: {
                                   expiredTime: item.limit?.expiredTime,
                                   QPM: item.limit?.QPM ?? 100,
@@ -246,7 +245,8 @@ const MCP = ({
                                 },
                                 app: {
                                   toolName: item.app?.toolName || '',
-                                  description: item.app?.description || ''
+                                  description: item.app?.description || '',
+                                  authProxy: item.app?.authProxy ?? false
                                 }
                               })
                           },
@@ -315,6 +315,11 @@ function EditMcpModal({
 }) {
   const { feConfigs } = useSystemStore();
   const { t } = useSafeTranslation();
+  const isAppOwner = useContextSelector(AppContext, (v) => v.appDetail.permission.isOwner);
+  const appTeamId = useContextSelector(AppContext, (v) => v.appDetail.teamId);
+  const isTeamOwner = useUserStore(
+    (v) => !!v.userInfo?.permission.isOwner && v.userInfo.team?.teamId === appTeamId
+  );
   const {
     register,
     setValue,
@@ -325,8 +330,10 @@ function EditMcpModal({
     defaultValues: defaultData
   });
 
-  const showCite = useWatch({ control, name: 'showCite' });
+  const authProxy = useWatch({ control, name: 'app.authProxy' });
+  const authProxyLabelId = useId();
   const outLinkId = defaultData._id;
+  const title = outLinkId ? t('publish:edit_mcp_publish') : t('publish:create_mcp_publish');
 
   const { runAsync: onclickCreate, loading: creating } = useRequest(
     async (data: McpOutLinkFormValues) =>
@@ -334,7 +341,6 @@ function EditMcpModal({
         appId,
         type: PublishChannelEnum.mcp,
         name: data.name.trim(),
-        showCite: data.showCite,
         limit: {
           QPM: data.limit.QPM,
           maxUsagePoints: data.limit.maxUsagePoints,
@@ -342,7 +348,8 @@ function EditMcpModal({
         },
         app: {
           toolName: data.app.toolName.trim(),
-          description: data.app.description.trim()
+          description: data.app.description.trim(),
+          authProxy: data.app.authProxy
         }
       }),
     {
@@ -356,7 +363,6 @@ function EditMcpModal({
       putShareChat({
         _id: data._id,
         ...(dirtyFields.name ? { name: data.name.trim() } : {}),
-        ...(dirtyFields.showCite ? { showCite: data.showCite } : {}),
         ...(dirtyFields.limit
           ? {
               limit: {
@@ -372,7 +378,10 @@ function EditMcpModal({
           ? {
               app: {
                 ...(dirtyFields.app.toolName ? { toolName: data.app.toolName.trim() } : {}),
-                ...(dirtyFields.app.description ? { description: data.app.description.trim() } : {})
+                ...(dirtyFields.app.description
+                  ? { description: data.app.description.trim() }
+                  : {}),
+                ...(dirtyFields.app.authProxy ? { authProxy: data.app.authProxy } : {})
               }
             }
           : {})
@@ -384,23 +393,30 @@ function EditMcpModal({
   );
 
   return (
-    <MyModal
-      isOpen={true}
-      iconSrc="mcp"
-      title={outLinkId ? t('publish:edit_mcp_publish') : t('publish:create_mcp_publish')}
-      maxW={['90vw', '740px']}
-      w={'100%'}
-      h={['90vh', 'auto']}
+    <ModalV2
+      title={title}
+      aria-label={title}
+      size="lg"
       onClose={onClose}
+      footer={
+        <>
+          <Button variant={'whiteBase'} onClick={onClose}>
+            {t('common:Close')}
+          </Button>
+          <Button
+            isLoading={creating || updating}
+            isDisabled={!!outLinkId && !isDirty}
+            onClick={handleSubmit((data) =>
+              outLinkId ? onclickUpdate({ ...data, _id: outLinkId }) : onclickCreate(data)
+            )}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
     >
-      <ModalBody
-        p={6}
-        display={['block', 'flex']}
-        flex={['1 0 0', 'auto']}
-        overflow={'auto'}
-        gap={4}
-      >
-        <Box pr={[0, 4]} flex={1} borderRight={['0px', '1px']} borderColor={['', 'myGray.150']}>
+      <Flex direction={['column', 'row']} gap={[6, 4]}>
+        <Box pr={[0, 4]} flex={1} minW={0} borderRightWidth={[0, '1px']} borderColor={'myGray.150'}>
           <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.600'}>
             {t('publish:basic_info')}
           </Box>
@@ -469,9 +485,23 @@ function EditMcpModal({
               </Flex>
             </>
           )}
+          <Flex alignItems={'center'} mt={4} justify={'space-between'}>
+            <Flex alignItems={'center'}>
+              <FormLabel id={authProxyLabelId} mb={0}>
+                {t('dashboard_mcp:auth_proxy')}
+              </FormLabel>
+              <QuestionTip ml={1} label={t('publish:mcp_auth_proxy_tip')} />
+            </Flex>
+            <Switch
+              {...register('app.authProxy')}
+              aria-labelledby={authProxyLabelId}
+              isChecked={authProxy ?? false}
+              isDisabled={!isAppOwner && !isTeamOwner && !defaultData.app.authProxy}
+            />
+          </Flex>
         </Box>
 
-        <Box flex={1} pt={[6, 0]}>
+        <Box flex={1} minW={0}>
           <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.600'}>
             {t('publish:mcp_tool_config')}
           </Box>
@@ -501,36 +531,15 @@ function EditMcpModal({
               })}
             />
           </Box>
-          <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
-            <Flex alignItems={'center'}>
-              <FormLabel>{t('common:support.outlink.share.Response Quote')}</FormLabel>
-              <QuestionTip ml={1} label={t('common:support.outlink.share.Response Quote tips')} />
-            </Flex>
-            <Switch {...register('showCite')} isChecked={showCite} />
-          </Flex>
         </Box>
-      </ModalBody>
-
-      <ModalFooter>
-        <Button variant={'whiteBase'} mr={3} onClick={onClose}>
-          {t('common:Close')}
-        </Button>
-        <Button
-          isLoading={creating || updating}
-          isDisabled={!!outLinkId && !isDirty}
-          onClick={handleSubmit((data) =>
-            outLinkId ? onclickUpdate({ ...data, _id: outLinkId }) : onclickCreate(data)
-          )}
-        >
-          {t('common:Confirm')}
-        </Button>
-      </ModalFooter>
-    </MyModal>
+      </Flex>
+    </ModalV2>
   );
 }
 
 function McpUsageModal({ link, onClose }: { link: McpOutLinkItem; onClose: () => void }) {
   const { t } = useSafeTranslation();
+  const title = t('publish:mcp_usage_way');
   const { feConfigs } = useSystemStore();
   const [linkWay, setLinkWay] = useState<LinkWay>('http');
   const sseBaseUrl = stripUrlTrailingSlash(feConfigs?.mcpServerProxyEndpoint);
@@ -546,52 +555,50 @@ function McpUsageModal({ link, onClose }: { link: McpOutLinkItem; onClose: () =>
   });
 
   return (
-    <MyModal iconSrc="key" isOpen title={t('publish:mcp_usage_way')} onClose={onClose}>
-      <ModalBody>
-        <Flex>
-          <LightRowTabs<LinkWay>
-            m={'auto'}
-            w={'100%'}
-            list={[
-              { label: 'Streamable HTTP', value: 'http' },
-              ...(sseBaseUrl ? [{ label: 'SSE', value: 'sse' as const }] : [])
-            ]}
-            value={currentLinkWay}
-            onChange={setLinkWay}
-          />
-        </Flex>
-        <Box mt={4}>
-          <FormLabel>{t('dashboard_mcp:mcp_endpoints')}</FormLabel>
-          <HStack mt={0.5} bg={'myGray.50'} px={2} py={1} borderRadius={'md'} fontSize={'sm'}>
-            <Box userSelect={'all'} flex={'1 0 0'} whiteSpace={'pre-wrap'} wordBreak={'break-all'}>
-              {url}
-            </Box>
-            <CopyBox value={url}>
+    <ModalV2 title={title} aria-label={title} size="md" onClose={onClose}>
+      <Flex>
+        <LightRowTabs<LinkWay>
+          m={'auto'}
+          w={'100%'}
+          list={[
+            { label: 'Streamable HTTP', value: 'http' },
+            ...(sseBaseUrl ? [{ label: 'SSE', value: 'sse' as const }] : [])
+          ]}
+          value={currentLinkWay}
+          onChange={setLinkWay}
+        />
+      </Flex>
+      <Box mt={4}>
+        <FormLabel>{t('dashboard_mcp:mcp_endpoints')}</FormLabel>
+        <HStack mt={0.5} bg={'myGray.50'} px={2} py={1} borderRadius={'md'} fontSize={'sm'}>
+          <Box userSelect={'all'} flex={'1 0 0'} whiteSpace={'pre-wrap'} wordBreak={'break-all'}>
+            {url}
+          </Box>
+          <CopyBox value={url}>
+            <MyIconButton icon="copy" />
+          </CopyBox>
+        </HStack>
+      </Box>
+      <Box mt={4}>
+        <Box borderRadius={'md'} bg={'myGray.100'} overflow={'hidden'} fontSize={'sm'}>
+          <Flex
+            p={3}
+            bg={'myWhite.500'}
+            border={'base'}
+            borderTopLeftRadius={'md'}
+            borderTopRightRadius={'md'}
+          >
+            <Box flex={1}>{t('dashboard_mcp:mcp_json_config')}</Box>
+            <CopyBox value={jsonConfig}>
               <MyIconButton icon="copy" />
             </CopyBox>
-          </HStack>
-        </Box>
-        <Box mt={4}>
-          <Box borderRadius={'md'} bg={'myGray.100'} overflow={'hidden'} fontSize={'sm'}>
-            <Flex
-              p={3}
-              bg={'myWhite.500'}
-              border={'base'}
-              borderTopLeftRadius={'md'}
-              borderTopRightRadius={'md'}
-            >
-              <Box flex={1}>{t('dashboard_mcp:mcp_json_config')}</Box>
-              <CopyBox value={jsonConfig}>
-                <MyIconButton icon="copy" />
-              </CopyBox>
-            </Flex>
-            <Box whiteSpace={'pre-wrap'} wordBreak={'break-all'} p={3} overflowX={'auto'}>
-              {jsonConfig}
-            </Box>
+          </Flex>
+          <Box whiteSpace={'pre-wrap'} wordBreak={'break-all'} p={3} overflowX={'auto'}>
+            {jsonConfig}
           </Box>
         </Box>
-      </ModalBody>
-    </MyModal>
+      </Box>
+    </ModalV2>
   );
 }
 

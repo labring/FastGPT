@@ -1,12 +1,13 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum, McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
 import { validateToolInputValue } from '@fastgpt/global/core/app/tool/runtime';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import type { McpAuthProxyType } from '@fastgpt/global/openapi/support/mcpServer/api';
 import type { OutLinkMcpToolCallBodyType } from '@fastgpt/global/openapi/support/outLink/api';
-import { McpOutLinkAppTypes, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { McpOutLinkAppSchema } from '@fastgpt/global/support/outLink/type';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
@@ -21,6 +22,7 @@ import { addOutLinkUsage } from '@fastgpt/service/support/outLink/tools';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { loadOutlinkProviderConfig } from '@fastgpt/service/support/permission/publish/authLink';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { resolveMcpEffectiveTmbId } from '../../mcp/auth';
 import {
   assertMcpTeamUsable,
   getMcpAppVersion,
@@ -45,7 +47,7 @@ const getInputSchema = ({
 };
 
 const assertOutLinkApp = (app: AppSchemaType | null, teamId: string): AppSchemaType => {
-  if (!app || String(app.teamId) !== teamId || !McpOutLinkAppTypes.includes(app.type)) {
+  if (!app || String(app.teamId) !== teamId || !McpPublishAppTypes.includes(app.type)) {
     throw OutLinkErrEnum.linkUnInvalid;
   }
   return app;
@@ -90,22 +92,28 @@ export const getOutLinkMcpTools = async (shareId: string): Promise<Tool[]> => {
   ];
 };
 
-/** 每次重新校验发布者的应用权限，再按正式版本执行和累计渠道用量。 */
+/** 每次校验有效运行成员的应用权限，再按正式版本执行和累计渠道用量。 */
 export const callOutLinkMcpTool = async ({
   shareId,
   toolName,
-  inputs
-}: OutLinkMcpToolCallBodyType): Promise<string> => {
+  inputs,
+  authProxy
+}: OutLinkMcpToolCallBodyType & { authProxy?: McpAuthProxyType }): Promise<string> => {
   const outLink = await loadMcpOutLink(shareId);
 
   if (toolName !== outLink.app.toolName) throw CommonErrEnum.missingParams;
   setProfileMeta({ toolName: outLink.app.toolName });
 
-  const tmbId = String(outLink.tmbId);
   const teamId = String(outLink.teamId);
   const appId = String(outLink.appId);
+  const effectiveTmbId = await profileStage({ event: 'identity.resolve' }, () =>
+    resolveMcpEffectiveTmbId({
+      mcp: { teamId, tmbId: String(outLink.tmbId), authProxy: outLink.app.authProxy === true },
+      authProxy
+    })
+  );
   const { app: authorizedApp } = await profileStage({ event: 'app.auth', params: { appId } }, () =>
-    authAppByTmbId({ tmbId, appId, per: ReadPermissionVal })
+    authAppByTmbId({ tmbId: effectiveTmbId, appId, per: ReadPermissionVal })
   );
   const app = assertOutLinkApp(authorizedApp, teamId);
   const version = await getMcpAppVersion(app);
@@ -135,10 +143,9 @@ export const callOutLinkMcpTool = async ({
     app,
     version,
     inputs,
-    effectiveTmbId: tmbId,
+    effectiveTmbId,
     publishSource: { type: ChatSourceEnum.mcpPublish, id: String(outLink._id) },
-    sourceName: outLink.name,
-    showCite: outLink.showCite
+    sourceName: outLink.name
   });
   if (totalPoints !== undefined) {
     await addOutLinkUsage({ shareId: outLink.shareId, totalPoints });

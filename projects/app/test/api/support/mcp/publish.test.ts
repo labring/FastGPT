@@ -58,13 +58,13 @@ describe('support/mcp publish management', () => {
     expect(result.data[0].authProxy).toBe(false);
   });
 
-  it('allows a team owner to publish MCP with authProxy enabled', async () => {
+  it('allows a team owner to publish and list an Agent V2 tool with authProxy enabled', async () => {
     const { owner } = await getFakeUsers(1);
     const app = await MongoApp.create({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'owner app',
-      type: AppTypeEnum.simple
+      type: AppTypeEnum.chatAgent
     });
 
     const result = await Call(createHandler, {
@@ -88,9 +88,18 @@ describe('support/mcp publish management', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    expect(
-      createdList.find((item) => item.name === 'owner proxy mcp' && item.authProxy === true)
-    ).toBeDefined();
+    const created = createdList.find((item) => item.name === 'owner proxy mcp');
+    if (!created) throw new Error('Expected the Agent V2 MCP publication');
+    expect(created.authProxy).toBe(true);
+
+    const tools = await Call(toolListHandler, { query: { key: created.key } });
+    expect(tools.code).toBe(200);
+    expect(tools.data).toEqual([
+      expect.objectContaining({
+        name: 'owner_tool',
+        inputSchema: expect.objectContaining({ required: ['question'] })
+      })
+    ]);
   });
 
   it('rejects authProxy when a non-owner publishes MCP', async () => {

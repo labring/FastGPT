@@ -52,13 +52,14 @@ const OutLinkAppConfigSchema = z
   .optional()
   .meta({
     ...OpenObjectOpenApiMeta,
-    description: '第三方平台配置。微信渠道的连接配置由服务端维护，编辑时忽略此字段。'
+    description:
+      '渠道专用配置。MCP 渠道可按字段更新 toolName、description 和 authProxy，仅应用所有者或团队 Owner 可开启身份代理。微信渠道的连接配置由服务端维护，编辑时忽略此字段。'
   });
 
 export const OutLinkEditSchema = z.object({
   _id: ObjectIdSchema.optional().meta({ description: '发布渠道 ID，更新时必填' }),
   name: z.string().min(1).meta({ example: '公开访问链接', description: '发布渠道名称' }),
-  showCite: z.boolean().optional().meta({ description: '是否显示引用' }),
+  showCite: z.boolean().optional().meta({ description: '是否显示引用，MCP 渠道忽略此字段' }),
   showRunningStatus: z.boolean().optional().meta({ description: '是否显示运行状态' }),
   showSkillReferences: z.boolean().optional().meta({ description: '是否显示技能引用' }),
   showFullText: z.boolean().optional().meta({ description: '是否显示全文' }),
@@ -92,7 +93,9 @@ export const OutLinkSchema = z.object({
   usagePoints: z.number().optional().default(0).meta({ description: '累计使用积分' }),
   lastTime: z.coerce.date().optional().meta({ description: '最后使用时间' }),
   type: PublishChannelReadSchema.meta({ description: '发布渠道类型' }),
-  showCite: z.boolean().optional().default(false).meta({ description: '是否显示引用' }),
+  showCite: z.boolean().optional().default(false).meta({
+    description: '是否显示引用，MCP 渠道固定关闭'
+  }),
   showRunningStatus: z
     .boolean()
     .optional()
@@ -261,13 +264,13 @@ export const OutLinkCreateBodySchema = z.discriminatedUnion('type', [
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
     type: z.literal(PublishChannelEnum.share).meta({ description: '分享链接' })
   }),
-  OutLinkEditSchema.pick({ name: true, showCite: true }).extend({
+  OutLinkEditSchema.pick({ name: true }).extend({
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
     type: z.literal(PublishChannelEnum.mcp).meta({ description: '应用内单应用 MCP 发布' }),
     limit: OutLinkLimitSchema.omit({ hookUrl: true }).optional().meta({
       description: '发布渠道访问限制配置（不含身份验证）'
     }),
-    app: McpOutLinkAppSchema.meta({ description: '单应用 MCP 工具名称与描述' })
+    app: McpOutLinkAppSchema.meta({ description: '单应用 MCP 工具与调用身份配置' })
   }),
   OutLinkEditSchema.omit({ _id: true, app: true }).extend({
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),

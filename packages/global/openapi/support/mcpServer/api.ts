@@ -1,6 +1,7 @@
 import { requiredAlternatives } from '../../../common/zod/openapi';
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { McpAuthProxyHeader } from '../../../support/mcp/type';
 
 /* ============================================================================
  * 公共 Schema
@@ -219,3 +220,8 @@ export const McpAuthProxySchema = z
   })
   .meta(requiredAlternatives([['username'], ['tmbId']]));
 export type McpAuthProxyType = z.infer<typeof McpAuthProxySchema>;
+
+export const McpAuthProxyHeadersSchema = z.object({
+  [McpAuthProxyHeader.username]: McpAuthProxySchema.shape.username,
+  [McpAuthProxyHeader.tmbId]: McpAuthProxySchema.shape.tmbId
+});

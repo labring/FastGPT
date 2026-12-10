@@ -83,6 +83,7 @@
   "create_mcp_publish": "创建 MCP 发布",
   "edit_mcp_publish": "编辑 MCP 发布",
   "mcp_tool_config": "工具配置",
+  "mcp_auth_proxy_tip": "允许调用方通过请求头代理团队成员身份执行工具。仅应用所有者或团队owner可开启。",
   "mcp_tool_name": "工具名",
   "mcp_tool_name_placeholder": "建议使用英文名",
   "mcp_tool_description": "工具描述",
