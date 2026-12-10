@@ -46,6 +46,7 @@ import {
   postAdminDeleteModerationPlugin,
   postAdminRestoreModerationPlugin
 } from '@/web/core/plugin/admin/moderation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   MarketplaceOfficialSource,
   MarketplaceCommunitySource,
@@ -763,7 +764,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const displayTools: ToolCardItemType[] = useMemo(() => {
     return (
       tools
-        ?.map((tool) => {
+        ?.flatMap((tool) => {
+          // 跳过当前版本无法识别的未知插件类型，防止将其误当作 tool 触发安装、卸载或详情请求。
+          if (tool.type === UNKNOWN_ENUM_VALUE) {
+            return [];
+          }
           const toolId = tool.toolId || tool.pluginId;
           const targetType = tool.type ?? activeTab;
           const installedTool =
@@ -780,25 +785,27 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               })
             : false;
 
-          return {
-            id: toolId,
-            name: selectPluginText(tool.name, i18n.language),
-            description: selectPluginText(tool.description, i18n.language),
-            icon: tool.icon,
-            author: tool.author || '',
-            tags: tool.tags?.map((tag: string) => {
-              const currentTag = allTags.find((t) => t.tagId === tag);
-              return parseI18nString(currentTag?.tagName || '', i18n.language) || '';
-            }),
-            installed: isInstalled,
-            update,
-            version: tool.version,
-            etag: tool.etag,
-            source: tool.source,
-            associatedPluginId: installedTool?.systemToolId,
-            downloadCount: tool.downloadCount,
-            type: tool.type
-          };
+          return [
+            {
+              id: toolId,
+              name: selectPluginText(tool.name, i18n.language),
+              description: selectPluginText(tool.description, i18n.language),
+              icon: tool.icon,
+              author: tool.author || '',
+              tags: tool.tags?.map((tag: string) => {
+                const currentTag = allTags.find((t) => t.tagId === tag);
+                return parseI18nString(currentTag?.tagName || '', i18n.language) || '';
+              }),
+              installed: isInstalled,
+              update,
+              version: tool.version,
+              etag: tool.etag,
+              source: tool.source,
+              associatedPluginId: installedTool?.systemToolId,
+              downloadCount: tool.downloadCount,
+              type: tool.type
+            }
+          ];
         })
         ?.filter((tool) => {
           if (!installedFilter) return true; // 未开启过滤,显示所有
@@ -1428,8 +1435,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           isLoading={installingOrDeletingToolIds.has(selectedTool.id)}
           mode="admin"
           showActionButton={!selectedTool.installed}
-          // TODO：这里复用 plugin 的类型，可以去掉 ts-ignore
-          //@ts-ignore
           onFetchDetail={async (toolId: string, version?: string) =>
             await getMarketplaceToolDetail({ toolId, version, type: selectedTool.type })
           }
@@ -1450,7 +1455,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           isBatchUpdating={isBatchUpdating}
           singleUpdatingToolIds={updatingToolIds}
           deletingToolIds={installingOrDeletingToolIds}
-          //@ts-ignore
           onFetchDetail={async (toolId: string, version?: string) => {
             const current = updatableTools.find((t) => t.id === toolId);
             return await getMarketplaceToolDetail({ toolId, version, type: current?.type });

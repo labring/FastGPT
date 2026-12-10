@@ -270,7 +270,7 @@ export function createAuthService({
             setAsCurrent: input.noSwitch !== true
           });
           assertValid();
-          await configRepo.write(nextConfig);
+          await configRepo.write(nextConfig, { replaceProfiles: [profileName] });
           return { backend, nextProfile, nextConfig };
         }
       });
@@ -373,7 +373,7 @@ export function createAuthService({
               };
             })();
             assertValid();
-            await configRepo.write(nextConfig);
+            await configRepo.write(nextConfig, { replaceProfiles: [profileName] });
           }
 
           return {

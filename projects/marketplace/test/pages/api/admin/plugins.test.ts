@@ -211,6 +211,15 @@ describe('admin marketplace endpoints', () => {
     await handler(invalidTypeCtx.req, invalidTypeCtx.res);
     expect(invalidTypeCtx.res.statusCode).toBe(400);
 
+    const unknownTypeCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'future-a', type: 'unknown' }
+    });
+    await handler(unknownTypeCtx.req, unknownTypeCtx.res);
+    expect(unknownTypeCtx.res.statusCode).toBe(400);
+    expect(adminDataMocks.getAdminPluginDetail).not.toHaveBeenCalled();
+
     adminDataMocks.getAdminPluginDetail.mockResolvedValue(null);
     const missingCtx = createNextHttpContext({
       method: 'GET',

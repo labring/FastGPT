@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -901,5 +901,78 @@ describe('CLI auth command integration', () => {
     const parsedErr = JSON.parse(res.stderr);
     expect(parsedErr.command).toBe('whoami');
     expect(res.stderr).not.toContain(rawSecret);
+  });
+
+  it('preserves future profile unknown auth fields on disk during auth switch and config set while rejecting unknown auth on use', async () => {
+    const configDir = await makeConfigDir();
+    const configPath = join(configDir, 'config.json');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        currentProfile: 'future',
+        profiles: {
+          future: {
+            baseUrl: 'https://cloud.fastgpt.in/api',
+            authType: 'oauth2',
+            apiKeyType: 'team',
+            storageMode: 'vault',
+            updatedAt: 2000
+          },
+          local: {
+            baseUrl: 'http://localhost:3000/api',
+            authType: 'token',
+            storageMode: 'file',
+            updatedAt: 1000
+          }
+        }
+      }),
+      'utf8'
+    );
+
+    const switchRes = await execCli({ argv: ['auth', 'switch', 'local'], configDir });
+    expect(switchRes.exitCode).toBe(0);
+
+    const rawAfterSwitch = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterSwitch.currentProfile).toBe('local');
+    expect(rawAfterSwitch.profiles.future).toMatchObject({
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault',
+      updatedAt: 2000
+    });
+
+    const whoamiFuture = await execCli({
+      argv: ['whoami', '--profile', 'future', '--format', 'json'],
+      configDir
+    });
+    expect(whoamiFuture.exitCode).toBe(3);
+    expect(JSON.parse(whoamiFuture.stderr).error.code).toBe('AUTH_REQUIRED');
+
+    const updateUrlRes = await execCli({
+      argv: ['config', 'set', 'baseUrl', 'https://updated.fastgpt.in/api', '--profile', 'future'],
+      configDir
+    });
+    expect(updateUrlRes.exitCode).toBe(0);
+
+    const rawAfterConfigSet = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterConfigSet.profiles.future).toMatchObject({
+      baseUrl: 'https://updated.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault'
+    });
+
+    const logoutFutureRes = await execCli({
+      argv: ['logout', '--profile', 'future'],
+      configDir
+    });
+    expect(logoutFutureRes.exitCode).toBe(0);
+
+    const rawAfterLogout = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterLogout.profiles.future.authType).toBeUndefined();
+    expect(rawAfterLogout.profiles.future.apiKeyType).toBeUndefined();
+    expect(rawAfterLogout.profiles.future.storageMode).toBeUndefined();
   });
 });

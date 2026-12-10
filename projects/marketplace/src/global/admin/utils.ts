@@ -1,5 +1,5 @@
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import type { AdminPluginType } from './type';
+import type { MarketplacePluginTypeRead } from '@fastgpt/global/core/plugin/marketplace/type';
 
 export { isPlainRecord };
 
@@ -12,6 +12,6 @@ export const getPluginDownloadStatKey = ({
   type,
   pluginId
 }: {
-  type: AdminPluginType;
+  type: MarketplacePluginTypeRead;
   pluginId: string;
 }) => `${type}:${pluginId}`;

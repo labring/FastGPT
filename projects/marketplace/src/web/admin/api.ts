@@ -1,3 +1,4 @@
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import {
   DeleteMarketplacePkgResponseSchema,
@@ -9,7 +10,6 @@ import {
   AdminPluginsListResponseSchema,
   AdminRefreshResponseSchema,
   type AdminPluginDetailResponse,
-  type AdminPluginType,
   type AdminPluginsListResponse,
   type AdminRefreshResponse
 } from '@/global/admin/type';
@@ -138,7 +138,7 @@ export const fetchAdminPluginDetail = async ({
   token: string;
   basePath?: string;
   pluginId: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   version?: string;
   signal?: AbortSignal;
 }): Promise<AdminPluginDetailResponse> => {
@@ -170,7 +170,7 @@ export const deleteAdminPluginVersion = async ({
   pluginId: string;
   version: string;
   source: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   etag?: string;
   signal?: AbortSignal;
 }): Promise<DeleteMarketplacePkgResponseType> =>

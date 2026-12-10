@@ -1,13 +1,9 @@
 import z from 'zod';
-import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PluginTextSchema } from '@fastgpt/global/core/plugin/type';
 import {
-  MARKETPLACE_PLUGIN_TYPES,
+  MarketplacePluginTypeReadSchema,
   MarketplacePluginTypeStrictSchema
-} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
-
-export const AdminPluginTypeSchema = fallbackEnum(MARKETPLACE_PLUGIN_TYPES, 'tool');
-export type AdminPluginType = z.infer<typeof AdminPluginTypeSchema>;
+} from '@fastgpt/global/core/plugin/marketplace/type';
 
 export const AdminDownloadDailyPointSchema = z.object({
   date: z.string(),
@@ -27,7 +23,7 @@ export type AdminPluginVersionSummary = z.infer<typeof AdminPluginVersionSummary
 
 export const AdminPluginListItemSchema = z.object({
   pluginId: z.string(),
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   source: z.string(),
   sources: z.array(z.string()),
   latestVersion: z.string(),
@@ -84,7 +80,7 @@ export const AdminPluginDetailQuerySchema = z.object({
 export type AdminPluginDetailQuery = z.infer<typeof AdminPluginDetailQuerySchema>;
 
 export const AdminPluginManifestDetailSchema = z.object({
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   pluginId: z.string(),
   version: z.string(),
   etag: z.string(),
@@ -111,7 +107,7 @@ export type AdminPluginDownloadsDetail = z.infer<typeof AdminPluginDownloadsDeta
 
 export const AdminPluginDetailResponseSchema = z.object({
   pluginId: z.string(),
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   latestVersion: z.string(),
   selectedVersion: z.string(),
   versions: z.array(AdminPluginVersionSummarySchema),

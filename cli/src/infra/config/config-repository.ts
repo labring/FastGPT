@@ -50,12 +50,130 @@ export type ConfigLoadResult = {
   warnings: string[];
 };
 
+export type ConfigWriteOptions = {
+  /** 显式整体替换的 Profile 名称列表（如 login 重认证或 logout 清理凭据），不再回填磁盘上的未知降级字段。 */
+  replaceProfiles?: readonly string[];
+};
+
 export type ConfigRepository = {
   getConfigDir: () => string;
   getConfigPath: () => string;
   read: () => Promise<ConfigLoadResult>;
-  write: (config: CliConfigFile) => Promise<string>;
+  write: (config: CliConfigFile, options?: ConfigWriteOptions) => Promise<string>;
 };
+
+const PROFILE_SCHEMA_KEYS = Object.keys(CliProfileConfigSchema.shape) as Array<
+  keyof CliProfileConfig
+>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getErrnoCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    return typeof error.code === 'string' ? error.code : undefined;
+  }
+  return undefined;
+}
+
+async function readRawConfigObject(
+  configPath: string
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const raw = await readFile(configPath, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainRecord(parsed) ? parsed : undefined;
+  } catch (error) {
+    if (getErrnoCode(error) === 'ENOENT' || error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/**
+ * 局部写回单个 Profile 时与磁盘原始 JSON 合并：
+ * - 保留当前版本不认识的扩展字段；
+ * - 对读取阶段被 `optionalFallbackEnum` 降级为 `undefined` 的字段（如未来 CLI 的 authType/apiKeyType/storageMode），
+ *   只要本次写入未提供新值，就原样保留磁盘原值，避免切 Profile 或改其他字段时静默擦除。
+ */
+function mergeProfileWithDiskRaw({
+  rawProfile,
+  nextProfile
+}: {
+  rawProfile: Record<string, unknown>;
+  nextProfile: CliProfileConfig;
+}): Record<string, unknown> {
+  const diskParsed = CliProfileConfigSchema.safeParse(rawProfile);
+  if (!diskParsed.success) {
+    return nextProfile;
+  }
+
+  const merged: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(rawProfile)) {
+    if (!(key in CliProfileConfigSchema.shape)) {
+      merged[key] = value;
+    }
+  }
+
+  for (const key of PROFILE_SCHEMA_KEYS) {
+    const nextValue = nextProfile[key];
+    if (nextValue !== undefined) {
+      merged[key] = nextValue;
+      continue;
+    }
+
+    if (
+      diskParsed.data[key] === undefined &&
+      Object.hasOwn(rawProfile, key) &&
+      rawProfile[key] !== undefined
+    ) {
+      merged[key] = rawProfile[key];
+    }
+  }
+
+  return merged;
+}
+
+function mergeConfigWithDiskRaw({
+  rawDisk,
+  nextConfig,
+  replaceProfiles
+}: {
+  rawDisk: Record<string, unknown> | undefined;
+  nextConfig: CliConfigFile;
+  replaceProfiles?: readonly string[];
+}): Record<string, unknown> {
+  const preservedTopLevel: Record<string, unknown> = {};
+  if (rawDisk) {
+    for (const [key, value] of Object.entries(rawDisk)) {
+      if (!(key in CliConfigFileSchema.shape)) {
+        preservedTopLevel[key] = value;
+      }
+    }
+  }
+
+  const replaceSet = new Set(replaceProfiles ?? []);
+  const rawProfiles = rawDisk && isPlainRecord(rawDisk.profiles) ? rawDisk.profiles : {};
+  const mergedProfiles: Record<string, unknown> = {};
+
+  for (const [profileName, nextProfile] of Object.entries(nextConfig.profiles)) {
+    const rawProfile = rawProfiles[profileName];
+    mergedProfiles[profileName] =
+      !replaceSet.has(profileName) && isPlainRecord(rawProfile)
+        ? mergeProfileWithDiskRaw({ rawProfile, nextProfile })
+        : nextProfile;
+  }
+
+  return {
+    ...preservedTopLevel,
+    schemaVersion: nextConfig.schemaVersion,
+    currentProfile: nextConfig.currentProfile,
+    profiles: mergedProfiles
+  };
+}
 
 /**
  * 解析配置目录，支持 `FASTGPT_CONFIG_DIR` 覆盖，默认遵循 XDG / Windows APPDATA 规范。
@@ -151,10 +269,16 @@ export function createFileConfigRepository({ configDir }: { configDir: string })
         throw error;
       }
     },
-    write: async (config) => {
+    write: async (config, options) => {
       await ensureSecureDir(configDir);
       const validated = CliConfigFileSchema.parse(config);
-      await writeSecureJsonFile(configPath, validated);
+      const rawDisk = await readRawConfigObject(configPath);
+      const serialized = mergeConfigWithDiskRaw({
+        rawDisk,
+        nextConfig: validated,
+        replaceProfiles: options?.replaceProfiles
+      });
+      await writeSecureJsonFile(configPath, serialized);
       return configPath;
     }
   };

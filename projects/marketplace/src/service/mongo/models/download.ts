@@ -3,7 +3,7 @@ import z from 'zod';
 import {
   MARKETPLACE_PLUGIN_TYPES,
   MarketplacePluginTypeStrictSchema
-} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import { getMongoModel } from '..';
 import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
 

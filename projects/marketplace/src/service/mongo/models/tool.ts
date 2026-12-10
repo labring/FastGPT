@@ -4,9 +4,11 @@ import { getMongoModel } from '..';
 import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
 import {
   MARKETPLACE_PLUGIN_TYPES,
-  MarketplaceOfficialSource,
-  MarketplacePkgSourceSchema,
   MarketplacePluginTypeStrictSchema
+} from '@fastgpt/global/core/plugin/marketplace/type';
+import {
+  MarketplaceOfficialSource,
+  MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { I18nStringSchema } from '@fastgpt/global/common/i18n/type';
 import { MarketplaceRevisionCleanupZodSchema } from './revisionCleanup';

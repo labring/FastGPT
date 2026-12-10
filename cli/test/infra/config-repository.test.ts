@@ -96,4 +96,92 @@ describe('FileConfigRepository', () => {
       storageMode: undefined
     });
   });
+
+  it('preserves untouched degraded profile enums and unknown fields on disk across partial writes while honoring replaceProfiles and explicit clears', async () => {
+    const dir = await makeTempDir();
+    const repo = createFileConfigRepository({ configDir: dir });
+    await writeFile(
+      repo.getConfigPath(),
+      JSON.stringify({
+        schemaVersion: 1,
+        futureTopFlag: 'keep',
+        currentProfile: 'future',
+        profiles: {
+          future: {
+            baseUrl: 'https://cloud.fastgpt.in/api',
+            authType: 'oauth2',
+            apiKeyType: 'team',
+            storageMode: 'vault',
+            futureProfileMeta: { region: 'cn' },
+            updatedAt: 2000
+          },
+          local: {
+            baseUrl: 'http://localhost:3000/api',
+            authType: 'token',
+            refreshRetryAt: 5000,
+            updatedAt: 1000
+          }
+        }
+      }),
+      'utf8'
+    );
+
+    const { config } = await repo.read();
+    await repo.write({
+      ...config,
+      currentProfile: 'local',
+      profiles: {
+        ...config.profiles,
+        local: {
+          ...config.profiles.local,
+          refreshRetryAt: undefined
+        }
+      }
+    });
+
+    const rawAfterSwitch = JSON.parse(await readFile(repo.getConfigPath(), 'utf8'));
+    expect(rawAfterSwitch).toMatchObject({
+      schemaVersion: 1,
+      futureTopFlag: 'keep',
+      currentProfile: 'local',
+      profiles: {
+        future: {
+          baseUrl: 'https://cloud.fastgpt.in/api',
+          authType: 'oauth2',
+          apiKeyType: 'team',
+          storageMode: 'vault',
+          futureProfileMeta: { region: 'cn' },
+          updatedAt: 2000
+        },
+        local: {
+          baseUrl: 'http://localhost:3000/api',
+          authType: 'token',
+          updatedAt: 1000
+        }
+      }
+    });
+    expect(rawAfterSwitch.profiles.local.refreshRetryAt).toBeUndefined();
+
+    // Explicit replaceProfiles clears degraded auth fields (e.g. logout / re-login on future profile)
+    await repo.write(
+      {
+        ...config,
+        currentProfile: 'local',
+        profiles: {
+          ...config.profiles,
+          future: {
+            baseUrl: 'https://cloud.fastgpt.in/api',
+            updatedAt: 3000
+          }
+        }
+      },
+      { replaceProfiles: ['future'] }
+    );
+
+    const rawAfterReplace = JSON.parse(await readFile(repo.getConfigPath(), 'utf8'));
+    expect(rawAfterReplace.profiles.future).toEqual({
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      updatedAt: 3000
+    });
+  });
 });

@@ -4,15 +4,15 @@ import { Box, Button, Code, Flex, ModalBody, ModalFooter, Text, VStack } from '@
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { MarketplaceCommunitySource } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
-import type { AdminPluginType } from '@/global/admin/type';
 
 export type DeleteVersionTarget = {
   pluginId: string;
   pluginName: string;
   version: string;
   source: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   etag?: string;
   totalVersions: number;
   isLatest: boolean;

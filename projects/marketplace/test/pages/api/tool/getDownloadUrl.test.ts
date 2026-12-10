@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dataMocks = vi.hoisted(() => ({
@@ -216,17 +217,20 @@ describe('/api/tool/getDownloadUrl', () => {
 
   it('rejects explicit invalid type with 400 without querying tools or counting downloads', async () => {
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
-    const res = createResponse();
-    await handler(
-      {
-        method: 'GET',
-        query: { toolId: 'tool-a', type: 'invalid-type' },
-        body: ''
-      } as any,
-      res as any
-    );
+    const { req, res } = createNextHttpContext({
+      method: 'GET',
+      url: '/api/tool/getDownloadUrl',
+      query: { toolId: 'tool-a', type: 'invalid-type' },
+      body: ''
+    });
+    await handler(req, res);
 
     expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 400
+      })
+    );
     expect(dataMocks.getToolList).not.toHaveBeenCalled();
     expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
   });

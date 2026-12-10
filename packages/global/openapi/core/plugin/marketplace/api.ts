@@ -1,15 +1,15 @@
 import z from 'zod';
 import { IntSchema } from '../../../../common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../../common/zod/enum';
+import { optionalFallbackEnum } from '../../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import { PluginTextSchema, PluginToolTagSchema } from '../../../../core/plugin/type';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  MarketplacePluginTypeReadSchema,
+  MarketplacePluginTypeStrictSchema
+} from '../../../../core/plugin/marketplace/type';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { PluginPermissionListSchema } from '../../../../sdk/fastgpt-plugin';
-
-export const MARKETPLACE_PLUGIN_TYPES = ['tool', 'moderation'] as const;
-export const MarketplacePluginTypeStrictSchema = strictEnum(MARKETPLACE_PLUGIN_TYPES, {
-  reason: '精确插件定位与删除操作入参强校验，拒绝无效 type 防止误查、误统计或误删错误插件类型'
-});
 
 export const MarketplaceOfficialSource = 'official';
 export const MarketplaceCommunitySource = 'community';
@@ -59,7 +59,7 @@ export const MarketplaceToolDetailChildSchema = MarketplaceToolChildSchema.exten
 export type MarketplaceToolDetailChildType = z.infer<typeof MarketplaceToolDetailChildSchema>;
 
 export const MarketplaceToolBaseSchema = z.object({
-  type: fallbackEnum(MARKETPLACE_PLUGIN_TYPES, 'tool').meta({
+  type: MarketplacePluginTypeReadSchema.meta({
     example: 'tool',
     description: '插件类型'
   }),

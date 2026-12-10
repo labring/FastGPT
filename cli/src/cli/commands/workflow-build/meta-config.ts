@@ -1,8 +1,4 @@
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
-import {
-  VariableInputEnum,
-  WorkflowIOValueTypeEnum
-} from '@fastgpt/global/core/workflow/constants';
+import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { CliArgumentError } from '../../../shared/errors';
 import type { CliCommandSpec } from '../../pipeline';
 import {
@@ -13,17 +9,15 @@ import {
   countActiveValueOptions,
   extractValueInput,
   optionalNonEmptyOption,
+  optionalWorkflowValueTypeOption,
   requireNonEmptyOption,
+  requireWorkflowValueTypeOption,
   resolveWorkflowDir,
   resolveWorkflowLocale
 } from '../shared/workflow-options';
 
 const VARIABLE_TYPE_VALUES = [...Object.values(VariableInputEnum), 'external'] as const;
 const VARIABLE_TYPE_SET = new Set<string>(VARIABLE_TYPE_VALUES);
-const VALUE_TYPE_SET = new Set<string>(Object.values(WorkflowIOValueTypeEnum));
-const WorkflowIOValueTypeSchema = strictEnum(WorkflowIOValueTypeEnum, {
-  reason: 'CLI 写操作 --value-type 参数严格校验并收窄枚举类型'
-});
 const TIME_GRANULARITY_SET = new Set<string>(['day', 'hour', 'minute', 'second']);
 
 const VARIABLE_CONFIG_OPTIONS = [
@@ -338,14 +332,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
         if (!key && !label) {
           throw new CliArgumentError('Either --key or --label is required.');
         }
-        const valueType = requireNonEmptyOption({
-          options,
-          key: 'valueType',
-          flagName: '--value-type'
-        });
-        if (!VALUE_TYPE_SET.has(valueType)) {
-          throw new CliArgumentError(`Invalid --value-type "${valueType}".`);
-        }
+        const valueType = requireWorkflowValueTypeOption(options);
         const varType = optionalNonEmptyOption(options, 'type');
         if (varType !== undefined && !VARIABLE_TYPE_SET.has(varType)) {
           throw new CliArgumentError(`Invalid --type "${varType}".`);
@@ -359,7 +346,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: WorkflowIOValueTypeSchema.parse(valueType),
+          valueType,
           type: varType,
           label,
           description: typeof options.description === 'string' ? options.description : undefined,
@@ -439,10 +426,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
         if (countActiveValueOptions(options) > 1) {
           throw new CliArgumentError('Value options are mutually exclusive.');
         }
-        const valueType = optionalNonEmptyOption(options, 'valueType');
-        if (valueType !== undefined && !VALUE_TYPE_SET.has(valueType)) {
-          throw new CliArgumentError(`Invalid --value-type "${valueType}".`);
-        }
+        const valueType = optionalWorkflowValueTypeOption(options);
         const varType = optionalNonEmptyOption(options, 'type');
         if (varType !== undefined && !VARIABLE_TYPE_SET.has(varType)) {
           throw new CliArgumentError(`Invalid --type "${varType}".`);
@@ -475,7 +459,7 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: valueType ? WorkflowIOValueTypeSchema.parse(valueType) : undefined,
+          valueType,
           type: varType,
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,

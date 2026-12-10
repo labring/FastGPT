@@ -1,3 +1,4 @@
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AdminApiError,
@@ -7,6 +8,10 @@ import {
   fetchAdminToolTags,
   refreshAdminCache
 } from '../../../src/web/admin/api';
+import {
+  buildAdminLatestDeleteTarget,
+  buildAdminPluginDetailTarget
+} from '../../../src/web/admin/utils';
 
 describe('admin web api client', () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -261,6 +266,123 @@ describe('admin web api client', () => {
       },
       body: undefined,
       signal: controller.signal
+    });
+  });
+
+  it('parses unknown plugin types as unknown and blocks detail/delete target creation instead of coercing to tool', async () => {
+    const payload = {
+      summary: {
+        totalPlugins: 2,
+        toolCount: 1,
+        moderationCount: 0,
+        totalVersions: 2,
+        officialVersionCount: 2,
+        communityVersionCount: 0,
+        otherVersionCount: 0,
+        totalDownloads: 10,
+        downloads7d: 2,
+        downloads30d: 5,
+        dailyDownloads: []
+      },
+      list: [
+        {
+          pluginId: 'future-plugin',
+          type: 'future',
+          source: 'official',
+          sources: ['official'],
+          latestVersion: '1.0.0',
+          etag: 'etag-future',
+          versionCount: 1,
+          versions: [
+            {
+              version: '1.0.0',
+              etag: 'etag-future',
+              source: 'official',
+              createTime: '2026-05-01T00:00:00.000Z',
+              updateTime: '2026-05-01T00:00:00.000Z'
+            }
+          ],
+          name: { en: 'Future Plugin' },
+          description: { en: 'Introduced in newer server' },
+          icon: '',
+          tags: [],
+          isToolset: false,
+          childCount: 0,
+          hasSecret: false,
+          permission: [],
+          size: 512,
+          downloadCount: 3,
+          downloads7d: 1,
+          downloads30d: 2,
+          downloadUrl: 'https://cdn.example.com/future-plugin-1.0.0.pkg',
+          createTime: '2026-05-01T00:00:00.000Z',
+          updateTime: '2026-05-01T00:00:00.000Z'
+        },
+        {
+          pluginId: 'tool-a',
+          type: 'tool',
+          source: 'official',
+          sources: ['official'],
+          latestVersion: '1.0.0',
+          etag: 'etag-tool',
+          versionCount: 1,
+          versions: [
+            {
+              version: '1.0.0',
+              etag: 'etag-tool',
+              source: 'official',
+              createTime: '2026-05-01T00:00:00.000Z',
+              updateTime: '2026-05-01T00:00:00.000Z'
+            }
+          ],
+          name: { en: 'Tool A' },
+          description: { en: 'Regular tool' },
+          icon: '',
+          tags: [],
+          isToolset: false,
+          childCount: 0,
+          hasSecret: false,
+          permission: [],
+          size: 1024,
+          downloadCount: 7,
+          downloads7d: 1,
+          downloads30d: 3,
+          downloadUrl: 'https://cdn.example.com/tool-a-1.0.0.pkg',
+          createTime: '2026-05-01T00:00:00.000Z',
+          updateTime: '2026-05-01T00:00:00.000Z'
+        }
+      ],
+      generatedAt: '2026-05-03T00:00:00.000Z'
+    };
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 200, data: payload }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    );
+
+    const result = await fetchAdminPlugins({ token: 'secret-token' });
+    const [futureItem, toolItem] = result.list;
+
+    expect(futureItem.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(buildAdminPluginDetailTarget({ item: futureItem })).toBeNull();
+    expect(
+      buildAdminLatestDeleteTarget({ item: futureItem, pluginName: 'Future Plugin' })
+    ).toBeNull();
+
+    expect(toolItem.type).toBe('tool');
+    expect(buildAdminPluginDetailTarget({ item: toolItem })).toEqual({
+      pluginId: 'tool-a',
+      type: 'tool',
+      version: '1.0.0'
+    });
+    expect(buildAdminLatestDeleteTarget({ item: toolItem, pluginName: 'Tool A' })).toMatchObject({
+      pluginId: 'tool-a',
+      type: 'tool',
+      version: '1.0.0',
+      source: 'official',
+      etag: 'etag-tool'
     });
   });
 });
