@@ -1,5 +1,4 @@
-import type { HydratedDocument } from 'mongoose';
-import type { UserModelSchema } from '@fastgpt/global/support/user/type';
+import type { UserLoginDTO } from '@fastgpt/dal/db/repos/user/repo.type';
 import type {
   PasswordVerificationPurpose,
   VerificationTtlPreset,
@@ -11,7 +10,7 @@ import type {
   VerificationConsumeParams
 } from '../../../../tmpData/verification';
 
-export type PasswordVerificationUser = HydratedDocument<UserModelSchema>;
+export type PasswordVerificationUser = UserLoginDTO;
 
 export type { PasswordVerificationPurpose } from '@fastgpt/global/support/user/account/verification/type';
 

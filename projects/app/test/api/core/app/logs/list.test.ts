@@ -25,10 +25,10 @@ import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberCollectionName,
@@ -95,9 +95,11 @@ describe('logs list API - errorFilter', () => {
 
   beforeEach(async () => {
     // Create test user
-    const user = await MongoUser.create({
-      username: 'test-user-logs-list',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user-logs-list',
+        password: 'test-password'
+      }
     });
     testUserId = String(user._id);
 
@@ -636,9 +638,11 @@ describe('logs list API - errorFilter', () => {
     const now = new Date();
 
     // Create another team member
-    const user2 = await MongoUser.create({
-      username: 'test-user-2',
-      password: 'test-password'
+    const user2 = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user-2',
+        password: 'test-password'
+      }
     });
     const teamMember2 = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -804,9 +808,12 @@ describe('logs list API - errorFilter', () => {
   });
 
   it('does not expose members outside the app team and keeps former share members visible', async () => {
-    const foreignUser = await MongoUser.create({
-      username: 'foreign-user-logs-list',
-      password: 'test-password'
+    const userRepo = injectRepo(UserRepoToken);
+    const foreignUser = await userRepo.create({
+      data: {
+        username: 'foreign-user-logs-list',
+        password: 'test-password'
+      }
     });
     const foreignTeam = await MongoTeam.create({
       name: 'Foreign Team Logs List',
@@ -827,9 +834,11 @@ describe('logs list API - errorFilter', () => {
         createTime: new Date()
       }
     });
-    const inactiveUser = await MongoUser.create({
-      username: 'inactive-user-logs-list',
-      password: 'test-password'
+    const inactiveUser = await userRepo.create({
+      data: {
+        username: 'inactive-user-logs-list',
+        password: 'test-password'
+      }
     });
     const inactiveMember = await teamMemberRepo.create({
       data: {
@@ -895,9 +904,11 @@ describe('logs list API - errorFilter', () => {
   });
 
   it('uses the source-member fallback for a share visitor with a missing name', async () => {
-    const visitor = await MongoUser.create({
-      username: 'nameless-share-visitor',
-      password: 'test-password'
+    const visitor = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'nameless-share-visitor',
+        password: 'test-password'
+      }
     });
     const visitorMember = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -945,9 +956,11 @@ describe('logs list API - errorFilter', () => {
     ).toEqual(expect.objectContaining({ name: 'unknown', status: 'active' }));
   });
   it('keeps API authorizer independent of customUid and excludes foreign authorizers', async () => {
-    const foreignUser = await MongoUser.create({
-      username: 'foreign-authorizer',
-      password: 'password'
+    const foreignUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'foreign-authorizer',
+        password: 'password'
+      }
     });
     const foreignTeam = await MongoTeam.create({ name: 'Foreign', ownerId: foreignUser._id });
     const foreign = await injectRepo(TeamMemberRepoToken).create({

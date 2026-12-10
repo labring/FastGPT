@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   LEGACY_TEAM_MEMBER_WAITING_STATUS,
   type TeamMemberDTO,
@@ -39,7 +40,6 @@ import {
   formatTeamAccountCancellationSummary,
   getActiveAccountCancellationsByTeamIds
 } from '../account/cancellation';
-import { MongoUser } from '../schema';
 import { getUserFallbackTeam } from './fallback';
 import { buildTeamMemberNameSortKey } from './sortKey';
 import { MongoTeam } from './teamSchema';
@@ -77,9 +77,10 @@ async function buildTeamTmbItem(
         session
       }),
     () =>
-      MongoUser.findById(tmb.userId, 'username')
-        .session(session ?? null)
-        .lean()
+      injectRepo(UserRepoToken).findUsernameById({
+        id: tmb.userId,
+        tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+      })
   ]);
 
   const role = roleResult ?? TeamDefaultRoleVal;
@@ -435,18 +436,17 @@ export async function ensureRootTeamMember({
  * 当 root 用户并非该团队真实所有者时，排除其跨团队代管产生的 JIT 成员记录，避免占用租户席位。
  */
 export async function countEffectiveTeamMembers(teamId: string): Promise<number> {
-  const [team, rootUser] = await Promise.all([
+  const [team, rootUserId] = await Promise.all([
     MongoTeam.findById(teamId, 'ownerId').lean(),
-    MongoUser.findOne({ username: 'root' }, '_id').lean()
+    injectRepo(UserRepoToken).findIdByUsername({ username: 'root' })
   ]);
 
-  const shouldExcludeRoot =
-    Boolean(rootUser?._id) && String(team?.ownerId) !== String(rootUser?._id);
+  const shouldExcludeRoot = Boolean(rootUserId) && String(team?.ownerId) !== rootUserId;
 
   return injectRepo(TeamMemberRepoToken).countByTeam({
     teamId: String(teamId),
     statuses: [...effectiveTeamMemberStatuses],
-    ...(shouldExcludeRoot ? { excludeUserId: String(rootUser!._id) } : {})
+    ...(shouldExcludeRoot && rootUserId ? { excludeUserId: rootUserId } : {})
   });
 }
 
@@ -459,16 +459,15 @@ export async function getForeignRootMemberInfo(teamId: string): Promise<{
   rootTmbId?: string;
   rootStatus?: string;
 } | null> {
-  const [team, rootUser] = await Promise.all([
+  const [team, rootUserId] = await Promise.all([
     MongoTeam.findById(teamId, 'ownerId').lean(),
-    MongoUser.findOne({ username: 'root' }, '_id').lean()
+    injectRepo(UserRepoToken).findIdByUsername({ username: 'root' })
   ]);
 
-  if (!rootUser?._id || String(team?.ownerId) === String(rootUser._id)) {
+  if (!rootUserId || String(team?.ownerId) === rootUserId) {
     return null;
   }
 
-  const rootUserId = String(rootUser._id);
   const rootTmb = await injectRepo(TeamMemberRepoToken).findStatusByTeamAndUser({
     teamId: String(teamId),
     userId: rootUserId
@@ -495,10 +494,10 @@ export async function assertTargetMemberNotRoot({
   const validUserIds = userIds.filter((id) => isValidEntityId(String(id))).map(normalizeEntityId);
   if (validTmbIds.length === 0 && validUserIds.length === 0) return;
 
-  const rootUser = await MongoUser.findOne({ username: 'root' }, '_id').lean();
-  if (!rootUser?._id) return;
+  const rootUserId = await injectRepo(UserRepoToken).findIdByUsername({ username: 'root' });
+  if (!rootUserId) return;
 
-  const rootUserIdStr = normalizeEntityId(String(rootUser._id));
+  const rootUserIdStr = normalizeEntityId(rootUserId);
   if (validUserIds.some((uid) => uid === rootUserIdStr)) {
     return Promise.reject(TeamErrEnum.unPermission);
   }

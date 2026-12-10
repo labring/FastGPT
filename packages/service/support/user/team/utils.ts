@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   LEGACY_TEAM_MEMBER_WAITING_STATUS,
   type TeamMemberAuditDisplayDTO,
@@ -16,7 +17,6 @@ import type {
 } from '@fastgpt/global/support/user/team/constant';
 import type { Types, ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
-import { MongoUser } from '../schema';
 import { MongoTeam } from './teamSchema';
 
 export type TeamMemberMapEntry = {
@@ -166,7 +166,7 @@ export async function getRunningUserInfoByTmbId(tmbId: string) {
 
   const [team, user] = await Promise.all([
     MongoTeam.findById(tmb.teamId, 'name openaiAccount externalWorkflowVariables').lean(),
-    MongoUser.findById(tmb.userId, 'username contact timezone').lean()
+    injectRepo(UserRepoToken).findRunningInfoById({ id: tmb.userId })
   ]);
   if (!team || !user) return Promise.reject(TeamErrEnum.notUser);
 
@@ -177,7 +177,7 @@ export async function getRunningUserInfoByTmbId(tmbId: string) {
     contact: user.contact || '',
     teamId: tmb.teamId,
     tmbId: tmb._id,
-    timezone: user.timezone,
+    timezone: user.timezone ?? 'Asia/Shanghai',
     externalProvider: {
       openaiAccount: team.openaiAccount,
       externalWorkflowVariables: team.externalWorkflowVariables
@@ -193,12 +193,12 @@ export async function getUserChatInfo(tmbId: string) {
 
   const [team, user] = await Promise.all([
     MongoTeam.findById(tmb.teamId, 'openaiAccount externalWorkflowVariables').lean(),
-    MongoUser.findById(tmb.userId, 'timezone').lean()
+    injectRepo(UserRepoToken).findTimezoneById({ id: tmb.userId })
   ]);
   if (!team || !user) return Promise.reject(TeamErrEnum.notUser);
 
   return {
-    timezone: user.timezone,
+    timezone: user.timezone ?? 'Asia/Shanghai',
     externalProvider: {
       openaiAccount: team.openaiAccount,
       externalWorkflowVariables: team.externalWorkflowVariables

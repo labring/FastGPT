@@ -11,8 +11,8 @@ import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { Types } from 'mongoose';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   TeamMemberCollectionName,
@@ -97,11 +97,12 @@ describe('openapi auth', () => {
     await injectRepo(OpenApiRepoToken).findByApiKey({ apiKey: '' });
     const openApiModel = connectionMongo.connection.models[OPEN_API_COLLECTION_NAME];
     updateApiKeyUsedTimeSpy = vi.spyOn(openApiModel, 'updateOne');
-    const owner = await MongoUser.findOneAndUpdate(
-      { username: 'openapi-auth-default-owner' },
-      { $setOnInsert: { username: 'openapi-auth-default-owner', password: 'password' } },
-      { upsert: true, new: true }
-    );
+    const userRepo = injectRepo(UserRepoToken);
+    const owner =
+      (await userRepo.findByUsername({ username: 'openapi-auth-default-owner' })) ??
+      (await userRepo.create({
+        data: { username: 'openapi-auth-default-owner', password: 'password' }
+      }));
     await MongoTeam.findOneAndUpdate(
       { _id: teamId },
       { $set: { ownerId: owner._id, name: 'openapi default team', deleteTime: null } },
@@ -112,7 +113,7 @@ describe('openapi auth', () => {
       {
         $set: {
           teamId: new Types.ObjectId(teamId),
-          userId: owner._id,
+          userId: new Types.ObjectId(owner._id),
           status: TeamMemberStatusEnum.active
         }
       },
@@ -185,7 +186,9 @@ describe('openapi auth', () => {
   });
 
   it('Bearer apiKey-appId 用真实 key 查库并返回 parsedAppId', async () => {
-    const user = await MongoUser.create({ username: 'api-key-user', password: 'password' });
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: 'api-key-user', password: 'password' }
+    });
     const team = await MongoTeam.create({ name: 'API Key team', ownerId: user._id });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -223,13 +226,18 @@ describe('openapi auth', () => {
   it.each([AccountCancellationStatus.pending, AccountCancellationStatus.finalizing])(
     'API Key 会拦截成员本人处于 %s 的请求',
     async (status) => {
-      const owner = await MongoUser.create({
-        username: `api-key-member-cancellation-owner-${new Types.ObjectId()}`,
-        password: 'password'
+      const userRepo = injectRepo(UserRepoToken);
+      const owner = await userRepo.create({
+        data: {
+          username: `api-key-member-cancellation-owner-${new Types.ObjectId()}`,
+          password: 'password'
+        }
       });
-      const user = await MongoUser.create({
-        username: `api-key-member-cancellation-user-${new Types.ObjectId()}`,
-        password: 'password'
+      const user = await userRepo.create({
+        data: {
+          username: `api-key-member-cancellation-user-${new Types.ObjectId()}`,
+          password: 'password'
+        }
       });
       const team = await MongoTeam.create({
         name: `API Key member cancellation ${status}`,
@@ -265,13 +273,18 @@ describe('openapi auth', () => {
   it.each([AccountCancellationStatus.pending, AccountCancellationStatus.finalizing])(
     'API Key 会拦截团队 owner 处于 %s 的请求',
     async (status) => {
-      const owner = await MongoUser.create({
-        username: `api-key-owner-cancellation-${new Types.ObjectId()}`,
-        password: 'password'
+      const userRepo = injectRepo(UserRepoToken);
+      const owner = await userRepo.create({
+        data: {
+          username: `api-key-owner-cancellation-${new Types.ObjectId()}`,
+          password: 'password'
+        }
       });
-      const user = await MongoUser.create({
-        username: `api-key-owner-cancellation-member-${new Types.ObjectId()}`,
-        password: 'password'
+      const user = await userRepo.create({
+        data: {
+          username: `api-key-owner-cancellation-member-${new Types.ObjectId()}`,
+          password: 'password'
+        }
       });
       const team = await MongoTeam.create({
         name: `API Key owner cancellation ${status}`,
@@ -399,7 +412,9 @@ describe('openapi auth', () => {
 
   const createMemberWithKeys = async (status: TeamMemberStatusEnum) => {
     const suffix = `${status}-${new Types.ObjectId()}`;
-    const user = await MongoUser.create({ username: `api-key-${suffix}`, password: 'password' });
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `api-key-${suffix}`, password: 'password' }
+    });
     const team = await MongoTeam.create({ name: `Team ${suffix}`, ownerId: user._id });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: { teamId: String(team._id), userId: String(user._id), status }

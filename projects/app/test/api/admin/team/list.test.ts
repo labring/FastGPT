@@ -3,6 +3,7 @@ import * as listTeamsApi from '@/pages/api/admin/team/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
@@ -11,7 +12,6 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Call } from '@test/utils/request';
@@ -29,10 +29,12 @@ describe('GET /api/admin/team/list', () => {
   let normalTmb: any;
 
   beforeEach(async () => {
-    [rootUser, normalUser] = await MongoUser.create([
-      { username: 'root', password: 'password', status: UserStatusEnum.active },
-      { username: 'bob', password: 'password', status: UserStatusEnum.active }
-    ]);
+    [rootUser, normalUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        { username: 'root', password: 'password', status: UserStatusEnum.active },
+        { username: 'bob', password: 'password', status: UserStatusEnum.active }
+      ]
+    });
 
     rootTeam = await MongoTeam.create({
       name: 'Root Base Team',

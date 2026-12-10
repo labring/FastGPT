@@ -15,9 +15,9 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
@@ -219,10 +219,10 @@ describe('getWhoamiDetail', () => {
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
-    await MongoUser.updateOne(
-      { _id: owner.userId },
-      { $set: { status: UserStatusEnum.forbidden } }
-    );
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: owner.userId,
+      data: { status: UserStatusEnum.forbidden }
+    });
     await expect(
       getWhoamiDetail({
         certificate: {

@@ -5,8 +5,8 @@ import Redis from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -93,9 +93,11 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     configureDalRuntime({ dialect: 'mongo', mainWriteUrl: uri });
     await connectionMongo.connect(uri, { serverSelectionTimeoutMS: 5000, maxPoolSize: 5 });
     global.systemInstanceConfig = resolveSystemInstanceConfig();
-    const user = await MongoUser.create({
-      username: `session-${runId}`,
-      status: UserStatusEnum.active
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: `session-${runId}`,
+        status: UserStatusEnum.active
+      }
     });
     const team = await MongoTeam.create({ name: `session-${runId}`, ownerId: user._id });
     const member = await injectRepo(TeamMemberRepoToken).create({
@@ -196,7 +198,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     if (connectionMongo.connection.readyState === 1) {
       await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId });
       await MongoTeam.deleteMany({ _id: teamId });
-      await MongoUser.deleteMany({ _id: userId });
+      await connectionMongo.connection
+        .collection('users')
+        .deleteMany({ _id: new Types.ObjectId(userId) });
       await injectRepo(OpenApiRepoToken).deleteByTeam({ teamId });
       await closeDbRuntime();
       await connectionMongo.disconnect();
@@ -206,7 +210,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
 
   beforeEach(async () => {
     await delUserAllSession(userId);
-    await MongoUser.updateOne({ _id: userId }, { status: UserStatusEnum.active });
+    await injectRepo(UserRepoToken).updateStatusByIds({
+      ids: [userId],
+      status: UserStatusEnum.active
+    });
   });
 
   it('recovers without Access, writes two fixed HttpOnly cookies, and revokes via Refresh-only logout', async () => {
@@ -342,7 +349,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
 
   it('refuses renewal after the real account is disabled and invalidates its existing Access', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    await MongoUser.updateOne({ _id: userId }, { status: UserStatusEnum.forbidden });
+    await injectRepo(UserRepoToken).updateStatusByIds({
+      ids: [userId],
+      status: UserStatusEnum.forbidden
+    });
     const renewed = await request('/refresh', {
       method: 'POST',
       body: '{}',

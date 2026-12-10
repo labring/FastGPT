@@ -4,13 +4,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as tokenLoginApi from '@/pages/api/support/user/account/tokenLogin';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
@@ -24,10 +24,13 @@ describe('tokenLogin API', () => {
   let testTmb: any;
 
   beforeEach(async () => {
-    testUser = await MongoUser.create({
-      username: 'testuser',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const userRepo = injectRepo(UserRepoToken);
+    testUser = await userRepo.create({
+      data: {
+        username: 'testuser',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     testTeam = await MongoTeam.create({
       name: 'Test Team',
@@ -42,8 +45,9 @@ describe('tokenLogin API', () => {
         role: TeamMemberRoleEnum.owner
       }
     });
-    await MongoUser.findByIdAndUpdate(testUser._id, {
-      lastLoginTmbId: testTmb._id
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { lastLoginTmbId: String(testTmb._id) }
     });
     vi.clearAllMocks();
   });
@@ -71,7 +75,10 @@ describe('tokenLogin API', () => {
     const oldSystemEnv = getSystemInstanceConfig().proEnv.ssoUrl;
     const oldHandler = global.getSsoConfiguredHandler;
     try {
-      await MongoUser.updateOne({ _id: testUser._id }, { username: 'tenant-user' });
+      await injectRepo(UserRepoToken).updateProfileById({
+        id: testUser._id,
+        data: { username: 'tenant-user' }
+      });
       getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
       getSystemInstanceConfig().proEnv.ssoUrl = '';
       global.getSsoConfiguredHandler = () => true;
@@ -109,7 +116,10 @@ describe('tokenLogin API', () => {
 
   it('should return user detail when user and team notification contacts are null', async () => {
     await Promise.all([
-      MongoUser.findByIdAndUpdate(testUser._id, { contact: null }),
+      injectRepo(UserRepoToken).updateProfileById({
+        id: testUser._id,
+        data: { contact: null }
+      }),
       MongoTeam.findByIdAndUpdate(testTeam._id, { notificationAccount: null })
     ]);
 
@@ -129,7 +139,9 @@ describe('tokenLogin API', () => {
   });
 
   it('falls back to en when stored user language is unrecognized', async () => {
-    await MongoUser.collection.updateOne({ _id: testUser._id }, { $set: { language: 'ja-JP' } });
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(testUser._id) }, { $set: { language: 'ja-JP' } });
 
     const res = await Call(tokenLoginApi.default, {
       auth: {

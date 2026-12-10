@@ -47,9 +47,9 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -114,9 +114,11 @@ describe('prepare chat round', () => {
   let testTmbId: string;
 
   beforeEach(async () => {
-    const user = await MongoUser.create({
-      username: 'test-user',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user',
+        password: 'test-password'
+      }
     });
     const team = await MongoTeam.create({
       name: 'Test Team',

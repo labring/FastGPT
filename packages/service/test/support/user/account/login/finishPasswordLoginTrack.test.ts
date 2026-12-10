@@ -2,20 +2,20 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { setTestProLicense } from '../../../../utils/instanceConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { resolveCRMVisitorId } from '@fastgpt/service/support/marketing/attribution';
 import { getUserDetail } from '@fastgpt/service/support/user/controller';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   finishPasswordLogin,
@@ -65,9 +65,12 @@ describe('finishPasswordLogin track uid persistence', () => {
   });
 
   it('persists string uid for login and dailyUserActive tracks when user._id is a Mongoose ObjectId', async () => {
-    const createdUser = await MongoUser.create({
-      username: 'track-login-user',
-      status: UserStatusEnum.active
+    const userRepo = injectRepo(UserRepoToken);
+    const createdUser = await userRepo.create({
+      data: {
+        username: 'track-login-user',
+        status: UserStatusEnum.active
+      }
     });
     const createdTeam = await MongoTeam.create({
       name: 'Track Login Team',
@@ -76,25 +79,26 @@ describe('finishPasswordLogin track uid persistence', () => {
     const createdTmb = await injectRepo(TeamMemberRepoToken).create({
       data: {
         teamId: String(createdTeam._id),
-        userId: String(createdUser._id),
+        userId: createdUser._id,
         status: TeamMemberStatusEnum.active,
         role: TeamMemberRoleEnum.owner
       }
     });
-    await MongoUser.findByIdAndUpdate(createdUser._id, {
-      lastLoginTmbId: createdTmb._id
+    await userRepo.updateProfileById({
+      id: createdUser._id,
+      data: { lastLoginTmbId: String(createdTmb._id) }
     });
 
-    // 复现真实密码登录场景：getPasswordLoginUser 返回的 Mongoose 文档 _id 在运行时仍为 BSON ObjectId
+    // 复现密码登录场景：getPasswordLoginUser 返回归一化后的 string _id，确保 tracks.uid 为 string
     const loadedUser = await mongoSessionRun((session) =>
       getPasswordLoginUser({
-        userId: String(createdUser._id),
+        userId: createdUser._id,
         session
       })
     );
-    expect(loadedUser._id).toBeInstanceOf(Types.ObjectId);
+    expect(loadedUser._id).toBe(createdUser._id);
 
-    const expectedUid = String(loadedUser._id);
+    const expectedUid = loadedUser._id;
     const userDetail = await getUserDetail({
       tmbId: String(createdTmb._id),
       userId: expectedUid
@@ -115,12 +119,15 @@ describe('finishPasswordLogin track uid persistence', () => {
       });
 
       await vi.waitFor(async () => {
-        const loginDoc = await MongoUser.db
-          .collection('tracks')
-          .findOne({ event: TrackEnum.login, uid: expectedUid });
-        const activeDoc = await MongoUser.db
-          .collection('tracks')
-          .findOne({ event: TrackEnum.dailyUserActive, uid: expectedUid });
+        const tracksCollection = connectionMongo.connection.db!.collection('tracks');
+        const loginDoc = await tracksCollection.findOne({
+          event: TrackEnum.login,
+          uid: expectedUid
+        });
+        const activeDoc = await tracksCollection.findOne({
+          event: TrackEnum.dailyUserActive,
+          uid: expectedUid
+        });
         expect(loginDoc).not.toBeNull();
         expect(activeDoc).not.toBeNull();
         expect(typeof loginDoc?.uid).toBe('string');

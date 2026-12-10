@@ -10,14 +10,14 @@ import {
 } from '@fastgpt/global/openapi/support/user/account/password/api';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { assertPasswordUpdateRateLimit } from '@fastgpt/service/common/rateLimit/interface/accountVerification';
 import { authCert, setCookie } from '@fastgpt/service/support/permission/auth/common';
 import { updateRootPassword } from '@fastgpt/service/support/user/account/password/service';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
@@ -51,13 +51,12 @@ async function handler(
   });
 
   const credentials = await withUserLock(userId, async () => {
-    // password 字段为 select:false；用 lean 取原始存储值，避免 getter 再次哈希干扰“是否已有密码”的判断。
-    const user = await MongoUser.findById(userId).select('+password username').lean();
+    const user = await injectRepo(UserRepoToken).findPasswordCheckById({ id: userId });
     if (!user || user.username !== 'root') {
       return Promise.reject(ERROR_ENUM.unAuthorization);
     }
 
-    const needsOldPassword = hasStoredPassword(user.password);
+    const needsOldPassword = user.hasPassword;
     if (needsOldPassword && !body.oldPsw) {
       throw new UserError(UserErrEnum.oldPasswordError);
     }

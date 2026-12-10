@@ -2,26 +2,32 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { activateAccount } from '@fastgpt/service/support/user/account/password/service';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 
 const OLD_PASSWORD = 'old-password';
 const NEW_PASSWORD = 'brand-new-password';
 
 describe('activateAccount', () => {
+  const userRepo = injectRepo(UserRepoToken);
   let unactivatedUser: any;
   let activatedUser: any;
 
   beforeEach(async () => {
-    unactivatedUser = await MongoUser.create({
-      username: 'activate-pending',
-      password: hashStr(OLD_PASSWORD),
-      status: UserStatusEnum.inactive
+    unactivatedUser = await userRepo.create({
+      data: {
+        username: 'activate-pending',
+        password: hashStr(OLD_PASSWORD),
+        status: UserStatusEnum.inactive
+      }
     });
-    activatedUser = await MongoUser.create({
-      username: 'activate-normal',
-      password: hashStr(OLD_PASSWORD),
-      status: UserStatusEnum.active
+    activatedUser = await userRepo.create({
+      data: {
+        username: 'activate-normal',
+        password: hashStr(OLD_PASSWORD),
+        status: UserStatusEnum.active
+      }
     });
   });
 
@@ -31,13 +37,18 @@ describe('activateAccount', () => {
       newPassword: hashStr(NEW_PASSWORD)
     });
 
-    expect(
-      await MongoUser.exists({
-        _id: unactivatedUser._id,
-        password: hashStr(NEW_PASSWORD),
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: unactivatedUser._id,
+        password: hashStr(NEW_PASSWORD)
+      })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({
+        id: unactivatedUser._id,
         status: UserStatusEnum.active
       })
-    ).toBeTruthy();
+    ).resolves.toBe(true);
   });
 
   it('records passwordUpdateTime', async () => {
@@ -46,7 +57,7 @@ describe('activateAccount', () => {
       newPassword: hashStr(NEW_PASSWORD)
     });
 
-    const updated = await MongoUser.findById(unactivatedUser._id).lean();
+    const updated = await userRepo.findPasswordCheckById({ id: unactivatedUser._id });
     expect(updated?.passwordUpdateTime).toBeInstanceOf(Date);
   });
 
@@ -59,16 +70,21 @@ describe('activateAccount', () => {
       })
     ).rejects.toThrow(UserErrEnum.passwordChangeAuthorizationInvalid);
 
-    expect(
-      await MongoUser.exists({ _id: activatedUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: activatedUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('does not activate a forbidden account', async () => {
-    const forbiddenUser = await MongoUser.create({
-      username: 'activate-forbidden',
-      password: hashStr(OLD_PASSWORD),
-      status: UserStatusEnum.forbidden
+    const forbiddenUser = await userRepo.create({
+      data: {
+        username: 'activate-forbidden',
+        password: hashStr(OLD_PASSWORD),
+        status: UserStatusEnum.forbidden
+      }
     });
 
     await expect(
@@ -78,13 +94,18 @@ describe('activateAccount', () => {
       })
     ).rejects.toThrow(UserErrEnum.passwordChangeAuthorizationInvalid);
 
-    expect(
-      await MongoUser.exists({
-        _id: forbiddenUser._id,
-        password: hashStr(OLD_PASSWORD),
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: forbiddenUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({
+        id: forbiddenUser._id,
         status: UserStatusEnum.forbidden
       })
-    ).toBeTruthy();
+    ).resolves.toBe(true);
   });
 
   it('allows reusing the current password and activates the account', async () => {
@@ -93,16 +114,22 @@ describe('activateAccount', () => {
       newPassword: hashStr(OLD_PASSWORD)
     });
 
-    const updated = await MongoUser.findById(unactivatedUser._id).lean();
-    expect(updated?.status).toBe(UserStatusEnum.active);
-    expect(updated?.passwordUpdateTime).toBeInstanceOf(Date);
-    expect(
-      await MongoUser.exists({
-        _id: unactivatedUser._id,
-        password: hashStr(OLD_PASSWORD),
+    const updatedIdentity = await userRepo.findIdentityStatusById({ id: unactivatedUser._id });
+    const updatedPasswordCheck = await userRepo.findPasswordCheckById({ id: unactivatedUser._id });
+    expect(updatedIdentity?.status).toBe(UserStatusEnum.active);
+    expect(updatedPasswordCheck?.passwordUpdateTime).toBeInstanceOf(Date);
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: unactivatedUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({
+        id: unactivatedUser._id,
         status: UserStatusEnum.active
       })
-    ).toBeTruthy();
+    ).resolves.toBe(true);
   });
 
   it('rejects a non-existent user', async () => {
@@ -128,8 +155,11 @@ describe('activateAccount', () => {
       })
     ).rejects.toThrow(UserErrEnum.passwordChangeAuthorizationInvalid);
 
-    expect(
-      await MongoUser.exists({ _id: unactivatedUser._id, password: hashStr(NEW_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: unactivatedUser._id,
+        password: hashStr(NEW_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 });

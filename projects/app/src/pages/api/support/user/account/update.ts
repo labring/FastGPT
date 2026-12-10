@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 
 /* update user info */
@@ -41,16 +41,15 @@ async function handler(
       id: String(tmbId),
       tx
     });
-    if (timezone || language) {
-      await MongoUser.updateOne(
-        {
-          _id: tmb?.userId
-        },
-        {
+    if ((timezone || language) && tmb?.userId) {
+      await injectRepo(UserRepoToken).updateProfileById({
+        id: tmb.userId,
+        data: {
           ...(timezone && { timezone }),
           ...(language && { language })
-        }
-      ).session(session);
+        },
+        tx
+      });
     }
     // if avatar, update team member avatar
     if (avatar) {

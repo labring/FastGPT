@@ -19,7 +19,8 @@ import {
   resolveLoginVerification
 } from '@fastgpt/service/support/user/account/login/verification/service';
 import { assertUserPasswordAvailable } from '@fastgpt/service/support/user/account/password/service';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 
 /**
@@ -77,9 +78,9 @@ async function handler(
       }
     );
 
-  const userForLock = await MongoUser.findOne({ username }, { _id: 1 }).lean();
-  const loginResult = userForLock
-    ? await withUserLock(String(userForLock._id), runLogin)
+  const userIdForLock = await injectRepo(UserRepoToken).findIdByUsername({ username });
+  const loginResult = userIdForLock
+    ? await withUserLock(userIdForLock, runLogin)
     : await runLogin();
 
   if ('status' in loginResult) {

@@ -1,23 +1,27 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
-import { MongoUser } from './schema';
 import { getTmbInfoByTmbId } from './team/controller';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import type { ClientSession } from '../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { getUserFallbackTeam } from './team/fallback';
 import { getActiveAccountCancellationByUserId } from './account/cancellation/read';
 import { formatTeamAccountCancellationSummary } from './account/cancellation/formatter';
-import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { getUserPasswordAvailability } from './account/password/service';
 import { SsoConfigurationUnavailableError } from '../../common/system/sso';
 
 export async function authUserExist({ userId, username }: { userId?: string; username?: string }) {
+  const userRepo = injectRepo(UserRepoToken);
   if (userId) {
-    return MongoUser.findOne({ _id: userId });
+    return userRepo.findById({ id: userId });
   }
   if (username) {
-    return MongoUser.findOne({ username });
+    return userRepo.findByUsername({ username });
   }
   return null;
 }
@@ -32,11 +36,9 @@ export async function getUsernameMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const users = await MongoUser.find({ _id: { $in: uniqueIds } }, { _id: 1, username: 1 }).lean<
-    Array<{ _id: unknown; username?: string }>
-  >();
+  const users = await injectRepo(UserRepoToken).listUsernamesByIds({ ids: uniqueIds });
 
-  return new Map(users.map((user) => [String(user._id), user.username ?? '']));
+  return new Map(users.map((user) => [user._id, user.username ?? '']));
 }
 
 /**
@@ -82,15 +84,16 @@ export async function getUserDetail({
     }
     return Promise.reject(ERROR_ENUM.unAuthorization);
   })();
-  const query = MongoUser.findById(tmb.userId).select('+password');
-  if (session) query.session(session);
-  const user = await query;
+  const user = await injectRepo(UserRepoToken).findDetailById({
+    id: tmb.userId,
+    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+  });
 
   if (!user) {
     return Promise.reject(ERROR_ENUM.unAuthorization);
   }
 
-  const accountCancellation = await getActiveAccountCancellationByUserId(String(user._id));
+  const accountCancellation = await getActiveAccountCancellationByUserId(user._id);
   const permission = isRoot ? new TeamPermission({ isOwner: true }) : tmb.permission;
   const team = {
     ...tmb,
@@ -98,20 +101,21 @@ export async function getUserDetail({
   };
 
   return {
-    _id: String(user._id),
+    _id: user._id,
     username: user.username,
-    status: user.status,
+    status: user.status ?? UserStatusEnum.active,
     avatar: tmb.avatar,
-    timezone: user.timezone,
+    timezone: user.timezone ?? 'Asia/Shanghai',
     team,
     permission,
     contact: user.contact,
-    language: user.language,
-    tags: user.tags,
+    // 透传持久化原始语言值，由外层 OpenAPI UserSchema / LangEnum 契约统一兜底回退，保持与旧 Mongoose 一致。
+    language: (user.language ?? LangEnum.zh_CN) as UserType['language'],
+    tags: user.tags ?? [],
     ...(accountCancellation
       ? { accountCancellation: formatTeamAccountCancellationSummary(accountCancellation) }
       : {}),
-    hasPassword: hasStoredPassword(user.password),
+    hasPassword: user.hasPassword,
     // 详情展示遇到 Pro 短暂不可用时保守隐藏密码入口，不能阻断已登录用户的普通操作。
     passwordAvailable: await getUserPasswordAvailability(user.username).catch((error: unknown) => {
       if (error instanceof SsoConfigurationUnavailableError) return false;

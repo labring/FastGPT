@@ -18,7 +18,6 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -217,7 +216,7 @@ describe('test getClbsInfo edge cases', () => {
     const users = await getFakeUsers(1);
     // username is required by the Mongoose schema, so bypass validation to
     // simulate a legacy document with an empty username
-    const { insertedId } = await MongoUser.collection.insertOne({
+    const { insertedId } = await connectionMongo.connection.collection('users').insertOne({
       username: '',
       password: '123456'
     });

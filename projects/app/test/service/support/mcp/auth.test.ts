@@ -1,35 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { getMcpAuthProxyFromHeaders, resolveMcpEffectiveTmbId } from '@/service/support/mcp/auth';
 
 const teamMemberRepoOverrides = vi.hoisted<Partial<TeamMemberRepository>>(() => ({}));
+const userRepoOverrides = vi.hoisted<Partial<UserRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  return createDalRepoContainerMock({
+  const withTeamMemberMock = createDalRepoContainerMock({
     actual,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
   });
-});
-
-vi.mock('@fastgpt/service/support/user/schema', () => ({
-  MongoUser: {
-    findOne: vi.fn()
-  }
-}));
-
-const mockLeanQuery = (value: unknown) => ({
-  select: vi.fn().mockReturnValue({
-    lean: vi.fn().mockResolvedValue(value)
-  })
+  return createDalRepoContainerMock({
+    actual: withTeamMemberMock,
+    tokenName: 'UserRepository',
+    overrides: userRepoOverrides
+  });
 });
 
 describe('MCP auth proxy', () => {
@@ -37,10 +31,12 @@ describe('MCP auth proxy', () => {
     vi.clearAllMocks();
     teamMemberRepoOverrides.findActiveIdByIdAndTeam = vi.fn();
     teamMemberRepoOverrides.findActiveIdByTeamAndUser = vi.fn();
+    userRepoOverrides.findIdByUsername = vi.fn();
   });
 
   afterEach(() => {
     resetDalRepoOverrides(teamMemberRepoOverrides);
+    resetDalRepoOverrides(userRepoOverrides);
   });
 
   it('parses optional proxy identity from transport headers', () => {
@@ -122,7 +118,7 @@ describe('MCP auth proxy', () => {
   });
 
   it('resolves an active member in the publishing team by username', async () => {
-    vi.mocked(MongoUser.findOne).mockReturnValue(mockLeanQuery({ _id: 'user-id' }) as any);
+    vi.mocked(userRepoOverrides.findIdByUsername!).mockResolvedValue('user-id');
     vi.mocked(teamMemberRepoOverrides.findActiveIdByTeamAndUser!).mockResolvedValue(
       '68ad85a7463006c963799a05'
     );
@@ -138,7 +134,9 @@ describe('MCP auth proxy', () => {
       })
     ).resolves.toBe('68ad85a7463006c963799a05');
 
-    expect(MongoUser.findOne).toHaveBeenCalledWith({ username: 'user@example.com' });
+    expect(userRepoOverrides.findIdByUsername).toHaveBeenCalledWith({
+      username: 'user@example.com'
+    });
     expect(teamMemberRepoOverrides.findActiveIdByTeamAndUser).toHaveBeenCalledWith({
       teamId: 'team-id',
       userId: 'user-id'
@@ -146,7 +144,7 @@ describe('MCP auth proxy', () => {
   });
 
   it('rejects a username that does not resolve to an active team member', async () => {
-    vi.mocked(MongoUser.findOne).mockReturnValue(mockLeanQuery(null) as any);
+    vi.mocked(userRepoOverrides.findIdByUsername!).mockResolvedValue(null);
 
     await expect(
       resolveMcpEffectiveTmbId({
@@ -161,7 +159,7 @@ describe('MCP auth proxy', () => {
   });
 
   it('accepts username and tmbId when they resolve to the same member', async () => {
-    vi.mocked(MongoUser.findOne).mockReturnValue(mockLeanQuery({ _id: 'user-id' }) as any);
+    vi.mocked(userRepoOverrides.findIdByUsername!).mockResolvedValue('user-id');
     vi.mocked(teamMemberRepoOverrides.findActiveIdByIdAndTeam!).mockResolvedValue(
       '68ad85a7463006c963799a05'
     );
@@ -185,7 +183,7 @@ describe('MCP auth proxy', () => {
   });
 
   it('rejects when username and tmbId resolve to different members', async () => {
-    vi.mocked(MongoUser.findOne).mockReturnValue(mockLeanQuery({ _id: 'user-id' }) as any);
+    vi.mocked(userRepoOverrides.findIdByUsername!).mockResolvedValue('user-id');
     vi.mocked(teamMemberRepoOverrides.findActiveIdByIdAndTeam!).mockResolvedValue(
       '68ad85a7463006c963799a05'
     );

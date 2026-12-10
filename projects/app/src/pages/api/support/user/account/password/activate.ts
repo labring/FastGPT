@@ -13,8 +13,9 @@ import {
   assertUserPasswordAvailable,
   activateAccount
 } from '@fastgpt/service/support/user/account/password/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
@@ -43,7 +44,7 @@ async function handler(
   });
 
   const credentials = await withUserLock(userId, async () => {
-    const user = await MongoUser.findById(userId);
+    const user = await injectRepo(UserRepoToken).findUsernameById({ id: userId });
     if (!user) throw new Error('Failed to activate account');
     await assertUserPasswordAvailable(user.username);
 

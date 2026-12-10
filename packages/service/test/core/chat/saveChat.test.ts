@@ -59,7 +59,7 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -148,9 +148,11 @@ describe('pushChatRecords', () => {
     axiosPostMock.mockReset();
 
     // Create test user
-    const user = await MongoUser.create({
-      username: 'test-user',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user',
+        password: 'test-password'
+      }
     });
     // Create test team
     const team = await MongoTeam.create({

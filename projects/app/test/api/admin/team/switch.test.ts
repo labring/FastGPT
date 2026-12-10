@@ -20,13 +20,13 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authMcp } from '@fastgpt/service/support/permission/mcp/auth';
 import { authOutLinkCrud } from '@fastgpt/service/support/permission/publish/authLink';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -46,18 +46,20 @@ describe('PUT /api/admin/team/switch', () => {
   let tenantOwnerTmb: any;
 
   beforeEach(async () => {
-    [rootUser, tenantUser] = await MongoUser.create([
-      {
-        username: 'root',
-        password: 'rootpassword',
-        status: UserStatusEnum.active
-      },
-      {
-        username: 'tenant_user',
-        password: 'userpassword',
-        status: UserStatusEnum.active
-      }
-    ]);
+    [rootUser, tenantUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        {
+          username: 'root',
+          password: 'rootpassword',
+          status: UserStatusEnum.active
+        },
+        {
+          username: 'tenant_user',
+          password: 'userpassword',
+          status: UserStatusEnum.active
+        }
+      ]
+    });
 
     [rootOwnTeam, tenantTeam] = await MongoTeam.create([
       {
@@ -147,8 +149,8 @@ describe('PUT /api/admin/team/switch', () => {
     );
     expect(delSessionSpy).not.toHaveBeenCalled();
 
-    const updatedRoot = await MongoUser.findById(rootUser._id).lean();
-    expect(String(updatedRoot?.lastLoginTmbId)).toBe(res.data.tmbId);
+    const updatedRoot = await injectRepo(UserRepoToken).findById({ id: rootUser._id });
+    expect(updatedRoot?.lastLoginTmbId).toBe(res.data.tmbId);
 
     const switchedRootTmb = await injectRepo(
       TeamMemberRepoToken

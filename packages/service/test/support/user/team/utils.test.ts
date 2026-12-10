@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   getTeamMemberMap,
@@ -71,14 +72,18 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
       await MongoTeam.deleteMany({ _id: { $in: createdTeamIds } });
     }
     if (createdUserIds.length > 0) {
-      await MongoUser.deleteMany({ _id: { $in: createdUserIds } });
+      await connectionMongo.connection
+        .collection('users')
+        .deleteMany({ _id: { $in: createdUserIds.map((id) => new Types.ObjectId(id)) } });
     }
   });
 
   it('loads getUserChatInfo and _id-only getTeamMemberMap when display fields are malformed non-strings', async () => {
-    const user = await MongoUser.create({
-      username: `utils-chat-${new Types.ObjectId().toHexString()}`,
-      timezone: 'Asia/Tokyo'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: `utils-chat-${new Types.ObjectId().toHexString()}`,
+        timezone: 'Asia/Tokyo'
+      }
     });
     const team = await MongoTeam.create({
       name: 'Chat Info Team',
@@ -94,7 +99,7 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
     await connectionMongo.connection.collection(TeamMemberCollectionName).insertOne({
       _id: tmbId,
       teamId: team._id,
-      userId: user._id,
+      userId: new Types.ObjectId(user._id),
       name: 12345,
       avatar: { bad: true },
       role: 'owner',

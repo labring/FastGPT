@@ -15,7 +15,7 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
-import { MongoUser } from '../../schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getTmbInfoByTmbId } from '../../team/controller';
 import { MongoTeam } from '../../team/teamSchema';
 
@@ -73,7 +73,7 @@ export async function getWhoamiDetail({
 
     // 2. 严格校验当前会话绑定的用户与团队成员，不使用 getUserFallbackTeam 静默切换团队。
     const [user, tmb] = await Promise.all([
-      MongoUser.findById(certificate.userId, 'username status').lean(),
+      injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
       getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
     ]);
 
@@ -136,7 +136,7 @@ export async function getWhoamiDetail({
       });
 
       const [user, team, tmb] = await Promise.all([
-        MongoUser.findById(certificate.userId, 'username').lean(),
+        injectRepo(UserRepoToken).findUsernameById({ id: certificate.userId }),
         MongoTeam.findOne({ _id: certificate.teamId, deleteTime: null }, 'name').lean(),
         injectRepo(TeamMemberRepoToken).findRoleByIdAndTeam({
           id: String(certificate.tmbId),
@@ -176,7 +176,7 @@ export async function getWhoamiDetail({
 
     // 3. 个人 API Key 依赖创建者成员在当前团队内仍处于有效状态，并继承其团队权限。
     const [user, tmb] = await Promise.all([
-      MongoUser.findById(certificate.userId, 'username status').lean(),
+      injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
       getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
     ]);
 
