@@ -51,7 +51,6 @@ import {
   moveCollectionPermissionsBatch,
   syncMovedCollectionPermissionDescendants
 } from '../../../support/permission/collection/controller';
-import { getFullTextStore } from '../data/textStore';
 import {
   appendDatasetIndexTraining,
   appendDatasetQaTraining,
@@ -1098,10 +1097,6 @@ export async function delCollection({
       collectionIds: collectionIds.map(String),
       tx
     });
-    await getFullTextStore().deleteByCollectionIds(
-      { teamId: String(teamId), datasetIds, collectionIds },
-      tx
-    );
     await MongoDatasetData.deleteMany(
       { teamId, datasetId: { $in: datasetIds }, collectionId: { $in: collectionIds } },
       { session }

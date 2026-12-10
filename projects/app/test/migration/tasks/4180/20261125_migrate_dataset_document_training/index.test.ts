@@ -545,13 +545,6 @@ describe('文档级训练存量迁移', () => {
       q: 'keep searchable',
       indexes
     };
-    const fullText = {
-      _id: id(92),
-      ...scope,
-      dataId: indexed._id,
-      fullTextToken: 'keep searchable'
-    };
-    await getDb().collection('dataset_data_texts').insertOne(fullText);
     const imageId = `dataset/${scope.datasetId}/old.png`;
     await data.insertMany([
       indexed,
@@ -654,9 +647,6 @@ describe('文档级训练存量迁移', () => {
     });
     expect(balance.check).toHaveBeenCalledOnce();
     expect(await data.findOne({ _id: id(11) })).toEqual(indexed);
-    expect(await getDb().collection('dataset_data_texts').findOne({ _id: fullText._id })).toEqual(
-      fullText
-    );
     expect(await data.findOne({ _id: id(12) })).toMatchObject({
       q: '',
       a: '',

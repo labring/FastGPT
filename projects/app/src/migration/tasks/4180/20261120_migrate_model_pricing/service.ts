@@ -1,4 +1,3 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -7,7 +6,10 @@ import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/sche
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import type { ModelCatalogScope } from '@fastgpt/service/core/ai/model/catalog/entity';
-import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
+import {
+  incrementModelCatalogRevision,
+  runModelTransaction
+} from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
 import { z } from 'zod';
 import { systemMigrationBatchSize } from '@/migration/constants';
@@ -214,7 +216,7 @@ export const migrateTierMaxInputTokensInTransaction = async ({
       if (result.matchedCount !== updates.length) {
         throw new Error('System model pricing tiers changed during migration');
       }
-      await injectRepo(AIModelCatalogRepoToken).incrementRevision({
+      await incrementModelCatalogRevision({
         scope: { scope: ModelScopeEnum.system },
         tx
       });

@@ -1,3 +1,5 @@
+import { systemVersionCache } from '@fastgpt/dal/redis/caches';
+import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
@@ -42,10 +44,34 @@ describe('AIModelCatalogRepoToken readRevision', () => {
     await expect(
       catalogRepo.readRevision({ scope: { scope: ModelScopeEnum.system } })
     ).resolves.toBe(0);
+    const initialVersion = await systemVersionCache.getOrInitialize({
+      key: SystemCacheKeyEnum.aiModelCatalog
+    });
     await runModelTransaction({ scope: ModelScopeEnum.system }, async () => 'migrated');
     await expect(
       catalogRepo.readRevision({ scope: { scope: ModelScopeEnum.system } })
     ).resolves.toBe(1);
+    const updatedVersion = await systemVersionCache.getOrInitialize({
+      key: SystemCacheKeyEnum.aiModelCatalog
+    });
+    expect(updatedVersion).not.toBe(initialVersion);
+  });
+
+  it('does not refresh Redis version when transaction rolls back', async () => {
+    const beforeVersion = await systemVersionCache.getOrInitialize({
+      key: SystemCacheKeyEnum.aiModelCatalog
+    });
+
+    await expect(
+      runModelTransaction({ scope: ModelScopeEnum.system }, async () => {
+        throw new Error('Abort transaction');
+      })
+    ).rejects.toThrow('Abort transaction');
+
+    const afterVersion = await systemVersionCache.getOrInitialize({
+      key: SystemCacheKeyEnum.aiModelCatalog
+    });
+    expect(afterVersion).toBe(beforeVersion);
   });
 });
 

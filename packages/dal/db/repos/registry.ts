@@ -20,14 +20,11 @@ import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
-import { datasetDataTextMongoCollection } from './datasetDataText/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
 import { evalItemMongoCollection } from './evalItem/mongo/schema';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
-import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFailed/mongo/schema';
-import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
 import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
@@ -87,14 +84,11 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   datasetMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
-  datasetDataTextMongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,
   evalItemMongoCollection,
   evaluationMongoCollection,
-  fullTextMigrationFailedMongoCollection,
-  fullTextMigrationLogMongoCollection,
   groupMemberMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,

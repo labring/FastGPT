@@ -5,5 +5,6 @@ export type AsyncCache = {
 };
 
 export enum SystemCacheKeyEnum {
-  appTemplates = 'appTemplates'
+  appTemplates = 'appTemplates',
+  aiModelCatalog = 'aiModelCatalog'
 }
