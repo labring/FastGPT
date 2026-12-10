@@ -7,6 +7,7 @@ import {
   AdminModerationPluginItemSchema,
   type AdminModerationPluginItemType,
   ModerationRecordSchema,
+  type ModerationVerdictReadType,
   ModerationVerdictValues,
   type SystemModerationPolicyReadType,
   type SystemModerationPolicyUpdateType
@@ -87,7 +88,9 @@ export const RawModerationCheckBodySchema = z.object({
 });
 export type RawModerationCheckBodyType = z.infer<typeof RawModerationCheckBodySchema>;
 
-export type RawModerationCheckResponseType = ModerationResultType;
+export type RawModerationCheckResponseType = Omit<ModerationResultType, 'verdict'> & {
+  verdict: ModerationVerdictReadType;
+};
 
 /* ============================================================================
  * API: 删除（卸装）内容审查插件

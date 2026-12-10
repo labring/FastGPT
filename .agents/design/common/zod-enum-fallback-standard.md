@@ -155,6 +155,13 @@ export const strictEnum = <
 - 禁止除 `packages/global/common/zod/enum.ts` 及测试文件外的源码直接调用 `z.enum()`、`zod.enum()`、`z.nativeEnum()`、`zod.nativeEnum()`，并校验 `strictEnum()` 必须提供非空 `{ reason }`。
 - 开源主仓默认 `error` 强制拦截所有新增违规；存量未改造文件维护在 `scripts/eslint/zodEnumBaseline.mjs` 暂按 `warn` 告警（P1–P3 每完成一批迁移即移除对应路径升级为 `error`）；`pro/` 在补齐基线前暂按 `warn` 提示，避免误阻断 Pro CI。
 
+### 3.4 收敛架构门禁（自底向上，P2 Wave 2+ 强制遵守）
+基于 P1 与 P2 Wave 1 复盘结论，后续改造一律遵守以下 4 条收敛约定，禁止逐 PR 局部打补丁导致代码发散：
+1. **命名契约唯一**：新增枚举契约统一命名为 `XxxWriteSchema`（`strictEnum`）与 `XxxReadSchema`（`fallbackEnum` / `optionalFallbackEnum`）；仅在存量外部或 `pro` 强依赖既有导出名时保留别名并注释指向，禁止新造 `*StrictSchema` 等变体后缀。
+2. **前后端读边界闭环**：凡响应体含 `*ReadSchema` 枚举的接口，客户端必须在对应的 `projects/app/src/web/**/api.ts` 中通过 `@/web/common/api/readBoundary`（`normalizeListResponse` / `normalizeArrayResponse`）或读归一化函数收口，禁止依赖“后端会先替旧前端降级”的假设，也禁止在 React 组件内零散调用 `.safeParse()`。
+3. **查询筛选入参两分法**：请求体/Query 中的筛选枚举**默认使用 `strictEnum`（400）**——特别是数组多选筛选、审计/导出/计费等改变结果集语义的入参，禁止在数组内用 `.filter()` 静默丢弃部分条件或静默放宽为“全部”；仅当明确需要兼容旧端 URL/书签单值筛选时，采用鉴权后精确返回空集（`requiredFallbackEnum`）。
+4. **领域映射纯函数化、保持 UI 薄层**：枚举到文案/色值/徽标的映射统一收敛为所属业务域的单处纯函数（如 `getUsageSourceLabel`、`getInvoiceStatusMeta`、`summarizeModelStatuses`），页面组件直接消费纯函数，禁止在多个 TSX 文件重复编写 `=== UNKNOWN_ENUM_VALUE` 分支与重复样式。
+
 ---
 
 ## 4. 已拍板架构决策（采用方案 A）

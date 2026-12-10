@@ -133,8 +133,15 @@ describe('UsageDetail cache token columns', () => {
     expect(cells).toEqual(['Cached', '128', '1', 'Uncached', '', '2']);
   });
 
-  it('renders common:UnKnow when usage source is unknown', () => {
-    const { bodyText } = renderTable([{ moduleName: 'Chat', amount: 1 }], UNKNOWN_ENUM_VALUE);
-    expect(bodyText).toContain('common:UnKnow');
+  it('renders common:UnKnow when usage source is unknown or an unrecognized cross-version string', () => {
+    expect(renderTable([{ moduleName: 'Chat', amount: 1 }], UNKNOWN_ENUM_VALUE).bodyText).toContain(
+      'common:UnKnow'
+    );
+    expect(
+      renderTable(
+        [{ moduleName: 'Chat', amount: 1 }],
+        'future_source' as UsageListItemResponseType['source']
+      ).bodyText
+    ).toContain('common:UnKnow');
   });
 });

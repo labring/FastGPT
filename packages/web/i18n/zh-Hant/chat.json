@@ -137,6 +137,7 @@
   "response.moderation_result": "審核結果",
   "response.moderation_result_block": "風險內容，已攔截",
   "response.moderation_result_error": "審核服務異常，已攔截內容",
+  "response.moderation_result_pass": "審核通過",
   "response.moderation_result_suspected": "疑似風險，已攔截",
   "response.moderation_stage": "審核對象",
   "response.moderation_stage_entry": "使用者輸入的資訊",

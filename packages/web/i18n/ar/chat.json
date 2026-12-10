@@ -137,6 +137,7 @@
   "response.moderation_result": "نتيجة المراجعة",
   "response.moderation_result_block": "محتوى يحمل مخاطر، تم حظره",
   "response.moderation_result_error": "خطأ في خدمة المراجعة، تم حظر المحتوى",
+  "response.moderation_result_pass": "اجتاز المراجعة",
   "response.moderation_result_suspected": "مخاطر مشتبه بها، تم الحظر",
   "response.moderation_stage": "هدف المراجعة",
   "response.moderation_stage_entry": "معلومات إدخال المستخدم",

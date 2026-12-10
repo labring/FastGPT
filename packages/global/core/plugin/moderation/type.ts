@@ -95,9 +95,10 @@ export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
   reason: '内容审核记录写路径强校验，禁止写入非法执行动作'
 });
 
-const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
-const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
-const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
+export const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
+export const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
+export type ModerationVerdictReadType = z.infer<typeof ModerationVerdictReadSchema>;
+export const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
 const ModerationRiskActionWriteSchema = strictEnum(ModerationRiskActionEnum, {
   reason: '全局内容审核策略写路径入参，非法疑似风险处理方式必须拒绝并返回 400'
 });
@@ -106,12 +107,12 @@ const ModerationExceptionActionWriteSchema = strictEnum(ModerationExceptionActio
 });
 // 缺省沿用 DefaultSystemModerationPolicy 默认值；显式存在未知动作时在读契约中保持为 'unknown'，
 // 避免在管理端伪装成具体选项并在保存时改写持久化原值，运行时由 checker 按 fail-closed 保守处理。
-const ModerationRiskActionReadSchema = fallbackEnum(ModerationRiskActionEnum).default(
+export const ModerationRiskActionReadSchema = fallbackEnum(ModerationRiskActionEnum).default(
   ModerationRiskActionEnum.blockAndLog
 );
-const ModerationExceptionActionReadSchema = fallbackEnum(ModerationExceptionActionEnum).default(
-  ModerationExceptionActionEnum.pass
-);
+export const ModerationExceptionActionReadSchema = fallbackEnum(
+  ModerationExceptionActionEnum
+).default(ModerationExceptionActionEnum.pass);
 
 /** 全局内容审核策略完整契约（含默认动作与严格枚举） */
 export const SystemModerationPolicySchema = z.object({

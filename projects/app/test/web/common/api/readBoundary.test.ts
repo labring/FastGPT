@@ -1,0 +1,195 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  ModerationActionEnum,
+  ModerationExceptionActionEnum,
+  ModerationRiskActionEnum,
+  ModerationStageEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  getUsageSourceLabel,
+  UsageSourceEnum
+} from '@fastgpt/global/support/wallet/usage/constants';
+
+const mocks = vi.hoisted(() => ({
+  GET: vi.fn(),
+  POST: vi.fn(),
+  PUT: vi.fn(),
+  DELETE: vi.fn()
+}));
+
+vi.mock('@/web/common/api/request', () => ({
+  GET: mocks.GET,
+  POST: mocks.POST,
+  PUT: mocks.PUT,
+  DELETE: mocks.DELETE
+}));
+
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  getAdminModerationPolicy,
+  postAdminCheckModeration,
+  postAdminGetModerationRecords,
+  postAdminUpdateModerationPolicy
+} from '@/web/core/plugin/admin/moderation/api';
+import { getUserUsages } from '@/web/support/wallet/usage/api';
+import { createOpenApiTag, getOpenApiTags } from '@/web/support/openapi/api';
+
+describe('frontend HTTP read boundary helpers', () => {
+  beforeEach(() => {
+    mocks.GET.mockReset();
+    mocks.POST.mockReset();
+    mocks.PUT.mockReset();
+    mocks.DELETE.mockReset();
+  });
+
+  it('normalizes list and array responses and degrades non-array payloads to empty arrays', () => {
+    expect(
+      normalizeListResponse({ total: 2, list: [{ v: 1 }, { v: 2 }] }, (item) => ({ v: item.v * 2 }))
+    ).toEqual({
+      total: 2,
+      list: [{ v: 2 }, { v: 4 }]
+    });
+    const malformed: { total: number; list?: { v: number }[] } = JSON.parse(
+      '{"total":0,"list":"invalid"}'
+    );
+    expect(normalizeListResponse(malformed, (item) => item)).toEqual({ total: 0, list: [] });
+    expect(normalizeArrayResponse([1, 2], (v) => v + 1)).toEqual([2, 3]);
+    expect(normalizeArrayResponse(null, (v) => v)).toEqual([]);
+  });
+
+  it('normalizes unknown moderation policy actions, records, and check verdicts on client reads', async () => {
+    mocks.GET.mockResolvedValueOnce({
+      enabled: true,
+      hooks: { userInput: true, modelInput: false, finalOutput: true },
+      strategy: {
+        streamInterval: 60,
+        suspectedRiskAction: 'future_review_action',
+        serviceExceptionAction: 'future_retry_action'
+      }
+    });
+
+    const policy = await getAdminModerationPolicy();
+    expect(policy.strategy.suspectedRiskAction).toBe(UNKNOWN_ENUM_VALUE);
+    expect(policy.strategy.serviceExceptionAction).toBe(UNKNOWN_ENUM_VALUE);
+    expect(policy.strategy.streamInterval).toBe(60);
+
+    mocks.POST.mockResolvedValueOnce({
+      enabled: true,
+      hooks: { userInput: true, modelInput: true, finalOutput: true },
+      strategy: {
+        streamInterval: 80,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: 'future_exception_action'
+      }
+    });
+
+    const updated = await postAdminUpdateModerationPolicy({
+      enabled: true,
+      hooks: { userInput: true, modelInput: true, finalOutput: true },
+      strategy: {
+        streamInterval: 80,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog
+      }
+    });
+    expect(updated.strategy.suspectedRiskAction).toBe(ModerationRiskActionEnum.passAndLog);
+    expect(updated.strategy.serviceExceptionAction).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.POST.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'rec-1',
+          stage: ModerationStageEnum.entry,
+          verdict: 'block',
+          actionTaken: ModerationActionEnum.block,
+          content: 'blocked'
+        },
+        {
+          _id: 'rec-2',
+          stage: 'future_stage',
+          verdict: 'future_verdict',
+          actionTaken: 'future_action',
+          content: 'future'
+        }
+      ]
+    });
+
+    const records = await postAdminGetModerationRecords({ offset: 0, limit: 20 });
+    expect(records.list[0]).toMatchObject({
+      stage: ModerationStageEnum.entry,
+      verdict: 'block',
+      actionTaken: ModerationActionEnum.block
+    });
+    expect(records.list[1]).toMatchObject({
+      stage: UNKNOWN_ENUM_VALUE,
+      verdict: UNKNOWN_ENUM_VALUE,
+      actionTaken: UNKNOWN_ENUM_VALUE,
+      content: 'future'
+    });
+
+    mocks.POST.mockResolvedValueOnce({
+      verdict: 'future_verdict',
+      provider: 'baidu',
+      hits: [],
+      keywords: []
+    });
+
+    const checked = await postAdminCheckModeration({
+      pluginId: 'baidu-moderation',
+      input: { content: 'test' }
+    });
+    expect(checked.verdict).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('normalizes usage sources at client read boundary and maps labels uniformly', async () => {
+    mocks.POST.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { id: 'u1', source: UsageSourceEnum.fastgpt, appName: 'A', totalPoints: 1, list: [] },
+        { id: 'u2', source: 'future_channel', appName: 'B', totalPoints: 2, list: [] }
+      ]
+    });
+
+    const res = await getUserUsages({
+      dateStart: '2026-01-01T00:00:00.000Z',
+      dateEnd: '2026-01-02T00:00:00.000Z',
+      pageNum: 1,
+      pageSize: 20
+    });
+    expect(res.list.map((item) => item.source)).toEqual([
+      UsageSourceEnum.fastgpt,
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    expect(getUsageSourceLabel(UsageSourceEnum.api)).toBe('API');
+    expect(getUsageSourceLabel(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+    expect(getUsageSourceLabel('future_channel')).toBe('common:UnKnow');
+    expect(getUsageSourceLabel('toString')).toBe('common:UnKnow');
+    expect(getUsageSourceLabel(undefined)).toBe('common:UnKnow');
+  });
+
+  it('normalizes OpenAPI tag types to unknown for cross-version tags on list and create', async () => {
+    mocks.GET.mockResolvedValueOnce([
+      { _id: 't1', name: 'A', type: 'custom', order: 1 },
+      { _id: 't2', name: 'B', type: 'managed', order: 2 }
+    ]);
+    const tags = await getOpenApiTags();
+    expect(tags.map((tag) => tag.type)).toEqual(['custom', UNKNOWN_ENUM_VALUE]);
+
+    mocks.POST.mockResolvedValueOnce({ _id: 't3', name: 'C', type: 'future_tag_type', order: 0 });
+    const created = await createOpenApiTag({ name: 'C' });
+    expect(created.type).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('preserves default policy actions when server omits optional action fields', async () => {
+    mocks.GET.mockResolvedValueOnce({
+      enabled: false,
+      hooks: { userInput: true, modelInput: true, finalOutput: true },
+      strategy: { streamInterval: 60 }
+    });
+    const policy = await getAdminModerationPolicy();
+    expect(policy.strategy.suspectedRiskAction).toBe(ModerationRiskActionEnum.blockAndLog);
+    expect(policy.strategy.serviceExceptionAction).toBe(ModerationExceptionActionEnum.pass);
+  });
+});

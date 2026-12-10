@@ -59,13 +59,14 @@ const ModerationRecordsRow = ({
 
   const renderModerationVerdictText = (verdict: NodeModerationRecordType['verdict']) => {
     switch (verdict) {
+      case 'pass':
+        return t('chat:response.moderation_result_pass');
       case 'error':
         return t('chat:response.moderation_result_error');
       case 'suspected':
         return t('chat:response.moderation_result_suspected');
       case 'block':
         return t('chat:response.moderation_result_block');
-      case 'pass':
       case UNKNOWN_ENUM_VALUE:
       default:
         return renderUnknownBadge();

@@ -137,6 +137,7 @@
   "response.moderation_result": "Denetim sonucu",
   "response.moderation_result_block": "Riskli içerik, engellendi",
   "response.moderation_result_error": "Denetim hizmetinde hata oluştu, içerik engellendi",
+  "response.moderation_result_pass": "Denetimden geçti",
   "response.moderation_result_suspected": "Şüpheli risk, engellendi",
   "response.moderation_stage": "Denetlenen öğe",
   "response.moderation_stage_entry": "Kullanıcının girdiği bilgi",
