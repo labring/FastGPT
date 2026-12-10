@@ -111,12 +111,15 @@ describe('readDefaultInstanceConfig', () => {
     }
   );
 
-  it('does not silently ignore a file read failure', async () => {
-    vi.spyOn(fs, 'readFile').mockRejectedValueOnce({ code: 'EACCES' });
-    await expect(defaultConfig.readDefaultInstanceConfig(filePath)).rejects.toThrow(
-      'Unable to read defaultConfig.json'
-    );
-  });
+  it.each([null, 'boom', { code: 'EACCES' }])(
+    'does not silently ignore a file read failure or non-object rejection (%o)',
+    async (rejection) => {
+      vi.spyOn(fs, 'readFile').mockRejectedValueOnce(rejection);
+      await expect(defaultConfig.readDefaultInstanceConfig(filePath)).rejects.toThrow(
+        'Unable to read defaultConfig.json'
+      );
+    }
+  );
 });
 
 describe('first instance configuration initialization', () => {
@@ -298,6 +301,11 @@ describe('first instance configuration initialization', () => {
             auth: { loginProviders: { github: { secret: { secret: 'cipher' } } } }
           }
         })
+      ).rejects.toThrow('Invalid defaultConfig.json');
+      await expect(
+        defaultConfig.initializeEmptyInstanceConfig(
+          JSON.parse('{"overrides":{},"explicitDefaultPaths":{"feConfigs":["x"]}}')
+        )
       ).rejects.toThrow('Invalid defaultConfig.json');
       expect(await countSystemInstanceConfigDocs()).toBe(0);
 

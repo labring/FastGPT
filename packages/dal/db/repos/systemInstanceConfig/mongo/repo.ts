@@ -654,20 +654,4 @@ export class MongoSystemInstanceConfigRepository
     this.assertRuntimeOpen(`ensure indexes on Mongo collection "${this.tableName}"`);
     await this.model.createIndexes();
   }
-
-  async hasDomainUniqueIndex(): Promise<boolean> {
-    this.assertRuntimeOpen(`inspect indexes on Mongo collection "${this.tableName}"`);
-    const indexes = await this.model.collection.indexes();
-    return indexes.some(
-      (index) =>
-        index.unique === true &&
-        typeof index.key === 'object' &&
-        index.key !== null &&
-        Object.keys(index.key).length === 1 &&
-        'domain' in index.key &&
-        index.key.domain === 1 &&
-        !index.partialFilterExpression &&
-        !index.sparse
-    );
-  }
 }

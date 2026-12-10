@@ -14,34 +14,31 @@ import {
   resolveDomainEffectiveConfig,
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
   SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
+  SystemInstanceConfigDomainKeySchema,
   systemInstanceConfigDomainOverrideSchemaMap,
   type SystemInstanceConfigDomainKey
 } from '@fastgpt/global/common/system/config/schema';
 import { decryptDomainSecrets, encryptDomainSecrets } from './secrets';
 
-export type DefaultConfigOverrides = Partial<
-  Record<SystemInstanceConfigDomainKey, Record<string, unknown>>
->;
+const DefaultConfigOverridesSchema = z
+  .strictObject(systemInstanceConfigDomainOverrideSchemaMap)
+  .partial();
 
-export type DefaultConfigInitialization = {
-  overrides: DefaultConfigOverrides;
-  explicitDefaultPaths?: Partial<Record<SystemInstanceConfigDomainKey, string[]>>;
-};
-
-const DefaultConfigOverridesSchema = z.strictObject(
-  Object.fromEntries(
-    SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => [
-      domain,
-      systemInstanceConfigDomainOverrideSchemaMap[domain].optional()
-    ])
-  )
+const ExplicitDefaultPathsSchema = z.partialRecord(
+  SystemInstanceConfigDomainKeySchema,
+  z.array(z.string().min(1))
 );
 
-const ExplicitDefaultPathsSchema = z.strictObject(
-  Object.fromEntries(
-    SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => [domain, z.array(z.string().min(1)).optional()])
-  )
-);
+const DefaultConfigInitializationSchema = z.strictObject({
+  overrides: DefaultConfigOverridesSchema,
+  explicitDefaultPaths: ExplicitDefaultPathsSchema.optional()
+});
+
+export type DefaultConfigOverrides = z.output<typeof DefaultConfigOverridesSchema>;
+export type DefaultConfigInitialization = z.output<typeof DefaultConfigInitializationSchema>;
+
+const isErrorWithCode = (error: unknown): error is { code: unknown } =>
+  error !== null && typeof error === 'object' && 'code' in error;
 
 /** 仅输出域路径与错误码，避免异常序列化时把配置中的明文密钥打印到启动日志。 */
 const formatDefaultConfigValidationError = ({
@@ -67,7 +64,7 @@ const formatDefaultConfigValidationError = ({
 const parseDefaultConfigOverrides = (raw: unknown): DefaultConfigOverrides => {
   let parsed: DefaultConfigOverrides;
   try {
-    parsed = DefaultConfigOverridesSchema.parse(raw) as DefaultConfigOverrides;
+    parsed = DefaultConfigOverridesSchema.parse(raw);
   } catch (error) {
     if (error instanceof z.ZodError) {
       throw formatDefaultConfigValidationError({ error });
@@ -106,7 +103,7 @@ export const readDefaultInstanceConfig = async (
   try {
     content = await fs.readFile(filePath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if (isErrorWithCode(error) && error.code === 'ENOENT') return {};
     throw new Error('Unable to read defaultConfig.json');
   }
 
@@ -122,11 +119,11 @@ export const readDefaultInstanceConfig = async (
 
 /** 剪除与内置默认值一致的字段，并记录 explicitDefaultPaths 保留管理员/部署文件的显式默认值意图。 */
 export const buildDefaultInstanceConfigInitialization = (
-  defaults: DefaultConfigOverrides
+  defaults: z.input<typeof DefaultConfigOverridesSchema>
 ): DefaultConfigInitialization => {
   const validatedDefaults = parseDefaultConfigOverrides(defaults);
-  const overrides: DefaultConfigOverrides = {};
-  const explicitDefaultPaths: Partial<Record<SystemInstanceConfigDomainKey, string[]>> = {};
+  const prunedOverrides: Record<string, unknown> = {};
+  const explicitDefaultPaths: Record<string, string[]> = {};
 
   for (const domain of SYSTEM_INSTANCE_CONFIG_DOMAINS) {
     const domainDefaults = validatedDefaults[domain];
@@ -135,7 +132,7 @@ export const buildDefaultInstanceConfigInitialization = (
     const cloned = structuredClone(domainDefaults);
     const pruned = pruneDefaultOverrides(cloned, getDomainDefaultConfig(domain));
     if (pruned) {
-      overrides[domain] = pruned;
+      prunedOverrides[domain] = pruned;
     }
     explicitDefaultPaths[domain] = collectPrunedLeafPaths({
       submitted: cloned,
@@ -143,31 +140,31 @@ export const buildDefaultInstanceConfigInitialization = (
     });
   }
 
-  return { overrides, explicitDefaultPaths };
+  return DefaultConfigInitializationSchema.parse({
+    overrides: prunedOverrides,
+    explicitDefaultPaths
+  });
 };
 
 /**
  * 仅在 11 个业务域全为空时原子创建全部业务域；Pro ENV scope 不参与判空。
  * 回写前再次校验域数据类型、加密与解密回环合法性，避免脏数据类型写入数据库。
  */
-export const initializeEmptyInstanceConfig = async ({
-  overrides,
-  explicitDefaultPaths
-}: DefaultConfigInitialization): Promise<SystemInstanceConfigDomainKey[]> => {
-  const validatedOverrides = parseDefaultConfigOverrides(overrides);
-  let validatedPaths: Partial<Record<SystemInstanceConfigDomainKey, string[]>> = {};
-  if (explicitDefaultPaths !== undefined) {
-    try {
-      validatedPaths = ExplicitDefaultPathsSchema.parse(explicitDefaultPaths) as Partial<
-        Record<SystemInstanceConfigDomainKey, string[]>
-      >;
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        throw formatDefaultConfigValidationError({ error });
-      }
-      throw error;
+export const initializeEmptyInstanceConfig = async (
+  input: z.input<typeof DefaultConfigInitializationSchema>
+): Promise<SystemInstanceConfigDomainKey[]> => {
+  let validatedInput: DefaultConfigInitialization;
+  try {
+    validatedInput = DefaultConfigInitializationSchema.parse(input);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      throw formatDefaultConfigValidationError({ error });
     }
+    throw error;
   }
+
+  const validatedOverrides = parseDefaultConfigOverrides(validatedInput.overrides);
+  const validatedPaths = validatedInput.explicitDefaultPaths ?? {};
 
   const now = new Date();
   const documents = SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => {

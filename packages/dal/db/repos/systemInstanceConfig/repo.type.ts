@@ -259,7 +259,4 @@ export type SystemInstanceConfigRepository = {
 
   /** 确保 `domain` 唯一索引就绪。 */
   ensureDomainUniqueIndex: () => Promise<void>;
-
-  /** 校验非稀疏、无部分过滤条件的 `domain_1` 唯一索引是否存在。 */
-  hasDomainUniqueIndex: () => Promise<boolean>;
 };

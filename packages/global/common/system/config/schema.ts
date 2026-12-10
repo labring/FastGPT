@@ -61,7 +61,7 @@ export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigSc
 export const makeDomainOverrideSchema = <T extends z.ZodRawShape>(
   schema: z.ZodObject<T>,
   options?: { strict?: boolean }
-): z.ZodObject<{ [K in keyof T]: z.ZodTypeAny }> => {
+): z.ZodObject<{ [K in keyof T]: z.ZodOptional<z.ZodTypeAny> }> => {
   const shape = schema.shape;
   const newShape: Record<string, z.ZodTypeAny> = {};
 

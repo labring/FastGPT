@@ -196,8 +196,7 @@ describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase gua
           repo.compareAndSetOverridesByRevision({
             data: { domain: 'license', expectedRevision: 1, setEntries: {} }
           }),
-        () => repo.findRawByDomain({ domain: 'site' }),
-        () => repo.hasDomainUniqueIndex()
+        () => repo.findRawByDomain({ domain: 'site' })
       ],
       expectedMessagePattern:
         /OceanBase SystemInstanceConfigRepository is not yet implemented|does not support dialect "oceanbase"|requires MongoDB runtime/i
@@ -764,8 +763,15 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
       expect(inspect.missingIndexes).toEqual([]);
       expect(inspect.optionMismatches).toEqual([]);
 
+      // 验证冷启动 ensureDomainUniqueIndex 对已存在遗留唯一索引幂等且不破坏配置读取
       const repo = injectRepo(SystemInstanceConfigRepoToken);
-      expect(await repo.hasDomainUniqueIndex()).toBe(true);
+      await expect(repo.ensureDomainUniqueIndex()).resolves.toBeUndefined();
+      const inspectAfterEnsure = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [systemInstanceConfigMongoCollection]
+      });
+      expect(inspectAfterEnsure.missingIndexes).toEqual([]);
+      expect(inspectAfterEnsure.optionMismatches).toEqual([]);
 
       await repo.initializeAllDomainsIfEmpty({
         documents: SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => ({
