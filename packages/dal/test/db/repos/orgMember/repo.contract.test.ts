@@ -423,7 +423,18 @@ describe('OrgMemberRepository MongoDB explain, index upgrade & Phase 1A topology
         const txCmds = findOrgMemberQueries();
         expect(txCmds).toHaveLength(1);
         expect(txCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
-        expect(txCmds[0]?.command.$readPreference).toBeUndefined();
+        // MongoDB 驱动在 directConnection=true（Single 拓扑）下会对事务命令下发 primaryPreferred，断言未下发副本读偏好且保持主库兼容模式
+        for (const txCmd of txCmds) {
+          const rawReadPreference = txCmd.command.$readPreference;
+          const txReadPreferenceMode =
+            typeof rawReadPreference === 'object' &&
+            rawReadPreference !== null &&
+            'mode' in rawReadPreference
+              ? rawReadPreference.mode
+              : rawReadPreference;
+          expect(txReadPreferenceMode).not.toBe('secondaryPreferred');
+          expect([undefined, 'primary', 'primaryPreferred']).toContain(txReadPreferenceMode);
+        }
       } finally {
         nativeClient.off('commandStarted', listener);
       }
