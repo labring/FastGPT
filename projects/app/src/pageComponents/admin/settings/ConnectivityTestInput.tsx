@@ -4,6 +4,7 @@ import { Box, HStack, Input, type InputProps } from '@chakra-ui/react';
 import { POST } from '@/web/common/api/request';
 import {
   isCredentialProbeService,
+  ProbeConnectionResponseSchema,
   type ProbeConnectionBody,
   type ProbeConnectionResponse
 } from '@fastgpt/global/openapi/admin/system/instanceConfig/probe';
@@ -129,7 +130,7 @@ function ConnectivityTestInput(
     setProbeState({ inputs: probeInputs, status: 'testing' });
 
     try {
-      const res = await POST<ProbeConnectionResponse>({
+      const rawRes = await POST<unknown>({
         url: '/admin/system/config/probe',
         data: {
           url: targetUrl,
@@ -141,7 +142,19 @@ function ConnectivityTestInput(
         }
       });
       if (probeRequestIdRef.current !== requestId) return;
-      setProbeState({ inputs: probeInputs, status: 'complete', result: res });
+      // 运行时复用响应 Schema 解析，确保滚动升级期间旧页面收到新版未知 errorCode 时降级到 unknown 提示。
+      const parsed = ProbeConnectionResponseSchema.safeParse(rawRes);
+      setProbeState({
+        inputs: probeInputs,
+        status: 'complete',
+        result: parsed.success
+          ? parsed.data
+          : {
+              connected: false,
+              responseTimeMs: 0,
+              error: t('admin:probe_request_failed')
+            }
+      });
     } catch (err: any) {
       if (probeRequestIdRef.current !== requestId) return;
       setProbeState({

@@ -1,6 +1,7 @@
 import { LegacyBooleanSchema, readMigrationConfigValue } from './validation';
 import z from 'zod';
 import { IntSchema, NumSchema, UrlSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DEFAULT_MAX_FOLDER_DEPTH } from '@fastgpt/global/common/parentFolder/depth';
 import { SandboxVolumeNameSchema } from '@fastgpt/global/core/ai/sandbox/volume';
 
@@ -27,7 +28,9 @@ const LegacyInstanceConfigEnvSchema = z.object({
   }),
   AGENT_SANDBOX_OPENSANDBOX_BASEURL: UrlSchema.optional(),
   AGENT_SANDBOX_OPENSANDBOX_API_KEY: z.string().optional(),
-  AGENT_SANDBOX_OPENSANDBOX_RUNTIME: z.enum(['docker', 'kubernetes']).default('docker'),
+  AGENT_SANDBOX_OPENSANDBOX_RUNTIME: strictEnum(['docker', 'kubernetes'], {
+    reason: '迁移期历史环境变量强校验，非法值需触发告警并按原值留存供管理员修复'
+  }).default('docker'),
   AGENT_SANDBOX_OPENSANDBOX_IMAGE: z.string().optional().meta({
     description: 'OpenSandbox 使用的运行态镜像；启用 opensandbox 时必填'
   }),
@@ -72,10 +75,14 @@ const LegacyInstanceConfigEnvSchema = z.object({
   TEXTIN_SECRET_CODE: z.string().optional().meta({
     description: '合合信息 Textin 服务 Secret Code'
   }),
-  DOCUMENT_PARSE_PROVIDER: z.enum(['', 'sangfor']).default('').meta({
-    description:
-      '文档解析 provider，默认不启用；sangfor 表示命中的扩展名直接走 Sangfor，覆盖「增强解析」开关'
-  }),
+  DOCUMENT_PARSE_PROVIDER: strictEnum(['', 'sangfor'], {
+    reason: '迁移期历史环境变量强校验，非法值需触发告警并按原值留存供管理员修复'
+  })
+    .default('')
+    .meta({
+      description:
+        '文档解析 provider，默认不启用；sangfor 表示命中的扩展名直接走 Sangfor，覆盖「增强解析」开关'
+    }),
   SANGFOR_PARSE_EXTENSIONS: z.string().default('pdf').meta({
     description: 'Sangfor 接管的扩展名（逗号分隔，默认 pdf）；未命中的文件继续原解析链'
   }),
@@ -93,10 +100,14 @@ const LegacyInstanceConfigEnvSchema = z.object({
     description:
       'short-redirect 临时下载地址使用的 CDN 地址；首次部署时作为实例配置 storage.cdnEndpoint 的初值，之后管理界面配置优先'
   }),
-  STORAGE_DOWNLOAD_URL_MODE: z.enum(['short-proxy', 'short-redirect']).default('short-proxy').meta({
-    description:
-      '下载链接模式：short-proxy 返回 FastGPT 短链并由 app 代理；short-redirect 返回 FastGPT 短链并 302 到短 TTL S3 链接'
-  }),
+  STORAGE_DOWNLOAD_URL_MODE: strictEnum(['short-proxy', 'short-redirect'], {
+    reason: '迁移期历史环境变量强校验，非法值需触发告警并按原值留存供管理员修复'
+  })
+    .default('short-proxy')
+    .meta({
+      description:
+        '下载链接模式：short-proxy 返回 FastGPT 短链并由 app 代理；short-redirect 返回 FastGPT 短链并 302 到短 TTL S3 链接'
+    }),
   FILE_URL_EXPIRED_DAYS: NumSchema.positive().default(90).meta({
     description: '聊天记录中文件访问短链有效期（天），支持小数'
   }),
