@@ -134,6 +134,13 @@ describe('AuditLog resource column', () => {
               type: 'unknown',
               id,
               name: 'Future Widget'
+            },
+            {
+              type: 'unknown',
+              currentType: AuditResourceTypeEnum.app,
+              id: 'demo',
+              name: 'Future Widget With Live Type',
+              avatar: '/future-widget.png'
             }
           ]
         }
@@ -175,6 +182,9 @@ describe('AuditLog resource column', () => {
       expect(html).toContain('account_team:audit_detail_rename');
       expect(html).toContain('common:UnKnow');
       expect(html).toContain('Future Widget');
+      expect(html).toContain('Future Widget With Live Type');
+      expect(html).not.toContain('appId=demo');
+      expect(html).not.toContain('/future-widget.png');
       expect(html).toContain('>-</td>');
     }
   );

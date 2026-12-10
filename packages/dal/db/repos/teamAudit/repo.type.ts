@@ -12,6 +12,7 @@ import {
   normalizeStoredAuditResources,
   TeamAuditEventWriteSchema,
   TeamAuditScopeReadSchema,
+  TeamAuditScopeWriteSchema,
   type AuditResourceType,
   type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
@@ -42,13 +43,15 @@ const TeamAuditReadBaseFields = {
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
   timestamp: PersistedDateSchema,
   event: z.string().min(1),
   metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
 };
 
-const omitUndefinedOptionalFields = <TResources extends object | null>({
+const omitUndefinedOptionalFields = <
+  TScope extends TeamAuditScopeRead,
+  TResources extends object | null
+>({
   tmbId,
   scope,
   resources,
@@ -57,7 +60,7 @@ const omitUndefinedOptionalFields = <TResources extends object | null>({
   _id: string;
   teamId: string;
   tmbId?: string;
-  scope?: TeamAuditScopeRead;
+  scope?: TScope;
   timestamp: Date;
   event: string;
   resources?: TResources;
@@ -69,19 +72,24 @@ const omitUndefinedOptionalFields = <TResources extends object | null>({
   ...(resources !== undefined ? { resources } : {})
 });
 
-/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId 与历史未知事件原文）。 */
+/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId、跨版本未知 scope 与历史未知事件原文）。 */
 export const TeamAuditReadSchema = z
   .object({
     ...TeamAuditReadBaseFields,
+    scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
     resources: StoredAuditResourcesReadSchema
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditDTO = z.infer<typeof TeamAuditReadSchema>;
 
-/** 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，显式 null 原样保留，仅省略缺省字段）。 */
+/**
+ * 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，显式 null 原样保留，仅省略缺省字段）。
+ * 作用域维持严格枚举校验：在 pro 归档 JSONL 尚未透传 `scope` 前，未识别的跨版本作用域由 Warn & Skip 跳过并留在 MongoDB，防止归档后误删唯一副本。
+ */
 export const TeamAuditArchiveReadSchema = z
   .object({
     ...TeamAuditReadBaseFields,
+    scope: optionalNullToUndefined(TeamAuditScopeWriteSchema),
     // 冷归档须与旧投影行为一致：显式 `resources: null` 原样保留，仅省略缺省字段。
     resources: z.array(z.record(z.string(), z.unknown())).nullish()
   })

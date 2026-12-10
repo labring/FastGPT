@@ -19,6 +19,12 @@ export type TeamAuditScope = (typeof TeamAuditScopeValues)[number];
 export const TeamAuditScopeReadSchema = fallbackEnum(TeamAuditScopeValues);
 export type TeamAuditScopeRead = z.infer<typeof TeamAuditScopeReadSchema>;
 
+/** 审计操作来源作用域强校验契约（仅接受当前版本可识别与无损冷归档的 `member` / `system` 作用域）。 */
+export const TeamAuditScopeWriteSchema = strictEnum(TeamAuditScopeValues, {
+  reason:
+    '审计作用域严格边界校验（冷归档在 pro 未于 JSONL 中透传 scope 时拒绝未知作用域，保留 MongoDB 原记录避免误删唯一副本）'
+});
+
 /** 团队审计事件读契约（列表响应与前端读边界共用，未识别的历史/跨版本事件统一回退为 `'unknown'`）。 */
 export const TeamAuditEventReadSchema = fallbackEnum(TeamAuditEventList);
 /** 团队审计事件写契约（拒绝写入非法团队审计事件）。 */

@@ -973,6 +973,13 @@ describe('audit presenter summary', () => {
       resources: [
         { type: 'futureWidget', id, name: 'Future Widget' },
         {
+          type: 'futureWidget',
+          currentType: AuditResourceTypeEnum.app,
+          id: 'demo',
+          name: 'Example',
+          avatar: '/future-widget.png'
+        },
+        {
           type: AuditResourceTypeEnum.collection,
           id,
           datasetId: '68ad85a7463006c963799a06',
@@ -990,13 +997,53 @@ describe('audit presenter summary', () => {
         avatar: undefined,
         href: undefined
       },
+      {
+        key: 'unknown:demo:1',
+        type: 'unknown',
+        name: 'Example',
+        avatar: undefined,
+        href: undefined
+      },
       expect.objectContaining({
         type: AuditResourceTypeEnum.collection,
         name: 'spec.pdf',
         href: `/dataset/detail?datasetId=68ad85a7463006c963799a06&currentTab=dataCard&collectionId=${id}`
       })
     ]);
-    expect(presented[1]?.avatar).toBeTruthy();
+    expect(presented[2]?.avatar).toBeTruthy();
+
+    // 直接传入已归一化的 unknown 快照 + 已知 currentType 时同样禁止借用图标与站内链接
+    const unknownWithKnownLiveType = {
+      type: 'unknown' as const,
+      currentType: AuditResourceTypeEnum.app,
+      id: 'demo',
+      name: 'Example',
+      avatar: '/future-widget.png'
+    };
+    expect(resolveAuditResourceAvatar(unknownWithKnownLiveType)).toBeUndefined();
+    expect(resolveAuditResourceHref(unknownWithKnownLiveType)).toBeUndefined();
+
+    // 已知快照类型携带已知 currentType 时仍按实时类型解析图标与路由
+    const knownWithLiveType = resolveAuditResources({
+      event: AuditEventEnum.UPDATE_APP_INFO,
+      resources: [
+        {
+          type: AuditResourceTypeEnum.app,
+          currentType: AuditResourceTypeEnum.tool,
+          id: 'demo',
+          name: 'Converted Tool'
+        }
+      ]
+    });
+    expect(knownWithLiveType).toEqual([
+      {
+        key: 'app:demo:0',
+        type: AuditResourceTypeEnum.app,
+        name: 'Converted Tool',
+        avatar: 'core/app/type/pluginFill',
+        href: '/app/detail?appId=demo'
+      }
+    ]);
 
     expect(formatAuditSummary({ event: 'unknown', metadata: { foo: 'bar' }, t })).toBe(
       '{"foo":"bar"}'
@@ -1007,7 +1054,14 @@ describe('audit presenter summary', () => {
     expect(
       formatAuditSummary({
         event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
-        resources: [{ type: 'futureWidget', id, name: 'Future Widget' }],
+        resources: [
+          {
+            type: 'futureWidget',
+            currentType: AuditResourceTypeEnum.app,
+            id: 'demo',
+            name: 'Example'
+          }
+        ],
         metadata: { parentResource: 'Root' },
         t
       })

@@ -536,6 +536,13 @@ describe('adminAudit presenter & event lists', () => {
           type: 'futureAdminResource',
           id: '68ad85a7463006c963799a05',
           name: 'Future Target'
+        },
+        {
+          type: 'futureAdminResource',
+          currentType: AuditResourceTypeEnum.team,
+          id: 'demo',
+          name: 'Future Team Snapshot',
+          avatar: '/future-team.png'
         }
       ]
     });
@@ -544,6 +551,12 @@ describe('adminAudit presenter & event lists', () => {
         key: 'unknown:68ad85a7463006c963799a05:0',
         type: 'unknown',
         name: 'Future Target',
+        avatar: undefined
+      },
+      {
+        key: 'unknown:demo:1',
+        type: 'unknown',
+        name: 'Future Team Snapshot',
         avatar: undefined
       }
     ]);

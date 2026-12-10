@@ -7,7 +7,7 @@ import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
 import { AuditEventEnum, type TeamAuditEvent } from '@fastgpt/global/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import {
   AuditResourceTypeEnum,
   isCollectionAuditResource,
@@ -140,9 +140,24 @@ const asNonEmptyString = (value: unknown): string | undefined => {
   return trimmed ? trimmed : undefined;
 };
 
-/** 解析资源头像或内置图标；优先按当前实时类型选取默认图标，无头像概念的实体返回 undefined。 */
+/**
+ * 解析资源图标与站内路由所依据的有效实体类型：
+ * 未知快照类型（`'unknown'`）禁止借由 `currentType` 复用已知实体图标或生成跳转链接；
+ * 已知快照类型优先按实时 `currentType` 展示与导航，缺失时回退快照类型。
+ */
+const resolveDisplayResourceType = (
+  resource: AuditListResourceType
+): AuditResourceTypeEnum | undefined => {
+  if (resource.type === UNKNOWN_ENUM_VALUE) return undefined;
+  return resource.currentType ?? resource.type;
+};
+
+/** 解析资源头像或内置图标；未知快照类型不借用 currentType 图标，已知类型优先按当前实时类型选取默认图标，无头像概念的实体返回 undefined。 */
 export const resolveAuditResourceAvatar = (resource: AuditListResourceType): string | undefined => {
-  switch (resource.currentType ?? resource.type) {
+  const effectiveType = resolveDisplayResourceType(resource);
+  if (!effectiveType) return undefined;
+
+  switch (effectiveType) {
     case AuditResourceTypeEnum.apiKey:
     case AuditResourceTypeEnum.enterprise:
       return undefined;
@@ -183,11 +198,14 @@ export const resolveAuditResourceAvatar = (resource: AuditListResourceType): str
   }
 };
 
-/** 解析站内相对跳转地址（不含部署前缀）；优先按当前实时类型路由，不可跳转、缺少 ID/父级上下文或已删除时返回 undefined。 */
+/** 解析站内相对跳转地址（不含部署前缀）；未知快照类型不生成链接，已知类型优先按当前实时类型路由，不可跳转、缺少 ID/父级上下文或已删除时返回 undefined。 */
 export const resolveAuditResourceHref = (resource: AuditListResourceType): string | undefined => {
   if (!resource.id || resource.deleted) return undefined;
 
-  switch (resource.currentType ?? resource.type) {
+  const effectiveType = resolveDisplayResourceType(resource);
+  if (!effectiveType) return undefined;
+
+  switch (effectiveType) {
     case AuditResourceTypeEnum.app:
     case AuditResourceTypeEnum.tool:
       return `/app/detail?appId=${encodeURIComponent(resource.id)}`;

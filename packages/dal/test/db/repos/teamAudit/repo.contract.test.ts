@@ -23,7 +23,9 @@ import {
   AuditResourceTypeEnum,
   buildAppAuditResource,
   buildCollectionAuditResource,
-  type AuditResourceType
+  type AuditResourceType,
+  type TeamAuditScope,
+  type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -1059,6 +1061,8 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expectTypeOf<TeamAuditArchiveDTO['resources']>().toEqualTypeOf<
           Array<Record<string, unknown>> | null | undefined
         >();
+        expectTypeOf<TeamAuditDTO['scope']>().toEqualTypeOf<TeamAuditScopeRead | undefined>();
+        expectTypeOf<TeamAuditArchiveDTO['scope']>().toEqualTypeOf<TeamAuditScope | undefined>();
 
         const archivedItems: TeamAuditArchiveDTO[] = [];
         let cursor: TeamAuditArchiveCursor | undefined;
@@ -1124,6 +1128,108 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(deleted).toBe(3);
         expect(await repo.deleteByTeam({ teamId: teamA })).toBe(3);
         expect(await repo.deleteByTeam({ teamId: teamB })).toBe(1);
+      });
+
+      it('skips unknown cross-version scope during cold archive while normalizing it to unknown on team list reads', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const ts1 = new Date('2026-05-01T00:00:00.000Z');
+        const ts2 = new Date('2026-05-02T00:00:00.000Z');
+        const ts3 = new Date('2026-05-03T00:00:00.000Z');
+        const cutoff = new Date('2026-05-10T00:00:00.000Z');
+
+        const futureScopeId = createEntityId();
+        const memberScopeId = createEntityId();
+        const systemScopeId = createEntityId();
+
+        await ctx.insertRawRow({
+          table: TeamAuditCollectionName,
+          row: {
+            _id: new Types.ObjectId(futureScopeId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            scope: 'future_scope',
+            timestamp: ts1,
+            event: AuditEventEnum.CREATE_APP,
+            metadata: { note: 'keep-original-scope-in-mongo' }
+          }
+        });
+        await repo.insertMany({
+          items: [
+            {
+              _id: memberScopeId,
+              teamId,
+              tmbId,
+              scope: 'member',
+              timestamp: ts2,
+              event: AuditEventEnum.LOGIN,
+              metadata: { note: 'valid-member' }
+            },
+            {
+              _id: systemScopeId,
+              teamId,
+              scope: 'system',
+              timestamp: ts3,
+              event: AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER,
+              metadata: { memberName: 'Alice' }
+            }
+          ]
+        });
+
+        // 交互式列表读取将未知 scope 降级为 'unknown'，且保留全部记录与其余字段
+        const listPage = await repo.findTeamPage({ teamId, dateStart: ts1, dateEnd: ts3 });
+        expect(listPage.total).toBe(3);
+        expect(listPage.list).toHaveLength(3);
+        expect(listPage.list.find((item) => item._id === futureScopeId)).toEqual({
+          _id: futureScopeId,
+          teamId,
+          tmbId,
+          scope: UNKNOWN_ENUM_VALUE,
+          timestamp: ts1,
+          event: AuditEventEnum.CREATE_APP,
+          metadata: { note: 'keep-original-scope-in-mongo' }
+        });
+        expect(listPage.list.find((item) => item._id === memberScopeId)?.scope).toBe('member');
+        expect(listPage.list.find((item) => item._id === systemScopeId)?.scope).toBe('system');
+
+        // 冷归档按 limit=1 翻页：跳过未识别 scope 记录但游标正常推进，仅返回可无损归档的合法记录
+        const archivedItems: TeamAuditArchiveDTO[] = [];
+        let cursor: TeamAuditArchiveCursor | undefined;
+        while (true) {
+          const page = await repo.findTeamArchivePage({
+            teamId,
+            cutoffDate: cutoff,
+            cursor,
+            limit: 1
+          });
+          archivedItems.push(...page.items);
+          if (page.nextCursor === undefined) {
+            break;
+          }
+          cursor = page.nextCursor;
+        }
+
+        expect(archivedItems.map((item) => ({ _id: item._id, scope: item.scope }))).toEqual([
+          { _id: memberScopeId, scope: 'member' },
+          { _id: systemScopeId, scope: 'system' }
+        ]);
+
+        // 模拟 pro 定时任务按归档返回 ID 删除后，未知 scope 原文档仍完整留在 MongoDB
+        const deleted = await repo.deleteByTeamAndIds({
+          teamId,
+          ids: archivedItems.map((item) => item._id)
+        });
+        expect(deleted).toBe(2);
+
+        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+          teamAuditMongoCollection
+        );
+        const remainingRaw = await model.collection.findOne({
+          _id: new Types.ObjectId(futureScopeId)
+        });
+        expect(remainingRaw).not.toBeNull();
+        expect(remainingRaw?.scope).toBe('future_scope');
+        expect(remainingRaw?.metadata).toEqual({ note: 'keep-original-scope-in-mongo' });
       });
 
       it('passes native log ClientSession in transactions, rolls back on failure, and rejects mismatched main DbSession', async () => {
