@@ -1,16 +1,20 @@
+import { Mongoose } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OrgMemberRepository } from '@fastgpt/dal/db/repos/orgMember/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
+  buildWorkerIsolatedDatabaseName,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
@@ -90,9 +94,13 @@ describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
     ).toEqual([tmb1, tmb2].sort());
     expect(await repo.listTmbIdsByTeamAndOrgIds({ teamId: 'invalid', orgIds: [org1] })).toEqual([]);
 
-    // listByOrgIds (scoped & unscoped)
-    expect(await repo.listByOrgIds({ orgIds: [org1, orgB] })).toHaveLength(3);
-    expect(await repo.listByOrgIds({ teamId: teamA, orgIds: [org1, orgB] })).toHaveLength(2);
+    // listByOrgIds (team-scoped)
+    const teamAMembers = await repo.listByOrgIds({ teamId: teamA, orgIds: [org1, orgB] });
+    expect(teamAMembers).toHaveLength(2);
+    expect(teamAMembers.every((item) => item.teamId === teamA && item.orgId === org1)).toBe(true);
+    const teamBMembers = await repo.listByOrgIds({ teamId: teamB, orgIds: [org1, orgB] });
+    expect(teamBMembers).toHaveLength(1);
+    expect(teamBMembers[0]?.orgId).toBe(orgB);
     expect(await repo.listByOrgIds({ teamId: 'invalid', orgIds: [org1] })).toEqual([]);
 
     // listByTeam & listByTmbs (single team & multi team)
@@ -322,7 +330,9 @@ describe('OrgMemberRepository MongoDB explain, index upgrade & Phase 1A topology
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listTmbIdsByTeamAndOrgIds({ teamId: 'invalid', orgIds: [], tx: obTx })
         );
-        await assertRejectsOceanBaseTx((obTx) => repo.listByOrgIds({ orgIds: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listByOrgIds({ teamId: 'invalid', orgIds: [], tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) => repo.listByTeam({ teamId: 'invalid', tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listByTmbs({ teamId: 'invalid', tmbIds: [], tx: obTx })
@@ -356,5 +366,97 @@ describe('OrgMemberRepository MongoDB explain, index upgrade & Phase 1A topology
         );
       }
     });
+  }, 60_000);
+
+  it('enforces explicit local readConcern on replica listByOrgIds under majority connection while preserving tx readConcern', async () => {
+    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
+    if (externalUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    }
+
+    const baseUri = externalUri.length > 0 ? externalUri : replSet!.getUri();
+    const dbName = buildWorkerIsolatedDatabaseName('fg_dal_orgm_rc');
+    const majorityClient = new Mongoose();
+    majorityClient.set('strictQuery', 'throw');
+    majorityClient.set('autoIndex', false);
+
+    try {
+      await majorityClient.connect(baseUri, {
+        dbName,
+        readConcern: { level: 'majority' },
+        monitorCommands: true
+      });
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: baseUri,
+        ...createMongoRuntimeDeps({ getMainClient: () => majorityClient })
+      });
+      await syncMongoCollectionIndexes({
+        client: majorityClient,
+        collections: [orgMemberMongoCollection]
+      });
+
+      const repo = injectRepo(OrgMemberRepoToken);
+      const teamId = createEntityId();
+      const orgId = createEntityId();
+      const tmbId = createEntityId();
+      await repo.createMany({ items: [{ teamId, orgId, tmbId }] });
+
+      const started: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+      const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+        started.push({ commandName: event.commandName, command: event.command });
+      };
+      const nativeClient = majorityClient.connection.getClient();
+      nativeClient.on('commandStarted', listener);
+      const findOrgMemberQueries = () =>
+        started.filter(
+          (entry) => entry.commandName === 'find' && entry.command.find === OrgMemberCollectionName
+        );
+
+      try {
+        started.length = 0;
+        expect(
+          await repo.listByOrgIds({ teamId, orgIds: [orgId], useReadReplica: true })
+        ).toHaveLength(1);
+        const replicaCmds = findOrgMemberQueries();
+        expect(replicaCmds).toHaveLength(1);
+        expect(replicaCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+        expect(replicaCmds[0]?.command.$readPreference).toEqual({
+          mode: 'secondaryPreferred'
+        });
+
+        started.length = 0;
+        expect(
+          await repo.listByOrgIds({ teamId, orgIds: [orgId], useReadReplica: false })
+        ).toHaveLength(1);
+        const primaryCmds = findOrgMemberQueries();
+        expect(primaryCmds).toHaveLength(1);
+        expect(primaryCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+
+        started.length = 0;
+        await runInTransaction(
+          async (tx) => {
+            expect(
+              await repo.listByOrgIds({ teamId, orgIds: [orgId], useReadReplica: true, tx })
+            ).toHaveLength(1);
+          },
+          { repos: [OrgMemberRepoToken] }
+        );
+        const txCmds = findOrgMemberQueries();
+        expect(txCmds).toHaveLength(1);
+        expect(txCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        expect(txCmds[0]?.command.$readPreference).toBeUndefined();
+      } finally {
+        nativeClient.off('commandStarted', listener);
+      }
+    } finally {
+      await closeDbRuntime();
+      await majorityClient.connection.dropDatabase().catch(() => undefined);
+      await majorityClient.disconnect().catch(() => undefined);
+      await replSet?.stop().catch(() => undefined);
+    }
   }, 60_000);
 });

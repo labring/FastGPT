@@ -459,7 +459,7 @@ export class InvokeProcessor {
     if (!team) throw new Error('Team not found');
 
     const orgInfos = orgs.length
-      ? await injectRepo(OrgRepoToken).listTreeNodesByIds({
+      ? await injectRepo(OrgRepoToken).listNamePathIdsByIds({
           ids: orgs.map((org) => org.orgId)
         })
       : [];

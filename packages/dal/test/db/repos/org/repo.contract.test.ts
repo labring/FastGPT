@@ -1,10 +1,11 @@
-import { Types } from 'mongoose';
+import { Mongoose, Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import {
   CreateOrgWriteSchema,
@@ -12,10 +13,12 @@ import {
   type OrgRepository
 } from '@fastgpt/dal/db/repos/org/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
+  buildWorkerIsolatedDatabaseName,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
@@ -371,6 +374,7 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     const corruptedDateOrgId = createEntityId();
     const corruptedAvatarOrgId = createEntityId();
     const corruptedDisplayOrgId = createEntityId();
+    const legacyNullPathOrgId = createEntityId();
     await ctx.insertRawRow({
       table: OrgCollectionName,
       row: {
@@ -408,6 +412,17 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
         updateTime: 'not-a-date'
       }
     });
+    await ctx.insertRawRow({
+      table: OrgCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyNullPathOrgId),
+        teamId: 'not-an-object-id',
+        pathId: 'legacy-null-path',
+        path: null,
+        name: 'Legacy Null Path Dept',
+        updateTime: 'not-a-date'
+      }
+    });
 
     // 窄读视图不受无关损坏字段影响
     expect(await repo.findTreeDisplayById({ id: corruptedDateOrgId, teamId })).toEqual({
@@ -427,6 +442,16 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     expect(await repo.listNamesByIds({ teamId, ids: [corruptedAvatarOrgId] })).toEqual([
       { _id: corruptedAvatarOrgId, name: 'Corrupted Avatar Dept' }
     ]);
+    // 插件用户信息窄投影：隔离 path: null / 损坏 teamId，同时保持 listTreeNodesByIds 树节点契约独立不变
+    expect(await repo.listNamePathIdsByIds({ ids: [legacyNullPathOrgId] })).toEqual([
+      {
+        _id: legacyNullPathOrgId,
+        name: 'Legacy Null Path Dept',
+        pathId: 'legacy-null-path'
+      }
+    ]);
+    expect(await repo.listTreeNodesByIds({ ids: [legacyNullPathOrgId] })).toEqual([]);
+    expect(await repo.listNamePathIdsByIds({ ids: ['invalid'] })).toEqual([]);
     expect(await repo.listNamesByTeam({ teamId })).toEqual(
       expect.arrayContaining([
         { _id: dept._id, name: 'New Name' },
@@ -515,6 +540,7 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     const ids = created.map((org) => org._id);
     expect((await repo.findTeamOrgIds({ teamId, orgIds: ids })).size).toBe(total);
     expect(await repo.listNamesByIds({ teamId, ids })).toHaveLength(total);
+    expect(await repo.listNamePathIdsByIds({ ids })).toHaveLength(total);
     expect(await repo.listDisplaysByIds({ teamId, ids })).toHaveLength(total);
     expect(
       await repo.listIdsByTeamAndPathIds({
@@ -650,6 +676,7 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
           repo.existsByTeamAndPathPrefix({ teamId: 'invalid', pathPrefix: '', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.listNamesByIds({ ids: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.listNamePathIdsByIds({ ids: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listNamesByTeam({ teamId: 'invalid', tx: obTx })
         );
@@ -686,5 +713,127 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
         );
       }
     });
+  }, 60_000);
+
+  it('enforces explicit local readConcern on replica search and audit lookups under majority connection while preserving tx readConcern', async () => {
+    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
+    if (externalUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    }
+
+    const baseUri = externalUri.length > 0 ? externalUri : replSet!.getUri();
+    const dbName = buildWorkerIsolatedDatabaseName('fg_dal_org_rc');
+    const majorityClient = new Mongoose();
+    majorityClient.set('strictQuery', 'throw');
+    majorityClient.set('autoIndex', false);
+
+    try {
+      await majorityClient.connect(baseUri, {
+        dbName,
+        readConcern: { level: 'majority' },
+        monitorCommands: true
+      });
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: baseUri,
+        ...createMongoRuntimeDeps({ getMainClient: () => majorityClient })
+      });
+      await syncMongoCollectionIndexes({
+        client: majorityClient,
+        collections: [orgMongoCollection]
+      });
+
+      const repo = injectRepo(OrgRepoToken);
+      const teamId = createEntityId();
+      const org = await repo.create({
+        data: { teamId, name: 'Engineering Dept', path: '/root', pathId: 'eng' }
+      });
+
+      const started: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+      const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+        started.push({ commandName: event.commandName, command: event.command });
+      };
+      const nativeClient = majorityClient.connection.getClient();
+      nativeClient.on('commandStarted', listener);
+      const findOrgQueries = () =>
+        started.filter(
+          (entry) => entry.commandName === 'find' && entry.command.find === OrgCollectionName
+        );
+
+      try {
+        // 1. 副本搜索与审计补查：在连接默认 majority 下显式下发 local + secondaryPreferred
+        started.length = 0;
+        const searchHits = await repo.listByTeam({
+          teamId,
+          searchKey: 'Engineering',
+          limit: 10,
+          useReadReplica: true
+        });
+        expect(searchHits).toHaveLength(1);
+        const replicaSearchCmds = findOrgQueries();
+        expect(replicaSearchCmds).toHaveLength(1);
+        expect(replicaSearchCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+        expect(replicaSearchCmds[0]?.command.$readPreference).toEqual({
+          mode: 'secondaryPreferred'
+        });
+
+        started.length = 0;
+        const auditHits = await repo.listAuditDisplaysByIds({
+          teamId,
+          ids: [org._id],
+          useReadReplica: true
+        });
+        expect(auditHits).toHaveLength(1);
+        const replicaAuditCmds = findOrgQueries();
+        expect(replicaAuditCmds).toHaveLength(1);
+        expect(replicaAuditCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+        expect(replicaAuditCmds[0]?.command.$readPreference).toEqual({
+          mode: 'secondaryPreferred'
+        });
+
+        // 2. 主库直读（未开启副本读或显式 useReadReplica: false）保持连接默认 readConcern（不被覆写为 local）
+        started.length = 0;
+        await repo.listByTeam({ teamId, searchKey: 'Engineering', useReadReplica: false });
+        await repo.listAuditDisplaysByIds({ teamId, ids: [org._id] });
+        const primaryCmds = findOrgQueries();
+        expect(primaryCmds).toHaveLength(2);
+        expect(primaryCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        expect(primaryCmds[1]?.command.readConcern).toMatchObject({ level: 'majority' });
+
+        // 3. 活跃事务内即使传入 useReadReplica: true，也不下发单命令 local，保留事务自身一致性与主库读己之写
+        started.length = 0;
+        await runInTransaction(
+          async (tx) => {
+            expect(
+              await repo.listByTeam({ teamId, searchKey: 'Engineering', useReadReplica: true, tx })
+            ).toHaveLength(1);
+            expect(
+              await repo.listAuditDisplaysByIds({
+                teamId,
+                ids: [org._id],
+                useReadReplica: true,
+                tx
+              })
+            ).toHaveLength(1);
+          },
+          { repos: [OrgRepoToken] }
+        );
+        const txCmds = findOrgQueries();
+        expect(txCmds).toHaveLength(2);
+        expect(txCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        expect(txCmds[1]?.command.readConcern).toBeUndefined();
+        expect(txCmds[0]?.command.$readPreference).toBeUndefined();
+      } finally {
+        nativeClient.off('commandStarted', listener);
+      }
+    } finally {
+      await closeDbRuntime();
+      await majorityClient.connection.dropDatabase().catch(() => undefined);
+      await majorityClient.disconnect().catch(() => undefined);
+      await replSet?.stop().catch(() => undefined);
+    }
   }, 60_000);
 });

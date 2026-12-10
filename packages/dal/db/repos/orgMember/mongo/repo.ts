@@ -2,6 +2,7 @@ import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
+import type { MongoReadOpts } from '../../../mongo/session';
 import { resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
@@ -38,6 +39,19 @@ const ORG_MEMBER_TMB_ID_PROJECTION = {
   _id: 1,
   tmbId: 1
 } as const;
+
+type MongoLocalReadOpts = MongoReadOpts & {
+  readConcern?: { level: 'local' };
+};
+
+/** 显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
+const withLocalReplicaReadOpts = (
+  readOpts: MongoReadOpts,
+  useReadReplica?: boolean
+): MongoLocalReadOpts =>
+  useReadReplica === true && readOpts.session === undefined
+    ? { ...readOpts, readConcern: { level: 'local' } }
+    : readOpts;
 
 /** `team_org_members` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
 export class MongoOrgMemberRepository
@@ -95,13 +109,13 @@ export class MongoOrgMemberRepository
   }
 
   async listByOrgIds({
-    orgIds,
     teamId,
+    orgIds,
     tx,
     useReadReplica
-  }: { orgIds: readonly string[]; teamId?: string } & DbReadOptions): Promise<OrgMemberDTO[]> {
+  }: { teamId: string; orgIds: readonly string[] } & DbReadOptions): Promise<OrgMemberDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
+    const teamOid = this.tryOid(teamId);
     const orgOids = this.validUniqueOids(orgIds);
     if (teamOid === null || orgOids.length === 0) {
       return [];
@@ -110,11 +124,11 @@ export class MongoOrgMemberRepository
     return this.findManyByInChunks({
       values: orgOids,
       buildFilter: (orgIdFilter) => ({
-        ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+        teamId: teamOid,
         orgId: orgIdFilter
       }),
       projection: ORG_MEMBER_PROJECTION,
-      readOpts
+      readOpts: withLocalReplicaReadOpts(readOpts, useReadReplica)
     });
   }
 

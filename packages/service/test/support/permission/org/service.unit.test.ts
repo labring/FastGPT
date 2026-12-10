@@ -17,6 +17,7 @@ const createStubOrgRepo = (overrides: Partial<OrgRepository> = {}): OrgRepositor
   listPathIdsByTeam: vi.fn(),
   existsByTeamAndPathPrefix: vi.fn(),
   listNamesByIds: vi.fn(),
+  listNamePathIdsByIds: vi.fn(),
   listNamesByTeam: vi.fn(),
   listDisplaysByIds: vi.fn(),
   listAuditDisplaysByIds: vi.fn(),

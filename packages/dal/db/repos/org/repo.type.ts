@@ -49,6 +49,14 @@ export const OrgNameReadSchema = OrgReadSchema.pick({
 });
 export type OrgNameDTO = z.infer<typeof OrgNameReadSchema>;
 
+/** 插件用户信息部门列表窄读模型（仅提取 `_id`/`name`/`pathId`，隔离 `path`/`teamId`/`updateTime` 等历史脏字段）。 */
+export const OrgNamePathIdReadSchema = OrgReadSchema.pick({
+  _id: true,
+  name: true,
+  pathId: true
+});
+export type OrgNamePathIdDTO = z.infer<typeof OrgNamePathIdReadSchema>;
+
 /** 组织展示资料窄读模型（仅提取 `_id`/`name`/`avatar`，隔离历史损坏 `updateTime`/`description`）。 */
 export const OrgDisplayReadSchema = OrgReadSchema.pick({
   _id: true,
@@ -187,6 +195,11 @@ export type OrgRepository = {
   listNamesByIds: (
     params: { ids: readonly string[]; teamId?: string } & DbReadOptions
   ) => Promise<OrgNameDTO[]>;
+
+  /** 按主键列表分片回表组织名称与路径标识（仅投影 `_id`/`name`/`pathId`，隔离 `path`/`teamId` 等历史脏字段）。 */
+  listNamePathIdsByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<OrgNamePathIdDTO[]>;
 
   /** 按团队列举组织名称（仅投影 `_id`/`name`，供成员导出使用）。 */
   listNamesByTeam: (params: { teamId: string } & DbReadOptions) => Promise<OrgNameDTO[]>;

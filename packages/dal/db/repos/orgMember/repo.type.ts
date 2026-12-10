@@ -50,9 +50,9 @@ export type OrgMemberRepository = {
     params: { teamId: string; orgIds: readonly string[] } & DbReadOptions
   ) => Promise<string[]>;
 
-  /** 按组织 ID 列表（可选限定团队）分片查询完整组织成员关系。 */
+  /** 按团队与组织 ID 列表分片查询完整组织成员关系。 */
   listByOrgIds: (
-    params: { orgIds: readonly string[]; teamId?: string } & DbReadOptions
+    params: { teamId: string; orgIds: readonly string[] } & DbReadOptions
   ) => Promise<OrgMemberDTO[]>;
 
   /** 按团队列举全部组织成员关系（供成员导出批量关联部门使用）。 */

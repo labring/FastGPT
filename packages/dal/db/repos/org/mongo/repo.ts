@@ -4,6 +4,7 @@ import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
+import type { MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, dedupeNonEmptyStrings, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -12,6 +13,7 @@ import {
   OrgAuditDisplayReadSchema,
   OrgDisplayReadSchema,
   OrgIdReadSchema,
+  OrgNamePathIdReadSchema,
   OrgNameReadSchema,
   OrgPathIdReadSchema,
   OrgPathReadSchema,
@@ -26,6 +28,7 @@ import {
   type OrgDisplayDTO,
   type OrgDTO,
   type OrgNameDTO,
+  type OrgNamePathIdDTO,
   type OrgPathDTO,
   type OrgPathIdDTO,
   type OrgRepository,
@@ -68,6 +71,12 @@ const ORG_NAME_PROJECTION = {
   name: 1
 } as const;
 
+const ORG_NAME_PATH_ID_PROJECTION = {
+  _id: 1,
+  name: 1,
+  pathId: 1
+} as const;
+
 const ORG_DISPLAY_PROJECTION = {
   _id: 1,
   name: 1,
@@ -98,6 +107,19 @@ const ORG_UPDATE_BEFORE_PROJECTION = {
 } as const;
 
 const MAX_OR_BRANCHES_PER_QUERY = 100;
+
+type MongoLocalReadOpts = MongoReadOpts & {
+  readConcern?: { level: 'local' };
+};
+
+/** 显式启用副本读且非会话路径时附带 `readConcern: local`，对齐旧 `readFromSecondary`。 */
+const withLocalReplicaReadOpts = (
+  readOpts: MongoReadOpts,
+  useReadReplica?: boolean
+): MongoLocalReadOpts =>
+  useReadReplica === true && readOpts.session === undefined
+    ? { ...readOpts, readConcern: { level: 'local' } }
+    : readOpts;
 
 /** 构造区分大小写的锚定前缀正则，使 MongoDB 在 `{ teamId: 1, path: 1 }` 索引上走范围 IXSCAN。 */
 const buildPathPrefixRegex = (pathPrefix: string): RegExp =>
@@ -377,6 +399,26 @@ export class MongoOrgRepository
     });
   }
 
+  async listNamePathIdsByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<OrgNamePathIdDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
+    const validObjectIds = this.validUniqueOids(ids);
+    if (validObjectIds.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: validObjectIds,
+      buildFilter: (idFilter) => ({ _id: idFilter }),
+      projection: ORG_NAME_PATH_ID_PROJECTION,
+      readSchema: OrgNamePathIdReadSchema,
+      readOpts
+    });
+  }
+
   async listNamesByTeam({
     teamId,
     tx,
@@ -437,7 +479,7 @@ export class MongoOrgRepository
       buildFilter: (idFilter) => ({ teamId: teamOid, _id: idFilter }),
       projection: ORG_DISPLAY_PROJECTION,
       readSchema: OrgAuditDisplayReadSchema,
-      readOpts
+      readOpts: withLocalReplicaReadOpts(readOpts, useReadReplica)
     });
   }
 
@@ -608,7 +650,7 @@ export class MongoOrgRepository
 
     const docs = await this.model
       .find(filter, ORG_PROJECTION, {
-        ...readOpts,
+        ...withLocalReplicaReadOpts(readOpts, useReadReplica),
         ...(safeLimit !== undefined ? { limit: safeLimit } : {})
       })
       .lean();
