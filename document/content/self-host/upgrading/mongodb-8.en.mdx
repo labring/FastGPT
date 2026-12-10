@@ -140,7 +140,7 @@ docker run -d --name "$NEW" \
   -e MONGO_INITDB_ROOT_PASSWORD="$PASS" \
   -v "$VOL":/data/db \
   --entrypoint bash \
-  mongo:8.3.17 \
+  public.ecr.aws/docker/library/mongo:8.3.17 \
   -c 'openssl rand -base64 128 > /data/mongodb.key; chmod 400 /data/mongodb.key; chown 999:999 /data/mongodb.key; exec docker-entrypoint.sh mongod --keyFile /data/mongodb.key --replSet rs0 --bind_ip_all'
 ```
 
@@ -150,7 +150,7 @@ Notes:
 - No host port is published by default; FastGPT and other containers connect through the Docker network at `fastgpt-mongo:27017`.
 - If an application on the host needs access, add `-p 127.0.0.1:27017:27017` to bind only to loopback. Do not use `-p 27017:27017`.
 - `fastgpt-mongo8` is a brand-new data volume.
-- For Alibaba Cloud, replace `mongo:8.3.17` with the corresponding mirror image.
+- For Alibaba Cloud or China Mainland mirrors, replace `public.ecr.aws/docker/library/mongo:8.3.17` with the corresponding mirror image.
 
 Wait for it to start:
 
@@ -310,7 +310,7 @@ After testing, make the new container permanent in `docker-compose.yml`; otherwi
 
 ```yaml
 fastgpt-mongo:
-  image: mongo:8.3.17
+  image: public.ecr.aws/docker/library/mongo:8.3.17
 ```
 
 2. Point the MongoDB data volume to the new volume:

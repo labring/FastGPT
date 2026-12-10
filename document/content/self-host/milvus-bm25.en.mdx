@@ -37,7 +37,7 @@ Keep the existing Milvus data volume and the old `modeldata` collection during t
 
 ```yaml
 # Milvus service in docker-compose
-image: milvusdb/milvus:v2.6.22
+image: ghcr.io/labring/milvus:v2.6.22
 ```
 
 > The old `modeldata` collection is the vector source for the migration. After upgrading, verify that the collection exists and is non-empty. If it is missing or empty, stop the migration and restore the Milvus data from backup.

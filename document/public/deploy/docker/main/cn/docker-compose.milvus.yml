@@ -96,7 +96,7 @@ services:
       retries: 3
   fastgpt-vector:
     container_name: fastgpt-milvus-standalone
-    image: milvusdb/milvus:v2.6.22
+    image: ghcr.dockerproxy.net/labring/milvus:v2.6.22
     command: ['milvus', 'run', 'standalone']
     security_opt:
       - seccomp:unconfined
