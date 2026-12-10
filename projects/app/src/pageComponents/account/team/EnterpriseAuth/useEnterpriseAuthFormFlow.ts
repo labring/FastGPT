@@ -16,7 +16,12 @@ import {
   startEnterpriseAuth,
   verifyEnterpriseAuthAmount
 } from '@/web/support/user/team/enterpriseAuth/api';
-import { canOpenEnterpriseAuthAmountStep, shouldShowEnterpriseAuthAmountError } from './utils';
+import {
+  canOpenEnterpriseAuthAmountStep,
+  isEnterpriseAuthUnknownStatus,
+  isEnterpriseAuthVerifiedStatus,
+  shouldShowEnterpriseAuthAmountError
+} from './utils';
 import {
   formatEnterpriseAuthBankOptions,
   getErrorCode,
@@ -106,8 +111,10 @@ export const useEnterpriseAuthFormFlow = ({
   const isBankLoading = loadingBanks;
   const amountYuanValue = useWatch({ control: amountForm.control, name: 'amountYuan' });
   const hasLoadedTaskDetail = !!taskDetail;
+  const canOperateTaskDetail =
+    hasLoadedTaskDetail && canOpenEnterpriseAuthAmountStep(taskDetail.status);
   const canSubmitAmount =
-    hasLoadedTaskDetail &&
+    canOperateTaskDetail &&
     parseEnterpriseAuthAmountCent(String(amountYuanValue ?? '')) !== undefined;
   const shouldShowAmountError = shouldShowEnterpriseAuthAmountError({
     taskStatus: taskDetail?.status,
@@ -115,9 +122,25 @@ export const useEnterpriseAuthFormFlow = ({
   });
 
   useEffect(() => {
-    if (!defaultStatus.currentTask || canOpenInitialAmountStep) return;
+    if (
+      !isEnterpriseAuthUnknownStatus({
+        status: defaultStatus.status,
+        taskStatus: defaultStatus.currentTask?.status
+      }) &&
+      (!defaultStatus.currentTask || canOpenInitialAmountStep)
+    ) {
+      return;
+    }
     onClose();
-  }, [canOpenInitialAmountStep, defaultStatus.currentTask, onClose]);
+  }, [canOpenInitialAmountStep, defaultStatus.currentTask, defaultStatus.status, onClose]);
+
+  useEffect(() => {
+    if (step !== 'amount' || !taskDetail || canOpenEnterpriseAuthAmountStep(taskDetail.status)) {
+      return;
+    }
+    onSuccess();
+    onClose();
+  }, [onClose, onSuccess, step, taskDetail]);
 
   const handleStart = useCallback(
     async (data: StartEnterpriseAuthBodyType) => {
@@ -143,7 +166,14 @@ export const useEnterpriseAuthFormFlow = ({
       }
 
       toast({
-        title: result.message || t('account_team:enterprise_auth_processing_label'),
+        title:
+          result.message ||
+          (isEnterpriseAuthUnknownStatus({
+            status: result.status,
+            taskStatus: result.currentTask?.status
+          })
+            ? t('common:UnKnow')
+            : t('account_team:enterprise_auth_processing_label')),
         status: 'info'
       });
       onClose();
@@ -166,7 +196,7 @@ export const useEnterpriseAuthFormFlow = ({
 
   const handleVerify = useCallback(
     async ({ amountYuan }: AmountFormType) => {
-      if (!taskDetail) {
+      if (!canOperateTaskDetail) {
         toast({
           title: t('account_team:enterprise_auth_task_load_failed'),
           status: 'warning'
@@ -184,13 +214,20 @@ export const useEnterpriseAuthFormFlow = ({
       }
 
       try {
-        await onVerify({
+        const result = await onVerify({
           amountCent
         });
-        toast({
-          title: t('account_team:enterprise_auth_success_grant_tip'),
-          status: 'success'
-        });
+        toast(
+          isEnterpriseAuthVerifiedStatus(result.status)
+            ? {
+                title: t('account_team:enterprise_auth_success_grant_tip'),
+                status: 'success'
+              }
+            : {
+                title: t('common:UnKnow'),
+                status: 'info'
+              }
+        );
         onSuccess();
         onClose();
       } catch (error) {
@@ -216,10 +253,11 @@ export const useEnterpriseAuthFormFlow = ({
         onClose();
       }
     },
-    [amountForm, loadTaskDetail, onClose, onSuccess, onVerify, t, taskDetail, toast]
+    [amountForm, canOperateTaskDetail, loadTaskDetail, onClose, onSuccess, onVerify, t, toast]
   );
 
   const handleReset = useCallback(async () => {
+    if (!canOperateTaskDetail) return;
     await onReset();
     if (taskDetail) {
       startForm.reset({
@@ -239,7 +277,7 @@ export const useEnterpriseAuthFormFlow = ({
     setHasSubmittedStartForm(false);
     onSuccess();
     setStep('form');
-  }, [amountForm, onReset, onSuccess, startForm, taskDetail]);
+  }, [amountForm, canOperateTaskDetail, onReset, onSuccess, startForm, taskDetail]);
 
   return {
     t,
@@ -257,6 +295,7 @@ export const useEnterpriseAuthFormFlow = ({
     verifying,
     resetting,
     hasLoadedTaskDetail,
+    canOperateTaskDetail,
     canSubmitAmount,
     shouldShowAmountError,
     setShowAmountError,

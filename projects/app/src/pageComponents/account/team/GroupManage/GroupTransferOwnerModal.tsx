@@ -6,6 +6,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useState } from 'react';
 import { type MemberGroupListItemType } from '@fastgpt/global/support/permission/memberGroup/type';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { type Omit } from '@fastgpt/web/components/common/DndDrag';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
@@ -30,12 +31,14 @@ export function ChangeOwnerModal({
   >(getTeamMembers, {
     pageSize: 20,
     params: {
+      status: TeamMemberStatusEnum.active,
       searchKey
     },
     refreshDeps: [searchKey],
     debounceWait: 200,
     throttleWait: 500
   });
+  const activeMembers = members.filter((item) => item.status === TeamMemberStatusEnum.active);
 
   const {
     isOpen: isOpenMemberListMenu,
@@ -114,7 +117,7 @@ export function ChangeOwnerModal({
             {...(selectedMember && { pl: '10' })}
           />
         </Flex>
-        {isOpenMemberListMenu && members.length > 0 && (
+        {isOpenMemberListMenu && activeMembers.length > 0 && (
           <Flex
             mt={2}
             w={'100%'}
@@ -129,7 +132,7 @@ export function ChangeOwnerModal({
             overflow={'auto'}
           >
             <MemberScrollData>
-              {members.map((item) => (
+              {activeMembers.map((item) => (
                 <Box
                   key={item.tmbId}
                   p="2"

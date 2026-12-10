@@ -1,5 +1,6 @@
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  TeamEnterpriseAuthStatusEnum,
   TeamEnterpriseAuthTaskStatusEnum,
   type TeamEnterpriseAuthStatusReadType,
   type TeamEnterpriseAuthTaskStatusReadType
@@ -32,14 +33,18 @@ export const shouldShowEnterpriseAuthAmountError = ({
 }) => taskStatus === TeamEnterpriseAuthTaskStatusEnum.amount_failed && showCurrentSubmitError;
 
 /**
- * 只有金额验证阶段能打开金额确认弹窗。
- * starting/granting 仍属于未完成任务，但任务详情接口不会返回完整金额页数据。
+ * 只有金额验证阶段能打开金额确认弹窗，也是金额提交与任务重置的唯二可操作状态。
+ * starting/granting 或未知跨版本任务状态一律 fail-closed 禁止写入。
  */
 export const canOpenEnterpriseAuthAmountStep = (
   taskStatus?: TeamEnterpriseAuthTaskStatusReadType
 ) =>
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.pending_amount ||
   taskStatus === TeamEnterpriseAuthTaskStatusEnum.amount_failed;
+
+/** 只有服务端明确返回 `verified` 时才视为认证成功，避免未知返回态误弹成功提示。 */
+export const isEnterpriseAuthVerifiedStatus = (status?: TeamEnterpriseAuthStatusReadType) =>
+  status === TeamEnterpriseAuthStatusEnum.verified;
 
 /**
  * 判断企业认证入口是否应该转为商务咨询弹窗。

@@ -4,6 +4,7 @@ import {
   canManageEnterpriseAuth,
   canOpenEnterpriseAuthAmountStep,
   isEnterpriseAuthUnknownStatus,
+  isEnterpriseAuthVerifiedStatus,
   shouldShowEnterpriseAuthContactBusinessModal,
   shouldShowEnterpriseAuthAmountError
 } from '../../../../../src/pageComponents/account/team/EnterpriseAuth/utils';
@@ -118,6 +119,10 @@ describe('shouldShowEnterpriseAuthContactBusinessModal', () => {
       })
     ).toBe(false);
     expect(canOpenEnterpriseAuthAmountStep(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verified)).toBe(true);
+    expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verifying)).toBe(false);
+    expect(isEnterpriseAuthVerifiedStatus(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isEnterpriseAuthVerifiedStatus(undefined)).toBe(false);
     expect(
       shouldShowEnterpriseAuthAmountError({
         taskStatus: UNKNOWN_ENUM_VALUE,

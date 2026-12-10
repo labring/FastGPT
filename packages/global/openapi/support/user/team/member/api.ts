@@ -1,7 +1,7 @@
 import z from 'zod';
 import { createEntityIdSchema } from '../../../../../common/string/entityId';
 import { BoolSchema } from '../../../../../common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
 import { PermissionSchema } from '../../../../../support/permission/controller';
@@ -29,25 +29,21 @@ const TeamMemberStatusFilterSchema = TeamMemberStatusWriteSchema.meta({
   description: '团队成员状态'
 });
 
-const TEAM_MEMBER_LIST_STATUS_VALUES = [
-  TeamMemberStatusEnum.active,
-  TeamMemberStatusEnum.pendingLeave,
-  TeamMemberStatusEnum.leave,
-  TeamMemberStatusEnum.forbidden,
-  'waiting'
-] as const;
-
-/** 团队成员列表响应状态读契约：兼容历史 `waiting`，其余跨版本未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
-export const TeamMemberListStatusReadSchema = fallbackEnum(TEAM_MEMBER_LIST_STATUS_VALUES).meta({
+/** 团队成员列表响应状态读契约：派生自 `TeamMemberStatusEnum` 并补历史 `waiting`，其余跨版本未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
+export const TeamMemberListStatusReadSchema = fallbackEnum({
+  ...TeamMemberStatusEnum,
+  waiting: 'waiting'
+} as const).meta({
   example: TeamMemberStatusEnum.active,
   description: '团队成员状态；waiting 为历史兼容值（已弃用），未知跨版本状态回退为 unknown'
 });
 export type TeamMemberListStatusReadType = z.infer<typeof TeamMemberListStatusReadSchema>;
 
-/** 团队成员列表群组角色读契约：未知角色 fail-closed 降级为 `undefined`。 */
-export const TeamMemberListGroupRoleReadSchema = optionalFallbackEnum(GroupMemberRole).meta({
+/** 团队成员列表群组角色读契约：保留显式未知角色为 `'unknown'`，避免编辑器把未知角色折叠为 `undefined` 后误写回 `member`。 */
+export const TeamMemberListGroupRoleReadSchema = fallbackEnum(GroupMemberRole).meta({
   description: '成员在筛选成员组中的角色'
 });
+export type TeamMemberListGroupRoleReadType = z.infer<typeof TeamMemberListGroupRoleReadSchema>;
 
 /* ============================================================================
  * API: 获取团队成员数量
@@ -204,7 +200,7 @@ export const TeamMemberListItemSchema = z
     updateTime: z.coerce.date().optional().meta({ description: '成员信息更新时间' }),
     permission: PermissionSchema.optional().meta({ description: '成员权限信息' }),
     orgs: z.array(z.string()).optional().meta({ description: '成员所属组织路径列表' }),
-    groupRole: TeamMemberListGroupRoleReadSchema
+    groupRole: TeamMemberListGroupRoleReadSchema.optional()
   })
   .meta({ description: '团队成员信息' });
 

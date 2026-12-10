@@ -5,11 +5,10 @@ import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
-const GROUP_MEMBER_ROLE_VALUES = [
-  'owner',
-  'admin',
-  'member'
-] as const satisfies readonly `${GroupMemberRole}`[];
+const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
+  `${GroupMemberRole}`,
+  ...`${GroupMemberRole}`[]
+];
 export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
   reason: '群组成员角色直接控制鉴权与写库，不可静默降级'
 });

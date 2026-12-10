@@ -20,8 +20,8 @@ const InvitationUsedTimesLimitEnum = {
   unlimited: -1
 } as const;
 
-const InvitationUsedTimesLimitWriteSchema = strictEnum(InvitationUsedTimesLimitEnum, {
-  reason: '创建邀请链接使用次数限制写路径入参不可静默降级'
+export const InvitationUsedTimesLimitWriteSchema = strictEnum(InvitationUsedTimesLimitEnum, {
+  reason: '邀请链接使用次数限制在创建与接受流程不可静默降级，防止旧实例绕过未知次数策略'
 }).meta({
   example: 1,
   description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
@@ -155,6 +155,8 @@ export type GetInvitationLinkInfoQueryType = z.infer<typeof GetInvitationLinkInf
 export const GetInvitationLinkInfoResponseSchema = z
   .object({
     ...InvitationLinkBaseShape,
+    // 接受邀请入口对未知次数限制 fail-closed（兼容历史缺省 undefined），避免旧实例放行无法执行的次数策略。
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.optional(),
     members: z.array(ObjectIdSchema).meta({ description: '已通过邀请链接加入的成员 ID 列表' }),
     teamAvatar: z.string().nullish().meta({ description: '团队头像' }),
     teamName: z.string().meta({ description: '团队名称' }),

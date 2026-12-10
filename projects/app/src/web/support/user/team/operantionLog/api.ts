@@ -1,5 +1,6 @@
 import { POST } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '../readBoundary';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import type {
   AuditFilterType,
@@ -30,6 +31,15 @@ export const getOperationLogs = async (
     const resources = normalizeAuditListResources(rawResources);
     return {
       ...rest,
+      sourceMember: normalizeSourceMember(item.sourceMember, 'audit sourceMember'),
+      ...(item.transferTargetMember !== undefined
+        ? {
+            transferTargetMember: normalizeSourceMember(
+              item.transferTargetMember,
+              'audit transferTargetMember'
+            )
+          }
+        : {}),
       ...(scope !== undefined ? { scope } : {}),
       event: TeamAuditEventReadSchema.parse(item.event),
       ...(resources !== undefined ? { resources } : {})

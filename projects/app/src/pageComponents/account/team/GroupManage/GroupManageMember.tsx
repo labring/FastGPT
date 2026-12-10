@@ -6,15 +6,16 @@ import Tag from '@fastgpt/web/components/common/Tag';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useMemo, useState } from 'react';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { putUpdateGroup } from '@/web/support/user/team/group/api';
-import type { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { type TeamMemberListGroupRoleReadType } from '@fastgpt/global/openapi/support/user/team/member/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { type MemberGroupListItemType } from '@fastgpt/global/support/permission/memberGroup/type';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import MemberItemCard from '@/components/support/permission/MemberManager/MemberItemCard';
@@ -25,12 +26,18 @@ export type GroupMemberSelectedType = {
   name: string;
   tmbId: string;
   avatar: string;
-  role: `${GroupMemberRole}`;
+  role: `${GroupMemberRole}` | typeof UNKNOWN_ENUM_VALUE;
 };
+
+/** 检查群组编辑视图中是否存在未识别的跨版本角色；存在时禁止全量替换提交，防止未知角色被静默降级为普通成员。 */
+export const hasUnknownGroupMemberRole = (
+  members: readonly { groupRole?: TeamMemberListGroupRoleReadType; role?: string }[]
+) =>
+  members.some((item) => item.groupRole === UNKNOWN_ENUM_VALUE || item.role === UNKNOWN_ENUM_VALUE);
 
 type GroupEditContentProps = {
   group: MemberGroupListItemType<true>;
-  initialMembers: TeamMemberItemType<{
+  initialMembers: TeamMemberReadItemType<{
     withOrgs: true;
     withPermission: true;
     withGroupRole: true;
@@ -58,8 +65,12 @@ function GroupEditModalContent({
       name: item.memberName,
       tmbId: item.tmbId,
       avatar: item.avatar,
-      role: (item.groupRole ?? 'member') as `${GroupMemberRole}`
+      role: item.groupRole ?? GroupMemberRole.member
     }))
+  );
+  const containsUnknownGroupRole = useMemo(
+    () => hasUnknownGroupMemberRole(initialMembers) || hasUnknownGroupMemberRole(selected),
+    [initialMembers, selected]
   );
 
   const {
@@ -85,11 +96,17 @@ function GroupEditModalContent({
 
   const { runAsync: onUpdate, loading: isLoadingUpdate } = useRequest(
     async () => {
-      if (!group._id) return;
+      if (!group._id || containsUnknownGroupRole) return;
+
+      const writableMembers = selected.filter(
+        (item): item is GroupMemberSelectedType & { role: `${GroupMemberRole}` } =>
+          item.role !== UNKNOWN_ENUM_VALUE
+      );
+      if (writableMembers.length !== selected.length) return;
 
       return putUpdateGroup({
         groupId: group._id,
-        memberList: selected
+        memberList: writableMembers
       });
     },
     {
@@ -111,6 +128,10 @@ function GroupEditModalContent({
   }, [initialMembers, userInfo]);
 
   const handleToggleSelect = (memberId: string) => {
+    if (selected.find((item) => item.tmbId === memberId)?.role === UNKNOWN_ENUM_VALUE) {
+      return;
+    }
+
     if (
       myRole === 'owner' &&
       memberId === initialMembers.find((item) => item.groupRole === 'owner')?.tmbId
@@ -149,6 +170,7 @@ function GroupEditModalContent({
   const handleToggleAdmin = (memberId: string) => {
     if (myRole === 'owner' && isSelected(memberId)) {
       const currentRole = selected.find((item) => item.tmbId === memberId)?.role;
+      if (currentRole === UNKNOWN_ENUM_VALUE) return;
       const nextRole = currentRole === 'admin' ? 'member' : 'admin';
       setSelected(
         selected.map((item) => (item.tmbId === memberId ? { ...item, role: nextRole } : item))
@@ -245,6 +267,12 @@ function GroupEditModalContent({
                               )}
                             </Tag>
                           );
+                        } else if (member.role === UNKNOWN_ENUM_VALUE) {
+                          return (
+                            <Tag ml={2} colorSchema="gray">
+                              {t('common:UnKnow')}
+                            </Tag>
+                          );
                         } else if (member.role === 'member') {
                           return (
                             myRole === 'owner' &&
@@ -262,15 +290,16 @@ function GroupEditModalContent({
                         }
                       })()}
                     </Box>
-                    {(myRole === 'owner' || (myRole === 'admin' && member.role === 'member')) && (
-                      <MyIcon
-                        name={'common/closeLight'}
-                        w={'1rem'}
-                        cursor={'pointer'}
-                        _hover={{ color: 'red.600' }}
-                        onClick={() => handleToggleSelect(member.tmbId)}
-                      />
-                    )}
+                    {member.role !== UNKNOWN_ENUM_VALUE &&
+                      (myRole === 'owner' || (myRole === 'admin' && member.role === 'member')) && (
+                        <MyIcon
+                          name={'common/closeLight'}
+                          w={'1rem'}
+                          cursor={'pointer'}
+                          _hover={{ color: 'red.600' }}
+                          onClick={() => handleToggleSelect(member.tmbId)}
+                        />
+                      )}
                   </HStack>
                 );
               })}
@@ -282,7 +311,11 @@ function GroupEditModalContent({
         <Button variant={'whiteBase'} mr={3} onClick={onClose}>
           {t('common:Close')}
         </Button>
-        <Button isLoading={isLoadingUpdate} onClick={onUpdate}>
+        <Button
+          isLoading={isLoadingUpdate}
+          isDisabled={containsUnknownGroupRole}
+          onClick={onUpdate}
+        >
           {t('common:Save')}
         </Button>
       </ModalFooter>

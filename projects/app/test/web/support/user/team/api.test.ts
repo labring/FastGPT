@@ -46,24 +46,28 @@ describe('team and enterpriseAuth client read boundaries', () => {
     expect(teams[1]).toMatchObject({ role: undefined, status: TeamMemberStatusEnum.active });
 
     vi.mocked(POST).mockResolvedValueOnce({
-      total: 2,
+      total: 3,
       list: [
         { tmbId: 'm1', status: 'waiting', groupRole: 'owner' },
-        { tmbId: 'm2', status: 'future_status', groupRole: 'future_role' }
+        { tmbId: 'm2', status: 'future_status', groupRole: 'future_role' },
+        { tmbId: 'm3', status: TeamMemberStatusEnum.active }
       ]
     });
     const members = await getTeamMembers({ offset: 0, pageSize: 20 });
     expect(members.list[0]).toMatchObject({ status: 'waiting', groupRole: 'owner' });
-    expect(members.list[1]?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect('groupRole' in (members.list[1] ?? {})).toBe(false);
+    expect(members.list[1]).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      groupRole: UNKNOWN_ENUM_VALUE
+    });
+    expect('groupRole' in (members.list[2] ?? {})).toBe(false);
 
     vi.mocked(GET).mockResolvedValueOnce([{ linkId: 'l1', usedTimesLimit: 99, members: [] }]);
     const links = await getInvitationLinkList();
     expect(links[0]?.usedTimesLimit).toBeUndefined();
 
-    vi.mocked(GET).mockResolvedValueOnce({ linkId: 'l1', usedTimesLimit: 99, members: [] });
+    vi.mocked(GET).mockResolvedValueOnce({ linkId: 'l1', usedTimesLimit: 1, members: [] });
     const info = await getInvitationInfo('l1');
-    expect(info.usedTimesLimit).toBeUndefined();
+    expect(info.usedTimesLimit).toBe(1);
 
     vi.mocked(GET).mockResolvedValueOnce(null);
     await expect(getTeamList(TeamMemberStatusEnum.active)).rejects.toThrow(

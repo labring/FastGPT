@@ -8,10 +8,12 @@ import { useTranslation } from 'next-i18next';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useQuery } from '@tanstack/react-query';
 import { getEnterpriseAuthStatus } from '@/web/support/user/team/enterpriseAuth/api';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TeamEnterpriseAuthStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
 import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { canManageEnterpriseAuth } from '@/pageComponents/account/team/EnterpriseAuth/utils';
+import {
+  canManageEnterpriseAuth,
+  isEnterpriseAuthUnknownStatus
+} from '@/pageComponents/account/team/EnterpriseAuth/utils';
 
 const certificationHref = '/account/info#certification';
 
@@ -99,13 +101,11 @@ const EnterpriseAuthNoticeModal = ({
       enterpriseAuthStatus?.enabled !== false &&
       !!enterpriseAuthStatus?.status &&
       enterpriseAuthStatus.status !== TeamEnterpriseAuthStatusEnum.verified &&
-      enterpriseAuthStatus.status !== UNKNOWN_ENUM_VALUE,
-    [
-      canShowEnterpriseAuthNotice,
-      enterpriseAuthStatus?.enabled,
-      enterpriseAuthStatus?.status,
-      shouldCheckEnterpriseAuthNotice
-    ]
+      !isEnterpriseAuthUnknownStatus({
+        status: enterpriseAuthStatus.status,
+        taskStatus: enterpriseAuthStatus.currentTask?.status
+      }),
+    [canShowEnterpriseAuthNotice, enterpriseAuthStatus, shouldCheckEnterpriseAuthNotice]
   );
 
   useEffect(() => {

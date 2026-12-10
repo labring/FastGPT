@@ -1,9 +1,6 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import {
-  assertResponseObject,
-  normalizeArrayResponse,
-  normalizeListResponse
-} from '@/web/common/api/readBoundary';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeTeamTmbRead } from './readBoundary';
 import type {
   CollaboratorListType,
   DeletePermissionQuery,
@@ -14,13 +11,11 @@ import type {
   UpdateInviteProps,
   UpdateTeamProps
 } from '@fastgpt/global/support/user/team/controller';
-import {
-  TeamMemberRoleReadSchema,
-  TeamMemberStatusReadSchema,
-  type TeamTmbItemType,
-  type TeamMemberItemType,
-  type TeamMemberSchema,
-  type TeamInvoiceHeaderType
+import type {
+  TeamTmbItemType,
+  TeamMemberItemType,
+  TeamMemberSchema,
+  TeamInvoiceHeaderType
 } from '@fastgpt/global/support/user/team/type';
 import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
 import type {
@@ -40,19 +35,24 @@ import {
   TeamMemberListGroupRoleReadSchema,
   TeamMemberListStatusReadSchema,
   type DeleteTeamMemberQueryType,
+  type TeamMemberListGroupRoleReadType,
   type TeamMemberListStatusReadType
 } from '@fastgpt/global/openapi/support/user/team/member/api';
 
-/** 前端成员分页读边界条目类型：状态字段宽化为含 `waiting` / `'unknown'` 的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
+/** 前端成员分页读边界条目类型：状态与群组角色字段宽化为含 `'unknown'` 的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
 export type TeamMemberReadItemType<
   Options extends {
     withPermission?: boolean;
     withOrgs?: boolean;
     withGroupRole?: boolean;
   } = { withPermission: true; withOrgs: true; withGroupRole: false }
-> = Omit<TeamMemberItemType<Options>, 'status'> & {
+> = Omit<TeamMemberItemType<Options>, 'status' | 'groupRole'> & {
   status: TeamMemberListStatusReadType;
-};
+} & (Options['withGroupRole'] extends true
+    ? {
+        groupRole?: TeamMemberListGroupRoleReadType;
+      }
+    : unknown);
 
 /* --------------- team  ---------------- */
 export const getTeamList = async (
@@ -62,11 +62,7 @@ export const getTeamList = async (
     url: `/proApi/support/user/team/list`,
     params: { status }
   });
-  return normalizeArrayResponse(response, (item) => ({
-    ...item,
-    role: TeamMemberRoleReadSchema.parse(item.role),
-    status: TeamMemberStatusReadSchema.parse(item.status)
-  }));
+  return normalizeArrayResponse(response, (item) => normalizeTeamTmbRead(item, 'team'));
 };
 export const postCreateTeam = (data: CreateTeamProps) =>
   POST<string>({ url: `/proApi/support/user/team/create`, data });
@@ -178,25 +174,13 @@ export const postAcceptInvitationWithMemberName = (data: { linkId: string; membe
     data
   });
 
-export const getInvitationInfo = async (
-  linkId: string
-): Promise<GetInvitationLinkInfoResponseType> => {
-  const response = assertResponseObject(
-    await GET<GetInvitationLinkInfoResponseType>({
-      url: `/proApi/support/user/team/invitationLink/info`,
-      params: {
-        linkId
-      }
-    }),
-    'invitation info'
-  );
-  return {
-    ...response,
-    ...(response.usedTimesLimit !== undefined
-      ? { usedTimesLimit: InvitationUsedTimesLimitReadSchema.parse(response.usedTimesLimit) }
-      : {})
-  };
-};
+export const getInvitationInfo = (linkId: string) =>
+  GET<GetInvitationLinkInfoResponseType>({
+    url: `/proApi/support/user/team/invitationLink/info`,
+    params: {
+      linkId
+    }
+  });
 export const putForbidInvitationLink = (linkId: string) =>
   PUT<string>({ url: `/proApi/support/user/team/invitationLink/forbid`, data: { linkId } });
 

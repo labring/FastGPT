@@ -1,4 +1,6 @@
 import { GET, DELETE, POST, POSTRawFile } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
 import { downloadFetch } from '@/web/common/system/utils';
@@ -192,8 +194,16 @@ export const exportSkill = (skillId: string, skillName: string) => {
 };
 
 /** 获取 Skill 历史版本列表（支持分页滚动加载） */
-export const getSkillVersionList = (data: ListSkillVersionsBody) =>
-  POST<ListSkillVersionsResponse>({ url: '/core/ai/skill/version/list', data });
+export const getSkillVersionList = async (
+  data: ListSkillVersionsBody
+): Promise<ListSkillVersionsResponse> =>
+  normalizeListResponse(
+    await POST<ListSkillVersionsResponse>({ url: '/core/ai/skill/version/list', data }),
+    (item) => ({
+      ...item,
+      sourceMember: normalizeSourceMember(item.sourceMember, 'skill version sourceMember')
+    })
+  );
 
 /** 切换 Skill 当前激活版本 */
 export const postSwitchSkillVersion = (data: SwitchSkillVersionBody) =>

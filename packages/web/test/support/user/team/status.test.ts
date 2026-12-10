@@ -10,7 +10,7 @@ describe('getInactiveTeamMemberStatusBadge', () => {
     expect(getInactiveTeamMemberStatusBadge(TeamMemberStatusEnum.active)).toBeUndefined();
   });
 
-  it('returns known inactive badges for leave, pendingLeave, and forbidden', () => {
+  it('returns known inactive badges for leave, pendingLeave, forbidden, and legacy waiting', () => {
     expect(getInactiveTeamMemberStatusBadge(TeamMemberStatusEnum.leave)).toEqual({
       labelKey: 'common:user_leaved',
       colorSchema: 'gray'
@@ -23,10 +23,14 @@ describe('getInactiveTeamMemberStatusBadge', () => {
       labelKey: 'account_team:forbidden',
       colorSchema: 'gray'
     });
+    expect(getInactiveTeamMemberStatusBadge('waiting')).toEqual({
+      labelKey: 'common:Waiting',
+      colorSchema: 'gray'
+    });
   });
 
   it('maps unknown or unrecognized non-active statuses to a neutral unknown badge instead of active or leave', () => {
-    for (const status of [UNKNOWN_ENUM_VALUE, 'waiting', 'future_suspended', 'toString']) {
+    for (const status of [UNKNOWN_ENUM_VALUE, 'future_suspended', 'toString']) {
       expect(getInactiveTeamMemberStatusBadge(status)).toEqual({
         labelKey: 'common:UnKnow',
         colorSchema: 'gray'

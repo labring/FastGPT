@@ -25,7 +25,8 @@ describe('team audit getOperationLogs', () => {
       list: [
         {
           _id: '68ad85a7463006c963799a10',
-          sourceMember: { name: 'Alice', status: 'active' },
+          sourceMember: { name: 'Alice', status: 'future_status' },
+          transferTargetMember: { name: 'Target', status: 'waiting' },
           scope: 'future_scope',
           event: 'FUTURE_TEAM_EVENT',
           timestamp: '2026-12-10T04:00:00.000Z',
@@ -71,6 +72,8 @@ describe('team audit getOperationLogs', () => {
       data: params
     });
     expect(result.list[0]).toMatchObject({
+      sourceMember: { name: 'Alice', status: UNKNOWN_ENUM_VALUE },
+      transferTargetMember: { name: 'Target', status: UNKNOWN_ENUM_VALUE },
       scope: UNKNOWN_ENUM_VALUE,
       event: UNKNOWN_ENUM_VALUE,
       resources: [
