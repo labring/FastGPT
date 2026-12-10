@@ -1,3 +1,11 @@
+# 手动构建与同步向量数据库镜像到 GHCR：
+# - ghcr.io/<owner>/fastgpt-pg: 基于 ECR Public postgres 基础镜像安装官方 PGDG postgresql-<major>-pgvector
+# - ghcr.io/<owner>/milvus: 从 milvusdb/milvus 同步多架构清单
+#
+# 注意：
+# 1. 全链路使用宿主自带的 default (docker driver) BuildKit，不拉取 Docker Hub 的 moby/buildkit。
+# 2. 首次向 GHCR 发布新包时默认可见性为 Private；需由包/组织管理员将 fastgpt-pg 与 milvus
+#    设置为 Public 后再验证匿名拉取（默认 verify_anonymous_pull=true 会在私有包阶段 fail fast 提示）。
 name: Build Vector DB Images
 
 on:
@@ -13,12 +21,12 @@ on:
           - pgvector
           - milvus
       pg_versions:
-        description: 'Comma-separated ECR Public PostgreSQL versions (e.g. 18.7 or 18.7,15)'
+        description: 'Comma-separated ECR Public PostgreSQL versions (max one per major, e.g. 18.7 or 18.7,15)'
         required: false
         default: '18.7'
         type: string
       pgvector_apt_version:
-        description: 'Optional pinned apt version for postgresql-<major>-pgvector (blank = PGDG latest)'
+        description: 'Optional pinned apt version for postgresql-<major>-pgvector (blank = fresh PGDG latest without layer cache)'
         required: false
         default: ''
         type: string
@@ -27,6 +35,15 @@ on:
         required: false
         default: 'v2.6.22,v2.5.16'
         type: string
+      verify_anonymous_pull:
+        description: 'Fail unless published GHCR tags support unauthenticated multi-arch pull'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: build-vector-images
+  cancel-in-progress: false
 
 permissions: {}
 
@@ -34,15 +51,25 @@ jobs:
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
+      image_owner: ${{ steps.plan.outputs.image_owner }}
       run_pg: ${{ steps.plan.outputs.run_pg }}
       pg_matrix: ${{ steps.plan.outputs.pg_matrix }}
       pg_release_matrix: ${{ steps.plan.outputs.pg_release_matrix }}
       pgvector_apt_version: ${{ steps.plan.outputs.pgvector_apt_version }}
       run_milvus: ${{ steps.plan.outputs.run_milvus }}
       milvus_tags: ${{ steps.plan.outputs.milvus_tags }}
+      verify_anonymous_pull: ${{ steps.plan.outputs.verify_anonymous_pull }}
     steps:
+      - name: Checkout workflow helper
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
       - name: Validate inputs and build matrix
         id: plan
         env:
@@ -50,63 +77,9 @@ jobs:
           INPUT_PG_VERSIONS: ${{ inputs.pg_versions }}
           INPUT_PGVECTOR_APT_VERSION: ${{ inputs.pgvector_apt_version }}
           INPUT_MILVUS_TAGS: ${{ inputs.milvus_tags }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-
-          target = os.environ['INPUT_TARGET'].strip()
-          if target not in ('all', 'pgvector', 'milvus'):
-              raise SystemExit(f'Invalid target: {target}')
-
-          apt_ver = os.environ['INPUT_PGVECTOR_APT_VERSION'].strip()
-          if apt_ver and not re.fullmatch(r'[A-Za-z0-9.+~:-]{1,128}', apt_ver):
-              raise SystemExit(f'Invalid pgvector_apt_version: {apt_ver}')
-
-          run_pg = target in ('all', 'pgvector')
-          run_milvus = target in ('all', 'milvus')
-
-          pg_matrix = []
-          pg_release_matrix = []
-          if run_pg:
-              versions = [v.strip() for v in os.environ['INPUT_PG_VERSIONS'].split(',') if v.strip()]
-              if not versions:
-                  raise SystemExit('pg_versions must not be empty when building pgvector')
-              seen_pg = set()
-              for v in versions:
-                  if not re.fullmatch(r'[0-9]+(\.[0-9]+)*', v) or len(v) > 32:
-                      raise SystemExit(f'Invalid PostgreSQL version: {v}')
-                  if v in seen_pg:
-                      continue
-                  seen_pg.add(v)
-                  major = v.split('.', 1)[0]
-                  pg_release_matrix.append({'pg_version': v, 'pg_major': major})
-                  pg_matrix.append({'pg_version': v, 'pg_major': major, 'arch': 'amd64', 'runs_on': 'ubuntu-24.04'})
-                  pg_matrix.append({'pg_version': v, 'pg_major': major, 'arch': 'arm64', 'runs_on': 'ubuntu-24.04-arm'})
-
-          milvus_tags = []
-          if run_milvus:
-              tags = [t.strip() for t in os.environ['INPUT_MILVUS_TAGS'].split(',') if t.strip()]
-              if not tags:
-                  raise SystemExit('milvus_tags must not be empty when syncing milvus')
-              seen_milvus = set()
-              for t in tags:
-                  if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,127}', t):
-                      raise SystemExit(f'Invalid Milvus tag: {t}')
-                  if t in seen_milvus:
-                      continue
-                  seen_milvus.add(t)
-                  milvus_tags.append(t)
-
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as fh:
-              fh.write(f"run_pg={'true' if run_pg else 'false'}\n")
-              fh.write(f"pg_matrix={json.dumps(pg_matrix)}\n")
-              fh.write(f"pg_release_matrix={json.dumps(pg_release_matrix)}\n")
-              fh.write(f"pgvector_apt_version={apt_ver}\n")
-              fh.write(f"run_milvus={'true' if run_milvus else 'false'}\n")
-              fh.write(f"milvus_tags={json.dumps(milvus_tags)}\n")
-          PY
+          INPUT_VERIFY_ANONYMOUS_PULL: ${{ inputs.verify_anonymous_pull }}
+          INPUT_OWNER: ${{ github.repository_owner }}
+        run: python3 .github/scripts/vector_images.py plan
 
   build-pgvector:
     needs: prepare
@@ -121,75 +94,121 @@ jobs:
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 30
     steps:
-      - name: Checkout
+      - name: Checkout pgvector Dockerfile and workflow helper
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: |
-            network=host
-
-      - name: Cache Docker layers
-        uses: actions/cache@v4
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-fastgpt-pg-${{ matrix.pg_version }}-${{ matrix.arch }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-fastgpt-pg-${{ matrix.pg_version }}-${{ matrix.arch }}-
+          sparse-checkout: |
+            .github/scripts
+            deploy/images/pgvector
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ needs.prepare.outputs.image_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push digest for fastgpt-pg (${{ matrix.pg_version }} / ${{ matrix.arch }})
-        id: build-ghcr
-        uses: docker/build-push-action@v6
-        with:
-          context: deploy/images/pgvector
-          file: deploy/images/pgvector/Dockerfile
-          platforms: linux/${{ matrix.arch }}
-          build-args: |
-            PG_IMAGE=public.ecr.aws/docker/library/postgres:${{ matrix.pg_version }}
-            PG_MAJOR=${{ matrix.pg_major }}
-            PGVECTOR_APT_VERSION=${{ needs.prepare.outputs.pgvector_apt_version }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.description=PostgreSQL with pgvector extension
-          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/fastgpt-pg",push-by-digest=true,push=true
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache
-
-      - name: Verify built image and record pgvector version
+      - name: Build, verify, and push stage image (${{ matrix.pg_version }} / ${{ matrix.arch }})
         env:
-          OWNER: ${{ github.repository_owner }}
-          DIGEST: ${{ steps.build-ghcr.outputs.digest }}
+          OWNER: ${{ needs.prepare.outputs.image_owner }}
+          GITHUB_REPO: ${{ github.repository }}
           PG_VERSION: ${{ matrix.pg_version }}
+          PG_MAJOR: ${{ matrix.pg_major }}
+          PGVECTOR_APT_VERSION: ${{ needs.prepare.outputs.pgvector_apt_version }}
           ARCH: ${{ matrix.arch }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          if [[ ! "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::Invalid GHCR digest: ${DIGEST}"
+
+          # 直接使用宿主 Docker 内置 default builder，避免 setup-buildx-action 拉取 Docker Hub moby/buildkit
+          docker buildx inspect default | grep -qE '^Driver:[[:space:]]+docker$'
+
+          LOCAL_TAG="fastgpt-pg:local-pg${PG_MAJOR}-${ARCH}"
+          IMAGE_REPO="ghcr.io/${OWNER}/fastgpt-pg"
+          STAGE_TAG="${IMAGE_REPO}:stage-pg${PG_MAJOR}-${ARCH}"
+          SMOKE_NAME="pg-smoke-pg${PG_MAJOR}-${ARCH}"
+          trap 'docker rm -f "${SMOKE_NAME}" >/dev/null 2>&1 || true' EXIT
+
+          CACHE_ARGS=()
+          if [[ -z "${PGVECTOR_APT_VERSION}" ]]; then
+            # 未固定 apt 版本代表获取 PGDG 最新版，必须禁用 BuildKit 缓存避免复用旧安装层
+            CACHE_ARGS+=(--no-cache)
+          fi
+
+          docker buildx build \
+            --builder default \
+            --platform "linux/${ARCH}" \
+            --pull \
+            ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"} \
+            --provenance=false \
+            --sbom=false \
+            --load \
+            --build-arg "PG_IMAGE=public.ecr.aws/docker/library/postgres:${PG_VERSION}" \
+            --build-arg "PG_MAJOR=${PG_MAJOR}" \
+            --build-arg "PG_VERSION=${PG_VERSION}" \
+            --build-arg "PGVECTOR_APT_VERSION=${PGVECTOR_APT_VERSION}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPO}" \
+            --label "org.opencontainers.image.description=PostgreSQL with pgvector extension" \
+            -t "${LOCAL_TAG}" \
+            -f deploy/images/pgvector/Dockerfile \
+            deploy/images/pgvector
+
+          ACTUAL_PLATFORM="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${LOCAL_TAG}")"
+          if [[ "${ACTUAL_PLATFORM}" != "linux/${ARCH}" ]]; then
+            echo "::error::Built image platform mismatch: expected linux/${ARCH}, got ${ACTUAL_PLATFORM}"
             exit 1
           fi
 
-          IMAGE_REF="ghcr.io/${OWNER}/fastgpt-pg@${DIGEST}"
-          PGVECTOR_VER="$(docker run --rm --entrypoint cat "${IMAGE_REF}" /etc/pgvector-version | tr -d '\r\n')"
-          docker run --rm --entrypoint psql "${IMAGE_REF}" --version
+          PG_SERVER_VER="$(docker run --rm --entrypoint cat "${LOCAL_TAG}" /etc/pg-server-version | tr -d '\r\n')"
+          BIN_SERVER_VER="$(docker run --rm --entrypoint "/usr/lib/postgresql/${PG_MAJOR}/bin/postgres" "${LOCAL_TAG}" -V | awk '{print $3}')"
+          if [[ "${PG_SERVER_VER}" != "${BIN_SERVER_VER}" ]]; then
+            echo "::error::/etc/pg-server-version (${PG_SERVER_VER}) != postgres -V (${BIN_SERVER_VER})"
+            exit 1
+          fi
+          python3 .github/scripts/vector_images.py check-pg-version \
+            --requested "${PG_VERSION}" \
+            --actual "${PG_SERVER_VER}"
+
+          docker run --rm --entrypoint psql "${LOCAL_TAG}" --version
+          PGVECTOR_VER="$(docker run --rm --entrypoint cat "${LOCAL_TAG}" /etc/pgvector-version | tr -d '\r\n')"
           if [[ ! "${PGVECTOR_VER}" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::Invalid /etc/pgvector-version: ${PGVECTOR_VER}"
             exit 1
           fi
 
+          # 真实启动实例校验 btree_gin / vector 扩展与 HNSW 索引可用
+          docker run -d --name "${SMOKE_NAME}" -e POSTGRES_PASSWORD=smoke "${LOCAL_TAG}" >/dev/null
+          for _ in $(seq 1 30); do
+            if docker exec "${SMOKE_NAME}" pg_isready -h 127.0.0.1 -p 5432 -d postgres -U postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "${SMOKE_NAME}" pg_isready -h 127.0.0.1 -p 5432 -d postgres -U postgres
+          docker exec -i "${SMOKE_NAME}" psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS btree_gin;
+          CREATE EXTENSION IF NOT EXISTS vector;
+          CREATE TABLE _ci_vec_smoke (v vector(3));
+          CREATE INDEX ON _ci_vec_smoke USING hnsw (v vector_l2_ops);
+          INSERT INTO _ci_vec_smoke VALUES ('[1,2,3]');
+          SELECT extname, extversion FROM pg_extension WHERE extname IN ('btree_gin', 'vector') ORDER BY extname;
+          SELECT count(*) FROM _ci_vec_smoke;
+          SQL
+          docker rm -f "${SMOKE_NAME}" >/dev/null
+
+          docker tag "${LOCAL_TAG}" "${STAGE_TAG}"
+          docker push "${STAGE_TAG}"
+
+          DIGEST="$(python3 .github/scripts/vector_images.py verify-stage-manifest \
+            --repo "${IMAGE_REPO}" \
+            --stage-tag "${STAGE_TAG}" \
+            --arch "${ARCH}")"
+
           mkdir -p "${RUNNER_TEMP_DIR}/pgmeta"
           printf '%s\n' "${DIGEST#sha256:}" > "${RUNNER_TEMP_DIR}/pgmeta/digest.txt"
+          printf '%s\n' "${PG_SERVER_VER}" > "${RUNNER_TEMP_DIR}/pgmeta/pg-server-version.txt"
           printf '%s\n' "${PGVECTOR_VER}" > "${RUNNER_TEMP_DIR}/pgmeta/pgvector-version.txt"
 
       - name: Upload digest and metadata
@@ -198,7 +217,7 @@ jobs:
           name: pgvector-meta-${{ matrix.pg_version }}-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/pgmeta/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
   release-pgvector:
     needs: [prepare, build-pgvector]
@@ -213,6 +232,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Checkout workflow helper
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
       - name: Download amd64 metadata
         uses: actions/download-artifact@v4
         with:
@@ -229,28 +255,36 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ needs.prepare.outputs.image_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Create multi-arch manifest lists and push
+      - name: Create multi-arch manifest lists and verify GHCR access
         env:
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.prepare.outputs.image_owner }}
           PG_VERSION: ${{ matrix.pg_version }}
           PG_MAJOR: ${{ matrix.pg_major }}
+          VERIFY_ANON: ${{ needs.prepare.outputs.verify_anonymous_pull }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
           GODEBUG: http2client=0
         run: |
           set -euo pipefail
           AMD64_DIGEST="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/amd64/digest.txt")"
           ARM64_DIGEST="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/arm64/digest.txt")"
-          AMD64_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/amd64/pgvector-version.txt")"
-          ARM64_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/arm64/pgvector-version.txt")"
+          AMD64_PG_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/amd64/pg-server-version.txt")"
+          ARM64_PG_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/arm64/pg-server-version.txt")"
+          AMD64_VEC_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/amd64/pgvector-version.txt")"
+          ARM64_VEC_VER="$(tr -d '\r\n' < "${RUNNER_TEMP_DIR}/meta/arm64/pgvector-version.txt")"
 
-          if [[ "${AMD64_VER}" != "${ARM64_VER}" ]]; then
-            echo "::error::pgvector version mismatch between amd64 (${AMD64_VER}) and arm64 (${ARM64_VER})"
+          if [[ "${AMD64_PG_VER}" != "${ARM64_PG_VER}" ]]; then
+            echo "::error::PostgreSQL server version mismatch between amd64 (${AMD64_PG_VER}) and arm64 (${ARM64_PG_VER})"
+            exit 1
+          fi
+          python3 .github/scripts/vector_images.py check-pg-version \
+            --requested "${PG_VERSION}" \
+            --actual "${AMD64_PG_VER}"
+
+          if [[ "${AMD64_VEC_VER}" != "${ARM64_VEC_VER}" ]]; then
+            echo "::error::pgvector version mismatch between amd64 (${AMD64_VEC_VER}) and arm64 (${ARM64_VEC_VER})"
             exit 1
           fi
 
@@ -260,8 +294,8 @@ jobs:
             "${GHCR_IMAGE}@sha256:${ARM64_DIGEST}"
           )
           TAGS=(
-            "${GHCR_IMAGE}:${AMD64_VER}-pg${PG_MAJOR}"
-            "${GHCR_IMAGE}:${PG_VERSION}-pgvector${AMD64_VER}"
+            "${GHCR_IMAGE}:${AMD64_VEC_VER}-pg${PG_MAJOR}"
+            "${GHCR_IMAGE}:${AMD64_PG_VER}-pgvector${AMD64_VEC_VER}"
           )
 
           retry_imagetools_create() {
@@ -281,7 +315,11 @@ jobs:
 
           for tag in "${TAGS[@]}"; do
             retry_imagetools_create "${tag}" "${SOURCES[@]}"
-            docker buildx imagetools inspect "${tag}"
+            python3 .github/scripts/vector_images.py verify-multiarch \
+              --image-ref "${tag}" \
+              --package-name "fastgpt-pg" \
+              --owner "${OWNER}" \
+              --require-anonymous "${VERIFY_ANON}"
           done
 
   sync-milvus:
@@ -297,15 +335,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Checkout workflow helper
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ needs.prepare.outputs.image_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
 
       - name: Ensure skopeo is installed
         run: |
@@ -315,14 +357,19 @@ jobs:
           fi
           skopeo --version
 
-      - name: Mirror milvusdb/milvus:${{ matrix.tag }} to GHCR
+      - name: Mirror milvusdb/milvus:${{ matrix.tag }} to GHCR and verify multi-arch access
         env:
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.prepare.outputs.image_owner }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ matrix.tag }}
+          VERIFY_ANON: ${{ needs.prepare.outputs.verify_anonymous_pull }}
         run: |
           set -euo pipefail
           SRC="docker://docker.io/milvusdb/milvus:${TAG}"
-          DST="docker://ghcr.io/${OWNER}/milvus:${TAG}"
-          skopeo copy --all --retry-times 3 --src-no-creds --dest-creds "${OWNER}:${GHCR_TOKEN}" "${SRC}" "${DST}"
-          docker buildx imagetools inspect "ghcr.io/${OWNER}/milvus:${TAG}"
+          DST_REF="ghcr.io/${OWNER}/milvus:${TAG}"
+          skopeo copy --all --retry-times 3 --src-no-creds --dest-creds "${OWNER}:${GHCR_TOKEN}" "${SRC}" "docker://${DST_REF}"
+          python3 .github/scripts/vector_images.py verify-multiarch \
+            --image-ref "${DST_REF}" \
+            --package-name "milvus" \
+            --owner "${OWNER}" \
+            --require-anonymous "${VERIFY_ANON}"
