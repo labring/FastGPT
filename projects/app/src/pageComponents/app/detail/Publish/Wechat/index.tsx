@@ -18,7 +18,11 @@ import { useLoading } from '@fastgpt/web/hooks/useLoading';
 import { getShareChatList, delShareChatById } from '@/web/support/outLink/api';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { defaultOutLinkForm } from '@/web/core/app/constants';
-import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type {
+  OutLinkEditType,
+  WechatConnectionErrorType
+} from '@fastgpt/global/support/outLink/type';
 import type { WechatOutLinkListItemType } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -70,7 +74,7 @@ const Wechat = ({
     }
   );
 
-  const connectionErrors = {
+  const connectionErrors: Record<WechatConnectionErrorType, string> = {
     invalid_url: t('publish:wechat.error.invalid_url'),
     private_address: t('publish:wechat.error.private_address'),
     request_failed: t('publish:wechat.error.request_failed')
@@ -80,9 +84,10 @@ const Wechat = ({
     const map: Record<typeof app.status, { colorSchema: ColorSchemaType; label: string }> = {
       online: { colorSchema: 'green', label: t('publish:wechat.status.online') },
       offline: { colorSchema: 'gray', label: t('publish:wechat.status.offline') },
-      error: { colorSchema: 'red', label: t('publish:wechat.status.error') }
+      error: { colorSchema: 'red', label: t('publish:wechat.status.error') },
+      [UNKNOWN_ENUM_VALUE]: { colorSchema: 'gray', label: t('common:UnKnow') }
     };
-    const cfg = map[app.status];
+    const cfg = map[app.status] ?? map[UNKNOWN_ENUM_VALUE];
     const errorTip = app.errorReason ? connectionErrors[app.errorReason] : undefined;
 
     if (!errorTip) {
@@ -167,7 +172,8 @@ const Wechat = ({
                   {item.lastTime ? t(formatTimeToChatTime(item.lastTime)) : t('common:un_used')}
                 </Td>
                 <Td display={'flex'} alignItems={'center'}>
-                  {item.app.isBound && item.app.status === 'online' ? (
+                  {item.app.status === UNKNOWN_ENUM_VALUE ? null : item.app.isBound &&
+                    item.app.status === 'online' ? (
                     <Button
                       size={'sm'}
                       mr={3}

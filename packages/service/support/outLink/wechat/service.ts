@@ -8,7 +8,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { WechatAppSchema, type OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { ILinkClient, type QRStatusResponse } from './ilinkClient';
+import { ILinkClient } from './ilinkClient';
 import { startWechatPolling } from './mq';
 import { getWechatBaseUrl, WechatRequestPolicyError } from './request';
 
@@ -75,7 +75,7 @@ export async function getWechatQrStatus({
   teamId?: string;
   tmbId: string;
   requestedAttemptId?: string;
-}): Promise<QRStatusResponse['status']> {
+}): Promise<string> {
   const outLinkId = String(outLink._id);
   const resolvedTeamId = teamId ?? outLink.teamId;
   if (!resolvedTeamId) {
@@ -104,6 +104,33 @@ export async function getWechatQrStatus({
         );
       }
     })();
+    const isUpstreamError =
+      (confirmation.ret !== undefined && confirmation.ret !== 0) ||
+      (confirmation.errcode !== undefined && confirmation.errcode !== 0);
+    if (isUpstreamError) {
+      logger.error('Wechat QR status API error', {
+        outLinkId,
+        ret: confirmation.ret,
+        errcode: confirmation.errcode,
+        errmsg: confirmation.errmsg
+      });
+      throw new UserError(
+        `WeChat QR status API error: ret=${confirmation.ret} errcode=${confirmation.errcode}`,
+        i18nT('publish:wechat.status_check_failed')
+      );
+    }
+    if (typeof confirmation.status !== 'string' || confirmation.status.trim().length === 0) {
+      logger.error('Wechat QR status response missing status', {
+        outLinkId,
+        ret: confirmation.ret,
+        errcode: confirmation.errcode,
+        errmsg: confirmation.errmsg
+      });
+      throw new UserError(
+        'WeChat QR status response missing status',
+        i18nT('publish:wechat.status_check_failed')
+      );
+    }
     if (confirmation.status !== 'confirmed') return confirmation.status;
     if (!confirmation.bot_token || !confirmation.ilink_bot_id) {
       throw new Error('iLink confirmed the QR code without binding credentials');

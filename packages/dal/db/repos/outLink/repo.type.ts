@@ -1,9 +1,13 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
+import {
+  PublishChannelReadSchema,
+  PublishChannelWriteSchema,
+  type WechatConnectionErrorType
+} from '@fastgpt/global/support/outLink/type';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -37,7 +41,7 @@ export const OutLinkReadSchema = z.object({
   tmbId: EntityIdSchema,
   appId: EntityIdSchema,
   // 兼容存量或滚动升级期间出现的未知历史渠道类型，读边界回退为 'unknown' 交由上层显式收窄处理。
-  type: fallbackEnum(PublishChannelEnum),
+  type: PublishChannelReadSchema,
   name: nullishToDefault(z.string(), ''),
   usagePoints: nullishToDefault(z.number(), 0),
   lastTime: optionalNullToUndefined(PersistedDateSchema),
@@ -119,7 +123,7 @@ export type OutLinkOwnerTransferCandidateDTO = z.infer<
 
 /** 应用侧栏发布渠道按类型聚合计数读契约。 */
 export const OutLinkTypeCountReadSchema = z.object({
-  type: fallbackEnum(PublishChannelEnum),
+  type: PublishChannelReadSchema,
   count: z.number().int().nonnegative()
 });
 export type OutLinkTypeCountDTO = z.infer<typeof OutLinkTypeCountReadSchema>;
@@ -182,9 +186,7 @@ export const CreateOutLinkWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
   // 创建发布渠道属于写入边界，必须拒绝非法或未注册的渠道类型，避免写入脏枚举。
-  type: strictEnum(PublishChannelEnum, {
-    reason: '创建发布渠道写路径强校验，拒绝写入非法或未注册的渠道类型'
-  }),
+  type: PublishChannelWriteSchema,
   name: z.string().min(1),
   usagePoints: z.number().default(0),
   lastTime: PersistedDateSchema.optional(),

@@ -12,13 +12,21 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { normalizeShareOutLinkAllowAnonymous } from '@fastgpt/service/support/outLink/compatibility';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { WechatAppSchema, WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
+import { fallbackEnum, UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  WechatAppSchema,
+  WechatConnectionErrorReadSchema,
+  WechatConnectionStatusValues
+} from '@fastgpt/global/support/outLink/type';
 
 // 历史连接记录逐字段降级，读取不到 token 时仍保留可识别的状态和错误原因。
-const StoredWechatListAppSchema = WechatAppSchema.pick({ status: true, token: true }).extend({
-  status: WechatAppSchema.shape.status.catch('offline'),
+// Expand-Contract 阶段 1：已发布 v4.18.1 微信列表页 renderStatus 仅映射 'online' | 'offline' | 'error'，
+// 返回 'unknown' 会导致升级窗口内未刷新的旧标签页抛出 TypeError。本版本服务端暂将未知存储状态收敛为非活跃 'offline'，
+// 新版前端读边界与列表 UI 已先兼容 'unknown'；待客户端完成一个版本升级窗口后再切回 WechatAppSchema.shape.status。
+const StoredWechatListAppSchema = WechatAppSchema.pick({ token: true }).extend({
+  status: fallbackEnum(WechatConnectionStatusValues, 'offline'),
   token: WechatAppSchema.shape.token.catch(''),
-  lastError: WechatConnectionErrorSchema.optional().catch(undefined)
+  lastError: WechatConnectionErrorReadSchema
 });
 
 // 查询应用的所有 OutLink
@@ -33,6 +41,11 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     appId,
     per: ManagePermissionVal
   });
+
+  // 跨版本查询未注册渠道类型时，在完成鉴权后返回空列表，避免非预期 400/500。
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return [];
+  }
 
   const result = await injectRepo(OutLinkRepoToken).listByAppAndType({
     appId,
