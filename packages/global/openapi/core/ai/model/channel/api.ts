@@ -1,4 +1,5 @@
 import z from 'zod';
+import { optionalFallbackEnum, requiredFallbackEnum } from '../../../../../common/zod/enum';
 import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
 import { IntSchema, NumSchema, queryArrayParam } from '../../../../../common/zod';
 import {
@@ -282,7 +283,7 @@ export const GetChannelLogsQuerySchema = z.object({
   requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
   channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
   modelName: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-  codeType: z.enum(['all', 'success', 'error']).optional().meta({
+  codeType: optionalFallbackEnum(['all', 'success', 'error']).meta({
     example: 'all',
     description: '响应状态分类'
   }),
@@ -385,7 +386,7 @@ export const GetChannelDashboardQuerySchema = z.object({
     description: '查询结束时间（Unix 毫秒）'
   }),
   timezone: z.string().meta({ example: 'Asia/Shanghai', description: 'IANA 时区名' }),
-  timespan: z.enum(['day', 'hour', 'minute']).meta({
+  timespan: requiredFallbackEnum(['day', 'hour', 'minute'], 'hour').meta({
     example: 'hour',
     description: '统计粒度'
   })

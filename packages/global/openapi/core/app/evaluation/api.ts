@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { IntSchema, NumSchema } from '../../../../common/zod';
+import { fallbackNumericEnum } from '../../../../common/zod/enum';
 import { EvaluationStatusEnum } from '../../../../core/app/evaluation/constants';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 
@@ -14,7 +15,10 @@ const EvaluationItemIdSchema = EntityIdStringSchema.meta({
   description: '评测项 ID'
 });
 
-const EvaluationStatusSchema = z.nativeEnum(EvaluationStatusEnum).meta({
+const EvaluationStatusSchema = fallbackNumericEnum(
+  EvaluationStatusEnum,
+  EvaluationStatusEnum.queuing
+).meta({
   example: EvaluationStatusEnum.completed,
   description: '评测项状态：0-排队中，1-评测中，2-已完成'
 });

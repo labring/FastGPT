@@ -1,7 +1,10 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { SQL_FULL_TEXT_ANALYZER_VERSION, SQL_FULL_TEXT_SCHEMA_VERSION } from './constants';
 
-export const SqlFullTextProviderSchema = z.enum(['pg', 'oceanbase', 'seekdb', 'opengauss']);
+export const SqlFullTextProviderSchema = strictEnum(['pg', 'oceanbase', 'seekdb', 'opengauss'], {
+  reason: '全文索引 SQL 引擎类型与方言实现强绑定，不可静默降级'
+});
 export type SqlFullTextProvider = z.infer<typeof SqlFullTextProviderSchema>;
 
 export const NativeFullTextProviderSchema = z.union([

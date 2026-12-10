@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 import { PluginStatusEnum, PluginStatusSchema } from '../type';
 import { UserTagsSchema } from '../../../support/user/type';
 
@@ -57,7 +58,7 @@ export const ToolSecretInputItemSchema = z.object({
   label: z.string(),
   description: z.string().optional(),
   required: z.boolean().optional(),
-  inputType: z.enum(['input', 'numberInput', 'secret', 'switch', 'select']),
+  inputType: fallbackEnum(['input', 'numberInput', 'secret', 'switch', 'select'], 'input'),
   value: z.any().optional(),
   list: z.array(z.object({ label: z.string(), value: z.string() })).optional()
 });

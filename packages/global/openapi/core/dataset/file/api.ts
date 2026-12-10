@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { DatasetSourceReadTypeEnum } from '../../../../core/dataset/constants';
 import { ChunkSettingsSchema } from '../../../../core/dataset/type';
@@ -58,7 +59,9 @@ export const GetPreviewChunksBodySchema = PreviewChunkSettingsSchema.extend({
     example: '68ad85a7463006c963799a05',
     description: '知识库 ID'
   }),
-  type: z.enum(DatasetSourceReadTypeEnum).meta({
+  type: strictEnum(DatasetSourceReadTypeEnum, {
+    reason: '数据源读取类型与鉴权及 SSRF 路由强绑定，不可静默降级'
+  }).meta({
     example: DatasetSourceReadTypeEnum.fileLocal,
     description: '数据源读取类型'
   }),

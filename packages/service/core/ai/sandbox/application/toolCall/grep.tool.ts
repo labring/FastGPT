@@ -8,6 +8,7 @@ import {
   SANDBOX_TOOL_MAX_LINES
 } from '../../constants';
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
 import { defineTool } from './type';
 import { truncateSandboxToolOutput } from './utils';
@@ -23,7 +24,9 @@ const SandboxGrepToolSchema = z.object({
 });
 
 const RipgrepEventSchema = z.object({
-  type: z.enum(['match', 'context']),
+  type: strictEnum(['match', 'context'], {
+    reason: 'ripgrep JSON 事件白名单过滤，通过 safeParse 忽略 begin/end/summary 等非匹配事件'
+  }),
   data: z
     .object({
       path: z.object({ text: z.string().optional() }).optional(),

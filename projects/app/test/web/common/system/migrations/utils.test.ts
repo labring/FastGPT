@@ -213,5 +213,15 @@ describe('system migration UI state', () => {
     ]);
     // 不修改入参数组
     expect(input.map((item) => item.id)).toEqual(originalIds);
+
+    // 未知状态回退后保持可排序且不抛出异常
+    const withUnknown = sortSystemMigrationsForDisplay({
+      migrations: [
+        createMigration({ id: 'unknown-1', order: 1, status: 'unknown' }),
+        createMigration({ id: 'failed-1', order: 2, status: SystemMigrationStatusEnum.failed })
+      ],
+      serverTime
+    });
+    expect(withUnknown.map((item) => item.id)).toEqual(['failed-1', 'unknown-1']);
   });
 });

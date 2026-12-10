@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { SANDBOX_PROVIDER } from '@fastgpt/global/core/ai/sandbox/constants';
 import { resolveSandboxImage } from '@fastgpt/global/core/ai/sandbox/image';
 import {
@@ -339,7 +340,9 @@ export type SandboxArchiveCandidateStatus = 'stopped' | 'running';
 export const SandboxArchiveCandidateReadSchema = z.object({
   _id: EntityIdSchema,
   sandboxId: z.string().min(1),
-  status: z.enum(['stopped', 'running']),
+  status: strictEnum(['stopped', 'running'], {
+    reason: '归档候选窄投影由查询条件限定为 stopped/running，不可将异常过渡态误降级为可归档状态'
+  }),
   lastActiveAt: PersistedDateSchema
 });
 export type SandboxArchiveCandidateDTO = z.infer<typeof SandboxArchiveCandidateReadSchema>;

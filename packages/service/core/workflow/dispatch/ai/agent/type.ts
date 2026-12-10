@@ -1,4 +1,5 @@
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import z from 'zod';
 import { NodeToolConfigTypeSchema } from '@fastgpt/global/core/workflow/type/node';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
@@ -32,7 +33,9 @@ export type DispatchSubAppResponse = {
 };
 
 export const SubAppRuntimeSchema = z.object({
-  type: z.enum(['tool', 'workflow', 'toolWorkflow', 'commercialTool']),
+  type: strictEnum(['tool', 'workflow', 'toolWorkflow', 'commercialTool'], {
+    reason: 'Agent 子应用运行时分发路由类型强校验，未知类型不可静默错派'
+  }),
   id: z.string(),
   name: z.string(),
   avatar: z.string().optional(),

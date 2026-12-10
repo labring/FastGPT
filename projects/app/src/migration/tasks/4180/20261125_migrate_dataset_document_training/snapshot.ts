@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { mongo } from 'mongoose';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
@@ -56,7 +57,9 @@ type DataSource = 'indexStatus' | 'rebuilding';
 
 const workKinds = ['parse', 'qa', 'data'] as const;
 const WorkReceiptSchema = z.object({
-  kind: z.enum(workKinds),
+  kind: strictEnum(workKinds, {
+    reason: '迁移快照判别联合 kind 键，断点重放必须严格校验'
+  }),
   targetId: MongoIdSchema,
   runnable: z.boolean(),
   fields: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/)).min(1),
@@ -65,7 +68,10 @@ const WorkReceiptSchema = z.object({
 export const ReceiptSchema = z.discriminatedUnion('kind', [
   WorkReceiptSchema,
   z.object({
-    kind: z.enum(['deletedParent', 'indexed', 'duplicateParse', 'rebuildSource', 'coveredData'])
+    kind: strictEnum(
+      ['deletedParent', 'indexed', 'duplicateParse', 'rebuildSource', 'coveredData'],
+      { reason: '迁移快照判别联合 kind 键，断点重放必须严格校验' }
+    )
   })
 ]);
 export type Receipt = z.infer<typeof ReceiptSchema>;

@@ -5,12 +5,15 @@ import {
   normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-export const UsageItemTypeSchema = z.enum(UsageItemTypeEnum);
+export const UsageItemTypeSchema = strictEnum(UsageItemTypeEnum, {
+  reason: '用量明细项类型写契约强校验；读路径经 OptionalUsageItemTypeReadSchema 宽容降级'
+});
 
 /**
  * 滚动升级期宽容未知数值枚举，避免新版本写入扩展类型时导致旧版账单读路径丢失明细。

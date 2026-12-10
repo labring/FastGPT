@@ -166,6 +166,36 @@ describe('chat input draft storage', () => {
     expect(readChatInputDraft({ ...identity, chatId: 'empty' })).toBeUndefined();
   });
 
+  it('drops unsupported file types on read while preserving draft text and valid attachments', () => {
+    const now = Date.now();
+    window.sessionStorage.setItem(
+      CHAT_INPUT_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            identity,
+            text: 'keep my draft text',
+            files: [
+              file,
+              {
+                key: 'chat/future.bin',
+                url: 'https://preview/future',
+                name: 'future.bin',
+                type: 'legacy_audio_v9'
+              }
+            ],
+            revision: 'r1',
+            updatedAt: now - 10
+          }
+        ]
+      })
+    );
+    const restored = readChatInputDraft(identity);
+    expect(restored?.text).toBe('keep my draft text');
+    expect(restored?.files).toEqual([file]);
+  });
+
   it('does not clear a newer draft for an older submitted version', () => {
     saveChatInputDraft({ identity, text: 'new', files: [], revision: 'new' });
     expect(removeChatInputDraft({ identity, expectedRevision: 'old', notify: false })).toBe(false);

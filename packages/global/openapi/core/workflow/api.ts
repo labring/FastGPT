@@ -1,5 +1,6 @@
 import { ChatIdSchema } from '../../../core/chat/schema';
 import z from 'zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 import { ChatCompletionMessageParamSchema } from '../../../core/ai/llm/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { LanguageSchema } from '../../../common/i18n/type';
@@ -140,7 +141,7 @@ const WorkflowDebugNodeResponseSchema = z.object({
     example: 'node-1',
     description: '节点 ID'
   }),
-  type: z.enum(['skip', 'run']).meta({
+  type: fallbackEnum(['skip', 'run'], 'skip').meta({
     example: 'run',
     description: '节点本轮是执行还是跳过'
   }),

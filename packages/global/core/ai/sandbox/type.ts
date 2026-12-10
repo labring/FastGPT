@@ -8,30 +8,45 @@ import {
   sandboxStableStatusList,
   sandboxTransitionalStatusList
 } from './constants';
+import { strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
 export const SandboxProviderSchema = z.literal(SANDBOX_PROVIDER);
 export type SandboxProviderType = z.infer<typeof SandboxProviderSchema>;
 
-export const SandboxUnavailableReasonSchema = z.enum(SandboxUnavailableReasonEnum);
+export const SandboxUnavailableReasonSchema = strictEnum(SandboxUnavailableReasonEnum, {
+  reason: '沙盒不可用原因枚举强校验，供前端错误映射穷尽处理'
+});
 export type SandboxUnavailableReason = z.infer<typeof SandboxUnavailableReasonSchema>;
 
-export const SandboxInstanceStatusSchema = z.enum(sandboxInstanceStatusList);
+export const SandboxInstanceStatusSchema = strictEnum(sandboxInstanceStatusList, {
+  reason: '沙盒实例生命周期状态机强校验，异常状态不可静默降级'
+});
 export type SandboxInstanceStatusType = z.infer<typeof SandboxInstanceStatusSchema>;
 
-export const SandboxStableStatusSchema = z.enum(sandboxStableStatusList);
+export const SandboxStableStatusSchema = strictEnum(sandboxStableStatusList, {
+  reason: '沙盒稳定态状态机强校验'
+});
 export type SandboxStableStatusType = z.infer<typeof SandboxStableStatusSchema>;
 
-export const SandboxTransitionalStatusSchema = z.enum(sandboxTransitionalStatusList);
+export const SandboxTransitionalStatusSchema = strictEnum(sandboxTransitionalStatusList, {
+  reason: '沙盒过渡态状态机强校验'
+});
 export type SandboxTransitionalStatusType = z.infer<typeof SandboxTransitionalStatusSchema>;
 
-export const SandboxOperationTypeSchema = z.enum(sandboxOperationTypeList);
+export const SandboxOperationTypeSchema = strictEnum(sandboxOperationTypeList, {
+  reason: '沙盒生命周期操作类型状态机强校验'
+});
 export type SandboxOperationType = z.infer<typeof SandboxOperationTypeSchema>;
 
-export const SandboxSourceTypeSchema = z.enum(sandboxSourceTypeList);
+export const SandboxSourceTypeSchema = strictEnum(sandboxSourceTypeList, {
+  reason: '沙盒归属来源类型涉及数据隔离与清理范围，不可静默降级'
+});
 export type SandboxSourceType = z.infer<typeof SandboxSourceTypeSchema>;
 
-export const SandboxRemoteStateSchema = z.enum(sandboxRemoteStateList);
+export const SandboxRemoteStateSchema = strictEnum(sandboxRemoteStateList, {
+  reason: '沙盒远端运行态对账状态强校验'
+});
 export type SandboxRemoteState = z.infer<typeof SandboxRemoteStateSchema>;
 
 export const SandboxVolumeSchema = z.object({
@@ -52,7 +67,9 @@ export const SandboxImageStoredFormSchema = z.union([
 ]);
 export type SandboxImageStoredForm = z.infer<typeof SandboxImageStoredFormSchema>;
 
-export const OpenSandboxRuntimeSchema = z.enum(['docker', 'kubernetes']).meta({
+export const OpenSandboxRuntimeSchema = strictEnum(['docker', 'kubernetes'], {
+  reason: 'OpenSandbox 容器运行时类型强校验'
+}).meta({
   description: 'OpenSandbox 底层容器运行时',
   example: 'kubernetes'
 });

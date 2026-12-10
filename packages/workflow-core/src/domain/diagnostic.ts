@@ -1,10 +1,15 @@
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import z from 'zod';
 
-export const WorkflowDiagnosticSeveritySchema = z.enum(['error', 'warning']);
+export const WorkflowDiagnosticSeveritySchema = strictEnum(['error', 'warning'], {
+  reason: '工作流静态诊断严重级别契约强校验'
+});
 
 export const WorkflowDiagnosticSchema = z.object({
-  code: z.enum(WorkflowDiagnosticCodeEnum),
+  code: strictEnum(WorkflowDiagnosticCodeEnum, {
+    reason: '工作流静态诊断错误码契约强校验'
+  }),
   severity: WorkflowDiagnosticSeveritySchema,
   path: z.array(z.union([z.string(), z.number()])).optional(),
   nodeId: z.string().optional(),

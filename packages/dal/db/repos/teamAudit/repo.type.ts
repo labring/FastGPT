@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   AdminAuditEventEnum,
   TeamAuditEventList,
@@ -30,9 +31,13 @@ export const MAX_TEAM_AUDIT_ARCHIVE_LIMIT = 1000;
 export const TeamAuditScopeValues = ['member', 'system'] as const;
 export type TeamAuditScope = (typeof TeamAuditScopeValues)[number];
 
-const TeamAuditScopeSchema = z.enum(TeamAuditScopeValues);
-const TeamAuditEventSchema = z.enum(TeamAuditEventList);
-const AdminAuditEventSchema = z.enum(AdminAuditEventEnum);
+const TeamAuditScopeReadSchema = optionalFallbackEnum(TeamAuditScopeValues);
+const TeamAuditEventSchema = strictEnum(TeamAuditEventList, {
+  reason: '团队审计日志写入契约严进校验事件类型'
+});
+const AdminAuditEventSchema = strictEnum(AdminAuditEventEnum, {
+  reason: '管理员审计日志写入与按合法管理员事件读取契约强校验'
+});
 const AllAuditEventSchema = z.union([TeamAuditEventSchema, AdminAuditEventSchema]);
 
 const StoredAuditResourcesReadSchema = z
@@ -44,7 +49,7 @@ const TeamAuditReadBaseFields = {
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  scope: optionalNullToUndefined(TeamAuditScopeSchema),
+  scope: TeamAuditScopeReadSchema,
   timestamp: PersistedDateSchema,
   event: z.string().min(1),
   metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
@@ -96,7 +101,7 @@ export const AdminAuditLogReadSchema = z
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     tmbId: EntityIdSchema,
-    scope: optionalNullToUndefined(TeamAuditScopeSchema),
+    scope: TeamAuditScopeReadSchema,
     timestamp: PersistedDateSchema,
     event: AdminAuditEventSchema,
     resources: StoredAuditResourcesReadSchema,

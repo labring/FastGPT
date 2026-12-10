@@ -1,4 +1,5 @@
 import { ChatIdSchema } from '../../../core/chat/schema';
+import { strictEnum } from '../../zod/enum';
 import { TrackEnum } from './constants';
 import { z } from 'zod';
 
@@ -8,18 +9,21 @@ export const WorkflowBuilderTrackDataSchema = z.object({
   tmbId: z.string(),
   appId: z.string(),
   chatId: ChatIdSchema,
-  event: z.enum([
-    TrackEnum.workflowBuilderMessageAccepted,
-    TrackEnum.workflowBuilderPreviewGenerated,
-    TrackEnum.workflowBuilderPreviewConfirm,
-    TrackEnum.workflowBuilderPreviewRevise,
-    TrackEnum.workflowBuilderPreviewCancel,
-    TrackEnum.workflowBuilderResultReady,
-    TrackEnum.workflowBuilderBuildFailed,
-    TrackEnum.workflowBuilderApplyRequested,
-    TrackEnum.workflowBuilderApplyFailed,
-    TrackEnum.workflowBuilderApplySucceeded
-  ])
+  event: strictEnum(
+    [
+      TrackEnum.workflowBuilderMessageAccepted,
+      TrackEnum.workflowBuilderPreviewGenerated,
+      TrackEnum.workflowBuilderPreviewConfirm,
+      TrackEnum.workflowBuilderPreviewRevise,
+      TrackEnum.workflowBuilderPreviewCancel,
+      TrackEnum.workflowBuilderResultReady,
+      TrackEnum.workflowBuilderBuildFailed,
+      TrackEnum.workflowBuilderApplyRequested,
+      TrackEnum.workflowBuilderApplyFailed,
+      TrackEnum.workflowBuilderApplySucceeded
+    ],
+    { reason: '服务端工作流构建链路埋点事件写契约强校验' }
+  )
 });
 export type WorkflowBuilderTrackData = z.infer<typeof WorkflowBuilderTrackDataSchema>;
 

@@ -122,12 +122,12 @@ describe.each(['v1', 'v2'] as const)('completion response examples %s', (version
       frames('planStatus')
         .map(({ data }) => data.planStatus.status)
         .sort()
-    ).toEqual([...AgentPlanStatusSchema.shape.status.options].sort());
+    ).toEqual([...AgentPlanStatusSchema.shape.status.unwrap().options].sort());
     expect(
       frames('plan')
         .flatMap(({ data }) => data.plan.steps.map((step: { status: string }) => step.status))
         .sort()
-    ).toEqual([...AgentPlanStepStatusSchema.options].sort());
+    ).toEqual([...AgentPlanStepStatusSchema.unwrap().options].sort());
     expect(new Set(frames('sandboxStatus').map(({ data }) => data.phase)).size).toBe(12);
     expect(frames('toolResponse').map(({ data }) => data.tool.response)).toEqual([
       '导演：新海诚',

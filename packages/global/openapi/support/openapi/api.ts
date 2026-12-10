@@ -1,5 +1,6 @@
 import { requiredAlternatives } from '../../../common/zod/openapi';
 import z from 'zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { getErrorResponse } from '../../type';
 import { OpenApiTagSchema, OpenApiTagsInputSchema } from './tag';
@@ -25,7 +26,10 @@ export const ApiKeyLimitSchema = z
   .optional()
   .meta({ description: 'API Key 使用限制' });
 
-export const ApiKeyListSortBySchema = z.enum(['createTime', 'lastUsedTime', 'remainingPoints']);
+export const ApiKeyListSortBySchema = fallbackEnum(
+  ['createTime', 'lastUsedTime', 'remainingPoints'],
+  'createTime'
+);
 export type ApiKeyListSortByType = z.infer<typeof ApiKeyListSortBySchema>;
 
 export const OpenApiKeySchema = z.object({

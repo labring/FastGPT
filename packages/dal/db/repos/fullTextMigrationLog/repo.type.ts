@@ -1,13 +1,23 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
-export const FullTextMigrationStatusSchema = z.enum(['running', 'done', 'failed', 'cancelled']);
+const FULL_TEXT_MIGRATION_STATUS_VALUES = ['running', 'done', 'failed', 'cancelled'] as const;
+export const FullTextMigrationStatusSchema = strictEnum(FULL_TEXT_MIGRATION_STATUS_VALUES, {
+  reason: '全文索引迁移日志状态写契约与 CAS 条件强校验'
+});
+const FullTextMigrationStatusReadSchema = fallbackEnum(
+  FULL_TEXT_MIGRATION_STATUS_VALUES,
+  'running'
+);
 export type FullTextMigrationStatus = z.infer<typeof FullTextMigrationStatusSchema>;
 
-export const FullTextMigrationEngineSchema = z.enum(['milvus']);
+export const FullTextMigrationEngineSchema = strictEnum(['milvus'], {
+  reason: '全文索引迁移目标引擎标识强校验'
+});
 export type FullTextMigrationEngine = z.infer<typeof FullTextMigrationEngineSchema>;
 
 /**
@@ -19,7 +29,7 @@ export const FullTextMigrationLogDomainReadSchema = z.object({
   _id: EntityIdSchema,
   migrationId: z.string().min(1),
   newEngine: FullTextMigrationEngineSchema,
-  status: nullishToDefault(FullTextMigrationStatusSchema, 'running'),
+  status: FullTextMigrationStatusReadSchema,
   cursor: nullishToDefault(z.string(), ''),
   totalCount: nullishToDefault(z.number().finite(), 0),
   processedCount: nullishToDefault(z.number().finite(), 0),

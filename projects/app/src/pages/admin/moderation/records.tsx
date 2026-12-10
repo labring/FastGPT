@@ -30,6 +30,7 @@ import {
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { ModerationRecordType } from '@fastgpt/global/core/plugin/moderation/type';
 import type { GetModerationRecordsBodyType } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 
 type StageFilterValue = 'all' | `${ModerationStageEnum}`;
@@ -108,8 +109,20 @@ const ModerationRecords = () => {
             {t('admin:moderation.hook_final_output')}
           </Badge>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return <Badge fontSize={'xs'}>{stage}</Badge>;
+        return (
+          <Badge
+            colorScheme="gray"
+            variant="subtle"
+            px={2}
+            py={0.5}
+            borderRadius={'md'}
+            fontSize={'xs'}
+          >
+            {t('common:UnKnow')}
+          </Badge>
+        );
     }
   };
 
@@ -139,8 +152,13 @@ const ModerationRecords = () => {
             {t('admin:moderation.verdict_badge_error')}
           </Badge>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return null;
+        return (
+          <Badge colorScheme="gray" px={2} py={0.5} borderRadius={'md'} fontSize={'xs'}>
+            {t('common:UnKnow')}
+          </Badge>
+        );
     }
   };
 
@@ -164,8 +182,13 @@ const ModerationRecords = () => {
             {t('admin:moderation.action_replace')}
           </Text>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return <Text fontSize={'xs'}>{action}</Text>;
+        return (
+          <Text fontSize={'xs'} color={'myGray.500'} fontWeight={'medium'}>
+            {t('common:UnKnow')}
+          </Text>
+        );
     }
   };
 

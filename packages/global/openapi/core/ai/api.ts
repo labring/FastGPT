@@ -1,6 +1,7 @@
 import { ChatIdSchema } from '../../../core/chat/schema';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
 import {
   ChatGenerateStatusSchema,
@@ -83,7 +84,9 @@ export type LLMRequestRecordSchemaType = z.infer<typeof LLMRequestRecordSchema>;
  * ============================================================================ */
 
 export const ChatMessageSchema = z.object({
-  role: z.enum(['user', 'assistant', 'system', 'tool', 'function']).meta({
+  role: strictEnum(['user', 'assistant', 'system', 'tool', 'function'], {
+    reason: 'AI 对话协议消息角色强校验'
+  }).meta({
     example: 'user',
     description: '消息角色'
   }),

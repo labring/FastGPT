@@ -1,8 +1,11 @@
 import { PluginStatusEnum, PluginStatusSchema } from '../../../../core/plugin/type';
+import { strictEnum } from '../../../../common/zod/enum';
 import z from 'zod';
 
 export const GetTeamSystemPluginListQuerySchema = z.object({
-  type: z.enum(['tool'])
+  type: strictEnum(['tool'], {
+    reason: '旧版团队系统插件列表接口仅支持 tool 类型入参强校验'
+  })
 });
 export type GetTeamSystemPluginListQueryType = z.infer<typeof GetTeamSystemPluginListQuerySchema>;
 export const TeamPluginListItemSchema = z.object({

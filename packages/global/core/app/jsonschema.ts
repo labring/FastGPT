@@ -1,3 +1,4 @@
+import { strictEnum } from '../../common/zod/enum';
 import {
   MODEL_CONTENT_SCHEMA_KIND,
   MODEL_CONTENT_SCHEMA_META_KEY
@@ -183,15 +184,10 @@ export const JsonSchemaPropertiesItemSchema = z
   .catchall(z.any());
 export type JsonSchemaPropertiesItemType = z.infer<typeof JsonSchemaPropertiesItemSchema>;
 
-const ToolParamJsonSchemaTypeSchema = z.enum([
-  'string',
-  'number',
-  'integer',
-  'boolean',
-  'object',
-  'array',
-  'null'
-]);
+const ToolParamJsonSchemaTypeSchema = strictEnum(
+  ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'],
+  { reason: '手工工具参数 JSON Schema 类型协议强校验' }
+);
 
 /** 手工工具参数使用的严格 JSON Schema，递归校验每一层的 type 和结构关系。 */
 export const ToolParamJsonSchemaSchema: z.ZodType<JsonSchemaPropertiesItemType> = z.lazy(() =>

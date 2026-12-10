@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 import { ensureHttpProtocol } from '../../../common/string/url';
 import {
   ManageRoleVal,
@@ -13,7 +14,7 @@ export const APIFileItemSchema = z.object({
   rawId: z.string(),
   parentId: z.string().nullish(),
   name: z.string(),
-  type: z.enum(['file', 'folder']),
+  type: fallbackEnum(['file', 'folder'], 'file'),
   updateTime: z.coerce.date(),
   createTime: z.coerce.date(),
   hasChild: z.boolean().optional()

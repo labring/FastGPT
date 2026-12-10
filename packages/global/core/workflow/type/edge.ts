@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 
 export const StoreEdgeItemTypeSchema = z.object({
   source: z.string().meta({
@@ -17,7 +18,9 @@ export const StoreEdgeItemTypeSchema = z.object({
 export type StoreEdgeItemType = z.infer<typeof StoreEdgeItemTypeSchema>;
 
 export const RuntimeEdgeItemTypeSchema = StoreEdgeItemTypeSchema.extend({
-  status: z.enum(['waiting', 'active', 'skipped'])
+  status: strictEnum(['waiting', 'active', 'skipped'], {
+    reason: '工作流运行时连线状态机强校验，避免非法连线状态误激活下游节点'
+  })
 });
 export type RuntimeEdgeItemType = z.infer<typeof RuntimeEdgeItemTypeSchema>;
 

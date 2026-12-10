@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { JsonValueOpenApiMeta, OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { StoreSecretValueTypeApiInputSchema } from '../../../../common/secret/utils';
@@ -17,7 +18,9 @@ export const CreateHttpToolsBodySchema = CreateAppBodyBaseSchema.omit({
   chatConfig: true
 })
   .extend({
-    createType: z.enum(HttpToolTypeEnum).meta({
+    createType: strictEnum(HttpToolTypeEnum, {
+      reason: '创建 HTTP 工具写接口模式强校验'
+    }).meta({
       example: HttpToolTypeEnum.batch,
       description: '创建方式：batch 批量（通过 OpenAPI Schema），manual 手动'
     })

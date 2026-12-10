@@ -156,12 +156,24 @@ describe('app list filter helpers', () => {
     expect(resolveSceneListType(AppTypeEnum.workflowTool, 'agent')).toBe('all');
   });
 
-  it('fills store defaults and rejects invalid persisted types', () => {
+  it('fills store defaults and degrades invalid persisted enum values without dropping sibling filters', () => {
     expect(AppListFilterSchema.parse({})).toEqual(defaultAppListFilters);
-    expect(AppListFilterSchema.safeParse({ type: 'not-an-app-type' }).success).toBe(false);
+    expect(
+      AppListFilterSchema.parse({
+        type: 'not-an-app-type',
+        sort: 'legacy-sort',
+        creator: { mode: 'legacy-mode', tmbIds: ['m1'] }
+      })
+    ).toEqual({
+      type: 'all',
+      sort: AppListSortEnum.updateTimeDesc,
+      creator: { mode: 'all', tmbIds: ['m1'] }
+    });
     expect(
       AppListFiltersStoreSchema.parse({
-        agent: { type: AppTypeEnum.workflow }
+        agent: { type: AppTypeEnum.workflow },
+        dataset: { type: 'legacy-dataset-type', sort: 'createTimeAsc' },
+        templateMarket: { mode: 'legacy-mode', tagIds: ['tag-1'] }
       })
     ).toEqual({
       agent: { ...defaultAppListFilters, type: AppTypeEnum.workflow },
@@ -172,10 +184,10 @@ describe('app list filter helpers', () => {
       },
       dataset: {
         type: 'all',
-        sort: 'updateTimeDesc',
+        sort: 'createTimeAsc',
         creator: { mode: 'all', tmbIds: [] }
       },
-      templateMarket: { mode: 'all', tagIds: [] }
+      templateMarket: { mode: 'all', tagIds: ['tag-1'] }
     });
   });
 });

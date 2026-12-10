@@ -1,9 +1,10 @@
 import { Schema } from 'mongoose';
 import z from 'zod';
+import { MarketplacePluginTypeStrictSchema } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getMongoModel } from '..';
 import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
 
-export const pluginTypeEnum = z.enum(['tool', 'moderation']);
+export const pluginTypeEnum = MarketplacePluginTypeStrictSchema;
 
 export const PluginZodSchema = z.object({
   type: pluginTypeEnum,

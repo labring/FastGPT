@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
   DiscountCouponStatusEnum,
@@ -25,7 +26,9 @@ export type DiscountCouponListQueryType = z.infer<typeof DiscountCouponListQuery
 export const DiscountCouponSchema = z.object({
   _id: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b139', description: '优惠券 ID' }),
   teamId: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b137', description: '团队 ID' }),
-  type: z.enum(Object.values(DiscountCouponTypeEnum)).meta({
+  type: strictEnum(DiscountCouponTypeEnum, {
+    reason: '优惠券类型对应具体折扣率与计费规则，未知类型不可静默降级'
+  }).meta({
     example: DiscountCouponTypeEnum.monthStandardDiscount70,
     description: '优惠券类型'
   }),
@@ -59,7 +62,7 @@ export const DiscountCouponItemSchema = DiscountCouponSchema.extend({
   iconEn: z
     .string()
     .meta({ example: '/imgs/system/discount70EN.svg', description: '英文图标路径' }),
-  status: z.enum(DiscountCouponStatusEnum).meta({
+  status: fallbackEnum(DiscountCouponStatusEnum, DiscountCouponStatusEnum.expired).meta({
     example: DiscountCouponStatusEnum.active,
     description: '优惠券状态'
   }),

@@ -1,4 +1,5 @@
-import z from 'zod';
+import type z from 'zod';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 
 /**
  * 模型探测健康状态枚举：
@@ -12,8 +13,18 @@ export enum ModelStatusProbeStatusEnum {
   red = 'red'
 }
 
-/** 模型探测状态 Zod Schema */
-export const ModelStatusProbeStatusSchema = z.enum([
+/** 模型探测状态严格写契约与聚合基准 Schema */
+export const ModelStatusProbeStatusSchema = strictEnum(
+  [
+    ModelStatusProbeStatusEnum.green,
+    ModelStatusProbeStatusEnum.yellow,
+    ModelStatusProbeStatusEnum.red
+  ],
+  { reason: '模型健康探测写路径与聚合计算基准，仅允许 green/yellow/red' }
+);
+
+/** 模型探测状态读路径回退 Schema，未探测或未知状态统一回退为 unknown */
+export const ModelStatusProbeStatusReadSchema = fallbackEnum([
   ModelStatusProbeStatusEnum.green,
   ModelStatusProbeStatusEnum.yellow,
   ModelStatusProbeStatusEnum.red

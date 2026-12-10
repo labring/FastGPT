@@ -1,5 +1,6 @@
 import { CaptchaProofSchema } from '../../../../support/user/account/captcha/type';
 import { z } from 'zod';
+import { fallbackEnum } from '../../../../common/zod/enum';
 import { LanguageSchema } from '../../../../common/i18n/type';
 import { InformLevelEnum } from '../../../../support/user/inform/constants';
 import { VerificationCodeTypeEnum } from '../../../../support/user/account/verification/constants';
@@ -104,7 +105,7 @@ export const UserInformItemSchema = z
       example: '2026-01-02T00:00:00.000Z',
       description: '通知时间'
     }),
-    level: z.enum(InformLevelEnum).meta({
+    level: fallbackEnum(InformLevelEnum, InformLevelEnum.common).meta({
       example: InformLevelEnum.important,
       description: '通知等级'
     }),

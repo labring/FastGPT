@@ -262,7 +262,7 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         ]);
       });
 
-      it('fails fast on corrupted single rows and warns-and-skips corrupted rows in findPage', async () => {
+      it('falls back unknown persisted enum values to unknown while failing fast / skipping structurally corrupted rows', async () => {
         const validRecord = await repo.create({
           data: {
             teamId: 'team-corrupt',
@@ -277,7 +277,7 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         const badNullDateId = createEntityId();
         const badEmptyDateId = createEntityId();
         const badStringIsoDateId = createEntityId();
-        const badVerdictId = createEntityId();
+        const legacyEnumId = createEntityId();
         const badChatIdRowId = createEntityId();
 
         await ctx.insertRawRow({
@@ -319,12 +319,12 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         await ctx.insertRawRow({
           table: ModerationRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badVerdictId),
+            _id: new Types.ObjectId(legacyEnumId),
             teamId: 'team-corrupt',
-            stage: ModerationStageEnum.entry,
-            content: 'invalid verdict',
+            stage: 'legacy-stage',
+            content: 'legacy enums',
             verdict: 'unknown-verdict',
-            actionTaken: ModerationActionEnum.pass,
+            actionTaken: 'legacy-action',
             createTime: new Date('2026-11-30T09:00:00.000Z')
           }
         });
@@ -342,19 +342,26 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        for (const badId of [
-          badNullDateId,
-          badEmptyDateId,
-          badStringIsoDateId,
-          badVerdictId,
-          badChatIdRowId
-        ]) {
+        const legacyRecord = await repo.findById({ id: legacyEnumId });
+        expect(legacyRecord).toEqual({
+          _id: legacyEnumId,
+          teamId: 'team-corrupt',
+          stage: 'unknown',
+          content: 'legacy enums',
+          verdict: 'unknown',
+          actionTaken: 'unknown',
+          hits: [],
+          keywords: [],
+          createTime: new Date('2026-11-30T09:00:00.000Z')
+        });
+
+        for (const badId of [badNullDateId, badEmptyDateId, badStringIsoDateId, badChatIdRowId]) {
           await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
         }
 
         const page = await repo.findPage({ filter: { teamId: 'team-corrupt' } });
         expect(page.total).toBe(6);
-        expect(page.list).toEqual([validRecord]);
+        expect(page.list).toEqual([validRecord, legacyRecord]);
 
         // 混合场景：09:00 为 ISO 字符串日期，08:00 为 BSON Date，列表与单条读取保持同一口径且带 startTime 不漏有效 BSON Date 行
         await ctx.clearAll();

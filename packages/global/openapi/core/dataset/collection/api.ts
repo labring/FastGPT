@@ -6,6 +6,7 @@ import {
   ParentIdSchema,
   ParentTreePathItemSchema
 } from '../../../../common/parentFolder/type';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
   DatasetCollectionSyncResultEnum,
@@ -216,7 +217,9 @@ export type GetCollectionDetailResponseType = z.infer<typeof GetCollectionDetail
 
 // ============= List Collections V2 =============
 /** 集合列表支持的排序字段。 */
-export const CollectionListSortByEnum = z.enum(['name', 'createTime', 'updateTime']);
+export const CollectionListSortByEnum = strictEnum(['name', 'createTime', 'updateTime'], {
+  reason: '集合列表排序字段对外 API 契约强校验，拒绝不支持的字段避免错误排序'
+});
 
 export const ListCollectionV2BodySchema = createPaginationSchema({
   datasetId: z.string().meta({ description: '数据集 ID' }),
@@ -230,8 +233,9 @@ export const ListCollectionV2BodySchema = createPaginationSchema({
     description: '排序字段，支持名称、创建时间和更新时间',
     example: 'name'
   }),
-  sortOrder: z
-    .enum(['asc', 'desc'])
+  sortOrder: strictEnum(['asc', 'desc'], {
+    reason: '集合列表排序方向对外 API 契约强校验，拒绝不支持的方向'
+  })
     .optional()
     .default('desc')
     .meta({ description: '排序方向', example: 'asc' }),
@@ -310,14 +314,18 @@ export type GetCollectionTrainingDetailQueryType = z.infer<
 >;
 
 const TrainingCountsSchema = z
-  .record(z.enum(TrainingModeEnum), z.number())
+  .record(
+    strictEnum(TrainingModeEnum, {
+      reason: 'Record 键白名单，避免未知键在 catch 中覆写已知训练模式统计'
+    }),
+    z.number()
+  )
   .meta({ description: '各训练模式数量' });
 
 export const GetCollectionTrainingDetailResponseSchema = z.object({
-  trainingType: z
-    .enum(DatasetCollectionDataProcessModeEnum)
-    .optional()
-    .meta({ description: '训练类型' }),
+  trainingType: optionalFallbackEnum(DatasetCollectionDataProcessModeEnum).meta({
+    description: '训练类型'
+  }),
   advancedTraining: z
     .object({
       customPdfParse: z.boolean().meta({ description: '自定义 PDF 解析' }),
@@ -346,7 +354,10 @@ export const SyncCollectionBodySchema = z.object({
 });
 export type SyncCollectionBodyType = z.infer<typeof SyncCollectionBodySchema>;
 
-export const SyncCollectionResponseSchema = z.enum(DatasetCollectionSyncResultEnum).meta({
+export const SyncCollectionResponseSchema = fallbackEnum(
+  DatasetCollectionSyncResultEnum,
+  DatasetCollectionSyncResultEnum.sameRaw
+).meta({
   description: '同步结果'
 });
 export type SyncCollectionResponseType = z.infer<typeof SyncCollectionResponseSchema>;

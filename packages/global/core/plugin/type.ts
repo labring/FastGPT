@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum } from '../../common/zod/enum';
 import { i18nT } from '../../common/i18n/utils';
 import {
   I18nStringSchema as CommonI18nStringSchema,
@@ -25,8 +26,11 @@ export const PluginToolTagSchema = z.object({
 
 export type SystemPluginToolTagType = z.infer<typeof PluginToolTagSchema>;
 
-export const PluginStatusSchema = z.enum(['Normal', 'Hidden', 'SoonOffline', 'Offline']);
-export const PluginStatusEnum = PluginStatusSchema.enum;
+export const PluginStatusSchema = fallbackEnum(
+  ['Normal', 'Hidden', 'SoonOffline', 'Offline'],
+  'Offline'
+);
+export const PluginStatusEnum = PluginStatusSchema.unwrap().enum;
 export type PluginStatusType = z.infer<typeof PluginStatusSchema>;
 
 export const PluginStatusMap = {

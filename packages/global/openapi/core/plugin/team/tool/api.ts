@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema } from '../../../../../common/zod';
+import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import {
   SystemToolChildDetailSchema,
   SystemToolDetailSchema,
@@ -29,7 +30,7 @@ export const GetTeamSystemPluginListQuerySchema = z.object({
     example: false,
     description: '是否包含当前调试插件 source'
   }),
-  source: z.enum(['all', 'system', 'team']).optional().meta({
+  source: optionalFallbackEnum(['all', 'system', 'team']).meta({
     example: 'team',
     description: '按插件注册来源筛选'
   })

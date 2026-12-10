@@ -1,11 +1,14 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 资源权限类型枚举 Schema（单一事实源派生自 `PerResourceTypeEnum`）。 */
-export const ResourcePermissionTypeSchema = z.enum(PerResourceTypeEnum);
+export const ResourcePermissionTypeSchema = strictEnum(PerResourceTypeEnum, {
+  reason: '资源权限类型涉及 ACL 鉴权隔离，不可静默降级'
+});
 export type ResourcePermissionResourceType = z.infer<typeof ResourcePermissionTypeSchema>;
 
 /**

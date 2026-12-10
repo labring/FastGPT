@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fallbackEnum, strictEnum } from '../common/zod/enum';
 import { i18nT } from '../common/i18n/utils';
 import { systemMigrationLimits, SystemMigrationStatusEnum } from './constants';
 
@@ -31,7 +32,8 @@ export const SystemMigrationDataSchema = z
 
 export const SystemMigrationStageKeySchema = z.string().min(1);
 
-export const SystemMigrationStatusSchema = z.nativeEnum(SystemMigrationStatusEnum);
+export const SystemMigrationStatusSchema = fallbackEnum(SystemMigrationStatusEnum);
+export type SystemMigrationStatus = z.infer<typeof SystemMigrationStatusSchema>;
 
 export const SystemMigrationFailureDetailSchema = z.object({
   message: z.string().min(1).max(systemMigrationLimits.maxErrorMessageLength)
@@ -58,7 +60,9 @@ const isValidSystemMigrationProgressRange = (value: { current?: number; total?: 
 
 /** 任务只能主动把声明阶段标记为进行中或完成；失败状态统一由 Runner 写入。 */
 export const SystemMigrationProgressInputSchema = SystemMigrationProgressValueSchema.extend({
-  status: z.enum([SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.succeeded])
+  status: strictEnum([SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.succeeded], {
+    reason: '迁移任务进度上报写边界仅允许 running 或 succeeded，failed 由 Runner 独占写入'
+  })
 }).refine(isValidSystemMigrationProgressRange, {
   message: 'Progress current cannot be greater than total',
   path: ['current']

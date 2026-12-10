@@ -1,3 +1,4 @@
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import {
   SseResponseEventEnum,
   StreamResumeCompletedEvent,
@@ -105,7 +106,10 @@ export const createStreamFetchError = ({
 };
 
 const ResumeUnavailableSchema = z.object({
-  reason: z.enum(StreamResumeUnavailableReasonEnum)
+  reason: fallbackEnum(
+    StreamResumeUnavailableReasonEnum,
+    StreamResumeUnavailableReasonEnum.mirrorUnavailable
+  )
 });
 
 export type ResumeUnavailableType = {

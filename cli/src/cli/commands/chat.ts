@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { ChatOperation } from '../../domain/chat/chat-service';
 import { CliArgumentError } from '../../shared/errors';
 import type { CommandOptionMeta } from '../../shared/types';
@@ -282,7 +283,11 @@ export function createChatCommandSpecs(): CliCommandSpec[] {
                 .split(',')
                 .map((id) => id.trim());
             if (field.encoding === 'boolean')
-              return BoolSchema.parse(z.enum(['true', 'false']).parse(raw));
+              return BoolSchema.parse(
+                strictEnum(['true', 'false'], {
+                  reason: 'CLI 布尔参数字面量解析强校验，非法值需显式报错'
+                }).parse(raw)
+              );
             return raw;
           })();
         }

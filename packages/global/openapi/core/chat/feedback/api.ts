@@ -1,6 +1,7 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import { EntityIdSchema } from '../../../../common/string/entityId';
 import z from 'zod';
+import { requiredFallbackEnum } from '../../../../common/zod/enum';
 import { createOutLinkChatTargetInputSchema, transformChatAuthTargetInput } from '../api';
 
 const FeedbackTargetSchema = {
@@ -119,7 +120,7 @@ export const GetFeedbackRecordIdsBodyRawSchema = createOutLinkChatTargetInputSch
     example: 'chat123',
     description: '对话 ID'
   }),
-  feedbackType: z.enum(['has_feedback', 'good', 'bad']).meta({
+  feedbackType: requiredFallbackEnum(['has_feedback', 'good', 'bad'], 'has_feedback').meta({
     example: 'has_feedback',
     description: '反馈类型：has_feedback-所有反馈, good-好评, bad-差评'
   }),

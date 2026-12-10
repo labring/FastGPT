@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../zod/enum';
 import { AuthConfigSchema } from './schemas/auth';
 import { CommercialConfigSchema } from './schemas/commercial';
 import { FeatureConfigSchema } from './schemas/feature';
@@ -34,7 +35,9 @@ export const SYSTEM_INSTANCE_CONFIG_DOMAINS = [
 
 export type SystemInstanceConfigDomainKey = (typeof SYSTEM_INSTANCE_CONFIG_DOMAINS)[number];
 
-export const SystemInstanceConfigDomainKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_DOMAINS);
+export const SystemInstanceConfigDomainKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_DOMAINS, {
+  reason: '系统配置域路由键与存储主键强校验'
+});
 
 /** 持久化 scope 包含 11 个业务域及 6 个辅助系统配置；辅助 scope 不参与表单和业务域初始化。 */
 export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
@@ -46,7 +49,9 @@ export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
   'moderationPolicy',
   'operations'
 ] as const;
-export const SystemInstanceConfigScopeKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_SCOPES);
+export const SystemInstanceConfigScopeKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_SCOPES, {
+  reason: '系统配置作用域键与存储主键强校验'
+});
 export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigScopeKeySchema>;
 
 /**
@@ -177,7 +182,13 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
 
 const unwrapFieldSchema = (fieldSchema: z.ZodTypeAny): z.ZodTypeAny => {
   const type = (fieldSchema as any)?.type ?? (fieldSchema as any)?._def?.type;
-  if (type === 'default' || type === 'prefault' || type === 'optional' || type === 'nullable') {
+  if (
+    type === 'default' ||
+    type === 'prefault' ||
+    type === 'catch' ||
+    type === 'optional' ||
+    type === 'nullable'
+  ) {
     const inner = (fieldSchema as any)?.def?.innerType ?? (fieldSchema as any)?._def?.innerType;
     return inner ? unwrapFieldSchema(inner) : fieldSchema;
   }
@@ -485,7 +496,9 @@ export const resolveSystemInstanceConfig = (
 
 export const SystemInstanceConfigUpdatedBySchema = z.strictObject({
   userId: z.string().min(1).max(128).optional(),
-  actor: z.enum(['admin', 'migration', 'system']),
+  actor: strictEnum(['admin', 'migration', 'system'], {
+    reason: '系统配置更新操作者写边界强校验并用于 Mongo 枚举约束'
+  }),
   username: z.string().min(1).max(128).optional()
 });
 

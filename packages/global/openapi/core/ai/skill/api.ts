@@ -23,6 +23,11 @@ import {
 } from '../../../../support/permission/collaborator.schema';
 import { AppListSortSchema } from '../../../../core/app/constants';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
+import {
+  fallbackEnum,
+  optionalFallbackEnum,
+  requiredFallbackEnum
+} from '../../../../common/zod/enum';
 import { FolderAccessModeSchema, ParentIdSchema } from '../../../../common/parentFolder/type';
 import {
   PaginationPageSizeLimit,
@@ -44,7 +49,9 @@ const NullableParentIdSchema = ParentIdSchema.meta({
  * Tags: ['Skill', 'Read']
  * ============================================================================ */
 const ListSkillsV2FiltersSchema = z.object({
-  source: z.enum(['store', 'mine']).optional().describe('技能来源: store=系统技能, mine=我的技能'),
+  source: optionalFallbackEnum(['store', 'mine']).describe(
+    '技能来源: store=系统技能, mine=我的技能'
+  ),
   searchKey: z.string().optional().describe('搜索关键词'),
   category: AgentSkillCategorySchema.optional().describe('技能分类'),
   type: AgentSkillTypeSchema.optional().describe('技能类型过滤'),
@@ -106,7 +113,7 @@ export const ListSkillsResponseItemSchema = AgentSkillListItemSchema.omit({
     .object({
       name: z.string(),
       avatar: z.string().nullable().optional(),
-      status: z.nativeEnum(TeamMemberStatusEnum)
+      status: fallbackEnum(TeamMemberStatusEnum, TeamMemberStatusEnum.leave)
     })
     .optional()
 });
@@ -396,7 +403,7 @@ export type CreateSkillFolderResponse = z.infer<typeof CreateSkillFolderResponse
 
 export const GetSkillFolderPathQuerySchema = z.object({
   sourceId: z.string().optional(),
-  type: z.enum(['current', 'parent'])
+  type: requiredFallbackEnum(['current', 'parent'], 'current')
 });
 export type GetSkillFolderPathQuery = z.infer<typeof GetSkillFolderPathQuerySchema>;
 

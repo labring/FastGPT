@@ -1,6 +1,7 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import {
@@ -38,8 +39,9 @@ const UsageFilterSchema = UsageCommonFiltersSchema.extend({
   subjectFilter: UsageSubjectFilterSchema.optional().meta({
     description: '按成员、部门或群组互斥筛选，不能与旧成员参数混传'
   }),
-  expectedScope: z
-    .enum(['team', 'self'])
+  expectedScope: strictEnum(['team', 'self'], {
+    reason: '账单用量授权范围校验参数，不可静默降级'
+  })
     .optional()
     .meta({ description: '上次页面授权范围，用于检测权限变化' })
 }).meta({ description: '使用记录筛选参数' });
@@ -91,9 +93,10 @@ export const UsageListItemSchema = z
       description: '使用时间'
     }),
     appName: z.string().meta({ example: '客服助手', description: '应用名称' }),
-    source: z
-      .enum(UsageSourceEnum)
-      .meta({ example: UsageSourceEnum.fastgpt, description: '使用来源' }),
+    source: fallbackEnum(UsageSourceEnum).meta({
+      example: UsageSourceEnum.fastgpt,
+      description: '使用来源'
+    }),
     totalPoints: NumSchema.meta({ example: 10.5, description: '本条记录总积分消耗' }),
     list: z.array(UsageItemSchema).meta({ description: '使用明细列表' }),
     sourceMember: UsageSourceMemberSchema.meta({ description: '产生使用记录的团队成员' })
@@ -125,7 +128,9 @@ export const GetUsageDashboardBodySchema = UsageFilterSchema.extend({
     example: '2026-01-08T00:00:00+08:00',
     description: '统计结束时间（包含），按自带偏移解释；无偏移时按服务器时区'
   }),
-  unit: z.enum(['day', 'month']).meta({ example: 'day', description: '统计粒度' })
+  unit: strictEnum(['day', 'month'], {
+    reason: '使用趋势统计时间粒度必选入参强校验'
+  }).meta({ example: 'day', description: '统计粒度' })
 })
   .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用趋势统计参数' });
@@ -188,11 +193,19 @@ export const ExportUsageContentSchema = z.string().meta({
 export type ExportUsageContentType = z.infer<typeof ExportUsageContentSchema>;
 
 export const UsageFilterOptionsBodySchema = z.strictObject({
-  intent: z.enum(['options', 'validate']).default('options').meta({
-    description: 'options 读取候选项；validate 仅校验权限与已选范围'
-  }),
+  intent: strictEnum(['options', 'validate'], {
+    reason: '筛选选项接口行为模式强校验，不可静默降级'
+  })
+    .default('options')
+    .meta({
+      description: 'options 读取候选项；validate 仅校验权限与已选范围'
+    }),
   subjectFilter: UsageSubjectFilterSchema.meta({ description: '当前选择意图' }),
-  expectedScope: z.enum(['team', 'self']).default('team').meta({ description: '期望授权范围' }),
+  expectedScope: strictEnum(['team', 'self'], {
+    reason: '账单用量授权范围校验参数，不可静默降级'
+  })
+    .default('team')
+    .meta({ description: '期望授权范围' }),
   searchKey: z.string().optional().meta({ description: '当前类型的搜索关键词' }),
   pagination: createPaginationSchema().optional().meta({ description: '选项分页' }),
   departmentDirectoryId: z

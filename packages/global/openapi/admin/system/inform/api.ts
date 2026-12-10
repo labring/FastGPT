@@ -1,5 +1,6 @@
 import z from 'zod';
 import { IntSchema } from '../../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { createPaginationSchema, PaginationResponseSchema, PaginationSchema } from '../../../api';
 import { ModelIdsSchema } from '../../../core/ai/model/api';
 import {
@@ -10,15 +11,26 @@ import {
   ModelDeprecationInformRunStatusEnum
 } from '../../../../support/user/inform/constants';
 
-export const ModelDeprecationInformChannelSchema = z.enum(ModelDeprecationInformChannelEnum).meta({
+export const ModelDeprecationInformChannelSchema = strictEnum(ModelDeprecationInformChannelEnum, {
+  reason: '模型下架通知渠道写接口强校验'
+}).meta({
   description: '通知渠道',
   example: 'email'
 });
 export type ModelDeprecationInformChannelType = z.infer<typeof ModelDeprecationInformChannelSchema>;
 
-const ModelDeprecationInformRunStatusSchema = z.enum(ModelDeprecationInformRunStatusEnum);
-const ModelDeprecationInformRunKindSchema = z.enum(ModelDeprecationInformRunKindEnum);
-const ModelDeprecationInformFailureStatusSchema = z.enum(ModelDeprecationInformFailureStatusEnum);
+const ModelDeprecationInformRunStatusSchema = fallbackEnum(
+  ModelDeprecationInformRunStatusEnum,
+  ModelDeprecationInformRunStatusEnum.failed
+);
+const ModelDeprecationInformRunKindSchema = fallbackEnum(
+  ModelDeprecationInformRunKindEnum,
+  ModelDeprecationInformRunKindEnum.delivery
+);
+const ModelDeprecationInformFailureStatusSchema = fallbackEnum(
+  ModelDeprecationInformFailureStatusEnum,
+  ModelDeprecationInformFailureStatusEnum.unresolved
+);
 
 /**
  * API: 创建模型下架通知计划
@@ -285,7 +297,9 @@ export type TerminateModelDeprecationInformPlanResponseType = z.infer<
 export const SendSystemInformBodySchema = z.object({
   title: z.string().meta({ description: '通知标题' }),
   content: z.string().meta({ description: '通知内容' }),
-  level: z.enum(InformLevelEnum).meta({ description: '通知等级' })
+  level: strictEnum(InformLevelEnum, {
+    reason: '管理员发送系统通知写接口强校验'
+  }).meta({ description: '通知等级' })
 });
 export type SendSystemInformBodyType = z.infer<typeof SendSystemInformBodySchema>;
 

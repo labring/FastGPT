@@ -21,6 +21,7 @@ import {
   AgentPlanReadSchema,
   AgentPlanStatusSchema
 } from '../ai/agent/type';
+import { strictEnum } from '../../common/zod/enum';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { BoolSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
 import { WorkflowBuilderVersionSchema } from '../workflow/builder/type';
@@ -120,9 +121,14 @@ export const ChatSchema = z.object({
   userId: ObjectIdSchema,
   teamId: ObjectIdSchema,
   tmbId: ObjectIdSchema,
-  sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app).meta({
-    description: '会话所属资源类型。旧数据可能缺失，业务查询层按 app 兼容。'
-  }),
+  sourceType: strictEnum(ChatSourceTypeEnum, {
+    reason:
+      '会话所属资源类型决定 app/skill 数据隔离边界，旧数据缺失按 app 兼容，未知资源类型不可静默降级'
+  })
+    .default(ChatSourceTypeEnum.app)
+    .meta({
+      description: '会话所属资源类型。旧数据可能缺失，业务查询层按 app 兼容。'
+    }),
   appId: ObjectIdSchema.meta({
     description: '历史物理字段名。业务语义为 sourceId，可能是 appId 或 skillId。'
   }),
@@ -353,7 +359,10 @@ export const ChatItemDBSchema = ChatItemObjItemSchema.and(
     userId: z.string(),
     teamId: z.string(),
     tmbId: z.string(),
-    sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app),
+    sourceType: strictEnum(ChatSourceTypeEnum, {
+      reason:
+        '会话消息所属资源类型决定 app/skill 数据隔离边界，旧数据缺失按 app 兼容，未知资源类型不可静默降级'
+    }).default(ChatSourceTypeEnum.app),
     appId: z.string(),
     time: z.coerce.date(),
     deleteTime: z.coerce.date().nullish()

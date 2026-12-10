@@ -1,9 +1,13 @@
 /* v8 ignore file */
 import { ModelScopeEnum, ModelTypeEnum, REASONING_EFFORT_LEVELS } from '../constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
-export const ReasoningEffortLevelSchema = z.enum(REASONING_EFFORT_LEVELS).meta({
+export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
+  reason:
+    '模型思考等级契约，写接口与迁移预检需严格校验；读路径由 normalizeLlmConfigForRead 过滤未知等级'
+}).meta({
   description: '模型支持的思考等级，取值对齐 AI Proxy 思考等级配置',
   example: 'medium'
 });
@@ -33,9 +37,13 @@ export type ModelPriceTierType = z.infer<typeof ModelPriceTierSchema>;
 
 /** STT 与 TTS 支持独立计价口径；其他类型仍由模型类型确定分母。 */
 export const ModelPricingSchema = z.object({
-  type: z.enum(['duration', 'characters', 'tokens']).optional().meta({
-    description: 'STT/TTS 计价类型'
-  }),
+  type: strictEnum(['duration', 'characters', 'tokens'], {
+    reason: '模型计价口径决定费用计算单位，写路径与解析边界不可静默降级'
+  })
+    .optional()
+    .meta({
+      description: 'STT/TTS 计价类型'
+    }),
   inputPrice: ModelPriceTierSchema.shape.inputPrice.optional(),
   outputPrice: ModelPriceTierSchema.shape.outputPrice.optional(),
   tiers: z
@@ -164,7 +172,9 @@ const AIModelDocumentBaseSchema = PriceTypeSchema.extend({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
   name: z.string().trim().min(1),
-  scope: z.nativeEnum(ModelScopeEnum).default(ModelScopeEnum.system),
+  scope: strictEnum(ModelScopeEnum, {
+    reason: '模型作用域涉及系统与团队权限隔离，未知值不可静默降级为 system'
+  }).default(ModelScopeEnum.system),
   sortOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().meta({
     description: '同一作用域内的模型展示 rank，数值越小越靠前'
   }),

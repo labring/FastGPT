@@ -1,8 +1,8 @@
-import z from 'zod';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { CliArgumentError } from '../../../shared/errors';
 import type { CliCommandSpec } from '../../pipeline';
 import {
@@ -356,7 +356,9 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: strictEnum(WorkflowIOValueTypeEnum, {
+            reason: 'CLI 工作流变量类型写参数强校验'
+          }).parse(valueType),
           type: varType,
           label,
           description: typeof options.description === 'string' ? options.description : undefined,
@@ -472,7 +474,11 @@ export function createWorkflowMetaConfigCommandSpecs(): CliCommandSpec[] {
           dir: resolveWorkflowDir(options, container.env),
           locale: resolveWorkflowLocale(options, container.env),
           key,
-          valueType: valueType ? z.enum(WorkflowIOValueTypeEnum).parse(valueType) : undefined,
+          valueType: valueType
+            ? strictEnum(WorkflowIOValueTypeEnum, {
+                reason: 'CLI 工作流变量类型写参数强校验'
+              }).parse(valueType)
+            : undefined,
           type: varType,
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,

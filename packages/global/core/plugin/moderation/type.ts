@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { ChatIdSchema } from '../../chat/schema';
 import {
   DEFAULT_MODERATION_STREAM_INTERVAL,
@@ -8,6 +9,22 @@ import {
   ModerationRiskActionEnum,
   ModerationStageEnum
 } from './constants';
+
+export const ModerationVerdictValues = ['pass', 'suspected', 'block', 'error'] as const;
+
+export const ModerationStageWriteSchema = strictEnum(ModerationStageEnum, {
+  reason: '内容审核记录写入与持久化约束强校验'
+});
+export const ModerationVerdictWriteSchema = strictEnum(ModerationVerdictValues, {
+  reason: '内容审核裁决写入与持久化约束强校验'
+});
+export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
+  reason: '内容审核执行动作写入与持久化约束强校验'
+});
+
+const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
+const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
+const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
 
 /**
  * 内容审查插件的本地配置记录。
@@ -97,12 +114,16 @@ export const SystemModerationPolicySchema = z.object({
     streamInterval: IntSchema.min(1)
       .default(DEFAULT_MODERATION_STREAM_INTERVAL)
       .meta({ description: '流式审核间隔（字符/次）' }),
-    suspectedRiskAction: z
-      .enum([ModerationRiskActionEnum.blockAndLog, ModerationRiskActionEnum.passAndLog])
+    suspectedRiskAction: strictEnum(
+      [ModerationRiskActionEnum.blockAndLog, ModerationRiskActionEnum.passAndLog],
+      { reason: '内容审核风险策略写接口强校验，未知策略不可静默降级' }
+    )
       .default(ModerationRiskActionEnum.blockAndLog)
       .meta({ description: '疑似风险处理方式' }),
-    serviceExceptionAction: z
-      .enum([ModerationExceptionActionEnum.pass, ModerationExceptionActionEnum.block])
+    serviceExceptionAction: strictEnum(
+      [ModerationExceptionActionEnum.pass, ModerationExceptionActionEnum.block],
+      { reason: '内容审核异常策略写接口强校验，未知策略不可静默降级' }
+    )
       .default(ModerationExceptionActionEnum.pass)
       .meta({ description: '服务异常处理方式' })
   })
@@ -139,7 +160,7 @@ export const ModerationRecordSchema = z.object({
   requestId: z.string().optional().meta({ description: '全局请求追踪 ID' }),
 
   // 1. 审核环节与上下文
-  stage: z.nativeEnum(ModerationStageEnum).meta({
+  stage: ModerationStageReadSchema.meta({
     description: '审核环节：信息接入平台 | 信息进入模型 | 输出检查'
   }),
   nodeId: z.string().optional().meta({ description: '触发节点 ID' }),
@@ -152,7 +173,7 @@ export const ModerationRecordSchema = z.object({
   content: z.string().meta({ description: '送审的文本内容（供管理端审计调取）' }),
   pluginId: z.string().optional().meta({ description: '调用的审查插件 ID' }),
   provider: z.string().optional().meta({ description: '审查服务提供商' }),
-  verdict: z.enum(['pass', 'suspected', 'block', 'error']).meta({ description: '裁决结果' }),
+  verdict: ModerationVerdictReadSchema.meta({ description: '裁决结果' }),
   keywords: z.array(z.string()).default([]).meta({ description: '命中的敏感词' }),
   hits: z
     .array(
@@ -167,7 +188,7 @@ export const ModerationRecordSchema = z.object({
   errorMessage: z.string().optional(),
 
   // 3. 平台最终采取的执行策略与动作
-  actionTaken: z.nativeEnum(ModerationActionEnum).meta({
+  actionTaken: ModerationActionReadSchema.meta({
     description: '实际执行动作：直接放行 (pass) | 拦截阻断 (block) | 替换脱敏文本 (replace)'
   }),
 
@@ -180,12 +201,12 @@ export type ModerationRecordType = z.infer<typeof ModerationRecordSchema>;
  * 工作流节点运行详情中的内容审核拦截记录 Schema（仅对应用写权限用户可见）
  */
 export const NodeModerationRecordSchema = z.object({
-  stage: z.nativeEnum(ModerationStageEnum).meta({
+  stage: ModerationStageReadSchema.meta({
     description: '审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)'
   }),
   targetField: z.string().optional().meta({ description: '具体被审字段' }),
-  verdict: z.enum(['pass', 'suspected', 'block', 'error']).meta({ description: '裁决结果' }),
-  actionTaken: z.nativeEnum(ModerationActionEnum).meta({ description: '执行动作' }),
+  verdict: ModerationVerdictReadSchema.meta({ description: '裁决结果' }),
+  actionTaken: ModerationActionReadSchema.meta({ description: '执行动作' }),
   hits: z
     .array(
       z.object({

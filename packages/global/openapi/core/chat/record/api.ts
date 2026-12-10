@@ -1,5 +1,6 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { DatasetCiteItemSchema } from '../../../../core/dataset/type';
@@ -27,11 +28,10 @@ import {
   transformChatAuthTargetInput
 } from '../api';
 
-const GetRecordTypeSchema = z.enum([
-  GetChatTypeEnum.normal,
-  GetChatTypeEnum.outLink,
-  GetChatTypeEnum.home
-]);
+const GetRecordTypeSchema = strictEnum(
+  [GetChatTypeEnum.normal, GetChatTypeEnum.outLink, GetChatTypeEnum.home],
+  { reason: '对话记录读取鉴权来源类型强校验，涉及站内/免登权限分支' }
+);
 
 /* ============================================================================
  * API: 获取对话响应详细数据

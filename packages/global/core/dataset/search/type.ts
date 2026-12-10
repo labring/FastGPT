@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { DatasetSearchModeEnum } from '../constants';
 import { SearchDataResponseItemSchema } from '../type';
 
@@ -17,36 +18,38 @@ const TagScalarSchema = z
 export const DatasetSearchTagConditionSchema = z.discriminatedUnion('op', [
   z.strictObject({
     tag: TagNameSchema,
-    op: z.enum(['$empty', '$notEmpty']).meta({ description: '标签是否为空', example: '$notEmpty' })
+    op: strictEnum(['$empty', '$notEmpty'], {
+      reason: '标签筛选判别联合 op 键，协议强校验'
+    }).meta({ description: '标签是否为空', example: '$notEmpty' })
   }),
   z.strictObject({
     tag: TagNameSchema,
-    op: z
-      .enum(['$eq', '$ne', '$gt', '$lt', '$gte', '$lte'])
-      .meta({ description: '标量比较操作符', example: '$eq' }),
+    op: strictEnum(['$eq', '$ne', '$gt', '$lt', '$gte', '$lte'], {
+      reason: '标签筛选判别联合 op 键，协议强校验'
+    }).meta({ description: '标量比较操作符', example: '$eq' }),
     value: TagScalarSchema
   }),
   z.strictObject({
     tag: TagNameSchema,
-    op: z
-      .enum(['$contains', '$notContains'])
-      .meta({ description: '包含比较操作符', example: '$contains' }),
+    op: strictEnum(['$contains', '$notContains'], {
+      reason: '标签筛选判别联合 op 键，协议强校验'
+    }).meta({ description: '包含比较操作符', example: '$contains' }),
     value: z
       .union([z.string().min(1), z.array(z.string()).min(1)])
       .meta({ description: '匹配的文本或选项', example: 'support' })
   }),
   z.strictObject({
     tag: TagNameSchema,
-    op: z
-      .enum(['$startsWith', '$endsWith', '$regex'])
-      .meta({ description: '文本匹配操作符', example: '$startsWith' }),
+    op: strictEnum(['$startsWith', '$endsWith', '$regex'], {
+      reason: '标签筛选判别联合 op 键，协议强校验'
+    }).meta({ description: '文本匹配操作符', example: '$startsWith' }),
     value: z.string().min(1).meta({ description: '文本或正则表达式', example: 'support' })
   }),
   z.strictObject({
     tag: TagNameSchema,
-    op: z
-      .enum(['$is', '$isNot', '$in', '$notIn'])
-      .meta({ description: '数组比较操作符', example: '$in' }),
+    op: strictEnum(['$is', '$isNot', '$in', '$notIn'], {
+      reason: '标签筛选判别联合 op 键，协议强校验'
+    }).meta({ description: '数组比较操作符', example: '$in' }),
     value: z
       .array(z.string())
       .meta({ description: '匹配的选项列表', example: ['support', 'sales'] })
@@ -185,8 +188,9 @@ export const DatasetSearchParamsSchema = z.strictObject({
     .meta({ description: '搜索内容', example: { text: '如何创建知识库？' } }),
   retrieval: z
     .strictObject({
-      mode: z
-        .enum(DatasetSearchModeEnum)
+      mode: strictEnum(DatasetSearchModeEnum, {
+        reason: '公开结构化检索 API 召回模式强校验，拒绝未知模式'
+      })
         .default(DatasetSearchModeEnum.embedding)
         .meta({ description: 'embedding、fullTextRecall 或 mixedRecall', example: 'mixedRecall' }),
       embeddingWeight: WeightSchema.default(0.5).meta({
@@ -263,16 +267,14 @@ export const DatasetSearchResultSchema = z.object({
   meta: z
     .object({
       durationMs: z.number().nonnegative().meta({ description: '搜索耗时，毫秒', example: 128 }),
-      searchMode: z
-        .enum(DatasetSearchModeEnum)
-        .meta({ description: '本次检索模式', example: 'mixedRecall' }),
-      maxTokens: z
-        .number()
-        .optional()
-        .meta({
-          description: '本次结果 token 预算；topk 模式下无 token 预算时省略',
-          example: 5000
-        }),
+      searchMode: fallbackEnum(DatasetSearchModeEnum, DatasetSearchModeEnum.embedding).meta({
+        description: '本次检索模式',
+        example: 'mixedRecall'
+      }),
+      maxTokens: z.number().optional().meta({
+        description: '本次结果 token 预算；topk 模式下无 token 预算时省略',
+        example: 5000
+      }),
       similarity: z.number().meta({ description: '本次相似度阈值', example: 0 }),
       usingSimilarityFilter: z
         .boolean()

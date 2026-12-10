@@ -21,6 +21,7 @@ import {
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { ModelDefaultIdsSchema } from '../../../../core/ai/model/default';
@@ -45,7 +46,9 @@ const MyModelBaseSchema = z.object({
   model: z.string().meta({ description: 'Provider 请求使用的模型标识' }),
   name: z.string().meta({ description: '模型展示名称' }),
   provider: z.string().meta({ description: '模型提供商标识' }),
-  scope: z.nativeEnum(ModelScopeEnum).meta({ description: '模型实例作用域' }),
+  scope: strictEnum(ModelScopeEnum, {
+    reason: '模型作用域涉及系统与团队权限隔离，不可静默降级'
+  }).meta({ description: '模型实例作用域' }),
   sortOrder: LLMModelDocumentSchema.shape.sortOrder,
   tmbId: z.string().optional().meta({ description: '模型归属成员 ID' }),
   sourceMember: SourceMemberSchema.optional().meta({
@@ -338,7 +341,9 @@ export type TestDraftModelBody = z.infer<typeof TestDraftModelBodySchema>;
 
 /* GET /api/core/ai/model/templates */
 export const ModelTemplateReferenceSchema = z.object({
-  type: z.nativeEnum(ModelTypeEnum).meta({
+  type: strictEnum(ModelTypeEnum, {
+    reason: '模板模型类型用于批量创建写接口与类型路由，不可静默降级'
+  }).meta({
     example: ModelTypeEnum.llm,
     description: '模板模型类型'
   }),

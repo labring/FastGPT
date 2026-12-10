@@ -9,6 +9,7 @@ import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/se
 import type { ModelCatalogScope } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { z } from 'zod';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import {
@@ -19,12 +20,16 @@ import {
 
 // 冻结 STT / TTS 迁移的最小价格契约，避免未来业务 Schema 改动影响断点重放。
 const STTPricingSchema = z.object({
-  type: z.enum(['duration', 'tokens']),
+  type: strictEnum(['duration', 'tokens'], {
+    reason: 'STT 计价历史迁移冻结契约，未知计价口径必须显式报错等待修复'
+  }),
   unitPrice: z.number().nonnegative().optional()
 });
 
 const TTSPricingSchema = z.object({
-  type: z.enum(['characters', 'tokens']),
+  type: strictEnum(['characters', 'tokens'], {
+    reason: 'TTS 计价历史迁移冻结契约，未知计价口径必须显式报错等待修复'
+  }),
   unitPrice: z.number().nonnegative().optional(),
   inputPrice: z.number().nonnegative().optional(),
   outputPrice: z.number().nonnegative().optional()

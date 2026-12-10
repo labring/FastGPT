@@ -1,5 +1,6 @@
 import { StoreSecretValueTypeSchema } from '../../../../common/secret/type';
 import { JSONSchemaInputTypeSchema, JSONSchemaOutputTypeSchema } from '../../jsonschema';
+import { strictEnum } from '../../../../common/zod/enum';
 import { ContentTypes } from '../../../workflow/constants';
 import z from 'zod';
 
@@ -96,7 +97,9 @@ export const HttpToolConfigTypeSchema = z.object({
     }),
   staticBody: z
     .object({
-      type: z.enum(ContentTypes).meta({
+      type: strictEnum(ContentTypes, {
+        reason: 'HTTP 工具静态请求体 Content-Type 写配置与协议强校验'
+      }).meta({
         description: '静态请求体内容类型'
       }),
       content: z.string().optional().meta({

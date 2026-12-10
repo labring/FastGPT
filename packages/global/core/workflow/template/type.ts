@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { FlowNodeTemplateTypeSchema } from '../type/node';
 import { FlowNodeOutputItemTypeSchema } from '../type/io';
 
@@ -32,10 +33,20 @@ export const NodeInputAutomationMetaSchema = z.object({
   agentHint: z.string().optional(),
   valueSchema: z.record(z.string(), z.unknown()).optional(),
   examples: z.array(z.unknown()).optional(),
-  defaultPolicy: z.enum(['template', 'userRequired', 'remoteValidated']).optional(),
-  resourceKind: z.enum(['dataset', 'model', 'app', 'tool', 'secret']).optional(),
+  defaultPolicy: strictEnum(['template', 'userRequired', 'remoteValidated'], {
+    reason: '工作流节点模板自动化默认策略元数据强校验'
+  }).optional(),
+  resourceKind: strictEnum(['dataset', 'model', 'app', 'tool', 'secret'], {
+    reason: '工作流节点模板自动化资源种类元数据强校验'
+  }).optional(),
   bindingRequired: z.boolean().optional(),
-  inputModes: z.array(z.enum(['literal', 'reference', 'secret'])).optional()
+  inputModes: z
+    .array(
+      strictEnum(['literal', 'reference', 'secret'], {
+        reason: '工作流节点模板自动化输入模式元数据强校验'
+      })
+    )
+    .optional()
 });
 export type NodeInputAutomationMeta = z.infer<typeof NodeInputAutomationMetaSchema>;
 

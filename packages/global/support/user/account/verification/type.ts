@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import {
   accountExternalVerificationMethods,
   accountVerificationMethods,
@@ -18,7 +19,9 @@ export const ACCOUNT_VERIFICATION_PURPOSES = [
   'unsubscribe',
   'bindNotification'
 ] as const;
-export const AccountVerificationPurposeSchema = z.enum(ACCOUNT_VERIFICATION_PURPOSES);
+export const AccountVerificationPurposeSchema = strictEnum(ACCOUNT_VERIFICATION_PURPOSES, {
+  reason: '账号安全核验用途强校验，且供 extract 派生各核验子场景'
+});
 export type AccountVerificationPurpose = z.infer<typeof AccountVerificationPurposeSchema>;
 
 export const VerificationTtlSeconds = {
@@ -136,7 +139,9 @@ export const VERIFICATION_CODE_TYPES = [
   VerificationCodeTypeEnum.bindNotification,
   VerificationCodeTypeEnum.login
 ] as const;
-export const VerificationCodeTypeSchema = z.enum(VERIFICATION_CODE_TYPES);
+export const VerificationCodeTypeSchema = strictEnum(VERIFICATION_CODE_TYPES, {
+  reason: '验证码业务模板类型安全协议强校验'
+});
 export type VerificationCodeType = z.infer<typeof VerificationCodeTypeSchema>;
 
 export const CodeVerificationPurposeSchema = AccountVerificationPurposeSchema.extract(
@@ -204,20 +209,32 @@ export const AccountLoginUsernameSchema = z.union([
   AccountUsernameSchema
 ]);
 
-export const AccountExternalVerificationMethodSchema = z.enum(accountExternalVerificationMethods);
+export const AccountExternalVerificationMethodSchema = strictEnum(
+  accountExternalVerificationMethods,
+  { reason: '账号外部核验方式安全协议强校验' }
+);
 export type AccountExternalVerificationMethod = z.infer<
   typeof AccountExternalVerificationMethodSchema
 >;
 
-export const AccountVerificationMethodSchema = z.enum(accountVerificationMethods);
+export const AccountVerificationMethodSchema = strictEnum(accountVerificationMethods, {
+  reason: '账号核验方式安全协议强校验'
+});
 export type AccountVerificationMethod = z.infer<typeof AccountVerificationMethodSchema>;
 
-export const OAuthAccountVerificationProviderSchema = z.enum(oauthAccountVerificationProviders);
+export const OAuthAccountVerificationProviderSchema = strictEnum(
+  oauthAccountVerificationProviders,
+  {
+    reason: 'OAuth 核验提供商安全协议强校验'
+  }
+);
 export type OAuthAccountVerificationProvider = z.infer<
   typeof OAuthAccountVerificationProviderSchema
 >;
 
-export const OAuthAccountVerificationMethodSchema = z.enum(oauthAccountVerificationMethods);
+export const OAuthAccountVerificationMethodSchema = strictEnum(oauthAccountVerificationMethods, {
+  reason: 'OAuth 核验方式安全协议强校验'
+});
 export type OAuthAccountVerificationMethod = z.infer<typeof OAuthAccountVerificationMethodSchema>;
 
 export const AccountVerificationCapabilitiesSchema = z.object({
@@ -234,7 +251,9 @@ export const AccountVerificationCapabilitiesSchema = z.object({
 });
 export type AccountVerificationCapabilities = z.infer<typeof AccountVerificationCapabilitiesSchema>;
 
-export const RecognizedAccountKindSchema = z.enum(recognizedAccountKinds);
+export const RecognizedAccountKindSchema = strictEnum(recognizedAccountKinds, {
+  reason: '已识别账号类型安全协议强校验，且供 extract 派生联系方式渠道'
+});
 export type RecognizedAccountKind = z.infer<typeof RecognizedAccountKindSchema>;
 
 export const AccountKindSchema = z.union([RecognizedAccountKindSchema, z.literal('invalid')]);
@@ -251,10 +270,10 @@ export const AccountContactChannelSchema = RecognizedAccountKindSchema.extract([
 ]).meta({ description: '验证码投递渠道', example: 'email' });
 export type AccountContactChannel = z.infer<typeof AccountContactChannelSchema>;
 
-export const AccountVerificationUnsupportedReasonSchema = z.enum([
-  'empty_username',
-  'no_available_verification_method'
-]);
+export const AccountVerificationUnsupportedReasonSchema = strictEnum(
+  ['empty_username', 'no_available_verification_method'],
+  { reason: '账号核验不支持原因契约强校验' }
+);
 export type AccountVerificationUnsupportedReason = z.infer<
   typeof AccountVerificationUnsupportedReasonSchema
 >;

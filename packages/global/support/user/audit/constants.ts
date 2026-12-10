@@ -870,6 +870,6 @@ export const TeamSystemAuditEventList = [
 export const TeamAuditEventList = [
   ...Object.values(AuditEventEnum),
   ...Object.values(DatasetAuditEventEnum)
-].map((event) => `${event}` as const);
+].map((event) => `${event}` as const) as [TeamAuditEvent, ...TeamAuditEvent[]];
 
 export type TeamAuditEvent = `${AuditEventEnum | DatasetAuditEvent}`;

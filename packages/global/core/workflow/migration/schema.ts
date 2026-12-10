@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { AppChatConfigTypeSchema } from '../../app/type';
 import { FlowNodeInputItemTypeSchema, WorkflowReferenceSnapshotsSchema } from '../type/io';
 import { AgentToolInputModeEnum } from '../../app/tool/constants';
@@ -20,7 +21,9 @@ export const CanonicalAgentToolInputConfigSchema = z.object({
   key: z.string().meta({
     description: '工具输入字段的稳定 key，对应当前工具定义中的 NodeIO key'
   }),
-  mode: z.enum(AgentToolInputModeEnum).meta({
+  mode: strictEnum(AgentToolInputModeEnum, {
+    reason: '工作流迁移规范化 Agent 工具输入模式强校验'
+  }).meta({
     description: '该输入的值来源：agentGenerated 由模型生成，manual 使用 Agent 配置中的固定值'
   })
 });

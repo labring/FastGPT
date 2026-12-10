@@ -18,6 +18,7 @@ import {
 } from '@fastgpt/global/common/opsPerf/type';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 import {
@@ -72,9 +73,9 @@ const OpsPerfEventBaseReadSchema = z.object({
   schemaVersion: nullishToDefault(z.number().int(), 1),
   createTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional().catch(undefined),
+  reason: fallbackEnum(OpsPerfEventReasonValues, 'sample'),
+  status: fallbackEnum(OpsPerfEventStatusValues, 'degraded'),
+  errorCode: optionalFallbackEnum(OpsPerfErrorCodeValues),
   teamId: optionalNullToUndefined(EntityIdSchema),
   resourceIds: nullishToDefault(z.array(z.string()), () => []),
   totalMs: z.number().nonnegative()
@@ -136,9 +137,15 @@ const CreateOpsPerfEventBaseWriteSchema = z.object({
   schemaVersion: z.number().int().default(1),
   createTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional(),
+  reason: strictEnum(OpsPerfEventReasonValues, {
+    reason: 'DAL 性能事件写契约严进校验留痕原因'
+  }),
+  status: strictEnum(OpsPerfEventStatusValues, {
+    reason: 'DAL 性能事件写契约严进校验执行状态'
+  }),
+  errorCode: strictEnum(OpsPerfErrorCodeValues, {
+    reason: 'DAL 性能事件写契约严进校验白名单错误码'
+  }).optional(),
   teamId: EntityIdStringSchema.optional(),
   resourceIds: z.array(z.string()).default([]),
   totalMs: z.number().nonnegative().finite()

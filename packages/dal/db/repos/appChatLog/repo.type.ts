@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema, ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
@@ -16,7 +17,10 @@ export const MAX_APP_CHAT_LOG_USERS_PAGE_LIMIT = 500;
 
 export const AppChatLogDashboardGranularityValues = ['day', 'month', 'quarter'] as const;
 export type AppChatLogDashboardGranularity = (typeof AppChatLogDashboardGranularityValues)[number];
-export const AppChatLogDashboardGranularitySchema = z.enum(AppChatLogDashboardGranularityValues);
+export const AppChatLogDashboardGranularitySchema = strictEnum(
+  AppChatLogDashboardGranularityValues,
+  { reason: 'DAL 对话趋势看板聚合粒度入参强校验' }
+);
 
 /** 统计桶发布渠道读契约：兼容缺失/null 的渠道记录 ID 与历史未知来源值。 */
 export const AppChatLogPublishSourceReadSchema = z
@@ -63,7 +67,7 @@ export type AppChatLogDTO = z.infer<typeof AppChatLogReadSchema>;
 /** 统计桶发布渠道写契约。 */
 export const AppChatLogPublishSourceWriteSchema = z
   .object({
-    type: z.enum(ChatSourceEnum),
+    type: strictEnum(ChatSourceEnum, { reason: 'DAL 统计桶发布渠道写契约严进校验' }),
     id: EntityIdStringSchema.optional()
   })
   .transform(({ id, ...rest }) => ({
@@ -86,7 +90,7 @@ export const RecordAppChatLogRoundWriteSchema = z.object({
   appId: EntityIdStringSchema,
   chatId: ChatIdSchema.min(1),
   userId: z.string().min(1),
-  source: z.enum(ChatSourceEnum),
+  source: strictEnum(ChatSourceEnum, { reason: 'DAL 统计桶写入契约严进校验对话来源' }),
   publishSource: AppChatLogPublishSourceWriteSchema.optional(),
   sourceName: z.string().optional(),
   ...BucketMetricsDeltaFields

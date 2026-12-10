@@ -1,5 +1,6 @@
 import type { RedisOptions } from 'ioredis';
 import { z } from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { RedisError } from './errors';
 
 export type RedisEndpoint = {
@@ -44,10 +45,17 @@ const RedisDbPathSchema = z
       })
   );
 
+const RedisTcpProtocolSchema = strictEnum(['redis:', 'rediss:'], {
+  reason: 'Redis TCP 连接协议强校验，拒绝非 redis/rediss 协议'
+});
+
 const RedisTcpUrlSchema = z.object({
-  protocol: z.enum(['redis:', 'rediss:'], {
-    error: 'REDIS_URL protocol must be redis or rediss'
-  }),
+  protocol: z
+    .string()
+    .refine(
+      (value): value is 'redis:' | 'rediss:' => RedisTcpProtocolSchema.safeParse(value).success,
+      { error: 'REDIS_URL protocol must be redis or rediss' }
+    ),
   hostname: z.string().min(1, { error: 'REDIS_URL host must not be empty' }),
   port: z
     .number({ error: 'REDIS_URL port must be between 1 and 65535' })

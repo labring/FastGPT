@@ -10,6 +10,7 @@ import {
   OPEN_SANDBOX_DEFAULT_HOME_PATH,
   SANDBOX_INTERNAL_RUNTIME_DIR_NAME
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { z } from 'zod';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getAgentSandboxCommonConfig } from '../../config';
@@ -38,7 +39,9 @@ const SANDBOX_MIRROR_COPY_SUFFIX = '.copy';
 const MirrorFileMarkerSchema = z.strictObject({
   version: z.literal(1),
   path: z.string(),
-  origin: z.enum(['created', 'backup', 'legacyBackup']),
+  origin: strictEnum(['created', 'backup', 'legacyBackup'], {
+    reason: '沙盒镜像恢复标记文件严格校验，损坏标记不可误判为已创建文件导致覆盖原文件'
+  }),
   /** 目标文件写入进行中；失败残留不能当作管理员编辑，必须保留恢复材料。 */
   pending: z.boolean().optional(),
   backupHash: z

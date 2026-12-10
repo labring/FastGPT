@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum, strictEnum } from '../../common/zod/enum';
 import type { PublishChannelEnum } from './constant';
 import type { OutLinkBrandConfigType } from './branding';
 import { BoolSchema } from '../../common/zod';
@@ -37,17 +38,25 @@ export const WecomAppSchema = z.object({
 
 export type WecomAppType = z.infer<typeof WecomAppSchema>;
 
-export const WecomConnectionErrorCodeSchema = z.enum([
+const WecomConnectionErrorCodeValues = [
   'AUTH_FAILED', // Bot ID 或 Secret 无效，企微认证失败。
   'NETWORK_ERROR', // WebSocket、网络或心跳异常。
   'CONNECTION_CONFLICT' // Bot 被其他连接占用或踢下线。
-]);
+] as const;
 
-export const WecomConnectionStatusSchema = z.enum(['offline', 'online', 'error']);
+export const WecomConnectionErrorCodeSchema = strictEnum(WecomConnectionErrorCodeValues, {
+  reason: '企微长连接错误码存储与上报写契约强校验，拒绝非法错误码写入'
+});
+
+export const WecomConnectionStatusSchema = strictEnum(['offline', 'online', 'error'], {
+  reason: '企微长连接持久化状态写契约强校验，拒绝非法状态写入'
+});
 
 export const WecomConnectionStatusMetaSchema = z.object({
   lastReportedAt: z.date().meta({ description: '最近一次有效状态上报的服务端接收时间' }),
-  errorCode: WecomConnectionErrorCodeSchema.optional().meta({ description: '连接错误原因' })
+  errorCode: WecomConnectionErrorCodeSchema.optional().meta({
+    description: '连接错误原因'
+  })
 });
 
 /** 长连接存储配置；配置请求及公开响应由控制面分别校验，不能直接复用含 Secret 的结构。 */
@@ -78,7 +87,7 @@ export const WechatAppSchema = z.object({
   accountId: z.string().default(''),
   userId: z.string().optional(),
   syncBuf: z.string().default(''),
-  status: z.enum(['online', 'offline', 'error']).default('offline'),
+  status: fallbackEnum(['online', 'offline', 'error'], 'offline'),
   bindingId: z.uuid().optional(),
   qrAttemptId: z.uuid().optional(),
   loginTime: z.string().optional(),
@@ -86,11 +95,10 @@ export const WechatAppSchema = z.object({
 });
 export type WechatAppType = z.infer<typeof WechatAppSchema>;
 
-export const WechatConnectionErrorSchema = z.enum([
-  'invalid_url',
-  'private_address',
-  'request_failed'
-]);
+export const WechatConnectionErrorSchema = strictEnum(
+  ['invalid_url', 'private_address', 'request_failed'],
+  { reason: '微信连接错误码内部联合类型；读路径在列表接口层使用 catch(undefined) 降级' }
+);
 export type WechatConnectionErrorType = z.infer<typeof WechatConnectionErrorSchema>;
 
 /**

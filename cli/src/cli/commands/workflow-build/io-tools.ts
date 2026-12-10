@@ -1,5 +1,5 @@
-import z from 'zod';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { CliArgumentError } from '../../../shared/errors';
 import type { CliCommandSpec } from '../../pipeline';
 import {
@@ -142,7 +142,9 @@ export function createWorkflowIoToolCommandSpecs(): CliCommandSpec[] {
           locale: resolveWorkflowLocale(options, container.env),
           nodeId: requireNonEmptyOption({ options, key: 'node', flagName: '--node' }),
           key: requireNonEmptyOption({ options, key: 'key', flagName: '--key' }),
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: strictEnum(WorkflowIOValueTypeEnum, {
+            reason: 'CLI 工作流 IO 类型写参数强校验'
+          }).parse(valueType),
           mode: mode as 'literal' | 'reference' | 'both',
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,
@@ -413,7 +415,9 @@ export function createWorkflowIoToolCommandSpecs(): CliCommandSpec[] {
           locale: resolveWorkflowLocale(options, container.env),
           nodeId: requireNonEmptyOption({ options, key: 'node', flagName: '--node' }),
           key: requireNonEmptyOption({ options, key: 'key', flagName: '--key' }),
-          valueType: z.enum(WorkflowIOValueTypeEnum).parse(valueType),
+          valueType: strictEnum(WorkflowIOValueTypeEnum, {
+            reason: 'CLI 工作流 IO 类型写参数强校验'
+          }).parse(valueType),
           label: optionalNonEmptyOption(options, 'label'),
           description: typeof options.description === 'string' ? options.description : undefined,
           dryRun: options.dryRun === true

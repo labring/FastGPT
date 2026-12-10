@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum, optionalFallbackEnum } from '../zod/enum';
 
 export const ParentIdSchema = z
   .preprocess(
@@ -8,14 +9,17 @@ export const ParentIdSchema = z
   .nullish();
 export type ParentIdType = string | null | undefined;
 
-export const FolderAccessModeSchema = z.enum(['read', 'navigate']).meta({
+// 未知访问模式 fail-closed 降级为低权限 navigate（仅浏览，不授予 read 权限）。
+export const FolderAccessModeSchema = fallbackEnum(['read', 'navigate'], 'navigate').meta({
   description: '目录访问方式：read 表示真实读取权限，navigate 仅表示可通过可读后代浏览'
 });
 export type FolderAccessMode = z.infer<typeof FolderAccessModeSchema>;
 
+const FolderPathTypeSchema = optionalFallbackEnum(['current', 'parent']);
+
 export const GetPathPropsSchema = z.object({
   sourceId: ParentIdSchema.optional(),
-  type: z.enum(['current', 'parent']).optional()
+  type: FolderPathTypeSchema
 });
 export type GetPathProps = z.infer<typeof GetPathPropsSchema>;
 

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
 import { PermissionSchema } from '../../../../../support/permission/controller';
@@ -13,7 +14,9 @@ const TeamMemberIdSchema = ObjectIdSchema.meta({
   description: '团队成员 ID'
 });
 
-const GroupMemberRoleSchema = z.enum(GroupMemberRole).meta({
+const GroupMemberRoleSchema = strictEnum(GroupMemberRole, {
+  reason: '更新群组成员角色涉及权限变更，写接口强校验不可静默降级'
+}).meta({
   example: GroupMemberRole.member,
   description: '成员在群组中的角色'
 });

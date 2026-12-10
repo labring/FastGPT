@@ -1,5 +1,6 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
+import type z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   OpsPerfDomainValues,
   OpsPerfGranularityValues,
@@ -139,8 +140,12 @@ export class MongoOpsPerfBucketRepository
     useReadReplica
   }: FindOpsPerfBucketsSinceParams<D>): Promise<Extract<OpsPerfBucketDomainDTO, { domain: D }>[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const validDomain = z.enum(OpsPerfDomainValues).parse(domain);
-    const validGranularity = z.enum(OpsPerfGranularityValues).parse(granularity);
+    const validDomain = strictEnum(OpsPerfDomainValues, {
+      reason: 'DAL 性能聚合桶查询入参强校验业务域'
+    }).parse(domain);
+    const validGranularity = strictEnum(OpsPerfGranularityValues, {
+      reason: 'DAL 性能聚合桶查询入参强校验时间粒度'
+    }).parse(granularity);
     const validStartTime = PersistedDateSchema.parse(startTime);
 
     const filter: FilterQuery<OpsPerfBucketMongoDoc> = {

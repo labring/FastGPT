@@ -1,10 +1,17 @@
 import { z } from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 import { nullishToDefault } from '../../parse';
 
-export const DatasetCollectionTagTypeSchema = z.enum(DatasetCollectionTagTypeEnum);
+export const DatasetCollectionTagTypeSchema = strictEnum(DatasetCollectionTagTypeEnum, {
+  reason: '集合标签类型写契约强校验；读路径经 DatasetCollectionTagTypeReadSchema 降级为 string'
+});
+const DatasetCollectionTagTypeReadSchema = fallbackEnum(
+  DatasetCollectionTagTypeEnum,
+  DatasetCollectionTagTypeEnum.string
+);
 
 const LegacyTagOptionsReadSchema = z.preprocess((val) => {
   if (val === null || val === undefined) return undefined;
@@ -24,7 +31,7 @@ export const DatasetCollectionTagV2ReadSchema = z.object({
   teamId: EntityIdSchema,
   datasetId: EntityIdSchema,
   tag: z.string(),
-  tagType: nullishToDefault(DatasetCollectionTagTypeSchema, DatasetCollectionTagTypeEnum.string),
+  tagType: DatasetCollectionTagTypeReadSchema,
   options: LegacyTagOptionsReadSchema,
   fromMigration: nullishToDefault(z.boolean(), false)
 });

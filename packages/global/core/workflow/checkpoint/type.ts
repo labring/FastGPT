@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { NodeOutputItemSchema } from '../runtime/type';
 import {
   InteractiveContinuationModeSchema,
@@ -26,7 +27,12 @@ export const encodeScopeSegment = (segment: string): string => encodeURIComponen
  * 稀疏边状态映射：key 由 `encodeEdgeStateKey` 编码为
  * `${enc(source)}|${enc(sourceHandle)}|${enc(target)}|${enc(targetHandle)}`。
  */
-export const SparseEdgeStateMapSchema = z.record(z.string(), z.enum(['active', 'skipped']));
+export const SparseEdgeStateMapSchema = z.record(
+  z.string(),
+  strictEnum(['active', 'skipped'], {
+    reason: '工作流断点稀疏边状态强校验，损坏断点不得静默误激活分支'
+  })
+);
 export type SparseEdgeStateMap = z.infer<typeof SparseEdgeStateMapSchema>;
 
 /** 单个暂停节点的精确恢复状态。 */
@@ -36,7 +42,9 @@ export const PausedNodeCursorSchema = z.object({
    * - 'pre_execute'：节点执行前暂停（如欠费暂停）→ 恢复时以全新节点进入
    * - 'mid_node'：节点内部暂停（交互叶子或容器）→ 恢复时消费子作用域状态或用户答案
    */
-  entryMode: z.enum(['pre_execute', 'mid_node']),
+  entryMode: strictEnum(['pre_execute', 'mid_node'], {
+    reason: '工作流暂停断点进入模式强校验，防止误恢复执行时机'
+  }),
   /** 该暂停节点消费前的精确入边状态（统一生产与调试恢复）。 */
   consumedIncomingEdges: SparseEdgeStateMapSchema,
   /** 该节点的持久化响应记录 ID（用于恢复后增量关联同一节点详情）。 */

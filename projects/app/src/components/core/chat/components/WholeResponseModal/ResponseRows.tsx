@@ -12,6 +12,7 @@ import {
   formatModerationLabel,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { NodeModerationRecordType } from '@fastgpt/global/core/plugin/moderation/type';
 import {
   extractContentSnippet,
@@ -43,8 +44,10 @@ const ModerationRecordsRow = ({
       case ModerationStageEnum.modelInput:
         return t('chat:response.moderation_stage_model_input');
       case ModerationStageEnum.output:
-      default:
         return t('chat:response.moderation_stage_output');
+      case UNKNOWN_ENUM_VALUE:
+      default:
+        return t('common:UnKnow');
     }
   };
 
@@ -55,8 +58,12 @@ const ModerationRecordsRow = ({
       case 'suspected':
         return t('chat:response.moderation_result_suspected');
       case 'block':
-      default:
         return t('chat:response.moderation_result_block');
+      case 'pass':
+        return t('common:Success');
+      case UNKNOWN_ENUM_VALUE:
+      default:
+        return t('common:UnKnow');
     }
   };
 

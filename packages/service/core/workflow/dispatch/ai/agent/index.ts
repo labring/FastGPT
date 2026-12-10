@@ -1,3 +1,4 @@
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import z from 'zod';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { AgentAskInteractiveSchema, AgentPlanSchema } from '@fastgpt/global/core/ai/agent/type';
@@ -119,7 +120,9 @@ type AgentQueuedPausedTool = z.infer<typeof AgentQueuedPausedToolSchema>;
 const AgentCheckpointStateSchema = z.object({
   transcript: z.array(ChatItemMiniSchema),
   activePlan: AgentPlanSchema.optional(),
-  pauseReason: z.enum(['agentAsk', 'tool']),
+  pauseReason: strictEnum(['agentAsk', 'tool'], {
+    reason: 'Agent 交互断点恢复原因强校验，未知断点类型不可静默误恢复'
+  }),
   originalUserChatInput: z.string().optional(),
   queuedPausedTools: z.array(AgentQueuedPausedToolSchema).optional(),
   childMemories: z.record(z.string(), z.any()).optional()

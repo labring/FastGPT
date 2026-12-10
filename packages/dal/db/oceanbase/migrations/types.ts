@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DbError } from '../../errors';
 import { PersistedDateSchema } from '../../parse';
 import type { DbDatasource } from '../../types';
@@ -21,7 +22,9 @@ export const OCEANBASE_MIGRATIONS_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS \`_fg
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /** 允许的迁移作用域（开源主仓 `core` 与商业版 `pro` 共享物理库账本但互不干扰）。 */
-export const OceanBaseMigrationScopeSchema = z.enum(['core', 'pro']);
+export const OceanBaseMigrationScopeSchema = strictEnum(['core', 'pro'], {
+  reason: 'OceanBase DDL 迁移账本作用域标识，隔离 core/pro 迁移账本不可静默降级'
+});
 export type OceanBaseMigrationScope = z.infer<typeof OceanBaseMigrationScopeSchema>;
 
 /** 单条版本化 OceanBase DDL 迁移声明。 */

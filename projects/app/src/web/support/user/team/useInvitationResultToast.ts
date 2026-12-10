@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import z from 'zod';
+import { fallbackEnum, UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -8,11 +9,16 @@ const INVITATION_RESULT_TOAST_KEY = 'fastgpt:invitation-result-toast';
 const InvitationResultToastSchema = z.object({
   userId: z.string().min(1),
   teamId: z.string().min(1),
-  status: z.enum(['info', 'success'])
+  status: fallbackEnum(['info', 'success'])
 });
+type SaveInvitationResultToastInput = {
+  userId: string;
+  teamId: string;
+  status: 'info' | 'success';
+};
 
 /** 暂存邀请处理结果，供目标团队页面初始化后展示；存储不可用时不阻断团队切换。 */
-export const saveInvitationResultToast = (result: z.infer<typeof InvitationResultToastSchema>) => {
+export const saveInvitationResultToast = (result: SaveInvitationResultToastInput) => {
   try {
     window.sessionStorage.setItem(INVITATION_RESULT_TOAST_KEY, JSON.stringify(result));
   } catch (error) {
@@ -40,7 +46,12 @@ export const useInvitationResultToast = () => {
       window.sessionStorage.removeItem(INVITATION_RESULT_TOAST_KEY);
 
       const result = InvitationResultToastSchema.safeParse(JSON.parse(raw));
-      if (!result.success || result.data.userId !== userId || result.data.teamId !== teamId) {
+      if (
+        !result.success ||
+        result.data.status === UNKNOWN_ENUM_VALUE ||
+        result.data.userId !== userId ||
+        result.data.teamId !== teamId
+      ) {
         return;
       }
 

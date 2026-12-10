@@ -1,14 +1,17 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
-import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
   `${GroupMemberRole}`,
   ...`${GroupMemberRole}`[]
 ];
-export const GroupMemberRoleSchema = z.enum(GROUP_MEMBER_ROLE_VALUES);
+export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
+  reason: '群组成员角色写契约强校验；读路径按最小权限 member 兜底'
+});
+const GroupMemberRoleReadSchema = fallbackEnum(GROUP_MEMBER_ROLE_VALUES, GroupMemberRole.member);
 export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
 
 /**
@@ -20,7 +23,7 @@ export const GroupMemberReadSchema = z.object({
   _id: EntityIdSchema,
   groupId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  role: nullishToDefault(GroupMemberRoleSchema, GroupMemberRole.member)
+  role: GroupMemberRoleReadSchema
 });
 export type GroupMemberDTO = z.infer<typeof GroupMemberReadSchema>;
 

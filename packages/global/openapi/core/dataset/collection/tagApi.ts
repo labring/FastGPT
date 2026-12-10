@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import {
   DatasetCollectionTagTypeEnum,
@@ -11,10 +12,10 @@ export const BatchCollectionTagModeEnum = {
   add: 'add',
   remove: 'remove'
 } as const;
-const BatchCollectionTagModeSchema = z.enum([
-  BatchCollectionTagModeEnum.add,
-  BatchCollectionTagModeEnum.remove
-]);
+const BatchCollectionTagModeSchema = strictEnum(
+  [BatchCollectionTagModeEnum.add, BatchCollectionTagModeEnum.remove],
+  { reason: '批量集合标签操作模式写接口强校验' }
+);
 
 /* ============================================================================
  * API: 创建集合标签
@@ -23,9 +24,13 @@ const BatchCollectionTagModeSchema = z.enum([
 export const CreateDatasetCollectionTagBodySchema = z.object({
   datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   tag: z.string().trim().min(1).meta({ description: '标签名称' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({
-    description: '标签类型：string(默认)/number/datetime/array'
+  tagType: strictEnum(DatasetCollectionTagTypeEnum, {
+    reason: '创建集合标签类型写接口强校验'
   })
+    .optional()
+    .meta({
+      description: '标签类型：string(默认)/number/datetime/array'
+    })
 });
 export type CreateDatasetCollectionTagParams = z.infer<typeof CreateDatasetCollectionTagBodySchema>;
 
@@ -95,7 +100,11 @@ export const GetAllDatasetTagsQuerySchema = z.object({
  * ============================================================================ */
 const BatchUpsertTagItemSchema = z.object({
   tag: z.string().trim().min(1).meta({ description: '标签名称' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({ description: '标签类型' })
+  tagType: strictEnum(DatasetCollectionTagTypeEnum, {
+    reason: '批量创建集合标签类型写接口强校验'
+  })
+    .optional()
+    .meta({ description: '标签类型' })
 });
 export const BatchUpsertTagsBodySchema = z.object({
   datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),

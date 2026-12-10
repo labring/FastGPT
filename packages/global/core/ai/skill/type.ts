@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 import {
   AgentSkillSourceEnum,
   AgentSkillCategoryEnum,
@@ -7,10 +8,18 @@ import {
   AgentSkillCreationStatusEnum
 } from './constants';
 
-export const AgentSkillSourceSchema = z.enum(AgentSkillSourceEnum);
-export const AgentSkillCategorySchema = z.enum(AgentSkillCategoryEnum);
-export const AgentSkillTypeSchema = z.enum(AgentSkillTypeEnum);
-export const AgentSkillCreationStatusSchema = z.enum(AgentSkillCreationStatusEnum);
+export const AgentSkillSourceSchema = strictEnum(AgentSkillSourceEnum, {
+  reason: '技能来源标识涉及系统/个人权限隔离，不可静默降级'
+});
+export const AgentSkillCategorySchema = strictEnum(AgentSkillCategoryEnum, {
+  reason: '技能分类写接口与校验契约强校验'
+});
+export const AgentSkillTypeSchema = strictEnum(AgentSkillTypeEnum, {
+  reason: '技能资源类型（folder/skill）涉及目录树路由，不可静默降级'
+});
+export const AgentSkillCreationStatusSchema = strictEnum(AgentSkillCreationStatusEnum, {
+  reason: '技能异步创建状态机强校验'
+});
 
 export const RuntimeSkillMetadataSchema = z.object({
   name: z.string(),

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetIndexScaleValues,
   DatasetSearchModeFilterValues,
@@ -215,11 +216,17 @@ export const DatasetQueryExtensionDimsReadSchema = nullishEmptyObject(
 
 export const DatasetSearchDimsWriteSchema = withStrictSafeWriteObject(
   z.object({
-    searchMode: z.enum(DatasetSearchModeFilterValues),
-    indexScale: z.enum(DatasetIndexScaleValues),
+    searchMode: strictEnum(DatasetSearchModeFilterValues, {
+      reason: 'DAL 性能指标写入契约严进校验检索模式维度'
+    }),
+    indexScale: strictEnum(DatasetIndexScaleValues, {
+      reason: 'DAL 性能指标写入契约严进校验索引规模分桶维度'
+    }),
     usingReRank: z.boolean(),
     usingExtension: z.boolean(),
-    searchEngine: z.enum(SearchEngineMetricValues)
+    searchEngine: strictEnum(SearchEngineMetricValues, {
+      reason: 'DAL 性能指标写入契约严进校验检索引擎维度'
+    })
   })
 );
 

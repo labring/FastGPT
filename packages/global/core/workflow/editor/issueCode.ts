@@ -1,5 +1,6 @@
 import { omit } from 'lodash-es';
-import { z } from 'zod';
+import type { z } from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { WorkflowCheckIssueCodeEnum } from '../diagnostic/constants';
 
 const runtimeIssueCodes = {
@@ -30,6 +31,8 @@ export const WorkflowIssueCode: {
   [Code in keyof typeof runtimeIssueCodes]: `${(typeof runtimeIssueCodes)[Code]}`;
 } = runtimeIssueCodes;
 
-export const WorkflowIssueCodeSchema = z.enum(WorkflowIssueCode);
+export const WorkflowIssueCodeSchema = strictEnum(WorkflowIssueCode, {
+  reason: '工作流编辑器诊断问题码契约强校验'
+});
 
 export type WorkflowIssueCode = z.infer<typeof WorkflowIssueCodeSchema>;

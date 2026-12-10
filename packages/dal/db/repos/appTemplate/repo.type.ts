@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { AppTemplateUserGuideSchema } from '@fastgpt/global/core/app/type';
 import { UserTagsSchema, type UserTagsType } from '@fastgpt/global/support/user/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
@@ -10,16 +11,10 @@ import type { DbSession } from '../../types';
 /** 应用模板全量读取的默认及最大单批大小，防止单次游标查询负载过大。 */
 export const MAX_APP_TEMPLATE_LIST_LIMIT = 1000;
 
-export const AppTemplateUnsettableFieldSchema = z.enum([
-  'name',
-  'intro',
-  'avatar',
-  'author',
-  'tags',
-  'type',
-  'userGuide',
-  'workflow'
-]);
+export const AppTemplateUnsettableFieldSchema = strictEnum(
+  ['name', 'intro', 'avatar', 'author', 'tags', 'type', 'userGuide', 'workflow'],
+  { reason: '应用模板写路径 $unset 字段白名单强校验' }
+);
 
 export type AppTemplateUnsettableField = z.output<typeof AppTemplateUnsettableFieldSchema>;
 

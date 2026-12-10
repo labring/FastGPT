@@ -17,6 +17,7 @@ import {
 } from '@fastgpt/global/common/opsPerf/type';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 import {
@@ -85,7 +86,7 @@ const DatasetQueryExtensionMetricsReadSchema = toNullishOptionalObjectReadSchema
 const OpsPerfBucketBaseReadSchema = z.object({
   _id: EntityIdSchema,
   schemaVersion: nullishToDefault(z.number().int(), 1),
-  granularity: nullishToDefault(z.enum(OpsPerfGranularityValues), '1h'),
+  granularity: fallbackEnum(OpsPerfGranularityValues, '1h'),
   bucketTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
   dimKey: z.string(),
@@ -144,7 +145,9 @@ const DatasetQueryExtensionMetricsWriteSchema = withStrictSafeWriteObject(
 
 const MergeOpsPerfBucketBaseWriteSchema = z.object({
   schemaVersion: z.number().int().default(1),
-  granularity: z.enum(OpsPerfGranularityValues).default('1h'),
+  granularity: strictEnum(OpsPerfGranularityValues, {
+    reason: 'DAL 性能聚合桶写契约强校验时间粒度'
+  }).default('1h'),
   bucketTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
   dimKey: z.string(),

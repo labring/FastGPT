@@ -29,6 +29,7 @@ import {
 } from './data/constants';
 import { FolderAccessModeSchema, ParentIdSchema } from '../../common/parentFolder/type';
 import z from 'zod';
+import { fallbackEnum } from '../../common/zod/enum';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { PermissionSchema } from '../../support/permission/controller';
 import { IntSchema, NumSchema } from '../../common/zod';
@@ -306,7 +307,7 @@ export const DatasetCollectionTagsSchema = z.object({
   teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
   datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
   tag: z.string().meta({ description: '标签' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).default(DatasetCollectionTagTypeEnum.string).meta({
+  tagType: fallbackEnum(DatasetCollectionTagTypeEnum, DatasetCollectionTagTypeEnum.string).meta({
     description: '标签类型：string(默认)/number/datetime/array'
   }),
   options: DatasetCollectionTagOptionsSchema.optional(),
@@ -318,11 +319,9 @@ export type DatasetCollectionTagsSchemaType = z.infer<typeof DatasetCollectionTa
 
 /* ===== Data ===== */
 export const DatasetDataIndexItemSchema = z.object({
-  type: z
-    .enum(DatasetDataIndexTypeEnum)
-    .optional()
-    .default(DatasetDataIndexTypeEnum.custom)
-    .meta({ description: '索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的' }),
+  type: fallbackEnum(DatasetDataIndexTypeEnum, DatasetDataIndexTypeEnum.custom).meta({
+    description: '索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的'
+  }),
   dataId: z
     .string()
     .meta({ description: '向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新' }),
@@ -440,11 +439,10 @@ export const CollectionTrainingStatusSchema = z.object({
   finalErrorAmount: z.number().optional().default(0).meta({ description: '最终/阻塞异常训练数量' }),
   hasError: z.boolean().optional().default(false).meta({ description: '是否存在最终/阻塞异常' }),
   slowestTrainingMode: z.enum(TrainingModeEnum).optional().meta({ description: '最慢训练阶段' }),
-  slowestTrainingStatus: z
-    .enum(CollectionTrainingStatusEnum)
-    .optional()
-    .default(CollectionTrainingStatusEnum.ready)
-    .meta({ description: '最慢训练阶段状态' }),
+  slowestTrainingStatus: fallbackEnum(
+    CollectionTrainingStatusEnum,
+    CollectionTrainingStatusEnum.ready
+  ).meta({ description: '最慢训练阶段状态' }),
   pausedStatus: DatasetCollectionTrainingPausedStatusSchema.optional()
     .catch(undefined)
     .meta({ description: '集合因团队额度不足暂停的原因（积分不足或知识库容量不足）' })
@@ -528,7 +526,7 @@ export type DatasetItemType = z.infer<typeof DatasetItemSchema>;
 export const DatasetTagSchema = z.object({
   _id: ObjectIdSchema.meta({ description: '标签 ID' }),
   tag: z.string().meta({ description: '标签' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).default(DatasetCollectionTagTypeEnum.string).meta({
+  tagType: fallbackEnum(DatasetCollectionTagTypeEnum, DatasetCollectionTagTypeEnum.string).meta({
     description: '标签类型：string(默认)/number/datetime/array'
   }),
   options: DatasetCollectionTagOptionsSchema.optional(),

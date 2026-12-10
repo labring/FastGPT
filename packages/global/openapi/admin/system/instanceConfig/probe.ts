@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import { IntSchema } from '../../../../common/zod';
@@ -12,8 +13,8 @@ import { isValidServiceBaseUrl } from '../../../../common/string/url';
  * Tags: ['Admin', 'InstanceConfig', 'Probe']
  * ============================================================================ */
 
-export const ProbeConnectionServiceSchema = z
-  .enum([
+export const ProbeConnectionServiceSchema = strictEnum(
+  [
     'codeSandbox',
     'opensandbox',
     'volumeManager',
@@ -23,11 +24,12 @@ export const ProbeConnectionServiceSchema = z
     'cdn',
     'agentSandboxWsProxy',
     'agentSandboxPreviewProxy'
-  ])
-  .meta({
-    description:
-      '服务类型；Code Sandbox 执行算术探针，OpenSandbox 校验 /v1/sandboxes 与 API Key，Volume Manager 校验 /v1/volumes 与 Token，MCP SSE 验证握手，文件服务校验健康端点，文件系统外部访问端点与 CDN 校验临时探针对象读取，Agent Sandbox 代理检查 /health'
-  });
+  ],
+  { reason: '后端连通性探测服务类型路由强校验，决定 SSRF 探针目标与鉴权方式' }
+).meta({
+  description:
+    '服务类型；Code Sandbox 执行算术探针，OpenSandbox 校验 /v1/sandboxes 与 API Key，Volume Manager 校验 /v1/volumes 与 Token，MCP SSE 验证握手，文件服务校验健康端点，文件系统外部访问端点与 CDN 校验临时探针对象读取，Agent Sandbox 代理检查 /health'
+});
 export type ProbeConnectionService = z.infer<typeof ProbeConnectionServiceSchema>;
 
 /** 支持携带草稿凭据或服务端持久化凭据进行鉴权探测的子服务列表。 */
@@ -97,14 +99,10 @@ export const FileServiceHealthResponseSchema = z.object({
 });
 export type FileServiceHealthResponse = z.infer<typeof FileServiceHealthResponseSchema>;
 
-export const ProbeConnectionErrorCodeSchema = z.enum([
-  'protocol',
-  'timeout',
-  'refused',
-  'dns',
-  'unknown',
-  'response'
-]);
+export const ProbeConnectionErrorCodeSchema = fallbackEnum(
+  ['protocol', 'timeout', 'refused', 'dns', 'unknown', 'response'],
+  'unknown'
+);
 export type ProbeConnectionErrorCode = z.infer<typeof ProbeConnectionErrorCodeSchema>;
 
 export const ProbeConnectionResponseSchema = z.object({

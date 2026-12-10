@@ -1,10 +1,15 @@
 import z from 'zod';
 import { IntSchema } from '../../zod';
+import { optionalFallbackEnum, strictEnum } from '../../zod/enum';
 
-export const S3UploadExtensionRuleSourceSchema = z.enum(['builtin', 'custom']);
+export const S3UploadExtensionRuleSourceSchema = strictEnum(['builtin', 'custom'], {
+  reason: 'S3 上传扩展策略规则来源内部契约强校验'
+});
 export type S3UploadExtensionRuleSource = z.infer<typeof S3UploadExtensionRuleSourceSchema>;
 
-export const S3UploadExtensionRuleVerificationSchema = z.enum(['content', 'text', 'opaque']);
+export const S3UploadExtensionRuleVerificationSchema = strictEnum(['content', 'text', 'opaque'], {
+  reason: 'S3 上传内容验证模式涉及文件安全校验，不可静默降级'
+});
 export type S3UploadExtensionRuleVerification = z.infer<
   typeof S3UploadExtensionRuleVerificationSchema
 >;
@@ -28,11 +33,10 @@ export const S3UploadPolicyBaseSchema = z.object({
 });
 export type S3UploadPolicyBase = z.infer<typeof S3UploadPolicyBaseSchema>;
 
-export const S3UploadFileHintSourceSchema = z.enum([
-  'local-file',
-  'remote-url',
-  'server-generated'
-]);
+const S3_UPLOAD_FILE_HINT_SOURCES = ['local-file', 'remote-url', 'server-generated'] as const;
+export const S3UploadFileHintSourceSchema = strictEnum(S3_UPLOAD_FILE_HINT_SOURCES, {
+  reason: 'S3 上传文件提示来源写契约强校验；读路径通过 UploadFileHintReadSchema 降级'
+});
 export type S3UploadFileHintSource = z.infer<typeof S3UploadFileHintSourceSchema>;
 
 export const UploadFileHintSchema = z.object({
@@ -45,18 +49,17 @@ export const UploadFileHintSchema = z.object({
 });
 export type UploadFileHint = z.infer<typeof UploadFileHintSchema>;
 
-/** 读路径兼容 Schema：容忍历史持久化记录中的浮点 `size`，避免代理读取触发 500。 */
+/** 读路径兼容 Schema：容忍历史持久化记录中的浮点 `size` 与未知 `source`，避免代理读取触发 500。 */
 export const UploadFileHintReadSchema = UploadFileHintSchema.extend({
+  source: optionalFallbackEnum(S3_UPLOAD_FILE_HINT_SOURCES),
   size: z.number().finite().nonnegative().optional()
 });
 export type UploadFileHintRead = z.infer<typeof UploadFileHintReadSchema>;
 
-export const S3MultipartUploadStatusSchema = z.enum([
-  'active',
-  'completing',
-  'completed',
-  'aborted'
-]);
+export const S3MultipartUploadStatusSchema = strictEnum(
+  ['active', 'completing', 'completed', 'aborted'],
+  { reason: 'S3 分片上传状态机强校验，异常状态不可静默降级为活跃或已完成' }
+);
 export type S3MultipartUploadStatus = z.infer<typeof S3MultipartUploadStatusSchema>;
 
 export const PresignFileUploadParamsSchema = z.object({

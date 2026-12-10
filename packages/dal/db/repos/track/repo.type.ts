@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbSession } from '../../types';
@@ -17,7 +18,7 @@ export const TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT = 'workflow_builder_
  */
 export const TrackReadSchema = z.object({
   _id: EntityIdSchema,
-  event: z.enum(TrackEnum),
+  event: fallbackEnum(TrackEnum),
   eventId: optionalNullToUndefined(z.string()),
   uid: optionalNullToUndefined(z.string()),
   teamId: optionalNullToUndefined(z.string()),
@@ -34,7 +35,7 @@ export type TrackDTO = z.infer<typeof TrackReadSchema>;
  */
 export const CreateTrackWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
-  event: z.enum(TrackEnum),
+  event: strictEnum(TrackEnum, { reason: '埋点事件写契约强校验' }),
   eventId: z.string().min(1).optional(),
   uid: z.string().optional(),
   teamId: z.string().optional(),

@@ -1,8 +1,11 @@
 import z from 'zod';
+import { strictEnum } from '../../common/zod/enum';
 import { ApiKeyTypeEnum } from './constants';
 import { ObjectIdSchema } from '../../common/type/mongo';
 
-export const ApiKeyTypeSchema = z.enum(ApiKeyTypeEnum).meta({
+export const ApiKeyTypeSchema = strictEnum(ApiKeyTypeEnum, {
+  reason: 'API Key 鉴权类型涉及授权范围隔离，不可静默降级'
+}).meta({
   description: '密钥类型：personal 为个人凭证，app 为绑定应用的对话凭证',
   example: ApiKeyTypeEnum.personal
 });

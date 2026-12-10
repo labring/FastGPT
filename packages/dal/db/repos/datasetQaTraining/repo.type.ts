@@ -1,12 +1,16 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 export const MAX_DATASET_QA_TRAINING_LIST_LIMIT = 10_000;
 
-export const DatasetQaTrainingStatusSchema = z.enum(['active', 'error']);
+export const DatasetQaTrainingStatusSchema = strictEnum(['active', 'error'], {
+  reason: 'QA 训练状态写契约与查询过滤强校验'
+});
+const DatasetQaTrainingStatusReadSchema = fallbackEnum(['active', 'error'], 'active');
 export type DatasetQaTrainingStatus = z.infer<typeof DatasetQaTrainingStatusSchema>;
 
 /** DatasetQaTraining 读路径归一化基准 Schema（严格使用 `PersistedDateSchema` 与 `nullishToDefault`）。 */
@@ -19,7 +23,7 @@ export const DatasetQaTrainingDomainReadSchema = z.object({
   q: nullishToDefault(z.string(), () => ''),
   chunkIndex: nullishToDefault(z.number(), () => 0),
   dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
-  status: nullishToDefault(DatasetQaTrainingStatusSchema, 'active'),
+  status: DatasetQaTrainingStatusReadSchema,
   errorMsg: optionalNullToUndefined(z.string()),
   createTime: optionalNullToUndefined(PersistedDateSchema),
   updateTime: optionalNullToUndefined(PersistedDateSchema)

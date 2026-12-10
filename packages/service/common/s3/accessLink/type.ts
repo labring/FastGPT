@@ -1,5 +1,6 @@
 import z from 'zod';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   S3MultipartUploadStatusSchema,
   UploadFileHintReadSchema,
@@ -57,7 +58,9 @@ export const CreateS3DownloadAccessUrlsParamsSchema = z
   .max(S3_DOWNLOAD_URL_BATCH_MAX_SIZE);
 
 export const ParsedS3SignedDownloadAliasSchema = z.object({
-  version: z.enum(['v1', 'v2']),
+  version: strictEnum(['v1', 'v2'], {
+    reason: 'S3 签名下载别名协议版本强校验，未知版本必须拒绝验签'
+  }),
   aliasId: S3DownloadAliasIdSchema,
   expMinute36: S3DownloadExpiresMinuteSchema,
   sig: S3DownloadSignatureSchema,

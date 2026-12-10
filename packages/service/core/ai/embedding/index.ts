@@ -6,6 +6,7 @@ import { EmbeddingTypeEnm } from '@fastgpt/global/core/ai/constants';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { trackDatasetEmbeddingPerf } from '../../../common/opsPerf/datasetSearch';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import z from 'zod';
 import { truncateTextByFormattedTokenLimit } from './tokenLimit';
 import {
@@ -29,7 +30,9 @@ type GetVectorsBaseProps = {
 };
 
 const InputItemSchema = z.object({
-  type: z.enum(['text', 'image']),
+  type: strictEnum(['text', 'image'], {
+    reason: '向量化输入模态契约强校验，仅支持 text 与 image'
+  }),
   input: z.string()
 });
 type GetVectorInputItem = z.infer<typeof InputItemSchema>;

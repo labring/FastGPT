@@ -1,5 +1,5 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { OpsPerfDomainValues, type OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -111,7 +111,9 @@ export class MongoOpsPerfEventRepository
     list: Extract<OpsPerfEventDomainDTO, { domain: D }>[];
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const validDomain = z.enum(OpsPerfDomainValues).parse(domain);
+    const validDomain = strictEnum(OpsPerfDomainValues, {
+      reason: 'DAL 性能事件分页查询入参强校验业务域'
+    }).parse(domain);
     const validStartTime = PersistedDateSchema.parse(startTime);
     const safePageNum = Number.isFinite(pageNum) && pageNum >= 1 ? Math.trunc(pageNum) : 1;
     const safeLimit = clampQueryLimit(pageSize, {

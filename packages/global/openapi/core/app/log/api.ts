@@ -1,9 +1,14 @@
-import { ChatIdSchema } from '../../../../core/chat/schema';
+import { ChatIdSchema, ChatSourceSchema } from '../../../../core/chat/schema';
 import { createAppApiKeyInputSchema } from '../../chat/api';
 import { ChatPublishSourceResponseSchema } from '../../../../core/chat/publishSource/type';
 import z from 'zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import { AppLogKeysEnum, AppLogTimespanEnum } from '../../../../core/app/logs/constants';
+import {
+  optionalFallbackEnum,
+  requiredFallbackEnum,
+  strictEnum
+} from '../../../../common/zod/enum';
 import { ChatSourceEnum } from '../../../../core/chat/constants';
 import { AppChatLogSchema, AppLogKeysSchema } from '../../../../core/app/logs/type';
 import { SourceMemberSchema } from '../../../../support/user/type';
@@ -126,7 +131,7 @@ export type AppLogsListItemType = z.infer<typeof ChatLogItemSchema>;
 
 /* Get chat logs */
 const FeedbackLogParamSchema = z.object({
-  feedbackType: z.enum(['all', 'has_feedback', 'good', 'bad']).optional().meta({
+  feedbackType: optionalFallbackEnum(['all', 'has_feedback', 'good', 'bad']).meta({
     example: 'good',
     description: '反馈类型：all-全部记录，has_feedback-包含反馈，good-包含赞，bad-包含踩'
   }),
@@ -134,7 +139,7 @@ const FeedbackLogParamSchema = z.object({
     example: false,
     description: '是否仅显示未读反馈（当 feedbackType 为 all 时忽略）'
   }),
-  errorFilter: z.enum(['all', 'has_error']).optional().meta({
+  errorFilter: optionalFallbackEnum(['all', 'has_error']).meta({
     example: 'has_error',
     description: '报错筛选：all-全部记录，has_error-仅看报错'
   })
@@ -154,7 +159,7 @@ const AppChatLogsFilterSchema = FeedbackLogParamSchema.extend({
     description: '结束时间'
   }),
   sources: z
-    .array(z.nativeEnum(ChatSourceEnum))
+    .array(ChatSourceSchema)
     .optional()
     .meta({
       example: [ChatSourceEnum.api, ChatSourceEnum.online],
@@ -217,7 +222,7 @@ export const AppChatLogsSearchCursorSchema = z.object({
 export type AppChatLogsSearchCursor = z.infer<typeof AppChatLogsSearchCursorSchema>;
 
 const { appId: appIdSchema, ...appChatLogsFilterShape } = AppChatLogsFilterSchema.shape;
-const AppChatLogSearchTypeSchema = z.enum(['title', 'chatId']).optional().meta({
+const AppChatLogSearchTypeSchema = optionalFallbackEnum(['title', 'chatId']).meta({
   description: '搜索类型：title 搜索标题，chatId 精确匹配会话 ID；省略时兼容旧搜索',
   example: 'title'
 });
@@ -286,10 +291,16 @@ export const ExportChatLogsBodySchema = createAppApiKeyInputSchema(
         example: { api: { label: 'API' }, online: { label: '在线' } },
         description: '来源映射'
       }),
-    logKeys: z.array(z.enum(AppLogKeysEnum)).meta({
-      example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
-      description: '日志键'
-    })
+    logKeys: z
+      .array(
+        strictEnum(AppLogKeysEnum, {
+          reason: '日志导出列清单入参强校验，拒绝未知导出列'
+        })
+      )
+      .meta({
+        example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
+        description: '日志键'
+      })
   })
 );
 
@@ -311,7 +322,7 @@ export const GetChartDataBodySchema = createAppApiKeyInputSchema(
       description: '结束时间（包含），未带偏移时按服务器时区；保持客户端选择的边界，不额外扩展日期'
     }),
     source: z
-      .array(z.nativeEnum(ChatSourceEnum))
+      .array(ChatSourceSchema)
       .optional()
       .meta({
         example: [ChatSourceEnum.api, ChatSourceEnum.online],
@@ -322,15 +333,15 @@ export const GetChartDataBodySchema = createAppApiKeyInputSchema(
       description:
         '用户留存偏移量，单位随 userTimespan 变化；未传时默认 1；仅统计所选时间范围内的后续活跃'
     }),
-    userTimespan: z.nativeEnum(AppLogTimespanEnum).meta({
+    userTimespan: requiredFallbackEnum(AppLogTimespanEnum, AppLogTimespanEnum.day).meta({
       example: AppLogTimespanEnum.day,
       description: '用户数据时间跨度'
     }),
-    chatTimespan: z.nativeEnum(AppLogTimespanEnum).meta({
+    chatTimespan: requiredFallbackEnum(AppLogTimespanEnum, AppLogTimespanEnum.day).meta({
       example: AppLogTimespanEnum.day,
       description: '对话数据时间跨度'
     }),
-    appTimespan: z.nativeEnum(AppLogTimespanEnum).meta({
+    appTimespan: requiredFallbackEnum(AppLogTimespanEnum, AppLogTimespanEnum.day).meta({
       example: AppLogTimespanEnum.day,
       description: '应用数据时间跨度'
     })

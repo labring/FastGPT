@@ -1,4 +1,5 @@
 import z from 'zod';
+import { optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 
 export enum TeamPluginRegistrySourceEnum {
   system = 'system',
@@ -15,9 +16,15 @@ export enum TeamPluginPolicyStatusEnum {
   deleted = 'deleted'
 }
 
-export const TeamPluginRegistrySourceSchema = z.enum(TeamPluginRegistrySourceEnum);
-export const TeamPluginInstallSourceSchema = z.enum(TeamPluginInstallSourceEnum);
-export const TeamPluginPolicyStatusSchema = z.enum(TeamPluginPolicyStatusEnum);
+export const TeamPluginRegistrySourceSchema = strictEnum(TeamPluginRegistrySourceEnum, {
+  reason: '团队插件注册来源写契约与来源隔离强校验'
+});
+export const TeamPluginInstallSourceSchema = strictEnum(TeamPluginInstallSourceEnum, {
+  reason: '团队插件安装来源写契约强校验；读路径经 optionalFallbackEnum 降级'
+});
+export const TeamPluginPolicyStatusSchema = strictEnum(TeamPluginPolicyStatusEnum, {
+  reason: '团队插件策略状态写契约与账本状态强校验；读路径经 optionalFallbackEnum 降级'
+});
 
 export const TeamInstalledPluginSchema = z.object({
   _id: z.string(),
@@ -26,8 +33,8 @@ export const TeamInstalledPluginSchema = z.object({
   pluginId: z.string(),
   version: z.string().optional(),
   etag: z.string().optional(),
-  installSource: TeamPluginInstallSourceSchema.optional(),
-  status: TeamPluginPolicyStatusSchema.optional(),
+  installSource: optionalFallbackEnum(TeamPluginInstallSourceEnum),
+  status: optionalFallbackEnum(TeamPluginPolicyStatusEnum),
   packageSource: z
     .object({
       marketplaceToolId: z.string().optional(),

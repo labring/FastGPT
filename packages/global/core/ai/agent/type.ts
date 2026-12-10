@@ -1,12 +1,11 @@
 import { getNanoid } from '../../../common/string/tools';
+import { fallbackEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
-export const AgentAskBlockerTypeSchema = z.enum([
-  'missing_required_input',
-  'tool_unavailable',
-  'ambiguous_goal',
+export const AgentAskBlockerTypeSchema = fallbackEnum(
+  ['missing_required_input', 'tool_unavailable', 'ambiguous_goal', 'user_choice'],
   'user_choice'
-]);
+);
 export type AgentAskBlockerType = z.infer<typeof AgentAskBlockerTypeSchema>;
 
 export const AgentAskOptionSchema = z.object({
@@ -92,7 +91,7 @@ export type AgentAskAnswerPayload = z.infer<typeof AgentAskAnswerPayloadSchema>;
 
 export const AgentPlanStatusSchema = z
   .object({
-    status: z.enum(['generating', 'updating']).meta({
+    status: fallbackEnum(['generating', 'updating'], 'generating').meta({
       description: '计划状态：generating 生成计划中，updating 更新计划中'
     })
   })
@@ -102,13 +101,10 @@ export const AgentPlanStatusSchema = z
   });
 export type AgentPlanStatusType = z.infer<typeof AgentPlanStatusSchema>;
 
-export const AgentPlanStepStatusSchema = z.enum([
-  'pending',
-  'in_progress',
-  'done',
-  'blocked',
-  'skipped'
-]);
+export const AgentPlanStepStatusSchema = fallbackEnum(
+  ['pending', 'in_progress', 'done', 'blocked', 'skipped'],
+  'pending'
+);
 export type AgentPlanStepStatusType = z.infer<typeof AgentPlanStepStatusSchema>;
 
 export const AgentStepItemSchema = z.object({

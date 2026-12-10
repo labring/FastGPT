@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import {
   AccountCancellationStatus as AccountCancellationStatusValues,
   AccountCancellationReminder as AccountCancellationReminderValues,
@@ -9,7 +10,9 @@ import type {
   OAuthAccountVerificationProvider
 } from '../verification/type';
 
-export const AccountCancellationStatusSchema = z.enum(AccountCancellationStatusValues);
+export const AccountCancellationStatusSchema = strictEnum(AccountCancellationStatusValues, {
+  reason: '账号注销生命周期状态机强校验，且供 exclude 派生团队侧子集'
+});
 export type AccountCancellationStatus = z.infer<typeof AccountCancellationStatusSchema>;
 
 export const TeamAccountCancellationStatusSchema = AccountCancellationStatusSchema.exclude([
@@ -23,11 +26,14 @@ export const AccountCancellationSummarySchema = z.object({
 });
 export type AccountCancellationSummary = z.infer<typeof AccountCancellationSummarySchema>;
 
-export const AccountCancellationReminderSchema = z.enum(AccountCancellationReminderValues);
+export const AccountCancellationReminderSchema = strictEnum(AccountCancellationReminderValues, {
+  reason: '账号注销提醒节点协议强校验'
+});
 export type AccountCancellationReminder = z.infer<typeof AccountCancellationReminderSchema>;
 
-export const AccountCancellationUnavailableReasonSchema = z.enum(
-  AccountCancellationUnavailableReasonValues
+export const AccountCancellationUnavailableReasonSchema = strictEnum(
+  AccountCancellationUnavailableReasonValues,
+  { reason: '账号注销阻断原因枚举强校验' }
 );
 
 export type AccountCancellationSchedule = {

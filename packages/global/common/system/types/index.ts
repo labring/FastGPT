@@ -1,6 +1,7 @@
 import { SubPlanSchema } from '../../../support/wallet/sub/type';
 import { z } from 'zod';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../zod';
+import { fallbackEnum, strictEnum } from '../../zod/enum';
 import type {
   LicensePayload,
   LicenseSchemaVersionType,
@@ -47,13 +48,17 @@ export const ExternalProviderWorkflowVarSchema = z.object({
 });
 export type ExternalProviderWorkflowVarType = z.infer<typeof ExternalProviderWorkflowVarSchema>;
 
-export const FastGPTRegisterMethodSchema = z.enum(['email', 'phone']);
+export const FastGPTRegisterMethodSchema = strictEnum(['email', 'phone'], {
+  reason: '登录/找回/绑定渠道配置枚举基准，不可静默替换未知渠道'
+});
 export type FastGPTRegisterMethodType = z.infer<typeof FastGPTRegisterMethodSchema>;
 
-export const FastGPTRegisterMethodCompatSchema = z.enum(['email', 'phone', 'sync']);
+export const FastGPTRegisterMethodCompatSchema = strictEnum(['email', 'phone', 'sync'], {
+  reason: '旧版注册方式兼容字段枚举基准'
+});
 export type FastGPTRegisterMethodCompatType = z.infer<typeof FastGPTRegisterMethodCompatSchema>;
 
-export const FastGPTTeamModeSchema = z.enum(['multi', 'single', 'sync']);
+export const FastGPTTeamModeSchema = fallbackEnum(['multi', 'single', 'sync'], 'single');
 export type FastGPTTeamModeType = z.infer<typeof FastGPTTeamModeSchema>;
 
 export const FastGPTFeConfigsSchema = z.looseObject({

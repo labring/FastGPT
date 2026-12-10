@@ -4,6 +4,7 @@ import { withChatApiIdentity } from '../identity';
 import { ChatPublishSourceSchema } from '../../../../core/chat/publishSource/type';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import z from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import type { ZodOpenApiMetadata } from 'zod-openapi';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { ChatCompletionMessageParamSchema } from '../../../../core/ai/llm/type';
@@ -244,7 +245,9 @@ export const AuthResponseSchema = z.object({
   showSkillReferences: z.boolean().default(false).optional().meta({
     description: '是否显示技能引用'
   }),
-  authType: z.enum(AuthUserTypeEnum).meta({ description: '认证类型' }),
+  authType: strictEnum(AuthUserTypeEnum, {
+    reason: '会话鉴权类型涉及权限边界，不可静默降级'
+  }).meta({ description: '认证类型' }),
   apikey: z.string().optional().meta({ description: 'API密钥' }),
   canReadModerationRecords: z.boolean().optional().meta({
     description: '是否具有应用写权限，可查看节点审核详情；未提供时不开放'

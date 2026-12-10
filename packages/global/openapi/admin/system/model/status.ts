@@ -1,11 +1,17 @@
-import { ModelStatusProbeStatusSchema } from '../../../../core/ai/model/status';
+import {
+  ModelStatusProbeStatusReadSchema,
+  ModelStatusProbeStatusSchema
+} from '../../../../core/ai/model/status';
 import { IntSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import z from 'zod';
 
-/** 模型当前状态，未探测过时为 unknown */
-const ModelStatusSchema = z.union([ModelStatusProbeStatusSchema, z.literal('unknown')]);
+/** 模型当前状态，未探测过或历史未知状态时为 unknown */
+const ModelStatusSchema = ModelStatusProbeStatusReadSchema;
 /** 支持探测的模型类型 */
-const ModelTypeSchema = z.enum(['llm', 'embedding', 'tts', 'stt', 'rerank']);
+const ModelTypeSchema = strictEnum(['llm', 'embedding', 'tts', 'stt', 'rerank'], {
+  reason: '模型类型与探测执行路由及数据库写入契约绑定，不可静默降级'
+});
 
 /**
  * 模型探测配置响应 Schema。

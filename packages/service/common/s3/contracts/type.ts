@@ -1,5 +1,6 @@
 import z from 'zod';
 import { Readable } from 'node:stream';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
 import { UploadExtensionRuleSchema, UploadPolicySchema } from '../uploadPolicy/type';
 import {
@@ -50,11 +51,15 @@ export const UploadConstraintsInputSchema = z.object({
 });
 export type UploadConstraintsInput = z.infer<typeof UploadConstraintsInputSchema>;
 
-export const S3SourcesSchema = z.enum(['avatar', 'chat', 'dataset', 'temp', 'rawText']);
+export const S3SourcesSchema = strictEnum(['avatar', 'chat', 'dataset', 'temp', 'rawText'], {
+  reason: 'S3 存储业务源标识决定对象路径隔离与权限策略，不可静默降级'
+});
 export const S3Sources = S3SourcesSchema.enum;
 export type S3SourceType = z.infer<typeof S3SourcesSchema>;
 
-export const StorageDownloadUrlModeSchema = z.enum(['short-proxy', 'short-redirect']);
+export const StorageDownloadUrlModeSchema = strictEnum(['short-proxy', 'short-redirect'], {
+  reason: 'S3 下载链接生成模式契约强校验'
+});
 export type StorageDownloadUrlMode = z.infer<typeof StorageDownloadUrlModeSchema>;
 
 export const CreatePostPresignedUrlParamsSchema = z.object({

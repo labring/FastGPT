@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 
@@ -7,7 +8,9 @@ const InvitationLinkIdSchema = z.string().min(1).meta({
   description: '邀请链接 ID'
 });
 
-const InvitationLinkExpiresSchema = z.enum(['30m', '7d', '1y']).meta({
+const InvitationLinkExpiresSchema = strictEnum(['30m', '7d', '1y'], {
+  reason: '邀请链接有效期写接口强校验，不可静默更改或延长有效期'
+}).meta({
   example: '7d',
   description: '邀请链接有效期：30 分钟、7 天或 1 年'
 });

@@ -1,5 +1,6 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import { z } from 'zod';
+import { fallbackEnum } from '../../../../common/zod/enum';
 import { WorkflowDocumentSchema } from '../../../../core/workflow/type/document';
 import { ChatCompletionMessageParamSchema } from '../../../../core/ai/llm/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
@@ -117,7 +118,7 @@ export const WorkflowBuilderVersionLoadResponseSchema = z
     versionNo: WorkflowBuilderVersionSchema.shape.versionNo,
     document: WorkflowBuilderVersionDocumentResponseSchema,
     checksum: WorkflowChecksumSchema,
-    source: z.enum(['sandbox', 's3']).meta({
+    source: fallbackEnum(['sandbox', 's3'], 's3').meta({
       description: '版本 JSON 的读取来源',
       example: 'sandbox'
     })

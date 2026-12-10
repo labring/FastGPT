@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DiscountCouponTypeEnum } from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -14,7 +15,9 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 export const TeamDiscountCouponReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  type: z.enum(DiscountCouponTypeEnum),
+  type: strictEnum(DiscountCouponTypeEnum, {
+    reason: '折扣券类型涉及计费优惠计算且由 listByTeam Warn&Skip 隔离坏行，未知券类型不可静默降级'
+  }),
   startTime: optionalNullToUndefined(PersistedDateSchema),
   expiredTime: PersistedDateSchema,
   usedAt: optionalNullToUndefined(PersistedDateSchema),

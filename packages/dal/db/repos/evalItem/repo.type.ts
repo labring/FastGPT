@@ -5,6 +5,7 @@ import {
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackNumericEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -22,7 +23,13 @@ export const DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT = 500;
 /** 评测项导出 keyset 分批最大条数上限。 */
 export const MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT = 1000;
 
-export const EvalItemStatusSchema = z.enum(EvaluationStatusEnum);
+export const EvalItemStatusSchema = strictEnum(EvaluationStatusEnum, {
+  reason: '评测项状态写契约强校验，仅允许排队/评测中/已完成'
+});
+const EvalItemStatusReadSchema = fallbackNumericEnum(
+  EvaluationStatusEnum,
+  EvaluationStatusEnum.queuing
+);
 
 /**
  * EvalItem 读路径归一化基准 Schema（读宽写严，兼容历史缺省或为 null 的可选字段）。
@@ -36,7 +43,7 @@ export const EvalItemReadSchema = z.object({
   globalVariables: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   response: optionalNullToUndefined(z.string()),
   responseTime: optionalNullToUndefined(PersistedDateSchema),
-  status: nullishToDefault(EvalItemStatusSchema, EvaluationStatusEnum.queuing),
+  status: EvalItemStatusReadSchema,
   retry: nullishToDefault(z.number(), DEFAULT_EVAL_ITEM_RETRY),
   finishTime: optionalNullToUndefined(PersistedDateSchema),
   accuracy: optionalNullToUndefined(z.number()),

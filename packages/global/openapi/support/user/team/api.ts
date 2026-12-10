@@ -1,6 +1,7 @@
 import z from 'zod';
 import { IssuedSessionCredentialsSchema } from '../../../../support/user/session/type';
 import { BoolSchema } from '../../../../common/zod';
+import { fallbackEnum, optionalFallbackEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { PermissionSchema } from '../../../../support/permission/controller';
 import {
@@ -74,7 +75,7 @@ const SearchMemberSchema = z
       example: 'https://example.com/avatar.png',
       description: '成员头像'
     }),
-    status: z.enum(TeamMemberStatusEnum).default(TeamMemberStatusEnum.active).meta({
+    status: fallbackEnum(TeamMemberStatusEnum, TeamMemberStatusEnum.active).meta({
       example: TeamMemberStatusEnum.active,
       description: '成员状态；历史数据缺失时按 active 返回'
     }),
@@ -220,7 +221,7 @@ export type UserSyncResponseType = z.infer<typeof UserSyncResponseSchema>;
 
 export const GetTeamListQuerySchema = z
   .object({
-    status: z.enum(TeamMemberStatusEnum).optional().meta({
+    status: optionalFallbackEnum(TeamMemberStatusEnum).meta({
       example: TeamMemberStatusEnum.active,
       description: '团队成员状态筛选；不传时返回当前用户加入的全部团队'
     })
@@ -266,11 +267,11 @@ export const TeamListItemSchema = z
       example: '68ad85a7463006c963799a07',
       description: '团队成员 ID'
     }),
-    role: z.enum(TeamMemberRoleEnum).nullish().meta({
+    role: optionalFallbackEnum(TeamMemberRoleEnum).nullable().meta({
       example: TeamMemberRoleEnum.owner,
       description: '团队成员角色；历史数据可能未设置该废弃字段'
     }),
-    status: z.enum(TeamMemberStatusEnum).meta({
+    status: fallbackEnum(TeamMemberStatusEnum, TeamMemberStatusEnum.leave).meta({
       example: TeamMemberStatusEnum.active,
       description: '团队成员状态'
     }),

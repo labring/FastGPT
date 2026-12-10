@@ -1,7 +1,8 @@
 import z from 'zod';
+import { fallbackEnum } from '../../../../common/zod/enum';
 import { I18nStringSchema } from '../../../../core/plugin/type';
 
-export const PluginDebugChannelStatusSchema = z.enum([
+export const PluginDebugChannelStatusSchema = fallbackEnum([
   'enabled',
   'connected',
   'disconnected',

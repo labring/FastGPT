@@ -7,6 +7,7 @@ import type {
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   NativeFullTextProviderSchema,
   SqlFullTextMetadataSchema
@@ -33,7 +34,9 @@ const CheckpointSchema = z.object({
   endId: ObjectIdSchema.nullable(),
   lastId: ObjectIdSchema.nullable(),
   scanned: z.number().int().nonnegative(),
-  stage: z.enum(['scan', 'validation']),
+  stage: strictEnum(['scan', 'validation'], {
+    reason: '系统迁移断点 stage 强校验，损坏断点不得静默回退到错误阶段'
+  }),
   validationEndId: ObjectIdSchema.nullable(),
   validationLastId: ObjectIdSchema.nullable(),
   validated: z.number().int().nonnegative()

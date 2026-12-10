@@ -5,6 +5,7 @@ import { AdminAuditEventEnum } from '../../../../support/user/audit/constants';
 import { createPaginationSchema } from '../../../api';
 import { LanguageSchema } from '../../../../common/i18n/type';
 import { DateSchema } from '../../../../common/zod';
+import { fallbackEnum, optionalFallbackEnum } from '../../../../common/zod/enum';
 import { AuditListResourcesSchema } from '../../../../support/user/audit/type';
 
 /* ============================================================================
@@ -24,7 +25,8 @@ const AdminAuditFilterBaseShape = {
       description: '按团队成员 ID 筛选'
     }),
   events: z
-    .array(z.enum(AdminAuditEventEnum))
+    .array(optionalFallbackEnum(AdminAuditEventEnum))
+    .transform((items) => items.filter((item): item is AdminAuditEventEnum => item !== undefined))
     .optional()
     .meta({
       example: [AdminAuditEventEnum.ADMIN_SWITCH_TEAM],
@@ -66,8 +68,6 @@ export const AdminAuditListBodySchema = createPaginationSchema(AdminAuditFilterS
   .meta({ description: '管理员审计日志筛选和分页参数' });
 export type AdminAuditListBodyType = z.infer<typeof AdminAuditListBodySchema>;
 
-const AdminAuditEventValues = [...Object.values(AdminAuditEventEnum), 'unknown'] as const;
-
 export const AdminAuditListItemSchema = z
   .object({
     _id: ObjectIdSchema.meta({
@@ -75,7 +75,7 @@ export const AdminAuditListItemSchema = z
       description: '操作日志 ID'
     }),
     sourceMember: SourceMemberSchema.meta({ description: '发起操作的管理员成员' }),
-    event: z.enum(AdminAuditEventValues).catch('unknown').meta({
+    event: fallbackEnum(AdminAuditEventEnum).meta({
       example: AdminAuditEventEnum.ADMIN_SWITCH_TEAM,
       description: '管理员操作事件类型；未识别的历史事件回退为 unknown'
     }),

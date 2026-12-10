@@ -1,5 +1,6 @@
 import { SessionLifecycleSchema } from '../../../../../support/user/session/type';
 import { z } from 'zod';
+import { strictEnum } from '../../../../../common/zod/enum';
 import { OAuthEnum } from '../../../../../support/user/constant';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import { UserSchema } from '../../../../../support/user/type';
@@ -394,7 +395,9 @@ export type SsoGetAuthorizationURLResponseType = z.infer<
 
 // ===== OAuth Login =====
 export const OauthLoginBodySchema = PublicAuthTrackRegisterParamsSchema.extend({
-  type: z.enum(OAuthEnum).meta({ description: 'OAuth 登录类型' }),
+  type: strictEnum(OAuthEnum, {
+    reason: 'OAuth 登录提供商鉴权写接口强校验'
+  }).meta({ description: 'OAuth 登录类型' }),
   callbackUrl: ExternalAuthStringSchema.meta({ description: '回调 URL' }),
   props: z
     .record(ExternalAuthStringSchema, ExternalAuthStringSchema)

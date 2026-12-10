@@ -1,10 +1,15 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { SourceMemberSchema } from '../../../../../support/user/type';
-import { AuditEventEnum, TeamAuditEventList } from '../../../../../support/user/audit/constants';
+import {
+  AuditEventEnum,
+  TeamAuditEventList,
+  type TeamAuditEvent
+} from '../../../../../support/user/audit/constants';
 import { createPaginationSchema } from '../../../../api';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import { DateSchema } from '../../../../../common/zod';
+import { fallbackEnum, optionalFallbackEnum } from '../../../../../common/zod/enum';
 import { AuditListResourcesSchema } from '../../../../../support/user/audit/type';
 
 /* ============================================================================
@@ -33,7 +38,8 @@ export const AuditFilterSchema = z
         description: '按团队成员 ID 筛选'
       }),
     events: z
-      .array(z.enum(TeamAuditEventList))
+      .array(optionalFallbackEnum(TeamAuditEventList))
+      .transform((items) => items.filter((item): item is TeamAuditEvent => item !== undefined))
       .optional()
       .meta({
         example: [AuditEventEnum.UPDATE_APP_INFO],
@@ -71,16 +77,13 @@ export const AuditListItemSchema = z
     sourceMember: SourceMemberSchema.meta({
       description: '发起操作的团队成员或系统操作者'
     }),
-    scope: z.enum(['member', 'system']).optional().meta({
+    scope: optionalFallbackEnum(['member', 'system']).meta({
       description: '审计操作来源作用域；system 表示由系统自动触发（如外部成员同步）'
     }),
-    event: z
-      .enum([...TeamAuditEventList, 'unknown'] as const)
-      .catch('unknown')
-      .meta({
-        example: AuditEventEnum.UPDATE_APP_INFO,
-        description: '操作事件类型；未识别的历史事件回退为 unknown'
-      }),
+    event: fallbackEnum(TeamAuditEventList).meta({
+      example: AuditEventEnum.UPDATE_APP_INFO,
+      description: '操作事件类型；未识别的历史事件回退为 unknown'
+    }),
     timestamp: z.coerce.date().meta({
       example: '2026-01-02T00:00:00.000Z',
       description: '操作发生时间'

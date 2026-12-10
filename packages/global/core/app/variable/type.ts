@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { VariableInputEnum } from '../../workflow/constants';
 import { InputComponentPropsTypeSchema } from '../../workflow/type/io';
 import { AppFileSelectConfigTypeSchema } from '../type/config.schema';
@@ -10,7 +11,9 @@ import { AppFileSelectConfigTypeSchema } from '../type/config.schema';
 export const VariableItemTypeSchema = AppFileSelectConfigTypeSchema.extend(
   InputComponentPropsTypeSchema.shape
 ).extend({
-  type: z.enum(VariableInputEnum).meta({
+  type: strictEnum(VariableInputEnum, {
+    reason: '应用全局变量输入组件类型写配置与校验契约强校验'
+  }).meta({
     description: '变量输入组件类型'
   }),
   description: z.string().meta({

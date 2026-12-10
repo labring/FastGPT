@@ -1,6 +1,7 @@
-import z from 'zod';
+import type z from 'zod';
+import { fallbackEnum } from '../../../../../common/zod/enum';
 
-export const AiChatQuoteRoleSchema = z.enum(['user', 'system']);
+export const AiChatQuoteRoleSchema = fallbackEnum(['user', 'system'], 'user');
 export type AiChatQuoteRoleType = z.infer<typeof AiChatQuoteRoleSchema>;
 
 /** AI 对话知识库引用的默认角色：放进 user 消息以保持前缀缓存稳定。 */

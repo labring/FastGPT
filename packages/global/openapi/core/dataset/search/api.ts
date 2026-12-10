@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import {
   DatasetSearchParamsSchema,
   DatasetSearchResultSchema
@@ -13,10 +14,14 @@ import {
  * ============================================================================ */
 // 账单用途属于 HTTP 应用层，只映射服务端固定名称，不进入检索领域参数。
 export const SearchDatasetBodySchema = DatasetSearchParamsSchema.extend({
-  usageScene: z.enum(['search', 'searchTest']).default('search').meta({
-    description: '账单用途：search 显示知识库搜索，searchTest 显示搜索测试；不影响检索和权限',
-    example: 'search'
+  usageScene: strictEnum(['search', 'searchTest'], {
+    reason: '公开检索 API 账单用途强校验，拒绝未知场景值'
   })
+    .default('search')
+    .meta({
+      description: '账单用途：search 显示知识库搜索，searchTest 显示搜索测试；不影响检索和权限',
+      example: 'search'
+    })
 }).meta({ description: '结构化多知识库检索参数；身份由 Authorization API Key 或登录态解析' });
 export type SearchDatasetBody = z.input<typeof SearchDatasetBodySchema>;
 

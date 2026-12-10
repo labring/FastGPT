@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import { SessionLifecycleSchema } from '../../../../../support/user/session/type';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { ApiKeyTypeEnum } from '../../../../../support/openapi/constants';
@@ -48,10 +49,13 @@ export const WhoamiTeamSchema = z.object({
     example: '68ad85a7463006c963799a07',
     description: '团队成员 ID'
   }),
-  role: z.enum(TeamMemberRoleEnum).nullable().meta({
-    example: TeamMemberRoleEnum.owner,
-    description: '团队成员角色（历史兼容字段，owner 表示所有者，其他为 null）'
-  })
+  role: optionalFallbackEnum(TeamMemberRoleEnum)
+    .nullable()
+    .transform((val) => val ?? null)
+    .meta({
+      example: TeamMemberRoleEnum.owner,
+      description: '团队成员角色（历史兼容字段，owner 表示所有者，其他为 null）'
+    })
 });
 export type WhoamiTeamType = z.infer<typeof WhoamiTeamSchema>;
 

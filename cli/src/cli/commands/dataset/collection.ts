@@ -3,7 +3,7 @@ import {
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { CollectionListSortByEnum } from '@fastgpt/global/openapi/core/dataset/collection/api';
-import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { CliArgumentError } from '../../../shared/errors';
 import {
   parseIdListOption,
@@ -104,7 +104,9 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
             : undefined;
         const sortOrder =
           typeof options.sortOrder === 'string'
-            ? z.enum(['asc', 'desc']).parse(options.sortOrder)
+            ? strictEnum(['asc', 'desc'], {
+                reason: 'CLI 命令行 --sort-order 参数强校验'
+              }).parse(options.sortOrder)
             : undefined;
 
         return container.datasetCollectionService.list({
@@ -227,11 +229,12 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
           throw new CliArgumentError('Collection --name is required.');
         }
 
-        const colType = z
-          .enum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual])
-          .parse(
-            typeof options.type === 'string' ? options.type : DatasetCollectionTypeEnum.virtual
-          );
+        const colType = strictEnum(
+          [DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual],
+          { reason: 'CLI 创建集合类型写参数强校验' }
+        ).parse(
+          typeof options.type === 'string' ? options.type : DatasetCollectionTypeEnum.virtual
+        );
 
         return container.datasetCollectionService.create({
           client: activeClient,
@@ -356,7 +359,9 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? strictEnum(DatasetCollectionDataProcessModeEnum, {
+                reason: 'CLI 命令行 --training-type 写参数强校验'
+              }).parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createText({
@@ -449,7 +454,9 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? strictEnum(DatasetCollectionDataProcessModeEnum, {
+                reason: 'CLI 命令行 --training-type 写参数强校验'
+              }).parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createLink({
@@ -541,7 +548,9 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
         const file = await container.fileIo.readBinaryFile(filePath);
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? strictEnum(DatasetCollectionDataProcessModeEnum, {
+                reason: 'CLI 命令行 --training-type 写参数强校验'
+              }).parse(options.trainingType)
             : undefined;
 
         const input = {

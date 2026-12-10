@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum, strictEnum } from '../zod/enum';
 import {
   DatasetIndexScaleValues,
   DatasetSearchModeFilterValues,
@@ -61,20 +62,20 @@ export type OpsPerfEventStageTiming = z.infer<typeof OpsPerfEventStageTimingSche
 /* ==================== Domain 1: dataset.search ==================== */
 
 export const DatasetSearchDimsSchema = z.object({
-  searchMode: z
-    .enum(DatasetSearchModeFilterValues)
-    .catch('unknown')
-    .meta({ description: '知识库检索模式', example: 'mixedRecall' }),
-  indexScale: z
-    .enum(DatasetIndexScaleValues)
-    .catch('unknown')
-    .meta({ description: '覆盖知识库总索引行数分桶', example: 'l_500k' }),
+  searchMode: fallbackEnum(DatasetSearchModeFilterValues, 'unknown').meta({
+    description: '知识库检索模式',
+    example: 'mixedRecall'
+  }),
+  indexScale: fallbackEnum(DatasetIndexScaleValues, 'unknown').meta({
+    description: '覆盖知识库总索引行数分桶',
+    example: 'l_500k'
+  }),
   usingReRank: z.boolean().meta({ description: '本次检索是否启用了结果重排', example: true }),
   usingExtension: z.boolean().meta({ description: '本次检索是否启用了问题优化', example: false }),
-  searchEngine: z
-    .enum(SearchEngineMetricValues)
-    .catch('unknown')
-    .meta({ description: '执行检索时的检索引擎类型', example: 'pg' })
+  searchEngine: fallbackEnum(SearchEngineMetricValues, 'unknown').meta({
+    description: '执行检索时的检索引擎类型',
+    example: 'pg'
+  })
 });
 export type DatasetSearchDims = z.infer<typeof DatasetSearchDimsSchema>;
 
@@ -343,7 +344,7 @@ export const DatasetQueryExtensionEventDetailSchema = z.object({
 
 const OpsPerfBucketBaseSchema = z.object({
   schemaVersion: z.number().int().default(1),
-  granularity: z.enum(OpsPerfGranularityValues),
+  granularity: fallbackEnum(OpsPerfGranularityValues, '1h'),
   bucketTime: z.date(),
   expireAt: z.date(),
   dimKey: z.string(),
@@ -383,9 +384,12 @@ const OpsPerfEventBaseSchema = z.object({
   schemaVersion: z.number().int().default(1),
   createTime: z.date(),
   expireAt: z.date(),
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional(),
+  reason: fallbackEnum(OpsPerfEventReasonValues, 'sample'),
+  status: fallbackEnum(OpsPerfEventStatusValues, 'degraded'),
+  errorCode: strictEnum(OpsPerfErrorCodeValues, {
+    reason:
+      '单点事件错误码白名单强校验，防止原始异常正文泄漏；库读取由 OpsPerfEventDomainReadSchema 回退'
+  }).optional(),
   teamId: z.string().optional(),
   resourceIds: z.array(z.string()).default([]),
   totalMs: z.number().nonnegative()

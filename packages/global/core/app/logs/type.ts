@@ -4,9 +4,12 @@ import { ObjectIdSchema } from '../../../common/type/mongo';
 import { AppLogKeysEnum } from './constants';
 import z from 'zod';
 import { BoolSchema, NumSchema } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 
 export const AppLogKeysSchema = z.object({
-  key: z.enum(AppLogKeysEnum).meta({
+  key: strictEnum(AppLogKeysEnum, {
+    reason: '应用日志列配置写契约强校验；历史读取由 normalizeAppLogKeys 逐项 safeParse 过滤'
+  }).meta({
     example: AppLogKeysEnum.SOURCE,
     description: '日志列标识，对应导出和列表中可展示的日志字段'
   }),

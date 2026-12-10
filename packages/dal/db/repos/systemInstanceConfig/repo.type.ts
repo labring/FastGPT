@@ -8,6 +8,7 @@ import {
   type SystemInstanceConfigScopeKey
 } from '@fastgpt/global/common/system/config/schema';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbSession } from '../../types';
 
@@ -16,10 +17,10 @@ export const SYSTEM_INSTANCE_ID_DOC_ID = '000000000000000000000001';
 /** 并发首建 `license` 作用域的固定 24-hex 竞争主键。 */
 export const SYSTEM_LICENSE_DOC_ID = '000000000000000000000002';
 
-/** 持久化读路径仅适配历史可空/宽松长度字段，复用公共 `actor` 枚举单一事实源。 */
+/** 持久化读路径兼容历史可空字段与未来新增 actor 值（未知操作者降级为 system）。 */
 export const SystemInstanceConfigUpdatedByReadSchema = z.object({
   userId: optionalNullToUndefined(z.string()),
-  actor: SystemInstanceConfigUpdatedBySchema.shape.actor,
+  actor: fallbackEnum(['admin', 'migration', 'system'], 'system'),
   username: optionalNullToUndefined(z.string())
 });
 export type SystemInstanceConfigUpdatedByDTO = z.infer<
@@ -153,7 +154,9 @@ export type UpdateDomainByRevisionCasWriteInput = z.input<
 export const UpsertDomainOverridesWriteSchema = z.object({
   fixedId: SystemInstanceConfigWriteIdSchema.optional(),
   domain: SystemInstanceConfigScopeKeySchema,
-  mode: z.enum(['replace', 'patch']).default('replace'),
+  mode: strictEnum(['replace', 'patch'], {
+    reason: 'DAL 覆盖写入模式契约强校验'
+  }).default('replace'),
   overrides: OverridesRecordSchema.optional(),
   patchEntries: PatchOverridesRecordSchema.optional(),
   unsetOverrideKeys: z.array(OverrideDotPathKeySchema).optional(),
