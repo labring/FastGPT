@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "미심사 콘텐츠 통과",
   "moderation.exception_block": "미심사 콘텐츠 차단",
   "moderation.exception_block_desc": "심사 서비스 장애 시 앱을 사용할 수 없게 되므로 신중하게 선택해 주세요",
+  "moderation.unknown_action_keep_current": "알 수 없음 (현재 설정 유지)",
   "moderation.configure_params_first": "먼저 플러그인 설정을 완료해 주세요",
   "moderation.enable": "활성화",
   "moderation.in_use": "사용 중",

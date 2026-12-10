@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "Pass Unmoderated Content",
   "moderation.exception_block": "Block Unmoderated Content",
   "moderation.exception_block_desc": "Apps will become unavailable if the moderation service fails. Proceed with caution.",
+  "moderation.unknown_action_keep_current": "Unknown (keep current configuration)",
   "moderation.configure_params_first": "Please complete plugin configuration first",
   "moderation.enable": "Enable",
   "moderation.in_use": "In Use",

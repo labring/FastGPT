@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { ChatIdSchema } from '../../chat/schema';
 import {
   DEFAULT_MODERATION_STREAM_INTERVAL,
@@ -80,7 +81,39 @@ export const AdminModerationPluginItemSchema = z.object({
 });
 export type AdminModerationPluginItemType = z.infer<typeof AdminModerationPluginItemSchema>;
 
-/** 全局内容审核策略 Schema */
+/** 内容审核裁决合法值列表（写路径与 Mongoose 持久化共用单一事实源） */
+export const ModerationVerdictValues = ['pass', 'suspected', 'block', 'error'] as const;
+
+/** 内容审核记录写路径严格枚举（拒绝非法值持久化） */
+export const ModerationStageWriteSchema = strictEnum(ModerationStageEnum, {
+  reason: '内容审核记录写路径强校验，禁止写入非法审核环节'
+});
+export const ModerationVerdictWriteSchema = strictEnum(ModerationVerdictValues, {
+  reason: '内容审核记录写路径强校验，禁止写入非法裁决结果'
+});
+export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
+  reason: '内容审核记录写路径强校验，禁止写入非法执行动作'
+});
+
+const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
+const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
+const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
+const ModerationRiskActionWriteSchema = strictEnum(ModerationRiskActionEnum, {
+  reason: '全局内容审核策略写路径入参，非法疑似风险处理方式必须拒绝并返回 400'
+});
+const ModerationExceptionActionWriteSchema = strictEnum(ModerationExceptionActionEnum, {
+  reason: '全局内容审核策略写路径入参，非法服务异常处理方式必须拒绝并返回 400'
+});
+// 缺省沿用 DefaultSystemModerationPolicy 默认值；显式存在未知动作时在读契约中保持为 'unknown'，
+// 避免在管理端伪装成具体选项并在保存时改写持久化原值，运行时由 checker 按 fail-closed 保守处理。
+const ModerationRiskActionReadSchema = fallbackEnum(ModerationRiskActionEnum).default(
+  ModerationRiskActionEnum.blockAndLog
+);
+const ModerationExceptionActionReadSchema = fallbackEnum(ModerationExceptionActionEnum).default(
+  ModerationExceptionActionEnum.pass
+);
+
+/** 全局内容审核策略完整契约（含默认动作与严格枚举） */
 export const SystemModerationPolicySchema = z.object({
   /** 是否开启内容审核 */
   enabled: BoolSchema.default(false).meta({ description: '是否开启内容审核' }),
@@ -97,17 +130,44 @@ export const SystemModerationPolicySchema = z.object({
     streamInterval: IntSchema.min(1)
       .default(DEFAULT_MODERATION_STREAM_INTERVAL)
       .meta({ description: '流式审核间隔（字符/次）' }),
-    suspectedRiskAction: z
-      .enum([ModerationRiskActionEnum.blockAndLog, ModerationRiskActionEnum.passAndLog])
-      .default(ModerationRiskActionEnum.blockAndLog)
-      .meta({ description: '疑似风险处理方式' }),
-    serviceExceptionAction: z
-      .enum([ModerationExceptionActionEnum.pass, ModerationExceptionActionEnum.block])
-      .default(ModerationExceptionActionEnum.pass)
-      .meta({ description: '服务异常处理方式' })
+    suspectedRiskAction: ModerationRiskActionWriteSchema.default(
+      ModerationRiskActionEnum.blockAndLog
+    ).meta({ description: '疑似风险处理方式' }),
+    serviceExceptionAction: ModerationExceptionActionWriteSchema.default(
+      ModerationExceptionActionEnum.pass
+    ).meta({ description: '服务异常处理方式' })
   })
 });
 export type SystemModerationPolicyType = z.infer<typeof SystemModerationPolicySchema>;
+
+/**
+ * 全局内容审核策略写路径 Schema（供 POST 入参与写入边界校验）。
+ * 动作字段省略时保留数据库持久化原值（含滚动升级中的未知动作）；显式传入时严格校验并拒绝非法值。
+ */
+export const SystemModerationPolicyUpdateSchema = SystemModerationPolicySchema.extend({
+  strategy: SystemModerationPolicySchema.shape.strategy.extend({
+    suspectedRiskAction: ModerationRiskActionWriteSchema.optional().meta({
+      description: '疑似风险处理方式；省略时保留当前持久化值'
+    }),
+    serviceExceptionAction: ModerationExceptionActionWriteSchema.optional().meta({
+      description: '服务异常处理方式；省略时保留当前持久化值'
+    })
+  })
+});
+export type SystemModerationPolicyUpdateType = z.infer<typeof SystemModerationPolicyUpdateSchema>;
+
+/** 全局内容审核策略读路径 Schema（显式未知动作保持为 'unknown'，缺省沿用默认值并保留其余有效字段） */
+export const SystemModerationPolicyReadSchema = SystemModerationPolicySchema.extend({
+  strategy: SystemModerationPolicySchema.shape.strategy.extend({
+    suspectedRiskAction: ModerationRiskActionReadSchema.meta({
+      description: '疑似风险处理方式'
+    }),
+    serviceExceptionAction: ModerationExceptionActionReadSchema.meta({
+      description: '服务异常处理方式'
+    })
+  })
+});
+export type SystemModerationPolicyReadType = z.infer<typeof SystemModerationPolicyReadSchema>;
 
 export const DefaultSystemModerationPolicy: SystemModerationPolicyType = {
   enabled: false,
@@ -139,7 +199,7 @@ export const ModerationRecordSchema = z.object({
   requestId: z.string().optional().meta({ description: '全局请求追踪 ID' }),
 
   // 1. 审核环节与上下文
-  stage: z.nativeEnum(ModerationStageEnum).meta({
+  stage: ModerationStageReadSchema.meta({
     description: '审核环节：信息接入平台 | 信息进入模型 | 输出检查'
   }),
   nodeId: z.string().optional().meta({ description: '触发节点 ID' }),
@@ -152,7 +212,7 @@ export const ModerationRecordSchema = z.object({
   content: z.string().meta({ description: '送审的文本内容（供管理端审计调取）' }),
   pluginId: z.string().optional().meta({ description: '调用的审查插件 ID' }),
   provider: z.string().optional().meta({ description: '审查服务提供商' }),
-  verdict: z.enum(['pass', 'suspected', 'block', 'error']).meta({ description: '裁决结果' }),
+  verdict: ModerationVerdictReadSchema.meta({ description: '裁决结果' }),
   keywords: z.array(z.string()).default([]).meta({ description: '命中的敏感词' }),
   hits: z
     .array(
@@ -167,7 +227,7 @@ export const ModerationRecordSchema = z.object({
   errorMessage: z.string().optional(),
 
   // 3. 平台最终采取的执行策略与动作
-  actionTaken: z.nativeEnum(ModerationActionEnum).meta({
+  actionTaken: ModerationActionReadSchema.meta({
     description: '实际执行动作：直接放行 (pass) | 拦截阻断 (block) | 替换脱敏文本 (replace)'
   }),
 
@@ -180,12 +240,12 @@ export type ModerationRecordType = z.infer<typeof ModerationRecordSchema>;
  * 工作流节点运行详情中的内容审核拦截记录 Schema（仅对应用写权限用户可见）
  */
 export const NodeModerationRecordSchema = z.object({
-  stage: z.nativeEnum(ModerationStageEnum).meta({
+  stage: ModerationStageReadSchema.meta({
     description: '审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)'
   }),
   targetField: z.string().optional().meta({ description: '具体被审字段' }),
-  verdict: z.enum(['pass', 'suspected', 'block', 'error']).meta({ description: '裁决结果' }),
-  actionTaken: z.nativeEnum(ModerationActionEnum).meta({ description: '执行动作' }),
+  verdict: ModerationVerdictReadSchema.meta({ description: '裁决结果' }),
+  actionTaken: ModerationActionReadSchema.meta({ description: '执行动作' }),
   hits: z
     .array(
       z.object({
@@ -223,7 +283,7 @@ export type CheckContentByPolicyParams = {
   /** 具体被审字段 */
   targetField?: string;
   /** 全局审核策略（可选；若未传入则自动读取最新配置） */
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   /** 违规时的实际执行动作（默认 block；当上层将违规内容替换为脱敏文本时传 replace） */
   actionOnBlock?: ModerationActionEnum.block | ModerationActionEnum.replace;
   /** 流式窗口上下文关联 ID（流式审查复用同一 sessionId） */

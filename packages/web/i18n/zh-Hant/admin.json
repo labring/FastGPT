@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "放行未審核內容",
   "moderation.exception_block": "攔截未審核內容",
   "moderation.exception_block_desc": "審核服務故障時，應用程式將不可用，請謹慎選擇",
+  "moderation.unknown_action_keep_current": "未知（保留目前設定）",
   "moderation.configure_params_first": "請先完成外掛程式設定",
   "moderation.enable": "啟用",
   "moderation.in_use": "使用中",

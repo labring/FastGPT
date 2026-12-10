@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "السماح بالمحتوى غير المفحوص",
   "moderation.exception_block": "حظر المحتوى غير المفحوص",
   "moderation.exception_block_desc": "ستصبح التطبيقات غير متاحة إذا فشلت خدمة إدارة المحتوى. تابع بحذر.",
+  "moderation.unknown_action_keep_current": "غير معروف (الاحتفاظ بالإعداد الحالي)",
   "moderation.configure_params_first": "يُرجى إكمال إعدادات الملحق أولًا",
   "moderation.enable": "تفعيل",
   "moderation.in_use": "قيد الاستخدام",

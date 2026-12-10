@@ -1,7 +1,7 @@
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import type { SystemModerationPolicyType } from '@fastgpt/global/core/plugin/moderation/type';
+import type { SystemModerationPolicyReadType } from '@fastgpt/global/core/plugin/moderation/type';
 import { addAuditLogs, type AuditLogInput } from '../../../support/user/audit/util';
 import { getLogger, LogCategories } from '../../../common/logger';
 import {
@@ -79,8 +79,8 @@ export const hasModerationPolicyConfigChanged = ({
   prevPolicy,
   nextPolicy
 }: {
-  prevPolicy: SystemModerationPolicyType;
-  nextPolicy: SystemModerationPolicyType;
+  prevPolicy: SystemModerationPolicyReadType;
+  nextPolicy: SystemModerationPolicyReadType;
 }): boolean =>
   prevPolicy.hooks.userInput !== nextPolicy.hooks.userInput ||
   prevPolicy.hooks.modelInput !== nextPolicy.hooks.modelInput ||
@@ -103,7 +103,7 @@ export const recordModerationPolicyAudit = async ({
 }: {
   operator?: ModerationAuditOperator;
   snapshot?: ModerationPolicyAuditSnapshot;
-  nextPolicy: SystemModerationPolicyType;
+  nextPolicy: SystemModerationPolicyReadType;
   lang?: `${LangEnum}`;
 }): Promise<void> => {
   if (!isValidAuditOperator(operator) || !snapshot) return;

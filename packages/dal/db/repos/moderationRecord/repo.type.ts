@@ -1,7 +1,12 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { ModerationRecordSchema } from '@fastgpt/global/core/plugin/moderation/type';
+import {
+  ModerationActionWriteSchema,
+  ModerationRecordSchema,
+  ModerationStageWriteSchema,
+  ModerationVerdictWriteSchema
+} from '@fastgpt/global/core/plugin/moderation/type';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
@@ -58,9 +63,12 @@ export const ModerationRecordDomainReadSchema = z.object({
 });
 export type ModerationRecordDomainDTO = z.infer<typeof ModerationRecordDomainReadSchema>;
 
-/** 严格写契约直接从共享 `ModerationRecordSchema` 派生，仅覆盖 `_id`、有限数值与时间持久化差异。 */
+/** 严格写契约从共享 `ModerationRecordSchema` 派生，收紧枚举为严格写校验并覆盖 `_id`、有限数值与时间持久化差异。 */
 export const CreateModerationRecordWriteSchema = ModerationRecordSchema.extend({
   _id: EntityIdStringSchema.optional(),
+  stage: ModerationStageWriteSchema,
+  verdict: ModerationVerdictWriteSchema,
+  actionTaken: ModerationActionWriteSchema,
   duration: z.number().finite().optional(),
   createTime: PersistedDateSchema.optional()
 });

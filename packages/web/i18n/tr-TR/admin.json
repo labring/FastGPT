@@ -1193,6 +1193,7 @@
   "moderation.exception_pass": "Denetlenmemiş içeriği geçir",
   "moderation.exception_block": "Denetlenmemiş içeriği engelle",
   "moderation.exception_block_desc": "Denetim servisi arızalandığında uygulama kullanılamaz hale gelir, lütfen dikkatli seç",
+  "moderation.unknown_action_keep_current": "Bilinmiyor (mevcut yapılandırmayı koru)",
   "moderation.configure_params_first": "Lütfen önce eklenti yapılandırmasını tamamla",
   "moderation.enable": "Etkinleştir",
   "moderation.in_use": "Kullanımda",
