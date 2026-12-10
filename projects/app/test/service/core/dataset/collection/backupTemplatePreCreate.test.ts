@@ -6,7 +6,9 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import type { DatasetImportTable } from '@fastgpt/service/core/dataset/read';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { serviceEnv } from '@fastgpt/service/env';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
@@ -67,13 +69,17 @@ const buildBackupCsv = (rows: { q: string; a?: string; index?: string }[]) => {
 
 const createDataset = async () => {
   const user = await getRootUser();
-  const dataset = await MongoDataset.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    name: 'backup pre create',
-    agentModelId: getModelTestDefaults().llm!.modelId,
-    vectorModelId: embeddingModel.modelId
-  });
+  const dataset = DatasetSchema.parse(
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'backup pre create',
+        agentModelId: getModelTestDefaults().llm!.modelId,
+        vectorModelId: embeddingModel.modelId
+      }
+    })
+  );
   return { user, dataset };
 };
 

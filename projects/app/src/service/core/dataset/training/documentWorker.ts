@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   datasetTrainingMQService,
   type DatasetTrainingJobData
@@ -21,7 +23,7 @@ import {
 import { getLLMMaxChunkSize, getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionSchemaType,
-  DatasetSchemaType
+  DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
 import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -43,7 +45,6 @@ import { getRunnableDatasetIndexMatch } from '@fastgpt/service/core/dataset/data
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import {
@@ -124,11 +125,11 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   if (!collection?.training) return;
 
   const scope = getWorkScope(collection);
-  const dataset = await MongoDataset.exists({
-    _id: collection.datasetId,
-    teamId: collection.teamId,
-    deleteTime: null
-  }).read('primary');
+  const dataset = await injectRepo(DatasetRepoToken).existsActive({
+    id: String(collection.datasetId),
+    teamId: String(collection.teamId),
+    useReadReplica: false
+  });
   if (!dataset) return;
 
   const hasRunnableWork = async (
@@ -225,7 +226,7 @@ function onTrainingCompleted(job: Job<DatasetTrainingJobData>) {
 
 type DocumentTrainingContext = {
   collection: DatasetCollectionSchemaType;
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   scope: ReturnType<typeof getWorkScope>;
   ownership: DatasetTrainingRun;
   teamId: string;
@@ -242,13 +243,12 @@ async function processDatasetTraining(collectionId: string) {
   if (!collection?.training) return;
 
   try {
-    const dataset = await MongoDataset.findOne({
-      _id: collection.datasetId,
-      teamId: collection.teamId,
-      deleteTime: null
-    })
-      .read('primary')
-      .lean();
+    const dataset = await injectRepo(DatasetRepoToken).findById({
+      id: String(collection.datasetId),
+      teamId: String(collection.teamId),
+      activeOnly: true,
+      useReadReplica: false
+    });
     if (!dataset) return;
 
     const context: DocumentTrainingContext = {

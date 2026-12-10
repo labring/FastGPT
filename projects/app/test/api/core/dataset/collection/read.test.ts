@@ -11,7 +11,8 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -32,12 +33,14 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
 }));
 
 const createCollection = async ({ teamId, tmbId }: { teamId: string; tmbId: string }) => {
-  const dataset = await MongoDataset.create({
-    name: 'read-source',
-    teamId,
-    tmbId,
-    vectorModel: 'test',
-    agentModel: 'test'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'read-source',
+      teamId: String(teamId),
+      tmbId: String(tmbId),
+      vectorModel: 'test',
+      agentModel: 'test'
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'file',

@@ -43,7 +43,7 @@ import {
   assertPgFullTextCapability
 } from '@fastgpt/service/common/vectorDB/pg/fullText';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -331,12 +331,14 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect((await snapshot()).map((row) => row.id)).toEqual(healthy.insertIds);
 
       // 恢复知识库模型配置后重试，必须由迁移自身调用模型并补齐整行。
-      await MongoDataset.create({
-        _id: datasetId,
-        teamId,
-        tmbId: new Types.ObjectId(),
-        name: 'Migration PG vector repair',
-        vectorModel: 'text-embedding-ada-002'
+      await injectRepo(DatasetRepoToken).create({
+        data: {
+          _id: datasetId,
+          teamId,
+          tmbId: new Types.ObjectId().toHexString(),
+          name: 'Migration PG vector repair',
+          vectorModel: 'text-embedding-ada-002'
+        }
       });
       expect(await stateRepo.resetFailed({ migrationId: '20261110_migrate_sql_fulltext' })).toBe(
         true

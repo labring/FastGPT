@@ -23,8 +23,8 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  mongoDatasetFind: vi.fn(),
-  mongoDatasetFindOne: vi.fn(),
+  listActiveDatasetsByIds: vi.fn(),
+  findDatasetById: vi.fn(),
   authDatasetByTmbId: vi.fn(),
   assertAuthModels: vi.fn(),
   getAuthorizedModelIds: vi.fn(),
@@ -37,16 +37,19 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
   getTeamModelHandle: mocks.getSystemModelHandle
 }));
 
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/core/dataset/schema')>();
-  return {
-    ...actual,
-    MongoDataset: {
-      ...actual.MongoDataset,
-      find: mocks.mongoDatasetFind,
-      findOne: mocks.mongoDatasetFindOne
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      listActiveByIds: mocks.listActiveDatasetsByIds,
+      findById: mocks.findDatasetById
     }
-  };
+  });
 });
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -86,10 +89,6 @@ const runWithResourceContext = async <T>(
     fn
   );
 
-const createFindResult = (documents: unknown = []) => ({
-  lean: vi.fn().mockResolvedValue(documents)
-});
-
 describe('WorkflowResourceError', () => {
   it('preserves the error name, message and optional display message', () => {
     const error = new WorkflowResourceError('resource missing', '资源不存在');
@@ -123,10 +122,11 @@ describe('workflow resource context', () => {
     mocks.authDatasetByTmbId.mockImplementation(async ({ datasetId }) => ({
       dataset: { _id: datasetId }
     }));
-    mocks.mongoDatasetFind.mockImplementation(({ _id, teamId }) =>
-      createFindResult(_id.$in.map((id: string) => ({ _id: id, teamId })))
+    mocks.listActiveDatasetsByIds.mockImplementation(
+      async ({ ids, teamId }: { ids: readonly string[]; teamId?: string }) =>
+        ids.map((id) => ({ _id: id, teamId }))
     );
-    mocks.mongoDatasetFindOne.mockReturnValue(createFindResult({ _id: 'dataset-2' }));
+    mocks.findDatasetById.mockResolvedValue({ _id: 'dataset-2' });
     mocks.assertAuthModels.mockResolvedValue({ handle: {}, models: [] });
     mocks.getAuthorizedModelIds.mockResolvedValue(new Set(['default-llm', 'default-rerank']));
     mocks.getSystemModelHandle.mockResolvedValue({
@@ -162,8 +162,8 @@ describe('workflow resource context', () => {
     });
 
     // 验证入口纯内存初始化，不触发 DB 预查
-    expect(mocks.mongoDatasetFind).not.toHaveBeenCalled();
-    expect(mocks.mongoDatasetFindOne).not.toHaveBeenCalled();
+    expect(mocks.listActiveDatasetsByIds).not.toHaveBeenCalled();
+    expect(mocks.findDatasetById).not.toHaveBeenCalled();
 
     const childContext = await runWithResourceContext(rootContext, () =>
       createWorkflowResourceContext({
@@ -179,9 +179,8 @@ describe('workflow resource context', () => {
       loadWorkflowDatasetResource({ datasetId: 'dataset-2' })
     );
 
-    expect(mocks.mongoDatasetFind).toHaveBeenCalledWith({
-      _id: { $in: ['dataset-2'] },
-      deleteTime: null,
+    expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
+      ids: ['dataset-2'],
       teamId: 'child-team'
     });
   });
@@ -226,15 +225,14 @@ describe('workflow resource context', () => {
       teamId: 'current-team',
       isRoot: true
     });
-    mocks.mongoDatasetFind.mockReturnValueOnce(createFindResult([{ _id: 'local' }]));
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([{ _id: 'local' }]);
     await runWithResourceContext(context, () =>
       expect(
         loadWorkflowDatasetResource({ datasetId: 'local', datasetIds: ['local', 'foreign'] })
       ).rejects.toBe(DatasetErrEnum.unExist)
     );
-    expect(mocks.mongoDatasetFind).toHaveBeenCalledWith({
-      _id: { $in: ['local', 'foreign'] },
-      deleteTime: null,
+    expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
+      ids: ['local', 'foreign'],
       teamId: 'current-team'
     });
   });
@@ -491,9 +489,8 @@ describe('workflow resource context', () => {
 
       // 命中静态快照的知识库按 ID 直接读取，且因无 teamId 跳过团队限制。
       await loadWorkflowDatasetResource({ datasetId: 'dataset-2' });
-      expect(mocks.mongoDatasetFind).toHaveBeenCalledWith({
-        _id: { $in: ['dataset-2'] },
-        deleteTime: null
+      expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
+        ids: ['dataset-2']
       });
 
       // 工具集不按快照裁剪子工具。
@@ -532,7 +529,8 @@ describe('workflow resource context', () => {
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ datasetId: 'member' })
     );
-    expect(mocks.mongoDatasetFindOne).not.toHaveBeenCalled();
+    expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledExactlyOnceWith({ ids: ['snapshot'] });
+    expect(mocks.findDatasetById).not.toHaveBeenCalled();
   });
 
   it('rejects an unauthorized additional dataset before reading the snapshot entity', async () => {
@@ -549,7 +547,8 @@ describe('workflow resource context', () => {
         })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset)
     );
-    expect(mocks.mongoDatasetFindOne).not.toHaveBeenCalled();
+    expect(mocks.listActiveDatasetsByIds).not.toHaveBeenCalled();
+    expect(mocks.findDatasetById).not.toHaveBeenCalled();
   });
 
   it('propagates database failures instead of reporting a missing snapshot resource', async () => {
@@ -560,7 +559,7 @@ describe('workflow resource context', () => {
         { type: 'tool', id: 'tool' }
       ]
     });
-    mocks.mongoDatasetFind.mockReturnValueOnce({ lean: vi.fn().mockRejectedValue(error) });
+    mocks.listActiveDatasetsByIds.mockRejectedValueOnce(error);
     const appQuery = vi.spyOn(MongoApp, 'findOne').mockImplementationOnce(() => {
       throw error;
     });

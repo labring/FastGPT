@@ -12,6 +12,7 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
@@ -34,10 +35,20 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 const createPushContext = async () => {
   const fixture = await createDatasetCollectionFixture();
   const models = getModelTestDefaults();
-  await fixture.dataset.updateOne({
-    $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-  });
   const { root, scope } = fixture;
+  if (models.embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: models.embedding.modelId
+    });
+  }
+  if (models.llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: models.llm.modelId }
+    });
+  }
 
   const push = (
     q: string,

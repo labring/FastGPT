@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -23,7 +24,6 @@ import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { MongoApp } from '../../app/schema';
 import { getAppVersionById } from '../../app/version/controller';
-import { MongoDataset } from '../../dataset/schema';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
 
@@ -210,19 +210,13 @@ export const loadWorkflowDatasetResource = async ({
   );
   // 检索会消费整个列表，不能只核对首个快照实体而放过其余跨团队知识库。
   const snapshotIds = allDatasetIds.filter((id) => !uncheckedDatasetIds.includes(id));
-  const datasets = await (async () => {
-    if (snapshotIds.length === 0) return [];
-    try {
-      return await MongoDataset.find({
-        _id: { $in: snapshotIds },
-        deleteTime: null,
-        ...(context ? getSnapshotTeamFilter(context) : {})
-      }).lean();
-    } catch (error) {
-      if (!(error instanceof mongoose.Error.CastError)) throw error;
-      throw DatasetErrEnum.unExist;
-    }
-  })();
+  const datasets =
+    snapshotIds.length === 0
+      ? []
+      : await injectRepo(DatasetRepoToken).listActiveByIds({
+          ids: snapshotIds.map(String),
+          ...(context?.teamId ? { teamId: String(context.teamId) } : {})
+        });
   const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
   if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
   const firstIndex = uncheckedDatasetIds.indexOf(datasetId);

@@ -8,8 +8,9 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   authDatasetCollectionMove,
@@ -30,12 +31,14 @@ const fixture = async (enabled = true) => {
   const users = await getFakeUsers(1);
   const actor = users.members[0];
   const teamId = String(actor.teamId);
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId: users.owner.tmbId,
-    name: 'move-auth',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: enabled
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId: String(users.owner.tmbId),
+      name: 'move-auth',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: enabled
+    }
   });
   const datasetId = String(dataset._id);
   const grant = async (
@@ -231,20 +234,27 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('知识库继承父目录 ACL，关闭集合权限时沿用知识库 role，owner 正确降级', async () => {
     const { auth, move, datasetId, actor, teamId, owner, grant } = await fixture(false);
-    const parent = await MongoDataset.create({
-      teamId,
-      tmbId: owner.tmbId,
-      type: DatasetTypeEnum.folder,
-      name: 'parent'
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const parent = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: String(owner.tmbId),
+        type: DatasetTypeEnum.folder,
+        name: 'parent'
+      }
     });
-    await MongoDataset.updateOne(
-      { _id: datasetId },
-      { parentId: parent._id, inheritPermission: true }
-    );
+    await datasetRepo.moveById({
+      id: datasetId,
+      parentId: parent._id,
+      inheritPermission: true
+    });
     await grant(datasetId, 0, PerResourceTypeEnum.dataset);
     await grant(String(parent._id), ManageRoleVal, PerResourceTypeEnum.dataset);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).resolves.toBeDefined();
-    await MongoDataset.updateOne({ _id: datasetId }, { tmbId: actor.tmbId });
+    await datasetRepo.transferOwnerById({
+      id: datasetId,
+      newOwnerTmbId: String(actor.tmbId)
+    });
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).resolves.toBeDefined();
   });
   it('关闭态仍允许集合 owner 写入，其余成员只有 read 无法移动', async () => {
@@ -280,15 +290,15 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('托管模式下创建者身份不能旁路 collection ACL', async () => {
     const { auth, move, datasetId, actor, file, source, target, grant } = await fixture();
-    await MongoDataset.updateOne(
-      { _id: datasetId },
-      {
-        apiDatasetServer: {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: datasetId,
+      data: {
+        apiDatasetServerPatch: {
           apiServer: { baseUrl: 'https://example.com' },
           permissionSync: true
         }
       }
-    );
+    });
     // 全部由当前用户创建；源目录 manage、文件 read、目标目录只有 read
     await MongoDatasetCollection.updateMany({ datasetId }, { tmbId: actor.tmbId });
     await grant(String(source._id), ManageRoleVal);
@@ -302,15 +312,19 @@ describe('authDatasetCollectionMoves', () => {
   it('disableSuperAdmin 关闭 API 文件库移动鉴权里的团队 owner 旁路', async () => {
     setDisableApiDatasetSuperAdmin(true);
     const { auth, move, datasetId, owner } = await fixture();
-    await MongoDataset.updateOne(
-      { _id: datasetId },
-      {
-        apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } },
-        // 创建者身份仍算 dataset owner（见 assertDatasetPermission），这里把创建者换掉，
-        // 让团队 owner 只剩下「超管旁路」这一条路径
-        tmbId: new Types.ObjectId()
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    await datasetRepo.updateConfigById({
+      id: datasetId,
+      data: {
+        apiDatasetServerPatch: { apiServer: { baseUrl: 'https://example.com' } }
       }
-    );
+    });
+    // 创建者身份仍算 dataset owner（见 assertDatasetPermission），这里把创建者换掉，
+    // 让团队 owner 只剩下「超管旁路」这一条路径
+    await datasetRepo.transferOwnerById({
+      id: datasetId,
+      newOwnerTmbId: String(new Types.ObjectId())
+    });
 
     await expect(
       authDatasetCollectionMoves({ ...auth, req: { auth: owner } as any, moves: [move] })
@@ -319,7 +333,10 @@ describe('authDatasetCollectionMoves', () => {
   it('disableSuperAdmin 不影响普通知识库的团队 owner 旁路', async () => {
     setDisableApiDatasetSuperAdmin(true);
     const { auth, move, datasetId, owner } = await fixture();
-    await MongoDataset.updateOne({ _id: datasetId }, { tmbId: new Types.ObjectId() });
+    await injectRepo(DatasetRepoToken).transferOwnerById({
+      id: datasetId,
+      newOwnerTmbId: String(new Types.ObjectId())
+    });
 
     await expect(
       authDatasetCollectionMoves({ ...auth, req: { auth: owner } as any, moves: [move] })

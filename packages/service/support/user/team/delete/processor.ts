@@ -2,9 +2,9 @@ import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { MongoApp } from '../../../../core/app/schema';
-import { MongoDataset } from '../../../../core/dataset/schema';
 import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
 import { MongoOrgModel } from '../../../permission/org/orgSchema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
 import { MongoTeamMember } from '../teamMemberSchema';
@@ -87,7 +87,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
 
       const [remainingApps, remainingDatasets] = await Promise.all([
         MongoApp.countDocuments({ teamId }),
-        MongoDataset.countDocuments({ teamId })
+        injectRepo(DatasetRepoToken).count({ teamId: String(teamId) })
       ]);
       if (remainingApps > 0 || remainingDatasets > 0) {
         // App/Dataset worker 必须先完成，否则删除团队后 finalizer 无法再按 teamId 观察残留。

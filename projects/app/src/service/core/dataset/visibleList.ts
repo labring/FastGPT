@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   defaultSubtreeMaxDepth,
   defaultSubtreeMaxNodes,
@@ -5,8 +7,6 @@ import {
 } from '@fastgpt/global/common/parentFolder/subtree';
 import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
@@ -26,56 +26,43 @@ export const getDatasetFolderListScope = async ({
   teamId: string;
   currentFolderId: string | null;
 }): Promise<{ folders: DatasetFolderPathItem[]; folderIds: string[] }> => {
-  const teamObjectId = new Types.ObjectId(teamId);
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const normalizedTeamId = String(teamId);
   const loadFolders = async (ids?: string[]) =>
-    MongoDataset.find(
-      {
-        teamId: teamObjectId,
-        deleteTime: null,
-        type: DatasetTypeEnum.folder,
-        ...(ids ? { _id: { $in: ids } } : {})
-      },
-      '_id parentId type ancestorIds'
-    ).lean();
+    datasetRepo.listFolderHierarchyNodes({
+      teamId: normalizedTeamId,
+      ...(ids ? { ids } : {}),
+      activeOnly: true
+    });
 
   const currentFolder = currentFolderId
-    ? await MongoDataset.findOne({
-        _id: currentFolderId,
-        teamId: teamObjectId,
-        deleteTime: null,
-        type: DatasetTypeEnum.folder
+    ? await datasetRepo.findParentLinkById({
+        id: String(currentFolderId),
+        teamId: normalizedTeamId,
+        activeOnly: true,
+        folderOnly: true
       })
-        .select('_id parentId type')
-        .lean()
     : null;
   if (currentFolderId && !currentFolder) return { folders: [], folderIds: [] };
 
   const folderDocs = currentFolderId
     ? await (async () => {
         const [indexedDescendants, descendants] = await Promise.all([
-          MongoDataset.find(
-            {
-              teamId: teamObjectId,
-              deleteTime: null,
-              type: DatasetTypeEnum.folder,
-              ancestorIds: new Types.ObjectId(currentFolderId)
-            },
-            '_id'
-          ).lean(),
+          datasetRepo.listActiveDescendantFolderIdsByAncestor({
+            teamId: normalizedTeamId,
+            ancestorId: String(currentFolderId)
+          }),
           getDescendantFolderIds({
             rootIds: [currentFolderId],
             maxDepth: defaultSubtreeMaxDepth,
             maxNodes: defaultSubtreeMaxNodes,
             findChildFolders: async (parentIds) => {
-              const children = await MongoDataset.find(
-                {
-                  teamId: teamObjectId,
-                  deleteTime: null,
-                  type: DatasetTypeEnum.folder,
-                  parentId: { $in: parentIds }
-                },
-                '_id'
-              ).lean();
+              const children = await datasetRepo.listParentLinksByParent({
+                teamId: normalizedTeamId,
+                parentIds,
+                activeOnly: true,
+                folderOnly: true
+              });
               return children.map(({ _id }) => String(_id));
             }
           })
@@ -85,11 +72,7 @@ export const getDatasetFolderListScope = async ({
             `[getDatasetFolderListScope] parentId fallback traversal truncated: folderId=${currentFolderId}`
           );
         }
-        const ids = new Set([
-          currentFolderId,
-          ...indexedDescendants.map(({ _id }) => String(_id)),
-          ...descendants.ids
-        ]);
+        const ids = new Set([currentFolderId, ...indexedDescendants, ...descendants.ids]);
         return loadFolders([...ids]);
       })()
     : await loadFolders();
@@ -132,12 +115,9 @@ export const hasReadableDatasetFolderChild = async ({
   readableResourceIds: string[];
 }) => {
   if (folderIds.length === 0 || readableResourceIds.length === 0) return false;
-  return Boolean(
-    await MongoDataset.exists({
-      teamId,
-      deleteTime: null,
-      _id: { $in: readableResourceIds },
-      parentId: { $in: folderIds }
-    })
-  );
+  return injectRepo(DatasetRepoToken).hasActiveChildInFolders({
+    teamId: String(teamId),
+    folderIds: folderIds.map(String),
+    datasetIds: readableResourceIds.map(String)
+  });
 };

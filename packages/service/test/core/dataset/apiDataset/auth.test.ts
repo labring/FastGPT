@@ -10,9 +10,9 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   authApiFileImportChanges,
@@ -25,12 +25,14 @@ const fixture = async () => {
   const users = await getFakeUsers(1);
   const actor = users.members[0];
   const teamId = String(users.owner.teamId);
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId: users.owner.tmbId,
-    name: 'dataset',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId: String(users.owner.tmbId),
+      name: 'dataset',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: true
+    }
   });
   const datasetId = String(dataset._id);
   const acl = async (
@@ -171,12 +173,14 @@ describe('authApiFileImportChanges', () => {
 
   it('即使目标目录可写，也拒绝跨知识库落位', async () => {
     const { call, acl, teamId, owner } = await fixture();
-    const foreign = await MongoDataset.create({
-      teamId,
-      tmbId: owner.tmbId,
-      name: 'foreign',
-      type: DatasetTypeEnum.dataset,
-      collectionPermissionEnabled: true
+    const foreign = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: String(owner.tmbId),
+        name: 'foreign',
+        type: DatasetTypeEnum.dataset,
+        collectionPermissionEnabled: true
+      }
     });
     await acl(String(foreign._id), WriteRoleVal, PerResourceTypeEnum.dataset);
     const folder = await MongoDatasetCollection.create({

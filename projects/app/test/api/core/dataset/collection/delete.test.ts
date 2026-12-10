@@ -11,7 +11,8 @@ import {
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { buildApiFileRecords, toApiFileDirId } from '@fastgpt/service/core/dataset/apiDataset/tree';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   insertResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -39,13 +40,15 @@ const createDatasetWithCollection = async ({
   collectionTmbId: string;
   collectionPermissionEnabled?: boolean;
 }) => {
-  const dataset = await MongoDataset.create({
-    name: 'delete-permission',
-    teamId,
-    tmbId: datasetTmbId,
-    vectorModel: 'test',
-    agentModel: 'test',
-    collectionPermissionEnabled
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'delete-permission',
+      teamId: String(teamId),
+      tmbId: String(datasetTmbId),
+      vectorModel: 'test',
+      agentModel: 'test',
+      collectionPermissionEnabled
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'file',
@@ -263,7 +266,9 @@ describe('delete collection permission', () => {
     expect(response.code, JSON.stringify(response)).toBe(200);
     await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
     // 删除只作用于集合同身，dataset 保留
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.not.toBeNull();
+    await expect(
+      injectRepo(DatasetRepoToken).findById({ id: dataset._id })
+    ).resolves.not.toBeNull();
   });
 
   it('deletes the collection when the caller is the collection owner (permission disabled)', async () => {
@@ -941,7 +946,7 @@ describe('delete collection by apiFileId', () => {
 
   it('flips parent folder syncChildren and Dataset.syncAll to false when deleting a child API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const folder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -965,12 +970,12 @@ describe('delete collection by apiFileId', () => {
     await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.toBeNull();
     expect((await MongoDatasetCollection.findById(folder._id).lean())?.syncChildren).toBe(false);
     // 任意层级的 API 节点删除都会先关闭知识库级全量同步总开关
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('flips Dataset.syncAll to false when deleting a root-level API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const rootFile = await createCollection({
       name: 'root-doc',
       type: DatasetCollectionTypeEnum.apiFile,
@@ -984,12 +989,12 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).toBe(200);
     await expect(MongoDatasetCollection.findById(rootFile._id).lean()).resolves.toBeNull();
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('does not flip syncAll or parent syncChildren when deleting non-API collections', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const apiFolder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -1013,7 +1018,7 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).toBe(200);
     expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(true);
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(true);
   });
 
   it('retains derived docA#dir folder with syncChildren=false when deleting its children', async () => {
@@ -1055,7 +1060,7 @@ describe('delete collection by apiFileId', () => {
 
   it('pauses remote source API parent folder when deleting an API file moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1084,12 +1089,12 @@ describe('delete collection by apiFileId', () => {
     expect((await MongoDatasetCollection.findById(remoteParent._id).lean())?.syncChildren).toBe(
       false
     );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses derived doc#dir folder when deleting its body moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const derivedDir = await createCollection({
       name: 'docB',
       type: DatasetCollectionTypeEnum.folder,
@@ -1118,12 +1123,12 @@ describe('delete collection by apiFileId', () => {
     expect((await MongoDatasetCollection.findById(derivedDir._id).lean())?.syncChildren).toBe(
       false
     );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses remote source folder and syncAll when deleting an entire manual folder containing moved API files', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1153,12 +1158,12 @@ describe('delete collection by apiFileId', () => {
     expect((await MongoDatasetCollection.findById(remoteParent._id).lean())?.syncChildren).toBe(
       false
     );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses only derived doc#dir without pausing outer parent when deleting body inside outer/doc#dir', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const outer = await createCollection({
       name: 'outer',
       type: DatasetCollectionTypeEnum.folder,
@@ -1193,7 +1198,7 @@ describe('delete collection by apiFileId', () => {
       false
     );
     expect((await MongoDatasetCollection.findById(outer._id).lean())?.syncChildren).toBe(true);
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('cleans legacy SYSTEM_ROOT sentinel and reparents surviving children when deleting an API file', async () => {
@@ -1229,6 +1234,6 @@ describe('delete collection by apiFileId', () => {
     const savedSurviving = await MongoDatasetCollection.findById(survivingDoc._id).lean();
     expect(savedSurviving?.parentId).toBeNull();
     expect(savedSurviving?.apiFileParentId).toBeUndefined();
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 });

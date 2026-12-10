@@ -2,12 +2,12 @@ import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { addDatasetDeleteJob, type DatasetDeleteJobData } from './index';
 import { delDatasetRelevantData, findDatasetAndAllChildren } from '../controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { MongoDataset } from '../schema';
 import { markDatasetsForDeletion } from './mongo/mark';
 import { removeImageByPath } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -23,12 +23,9 @@ export const removeDatasetSyncSchedulers = async (datasetIds: string[]) => {
 
 // Clear a team datasets
 export const deleteTeamAllDatasets = async (teamId: string) => {
-  const datasets = await MongoDataset.find(
-    {
-      teamId
-    },
-    { _id: 1, parentId: 1 }
-  );
+  const datasets = await injectRepo(DatasetRepoToken).listIdParentsByTeam({
+    teamId: String(teamId)
+  });
   await removeDatasetSyncSchedulers(datasets.map((dataset) => dataset._id));
 
   const datasetIdSet = new Set(datasets.map((dataset) => String(dataset._id)));
@@ -55,7 +52,7 @@ const deleteDatasets = async ({
   datasets
 }: {
   teamId: string;
-  datasets: { _id: string; avatar: string; teamId: string }[];
+  datasets: { _id: string; avatar?: string; teamId: string }[];
 }) => {
   const datasetIds = datasets.map((d) => d._id);
 
@@ -83,13 +80,18 @@ const deleteDatasets = async ({
     for (const dataset of datasets) {
       await removeImageByPath(dataset.avatar, session);
     }
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     await injectRepo(ResourcePermissionRepoToken).deleteByResources({
       teamId: String(teamId),
       resourceType: PerResourceTypeEnum.dataset,
       resourceIds: datasetIds.map(String),
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
-    await MongoDataset.deleteMany({ teamId, _id: { $in: datasetIds } }, { session });
+    await injectRepo(DatasetRepoToken).deleteByIds({
+      teamId: String(teamId),
+      datasetIds: datasetIds.map(String),
+      tx
+    });
   });
 };
 
@@ -113,20 +115,16 @@ export const datasetDeleteProcessor: Processor<DatasetDeleteJobData> = async (jo
     }
 
     // 2. 安全检查：确保所有要删除的数据集都已标记为 deleteTime
-    const markedForDelete = await MongoDataset.find(
-      {
-        _id: { $in: datasets.map((d) => d._id) },
-        teamId,
-        deleteTime: { $ne: null }
-      },
-      { _id: 1 }
-    ).lean();
+    const markedDatasetIds = await injectRepo(DatasetRepoToken).listDeletedIdsByIds({
+      teamId: String(teamId),
+      datasetIds: datasets.map((d) => String(d._id))
+    });
 
-    if (markedForDelete.length !== datasets.length) {
+    if (markedDatasetIds.length !== datasets.length) {
       logger.warn('Dataset delete safety check mismatch', {
-        markedCount: markedForDelete.length,
+        markedCount: markedDatasetIds.length,
         totalCount: datasets.length,
-        markedDatasetIds: markedForDelete.map((d) => d._id),
+        markedDatasetIds,
         totalDatasetIds: datasets.map((d) => d._id)
       });
       // 软删除标记是禁止后续建图的业务屏障；未提交标记时不能越过索引清理开始物理删除。

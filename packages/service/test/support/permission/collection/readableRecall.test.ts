@@ -1,7 +1,8 @@
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
@@ -25,11 +26,13 @@ type User = parseHeaderCertRet;
 
 const createDataset = async ({ user }: { user: User }) =>
   mongoSessionRun(async (session) => {
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'readable-recall-dataset'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'readable-recall-dataset'
+      }
     });
     await createResourceDefaultCollaborators({
       resource: {

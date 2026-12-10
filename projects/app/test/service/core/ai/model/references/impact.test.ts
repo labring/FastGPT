@@ -12,13 +12,13 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findTeamPublishedVersionPointerKeys } from '@fastgpt/service/core/app/resourceLookup';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -117,7 +117,8 @@ it('counts only current publications and active datasets, deduplicating each res
   const draftOnly = await MongoApp.create({ teamId, tmbId, name: '未发布' });
   await makeVersion(String(draftOnly._id), [{ type: 'model', id: 'unpublished-only' }], '草稿');
 
-  await MongoDataset.collection.insertOne({
+  const datasetsCollection = connectionMongo.connection.collection('datasets');
+  await datasetsCollection.insertOne({
     teamId: new Types.ObjectId(teamId),
     tmbId: new Types.ObjectId(tmbId),
     type: DatasetTypeEnum.dataset,
@@ -128,19 +129,22 @@ it('counts only current publications and active datasets, deduplicating each res
     vlmModelId: new Types.ObjectId(upcoming.modelId),
     vectorModelId: 'deleted-embedding'
   });
-  await MongoDataset.create([
-    {
-      teamId,
-      tmbId,
-      name: '仅旧模型名称',
-      agentModel: disabled.model,
-      vlmModel: upcoming.model,
-      vectorModel: 'deleted-embedding'
-    },
-    { teamId, tmbId, type: DatasetTypeEnum.folder, name: '文件夹', agentModelId: 'folder-only' },
-    { teamId, tmbId, name: '已删除', deleteTime: new Date(), agentModelId: 'soft-deleted' },
-    { teamId: otherTeamId, tmbId, name: '其他团队', agentModelId: 'other-team' }
-  ]);
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  await Promise.all(
+    [
+      {
+        teamId,
+        tmbId,
+        name: '仅旧模型名称',
+        agentModel: disabled.model,
+        vlmModel: upcoming.model,
+        vectorModel: 'deleted-embedding'
+      },
+      { teamId, tmbId, type: DatasetTypeEnum.folder, name: '文件夹', agentModelId: 'folder-only' },
+      { teamId, tmbId, name: '已删除', deleteTime: new Date(), agentModelId: 'soft-deleted' },
+      { teamId: otherTeamId, tmbId, name: '其他团队', agentModelId: 'other-team' }
+    ].map((data) => datasetRepo.create({ data }))
+  );
 
   const appFind = vi.spyOn(MongoApp, 'find');
   const appVersionRepo = injectRepo(AppVersionRepoToken);
@@ -201,7 +205,7 @@ it('counts only current publications and active datasets, deduplicating each res
     modelIds: undefined
   });
 
-  const datasetFind = vi.spyOn(MongoDataset.collection, 'find');
+  const datasetFind = vi.spyOn(datasetsCollection, 'find');
   findModelResourcesSpy.mockClear();
   const requested = await getTeamModelImpactSummary({
     teamId,
@@ -243,9 +247,9 @@ it('counts only current publications and active datasets, deduplicating each res
   expect(datasetFind).toHaveBeenCalledWith(
     expect.objectContaining({
       $or: [
+        { vectorModelId: { $in: expect.any(Array) } },
         { agentModelId: { $in: expect.any(Array) } },
-        { vlmModelId: { $in: expect.any(Array) } },
-        { vectorModelId: { $in: expect.any(Array) } }
+        { vlmModelId: { $in: expect.any(Array) } }
       ]
     }),
     expect.objectContaining({

@@ -1,8 +1,9 @@
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+
+const getDatasetsCollection = () => connectionMongo.connection.collection('datasets');
 
 export type SqlFullTextSource = Pick<DatasetDataSchemaType, 'indexes' | 'synonymVersion'> &
   Record<'teamId' | 'datasetId' | 'collectionId', string | Types.ObjectId>;
@@ -87,7 +88,7 @@ export const findDatasetModelRef = async ({
   datasetId: string | Types.ObjectId;
   teamId: string | Types.ObjectId;
 }): Promise<DatasetModelRefSnapshot | null> =>
-  MongoDataset.collection.findOne<DatasetModelRefSnapshot>(
+  getDatasetsCollection().findOne<DatasetModelRefSnapshot>(
     {
       _id: new Types.ObjectId(datasetId),
       teamId: new Types.ObjectId(teamId)
@@ -113,7 +114,7 @@ export const commitRepairedDatasetDataIndexes = async ({
 }): Promise<'ok' | 'model_changed' | 'data_changed'> => {
   const teamId = new Types.ObjectId(snapshot.teamId);
   return mongoSessionRun(async (session) => {
-    const activeDataset = await MongoDataset.collection.findOne(
+    const activeDataset = await getDatasetsCollection().findOne(
       {
         _id: dataset._id,
         teamId,

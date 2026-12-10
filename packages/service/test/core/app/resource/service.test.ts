@@ -25,7 +25,8 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
@@ -105,10 +106,12 @@ describe('resource snapshots stay within their team', () => {
       teamId: otherTeamId,
       tmbId
     });
-    const dataset = await MongoDataset.create({
-      name: 'Foreign dataset',
-      teamId: otherTeamId,
-      tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Foreign dataset',
+        teamId: otherTeamId,
+        tmbId
+      }
     });
     const skill = await insertAgentSkillDoc({
       name: 'Foreign Skill',
@@ -181,10 +184,12 @@ describe('resource snapshots stay within their team', () => {
   });
 
   it('blocks root debug on a foreign dataset already present in the draft and strips it on save', async () => {
-    const dataset = await MongoDataset.create({
-      name: 'Old foreign reference',
-      teamId: otherTeamId,
-      tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Old foreign reference',
+        teamId: otherTeamId,
+        tmbId
+      }
     });
     const resources = [{ type: 'dataset' as const, id: String(dataset._id) }];
     mocks.getAppDraftVersion.mockResolvedValue({ resources });
@@ -273,11 +278,13 @@ describe('App dataset references require an available index model', () => {
   const tmbId = '65f000000000000000000021';
 
   it('rejects a knowledge base whose embedding model is unavailable', async () => {
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an available index model',
-      teamId,
-      tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an available index model',
+        teamId,
+        tmbId,
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const handle = createModelHandle({
       models: [],
@@ -298,11 +305,13 @@ describe('App dataset references require an available index model', () => {
 
   it('rejects an active embedding model outside the actor authorized set', async () => {
     const modelId = 'unauthorized-embedding-model';
-    const dataset = await MongoDataset.create({
-      name: 'Dataset with an unauthorized index model',
-      teamId,
-      tmbId,
-      vectorModelId: modelId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset with an unauthorized index model',
+        teamId,
+        tmbId,
+        vectorModelId: modelId
+      }
     });
     const handle = createModelHandle({
       models: [
@@ -334,11 +343,13 @@ describe('App dataset references require an available index model', () => {
 
   it('rejects a disabled embedding model', async () => {
     const modelId = 'disabled-embedding-model';
-    const dataset = await MongoDataset.create({
-      name: 'Dataset with an unauthorized index model',
-      teamId,
-      tmbId,
-      vectorModelId: modelId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset with an unauthorized index model',
+        teamId,
+        tmbId,
+        vectorModelId: modelId
+      }
     });
     const handle = createModelHandle({
       models: [
@@ -1425,15 +1436,19 @@ describe('prepareAppWorkflowResources', () => {
   });
 
   it('preserves unchanged verified tool dataset bindings across degraded draft saves', async () => {
-    const verifiedDataset = await MongoDataset.create({
-      teamId,
-      tmbId: '65f000000000000000000099',
-      name: 'Verified Tool Dataset'
+    const verifiedDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: '65f000000000000000000099',
+        name: 'Verified Tool Dataset'
+      }
     });
-    const unverifiedDataset = await MongoDataset.create({
-      teamId,
-      tmbId: '65f000000000000000000099',
-      name: 'Unverified Tool Dataset'
+    const unverifiedDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: '65f000000000000000000099',
+        name: 'Unverified Tool Dataset'
+      }
     });
 
     const buildDatasetToolNodes = (datasetIds: string[]) => [

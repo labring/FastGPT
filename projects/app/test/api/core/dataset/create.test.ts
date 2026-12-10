@@ -31,7 +31,9 @@ import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { describe, it, expect } from 'vitest';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 describe('create dataset', () => {
   it.each([undefined, null, '', '   '])(
@@ -71,7 +73,7 @@ describe('create dataset', () => {
           }
         );
         expect(res.code).toBe(200);
-        const dataset = await MongoDataset.findById(res.data).lean();
+        const dataset = await injectRepo(DatasetRepoToken).findById({ id: res.data });
         expect(dataset?.vlmModelId).toBe(
           vlmModelId === undefined ? previousDefaults.llm!.modelId : undefined
         );
@@ -106,7 +108,11 @@ describe('create dataset', () => {
       }
     );
     expect(res.code).toBe(200);
-    expect(await MongoDataset.findById(res.data).lean()).not.toHaveProperty('vlmModelId');
+    expect(
+      await connectionMongo.connection
+        .collection('datasets')
+        .findOne({ _id: new Types.ObjectId(res.data) })
+    ).not.toHaveProperty('vlmModelId');
   });
   it('rejects permissionSync when creating a folder', async () => {
     const users = await getFakeUsers(1);
@@ -137,7 +143,11 @@ describe('create dataset', () => {
     );
 
     expect(res.code).not.toBe(200);
-    expect(await MongoDataset.countDocuments({ name: 'managed-folder' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .collection('datasets')
+        .countDocuments({ name: 'managed-folder' })
+    ).toBe(0);
   });
 
   it('should return 200 when create dataset success', async () => {
@@ -212,12 +222,14 @@ describe('generic dataset creation quota', () => {
       expect((await createDedicatedFolder('dedicated-denied')).error).toBe(
         TeamErrEnum.datasetFolderAmountNotEnough
       );
-      expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(0);
+      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
 
       publishLimit(1);
       const allowed = await createGenericFolder('generic-allowed');
       expect(allowed.code).toBe(200);
-      expect((await MongoDataset.findById(allowed.data).lean())?.type).toBe(DatasetTypeEnum.folder);
+      expect((await injectRepo(DatasetRepoToken).findById({ id: allowed.data }))?.type).toBe(
+        DatasetTypeEnum.folder
+      );
       expect((await createDedicatedFolder('dedicated-overflow')).error).toBe(
         TeamErrEnum.datasetFolderAmountNotEnough
       );
@@ -225,7 +237,10 @@ describe('generic dataset creation quota', () => {
         TeamErrEnum.datasetFolderAmountNotEnough
       );
       expect(
-        await MongoDataset.countDocuments({ teamId: owner.teamId, type: DatasetTypeEnum.folder })
+        await injectRepo(DatasetRepoToken).count({
+          teamId: String(owner.teamId),
+          type: DatasetTypeEnum.folder
+        })
       ).toBe(1);
     } finally {
       publishSystemInstanceConfigSnapshot({ snapshot: originalSnapshot });
@@ -234,11 +249,13 @@ describe('generic dataset creation quota', () => {
 
   it('enforces the dataset license quota for datasets while allowing folders on both routes', async () => {
     const owner = await getRootUser();
-    await MongoDataset.create({
-      name: 'existing-dataset',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      type: DatasetTypeEnum.dataset
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'existing-dataset',
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        type: DatasetTypeEnum.dataset
+      }
     });
     const originalLicense = getSystemInstanceConfig().license.data;
 
@@ -263,7 +280,10 @@ describe('generic dataset creation quota', () => {
       expect(genericFolder.code).toBe(200);
       expect(dedicatedFolder.code).toBe(200);
       expect(
-        await MongoDataset.countDocuments({ teamId: owner.teamId, type: DatasetTypeEnum.folder })
+        await injectRepo(DatasetRepoToken).count({
+          teamId: String(owner.teamId),
+          type: DatasetTypeEnum.folder
+        })
       ).toBe(2);
     } finally {
       getSystemInstanceConfig().license.data = originalLicense;
@@ -294,11 +314,13 @@ describe('create dataset inheritPermission', () => {
       tmbId: owner.tmbId,
       permission: TeamDatasetCreatePermissionVal
     });
-    const parent = await MongoDataset.create({
-      name: 'parent-folder',
-      type: DatasetTypeEnum.folder,
-      teamId,
-      tmbId: owner.tmbId
+    const parent = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'parent-folder',
+        type: DatasetTypeEnum.folder,
+        teamId: String(teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
     await insertResourcePermissionDocs([
       {
@@ -353,7 +375,7 @@ describe('create dataset inheritPermission', () => {
         body: { name: 'child', intro: '', avatar: '', type, parentId, inheritPermission }
       }
     );
-    return { res, dataset: await MongoDataset.findById(res.data).lean() };
+    return { res, dataset: await injectRepo(DatasetRepoToken).findById({ id: res.data }) };
   };
 
   it('inherits the parent snapshot when inheritPermission is omitted', async () => {
@@ -434,18 +456,22 @@ describe('generic dataset creation parent checks', () => {
   it('rejects a foreign-team ancestor behind an authorized parent folder', async () => {
     const { owner } = await getFakeUsers(1);
     const foreign = await getUser('foreign-team-owner');
-    const ancestor = await MongoDataset.create({
-      name: 'foreign-ancestor',
-      type: DatasetTypeEnum.folder,
-      teamId: foreign.teamId,
-      tmbId: foreign.tmbId
+    const ancestor = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'foreign-ancestor',
+        type: DatasetTypeEnum.folder,
+        teamId: String(foreign.teamId),
+        tmbId: String(foreign.tmbId)
+      }
     });
-    const parent = await MongoDataset.create({
-      name: 'local-parent',
-      type: DatasetTypeEnum.folder,
-      parentId: ancestor._id,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const parent = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'local-parent',
+        type: DatasetTypeEnum.folder,
+        parentId: ancestor._id,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
     const result = await Call(createHandler, {
       auth: owner,
@@ -457,19 +483,25 @@ describe('generic dataset creation parent checks', () => {
       }
     });
     expect(result.error).toBe(CommonErrEnum.invalidParams);
-    expect(await MongoDataset.countDocuments({ name: 'invalid-child' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .collection('datasets')
+        .countDocuments({ name: 'invalid-child' })
+    ).toBe(0);
   });
 
   it('enforces folder depth at the boundary and permits a dataset in the deepest folder', async () => {
     const { owner } = await getFakeUsers(1);
     const ids: string[] = [];
     for (let i = 0; i < getTestInstanceConfig().resource.maxFolderDepth - 1; i++) {
-      const folder = await MongoDataset.create({
-        name: `level-${i}`,
-        type: DatasetTypeEnum.folder,
-        parentId: ids.at(-1) ?? null,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+      const folder = await injectRepo(DatasetRepoToken).create({
+        data: {
+          name: `level-${i}`,
+          type: DatasetTypeEnum.folder,
+          parentId: ids.at(-1) ?? null,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       });
       ids.push(String(folder._id));
     }
@@ -478,24 +510,30 @@ describe('generic dataset creation parent checks', () => {
       body: { name: 'last', intro: '', type: DatasetTypeEnum.folder, parentId: ids.at(-1) }
     });
     expect(last.code).toBe(200);
-    expect((await MongoDataset.findById(last.data).lean())?.ancestorIds.map(String)).toEqual(ids);
+    expect(
+      (await injectRepo(DatasetRepoToken).findById({ id: last.data }))?.ancestorIds?.map(String)
+    ).toEqual(ids);
     const overflow = await Call(createHandler, {
       auth: owner,
       body: { name: 'overflow', intro: '', type: DatasetTypeEnum.folder, parentId: last.data }
     });
     expect(overflow.error).toBe(CommonErrEnum.folderDepthLimit);
-    expect(await MongoDataset.countDocuments({ name: 'overflow' })).toBe(0);
+    expect(
+      await connectionMongo.connection.collection('datasets').countDocuments({ name: 'overflow' })
+    ).toBe(0);
     const leaf = await Call(createHandler, {
       auth: owner,
       body: { name: 'leaf', intro: '', type: DatasetTypeEnum.dataset, parentId: last.data }
     });
     expect(leaf.code).toBe(200);
-    const historical = await MongoDataset.create({
-      name: 'historical-deep-folder',
-      type: DatasetTypeEnum.folder,
-      parentId: last.data,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const historical = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'historical-deep-folder',
+        type: DatasetTypeEnum.folder,
+        parentId: last.data,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
     const deepLeaf = await Call(createHandler, {
       auth: owner,
@@ -507,25 +545,35 @@ describe('generic dataset creation parent checks', () => {
       }
     });
     expect(deepLeaf.error).toBe(CommonErrEnum.folderDepthLimit);
-    expect(await MongoDataset.countDocuments({ name: 'invalid-deep-leaf' })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .collection('datasets')
+        .countDocuments({ name: 'invalid-deep-leaf' })
+    ).toBe(0);
   });
 
   it.each([DatasetTypeEnum.folder, DatasetTypeEnum.dataset])(
     'rejects a dataset as the parent of %s',
     async (type) => {
       const { owner } = await getFakeUsers(1);
-      const parent = await MongoDataset.create({
-        name: 'leaf-parent',
-        type: DatasetTypeEnum.dataset,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+      const parent = await injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'leaf-parent',
+          type: DatasetTypeEnum.dataset,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       });
       const res = await Call(createHandler, {
         auth: owner,
         body: { name: 'invalid', intro: '', type, parentId: String(parent._id) }
       });
       expect(res.error).toBe(CommonErrEnum.invalidParams);
-      expect(await MongoDataset.countDocuments({ parentId: parent._id })).toBe(0);
+      expect(
+        await connectionMongo.connection
+          .collection('datasets')
+          .countDocuments({ parentId: new Types.ObjectId(parent._id) })
+      ).toBe(0);
     }
   );
 });

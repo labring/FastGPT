@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/list';
 import handlerV2 from '@/pages/api/core/dataset/listV2';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import * as collectionEntity from '@fastgpt/service/core/dataset/collection/entity';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -25,8 +27,14 @@ import {
 } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
+
+const createDataset = (data: CreateDatasetWriteInput) =>
+  injectRepo(DatasetRepoToken).create({ data });
+
+const createDatasets = (items: readonly CreateDatasetWriteInput[]) =>
+  Promise.all(items.map((data) => createDataset(data)));
 
 describe('POST /api/core/dataset/list', () => {
   afterEach(() => {
@@ -39,32 +47,32 @@ describe('POST /api/core/dataset/list', () => {
 
     const olderId = Types.ObjectId.createFromTime(1_700_000_000);
     const newerId = Types.ObjectId.createFromTime(1_800_000_000);
-    const [olderDataset, newerDataset] = await MongoDataset.create([
+    const [olderDataset, newerDataset] = await createDatasets([
       {
-        _id: olderId,
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        _id: olderId.toHexString(),
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         name: 'Older website dataset',
         type: DatasetTypeEnum.websiteDataset,
         createTime: olderId.getTimestamp()
       },
       {
-        _id: newerId,
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        _id: newerId.toHexString(),
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         name: 'Newer website dataset',
         type: DatasetTypeEnum.websiteDataset,
         createTime: newerId.getTimestamp()
       },
       {
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         name: 'Other type dataset',
         type: DatasetTypeEnum.dataset
       },
       {
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
         name: 'Owner website dataset',
         type: DatasetTypeEnum.websiteDataset
       }
@@ -140,12 +148,12 @@ describe('POST /api/core/dataset/list', () => {
       new Date('2024-01-01T00:00:00.000Z')
     ];
 
-    await MongoDataset.create(
+    await createDatasets(
       updateTimes.map((updateTime, index) => ({
         name: `Dataset ${index + 1}`,
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         updateTime
       }))
     );
@@ -164,12 +172,12 @@ describe('POST /api/core/dataset/list', () => {
 
   it('returns a stable paginated result from V2', async () => {
     const user = await getUser(`dataset-list-v2-${getNanoid(6)}`);
-    const datasets = await MongoDataset.create(
+    const datasets = await createDatasets(
       [3, 2, 1].map((index) => ({
         name: `Dataset ${index}`,
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         updateTime: new Date(`2024-01-0${index}T00:00:00.000Z`)
       }))
     );
@@ -206,11 +214,11 @@ describe('POST /api/core/dataset/list', () => {
   });
   it('returns owner app counts when requested', async () => {
     const user = await getUser(`dataset-list-app-count-${getNanoid(6)}`);
-    const dataset = await MongoDataset.create({
+    const dataset = await createDataset({
       name: 'Dataset without references',
       type: DatasetTypeEnum.dataset,
-      teamId: user.teamId,
-      tmbId: user.tmbId
+      teamId: String(user.teamId),
+      tmbId: String(user.tmbId)
     });
 
     const response = await Call<
@@ -234,22 +242,22 @@ describe('POST /api/core/dataset/list', () => {
     const appId = new Types.ObjectId();
     const publishedVersionId = new Types.ObjectId();
 
-    await MongoDataset.create([
+    await createDatasets([
       {
-        _id: folderId,
+        _id: folderId.toHexString(),
         name: 'Dataset folder',
         type: DatasetTypeEnum.folder,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         parentId: null
       },
       {
-        _id: datasetId,
+        _id: datasetId.toHexString(),
         name: 'Referenced dataset',
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        parentId: folderId
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: folderId.toHexString()
       }
     ]);
     await MongoApp.create({
@@ -299,11 +307,11 @@ describe('POST /api/core/dataset/list', () => {
     'skips file counting when withFileCount is %s',
     async (withFileCount) => {
       const user = await getUser(`dataset-list-without-file-count-${getNanoid(6)}`);
-      await MongoDataset.create({
+      await createDataset({
         name: 'Dataset without requested file count',
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
       });
       const countSpy = vi.spyOn(collectionEntity, 'countDatasetCollectionsByDatasetIds');
 
@@ -332,37 +340,37 @@ describe('POST /api/core/dataset/list', () => {
     const emptyDatasetId = new Types.ObjectId();
     const collectionFolderId = new Types.ObjectId();
 
-    await MongoDataset.create([
+    await createDatasets([
       {
-        _id: parentFolderId,
+        _id: parentFolderId.toHexString(),
         name: 'Dataset folder',
         type: DatasetTypeEnum.folder,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         parentId: null
       },
       {
-        _id: datasetId,
+        _id: datasetId.toHexString(),
         name: 'Dataset inside folder',
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        parentId: parentFolderId
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: parentFolderId.toHexString()
       },
       {
-        _id: rootDatasetId,
+        _id: rootDatasetId.toHexString(),
         name: 'Root dataset with one file',
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         parentId: null
       },
       {
-        _id: emptyDatasetId,
+        _id: emptyDatasetId.toHexString(),
         name: 'Empty dataset',
         type: DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         parentId: null
       }
     ]);
@@ -429,11 +437,11 @@ describe('POST /api/core/dataset/list', () => {
 
   it('omits dataset app counts for non-owners when requested', async () => {
     const { owner, members } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
+    const dataset = await createDataset({
       name: 'Shared dataset',
       type: DatasetTypeEnum.dataset,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId)
     });
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
@@ -463,33 +471,46 @@ describe('POST /api/core/dataset/list', () => {
   it('lists navigable Dataset folders separately from readable empty folders', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [rootFolder, nestedFolder, readableDataset, readableEmptyFolder, hiddenEmptyFolder] =
-      await MongoDataset.create([
-        { name: 'Root', type: DatasetTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
-        { name: 'Nested', type: DatasetTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
+      await createDatasets([
+        {
+          name: 'Root',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
+        {
+          name: 'Nested',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
         {
           name: 'Readable child',
           type: DatasetTypeEnum.dataset,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
         },
         {
           name: 'Readable empty',
           type: DatasetTypeEnum.folder,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
         },
         {
           name: 'Hidden empty',
           type: DatasetTypeEnum.folder,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
         }
       ]);
-    await MongoDataset.updateOne({ _id: nestedFolder._id }, { $set: { parentId: rootFolder._id } });
-    await MongoDataset.updateOne(
-      { _id: readableDataset._id },
-      { $set: { parentId: nestedFolder._id } }
-    );
+    await injectRepo(DatasetRepoToken).moveById({
+      id: nestedFolder._id,
+      parentId: rootFolder._id
+    });
+    await injectRepo(DatasetRepoToken).moveById({
+      id: readableDataset._id,
+      parentId: nestedFolder._id
+    });
     await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
@@ -577,17 +598,19 @@ describe('POST /api/core/dataset/list', () => {
 
   it('normalizes nullish avatar and intro from legacy records in V2', async () => {
     const user = await getUser(`dataset-list-v2-legacy-${getNanoid(6)}`);
-    const dataset = await MongoDataset.create({
+    const dataset = await createDataset({
       name: 'Legacy Dataset',
       type: DatasetTypeEnum.dataset,
-      teamId: user.teamId,
-      tmbId: user.tmbId,
+      teamId: String(user.teamId),
+      tmbId: String(user.tmbId),
       updateTime: new Date('2024-01-01T00:00:00.000Z')
     });
-    await MongoDataset.collection.updateOne(
-      { _id: new Types.ObjectId(String(dataset._id)) },
-      { $set: { avatar: null }, $unset: { intro: '' } }
-    );
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(dataset._id) },
+        { $set: { avatar: null }, $unset: { intro: '' } }
+      );
 
     const res = await Call<GetDatasetListV2Body, Record<string, never>, GetDatasetListV2Response>(
       handlerV2,
@@ -613,14 +636,14 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     setDisableApiDatasetSuperAdmin(true);
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
-    const [apiDataset, ordinaryDataset] = await MongoDataset.create([
+    const [apiDataset, ordinaryDataset] = await createDatasets([
       {
         name: 'api-dataset',
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       },
-      { name: 'ordinary-dataset', teamId: owner.teamId, tmbId: member.tmbId }
+      { name: 'ordinary-dataset', teamId: String(owner.teamId), tmbId: String(member.tmbId) }
     ]);
 
     const response = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
@@ -653,17 +676,17 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     setDisableApiDatasetSuperAdmin(true);
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
-    const [ownedByTeamOwner, ownedByMember] = await MongoDataset.create([
+    const [ownedByTeamOwner] = await createDatasets([
       {
         name: 'owned-by-team-owner',
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       },
       {
         name: 'owned-by-member',
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       }
     ]);
@@ -676,5 +699,100 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     expect(response.code).toBe(200);
     expect(response.data.map((item) => String(item._id))).toEqual([String(ownedByTeamOwner._id)]);
     expect(response.data[0].permission.isOwner).toBe(true);
+  });
+
+  it('省略 parentId 时 list 与 listV2 对团队 owner 均不限目录，显式 null 或空串仅查根目录', async () => {
+    const owner = await getUser(`dataset-nested-parent-${getNanoid(6)}`);
+    const rootFolder = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: null,
+      type: DatasetTypeEnum.folder,
+      ancestorIds: [],
+      name: 'Root Folder',
+      updateTime: new Date('2026-01-01T00:00:00.000Z')
+    });
+    const subFolder = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: rootFolder._id,
+      type: DatasetTypeEnum.folder,
+      ancestorIds: [rootFolder._id],
+      name: 'Sub Folder',
+      updateTime: new Date('2026-01-02T00:00:00.000Z')
+    });
+    const leafDataset = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: subFolder._id,
+      type: DatasetTypeEnum.dataset,
+      name: 'Leaf Dataset',
+      updateTime: new Date('2026-01-03T00:00:00.000Z')
+    });
+    const allIds = [rootFolder._id, subFolder._id, leafDataset._id].sort();
+
+    // 1. 省略 parentId（undefined）：与基线 parseParentIdInMongo(undefined) === {} 一致，不限目录返回全部 3 条。
+    const listAll = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
+      handler,
+      { auth: owner, body: {} }
+    );
+    expect(listAll.code).toBe(200);
+    expect(listAll.data.map((item) => String(item._id)).sort()).toEqual(allIds);
+
+    const listV2All = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: {} });
+    expect(listV2All.code).toBe(200);
+    expect(listV2All.data.total).toBe(3);
+    expect(listV2All.data.list.map((item) => String(item._id)).sort()).toEqual(allIds);
+
+    // V2 分页场景下 total 同样覆盖全部嵌套目录，不退化为根目录条数。
+    const listV2Paged = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: { pageNum: 1, pageSize: 2 } });
+    expect(listV2Paged.code).toBe(200);
+    expect(listV2Paged.data.total).toBe(3);
+    expect(listV2Paged.data.list).toHaveLength(2);
+
+    // 2. 显式传入 parentId: null 或 ''：仅查根目录（1 条）。
+    for (const rootParentId of [null, ''] as const) {
+      const listRoot = await Call<
+        GetDatasetListBody,
+        Record<string, never>,
+        GetDatasetListResponse
+      >(handler, { auth: owner, body: { parentId: rootParentId } });
+      expect(listRoot.code).toBe(200);
+      expect(listRoot.data.map((item) => String(item._id))).toEqual([rootFolder._id]);
+
+      const listV2Root = await Call<
+        GetDatasetListV2Body,
+        Record<string, never>,
+        GetDatasetListV2Response
+      >(handlerV2, { auth: owner, body: { parentId: rootParentId } });
+      expect(listV2Root.code).toBe(200);
+      expect(listV2Root.data.total).toBe(1);
+      expect(listV2Root.data.list.map((item) => String(item._id))).toEqual([rootFolder._id]);
+    }
+
+    // 3. 显式指定父目录 ID：仅查直接子项。
+    const listSub = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
+      handler,
+      { auth: owner, body: { parentId: rootFolder._id } }
+    );
+    expect(listSub.code).toBe(200);
+    expect(listSub.data.map((item) => String(item._id))).toEqual([subFolder._id]);
+
+    const listV2Sub = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: { parentId: rootFolder._id } });
+    expect(listV2Sub.code).toBe(200);
+    expect(listV2Sub.data.total).toBe(1);
+    expect(listV2Sub.data.list.map((item) => String(item._id))).toEqual([subFolder._id]);
   });
 });

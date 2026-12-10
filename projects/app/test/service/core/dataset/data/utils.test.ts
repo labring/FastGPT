@@ -1,20 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getRootUser } from '@test/datas/users';
 import { hasSameValue } from '@/service/core/dataset/data/utils';
 
 const createDatasetContext = async () => {
   const root = await getRootUser();
-  const dataset = await MongoDataset.create({
-    name: 'test dataset',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    type: DatasetTypeEnum.dataset,
-    vectorModel: 'text-embedding-3-small',
-    agentModel: 'gpt-4o-mini'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'test dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      type: DatasetTypeEnum.dataset,
+      vectorModel: 'text-embedding-3-small',
+      agentModel: 'gpt-4o-mini'
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'test collection',

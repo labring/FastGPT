@@ -27,7 +27,7 @@ import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { findOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs,
@@ -430,21 +430,26 @@ describe('create api', () => {
 
   it('filters out unauthorized and non-existent resources from initial version snapshot without blocking app creation', async () => {
     const [creator, otherMember] = (await getFakeUsers(2)).members;
-    const [authorizedDataset, unauthorizedDataset] = await MongoDataset.create([
-      {
-        name: 'authorized-dataset',
-        teamId: creator.teamId,
-        tmbId: creator.tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      },
-      {
-        name: 'unauthorized-dataset',
-        teamId: otherMember.teamId,
-        tmbId: otherMember.tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      }
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const [authorizedDataset, unauthorizedDataset] = await Promise.all([
+      datasetRepo.create({
+        data: {
+          name: 'authorized-dataset',
+          teamId: String(creator.teamId),
+          tmbId: String(creator.tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          name: 'unauthorized-dataset',
+          teamId: String(otherMember.teamId),
+          tmbId: String(otherMember.tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      })
     ]);
 
     const appId = await createapi.onCreateApp({

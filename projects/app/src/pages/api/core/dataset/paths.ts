@@ -1,7 +1,7 @@
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   ReadPermissionVal,
   PerResourceTypeEnum
@@ -40,36 +40,34 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetPathsResponse> {
     authToken: true,
     per: ReadPermissionVal
   });
+  const datasetRepo = injectRepo(DatasetRepoToken);
   if (type === 'parent') {
     // 详情页传入的是 Dataset ID；确认资源可读后，沿它的 parentId 返回目录路径。
     await authDataset({ req, authToken: true, datasetId, per: ReadPermissionVal });
-    const sourceDataset = await MongoDataset.findOne({ _id: datasetId, teamId, deleteTime: null })
-      .select('parentId')
-      .lean();
+    const sourceDataset = await datasetRepo.findParentLinkById({
+      id: String(datasetId),
+      teamId: String(teamId),
+      activeOnly: true
+    });
     const parentFolderId = sourceDataset?.parentId ? String(sourceDataset.parentId) : null;
     if (!parentFolderId) return GetDatasetPathsResponseSchema.parse([]);
 
-    const parentFolder = await MongoDataset.findOne({
-      _id: parentFolderId,
-      teamId,
-      deleteTime: null,
-      type: DatasetTypeEnum.folder
-    })
-      .select('_id')
-      .lean();
+    const parentFolder = await datasetRepo.findParentLinkById({
+      id: parentFolderId,
+      teamId: String(teamId),
+      activeOnly: true,
+      folderOnly: true
+    });
     if (!parentFolder) return GetDatasetPathsResponseSchema.parse([]);
 
     const parentPaths = await getFolderParentPathItems({
       folderId: parentFolderId,
       findFolder: (id) =>
-        MongoDataset.findOne({
-          _id: id,
-          teamId,
-          deleteTime: null,
-          type: DatasetTypeEnum.folder
+        datasetRepo.findFolderPathNodeById({
+          id: String(id),
+          teamId: String(teamId),
+          activeOnly: true
         })
-          .select('_id name parentId')
-          .lean()
     });
     return GetDatasetPathsResponseSchema.parse(parentPaths);
   }
@@ -117,14 +115,11 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetPathsResponse> {
   const paths = await getFolderParentPathItems({
     folderId: type === 'current' ? datasetId : folder.parentId ? String(folder.parentId) : null,
     findFolder: (id) =>
-      MongoDataset.findOne({
-        _id: id,
-        teamId,
-        deleteTime: null,
-        type: DatasetTypeEnum.folder
+      datasetRepo.findFolderPathNodeById({
+        id: String(id),
+        teamId: String(teamId),
+        activeOnly: true
       })
-        .select('_id name parentId')
-        .lean()
   });
   return GetDatasetPathsResponseSchema.parse(
     paths.map((path) =>

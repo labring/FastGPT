@@ -10,8 +10,9 @@ import type {
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type { SearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 
@@ -70,11 +71,13 @@ type StoredCandidate = {
 const arrangeSearch = async (candidates: StoredCandidate[]) => {
   const teamId = new Types.ObjectId().toString();
   const tmbId = new Types.ObjectId().toString();
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'Image catalogue',
-    type: DatasetTypeEnum.dataset
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'Image catalogue',
+      type: DatasetTypeEnum.dataset
+    }
   });
   const datasetId = String(dataset._id);
   const collection = await MongoDatasetCollection.create({

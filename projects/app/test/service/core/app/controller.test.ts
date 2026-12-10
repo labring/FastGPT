@@ -19,7 +19,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSecretValue } from '@fastgpt/service/common/secret/utils';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
@@ -28,7 +28,8 @@ import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/request
 import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { createAppVersionDoc, getAppVersionCollection } from '@test/utils/appVersionFixture';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { checkAppResourceReadPermissions } from '@fastgpt/service/support/permission/app/resource';
 import { resolveAppResourcesByPermission } from '@fastgpt/service/core/app/resource/service';
 import {
@@ -751,11 +752,13 @@ describe('checkAppResourceReadPermissions', () => {
         teamId: owner.teamId,
         tmbId: owner.tmbId
       }),
-      MongoDataset.create({
-        name: 'Dataset folder',
-        type: DatasetTypeEnum.folder,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'Dataset folder',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       })
     ]);
     const childAppId = new Types.ObjectId();
@@ -771,11 +774,11 @@ describe('checkAppResourceReadPermissions', () => {
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(owner.tmbId)
       }),
-      MongoDataset.collection.insertOne({
+      connectionMongo.connection.collection('datasets').insertOne({
         _id: childDatasetId,
         name: 'Legacy child dataset',
         type: DatasetTypeEnum.dataset,
-        parentId: datasetFolder._id,
+        parentId: new Types.ObjectId(datasetFolder._id),
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(owner.tmbId)
       }),

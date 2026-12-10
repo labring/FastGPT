@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -32,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn(),
-  countDatasets: vi.fn(),
+  countDatasets: vi.fn<DatasetRepository['count']>(),
   loggerInfo: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn()
@@ -69,10 +70,6 @@ vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: { countDocuments: mocks.countApps }
 }));
 
-vi.mock('@fastgpt/service/core/dataset/schema', () => ({
-  MongoDataset: { countDocuments: mocks.countDatasets }
-}));
-
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   return {
@@ -83,6 +80,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       }
       if (token.name === 'ChatFavouriteAppRepository') {
         return { deleteByTeam: mocks.deleteChatFavouriteAppByTeam };
+      }
+      if (token.name === 'DatasetRepository') {
+        return { count: mocks.countDatasets };
       }
       if (token.name === 'OpenApiRepository') {
         return { deleteByTeam: mocks.deleteOpenApiByTeam };

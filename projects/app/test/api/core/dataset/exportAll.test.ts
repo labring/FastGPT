@@ -12,7 +12,9 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -79,18 +81,20 @@ const createDataset = async ({
   type?: DatasetTypeEnum;
   parentId?: string;
   collectionPermissionEnabled?: boolean;
-  apiDatasetServer?: Record<string, unknown>;
+  apiDatasetServer?: CreateDatasetWriteInput['apiDatasetServer'];
 }) =>
-  MongoDataset.create({
-    name,
-    type,
-    teamId: owner.teamId,
-    tmbId: owner.tmbId,
-    parentId,
-    collectionPermissionEnabled,
-    apiDatasetServer,
-    vectorModel: 'test',
-    agentModel: 'test'
+  injectRepo(DatasetRepoToken).create({
+    data: {
+      name,
+      type,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: parentId ? String(parentId) : null,
+      collectionPermissionEnabled,
+      apiDatasetServer,
+      vectorModel: 'test',
+      agentModel: 'test'
+    }
   });
 
 const createFileCollection = async ({

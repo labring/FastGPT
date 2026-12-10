@@ -22,17 +22,18 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -44,8 +45,32 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers } from '@test/datas/users';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { datasetRepoOverrides, realDatasetRepo } = vi.hoisted(() => ({
+  datasetRepoOverrides: {} as Partial<DatasetRepository>,
+  realDatasetRepo: { current: undefined as DatasetRepository | undefined }
+}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, { DatasetRepoToken: token }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    import('@fastgpt/dal/db/repos/dataset/repo'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  realDatasetRepo.current = actual.injectRepo(token);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: datasetRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(datasetRepoOverrides);
+});
 
 const ownerOf = async (model: { findById: (id: unknown) => any }, id: unknown) =>
   String((await model.findById(id).lean())?.tmbId);
@@ -153,30 +178,44 @@ describe('transferTeamMemberResources', () => {
         name: 'Other'
       }
     });
-    const [enabledDs, disabledDs, managedDs, ownerSharedDs] = await MongoDataset.create([
-      {
-        teamId,
-        tmbId: leaving.tmbId,
-        name: 'Enabled Ds',
-        type: DatasetTypeEnum.dataset,
-        collectionPermissionEnabled: true
-      },
-      {
-        teamId,
-        tmbId: leaving.tmbId,
-        name: 'Disabled Ds',
-        type: DatasetTypeEnum.dataset,
-        collectionPermissionEnabled: false
-      },
-      {
-        teamId,
-        tmbId: leaving.tmbId,
-        name: 'Managed Ds',
-        type: DatasetTypeEnum.feishu,
-        collectionPermissionEnabled: true,
-        apiDatasetServer: { permissionSync: true }
-      },
-      { teamId, tmbId: owner.tmbId, name: 'Owner Shared Ds', type: DatasetTypeEnum.dataset }
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const [enabledDs, disabledDs, managedDs, ownerSharedDs] = await Promise.all([
+      datasetRepo.create({
+        data: {
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Enabled Ds',
+          type: DatasetTypeEnum.dataset,
+          collectionPermissionEnabled: true
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Disabled Ds',
+          type: DatasetTypeEnum.dataset,
+          collectionPermissionEnabled: false
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Managed Ds',
+          type: DatasetTypeEnum.feishu,
+          collectionPermissionEnabled: true,
+          apiDatasetServer: { permissionSync: true }
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          teamId,
+          tmbId: owner.tmbId,
+          name: 'Owner Shared Ds',
+          type: DatasetTypeEnum.dataset
+        }
+      })
     ]);
     const [enabledCol, disabledCol, managedCol] = await Promise.all([
       seed.col(leaving.tmbId, enabledDs._id, 'Enabled Col'),
@@ -333,7 +372,7 @@ describe('transferTeamMemberResources', () => {
       owner.tmbId
     );
     for (const ds of [enabledDs, disabledDs, managedDs]) {
-      expect(await ownerOf(MongoDataset, ds._id)).toBe(target.tmbId);
+      expect((await datasetRepo.findById({ id: ds._id }))?.tmbId).toBe(target.tmbId);
     }
     expect(await ownerOf(MongoDatasetCollection, enabledCol._id)).toBe(target.tmbId);
     expect(await ownerOf(MongoDatasetCollection, disabledCol._id)).toBe(target.tmbId);
@@ -489,15 +528,17 @@ describe('transferTeamMemberResources', () => {
     } = await getFakeUsers(2);
     const teamId = owner.teamId;
     const seed = createTeamHelpers(teamId);
-    const dataset = await MongoDataset.create({
-      teamId,
-      tmbId: owner.tmbId,
-      name: 'Concurrent Sync Ds',
-      type: DatasetTypeEnum.apiDataset,
-      collectionPermissionEnabled: true,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com', authorization: 'secret' },
-        permissionSync: false
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: owner.tmbId,
+        name: 'Concurrent Sync Ds',
+        type: DatasetTypeEnum.apiDataset,
+        collectionPermissionEnabled: true,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'secret' },
+          permissionSync: false
+        }
       }
     });
     const [ownedCol, sharedCol] = await Promise.all([
@@ -521,27 +562,26 @@ describe('transferTeamMemberResources', () => {
 
     const toggleSession = await connectionMongo.startSession();
     toggleSession.startTransaction();
-    await MongoDataset.findOneAndUpdate(
-      { _id: dataset._id, teamId },
+    await connectionMongo.connection.collection('datasets').findOneAndUpdate(
+      { _id: new Types.ObjectId(dataset._id), teamId: new Types.ObjectId(teamId) },
       {
         $inc: { collectionPermissionVersion: 1 },
         $set: { 'apiDatasetServer.permissionSync': true }
       },
-      { session: toggleSession, new: true }
-    ).lean();
+      { session: toggleSession, returnDocument: 'after' }
+    );
 
     let released = false;
     let commitPromise: Promise<void> | undefined;
-    const orig = MongoDataset.findOneAndUpdate.bind(MongoDataset);
-    const lockSpy = vi
-      .spyOn(MongoDataset, 'findOneAndUpdate')
-      .mockImplementation((...args: any[]) => {
+    datasetRepoOverrides.lockCollectionPermissionMeta = vi.fn(
+      (params: Parameters<DatasetRepository['lockCollectionPermissionMeta']>[0]) => {
         if (!released) {
           released = true;
           commitPromise = toggleSession.commitTransaction().then(() => toggleSession.endSession());
         }
-        return (orig as any)(...args);
-      });
+        return realDatasetRepo.current!.lockCollectionPermissionMeta(params);
+      }
+    );
     try {
       await transferTeamMemberResources({
         teamId,
@@ -550,7 +590,7 @@ describe('transferTeamMemberResources', () => {
       });
       await commitPromise;
     } finally {
-      lockSpy.mockRestore();
+      resetDalRepoOverrides(datasetRepoOverrides);
       if (!released) {
         await toggleSession.abortTransaction();
         await toggleSession.endSession();
@@ -582,7 +622,9 @@ describe('transferTeamMemberResources', () => {
         resourceId: { $in: [ownedCol._id, sharedCol._id] }
       })
     ).toBeNull();
-    const finalDs = await MongoDataset.findById(dataset._id).lean();
+    const finalDs = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(dataset._id) });
     expect(finalDs?.apiDatasetServer?.permissionSync).toBe(true);
     expect(finalDs?.collectionPermissionVersion).toBeGreaterThanOrEqual(2);
   });

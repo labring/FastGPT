@@ -24,7 +24,8 @@ import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemIn
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import { getRootUser } from '@test/datas/users';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
@@ -50,12 +51,14 @@ const sourceLink = 'https://example.com/document';
 const createParseContext = async () => {
   const root = await getRootUser();
   const models = getModelTestDefaults();
-  const dataset = await MongoDataset.create({
-    name: 'Document training',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: models.embedding?.modelId,
-    agentModelId: models.llm?.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Document training',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding?.modelId,
+      agentModelId: models.llm?.modelId
+    }
   });
   const settings = {
     datasetId: String(dataset._id),

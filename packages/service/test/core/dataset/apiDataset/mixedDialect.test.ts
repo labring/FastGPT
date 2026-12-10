@@ -5,10 +5,12 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { AppRegistrationService } from '@fastgpt/service/support/appRegistration/service';
 
@@ -23,7 +25,6 @@ const { applyCollectionPermissionStates } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/writer');
 const { LEGACY_SYSTEM_ROOT_API_FILE_ID } =
   await import('@fastgpt/service/core/dataset/apiDataset/utils');
-const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
 const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
 const { countResourcePermissionDocs, insertResourcePermissionDoc } =
   await import('@test/utils/resourcePermissionFixture');
@@ -64,15 +65,17 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       permissionSync: true
     };
 
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId,
-      name: 'mixed-mode-api-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false,
-      collectionPermissionEnabled: true,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId,
+        name: 'mixed-mode-api-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false,
+        collectionPermissionEnabled: true,
+        apiDatasetServer
+      }
     });
     await MongoDatasetCollection.create([
       {
@@ -127,11 +130,13 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       });
     });
 
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(true);
     expect((await MongoDatasetCollection.findById(pausedFolderId).lean())?.syncChildren).toBe(true);
 
     // 2. 模拟 20261120_clean_api_dataset_system_root：清理历史 SYSTEM_ROOT 并回填 syncAll
-    await MongoDataset.updateOne({ _id: datasetId }, { $set: { syncAll: false } });
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne({ _id: new Types.ObjectId(datasetId) }, { $set: { syncAll: false } });
     const cleanup = await mongoSessionRun((session) =>
       cleanDatasetLegacySystemRootInSession({
         datasetId,
@@ -141,7 +146,7 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
     );
 
     expect(cleanup).toEqual({ sentinels: 1, reparented: 1 });
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(true);
     expect(await MongoDatasetCollection.findById(sentinelId).lean()).toBeNull();
     const reparentedChild = await MongoDatasetCollection.findById(childFileId).lean();
     expect(reparentedChild?.parentId).toBeNull();

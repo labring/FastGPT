@@ -1,5 +1,5 @@
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 
@@ -13,7 +13,7 @@ export const assertDatasetPermission = ({
   role,
   per
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   teamId: string;
   tmbId: string;
   isTeamOwner: boolean;

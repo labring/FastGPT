@@ -8,6 +8,7 @@ import { initDatasetTrainingWorker } from '@/service/core/dataset/training/docum
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
@@ -339,7 +340,7 @@ it.skipIf(!redisUrl).each([
     balance.mockReset();
     try {
       commercial.subPlans = { standard: {} };
-      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { root, scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
       const vlm = {
@@ -350,12 +351,14 @@ it.skipIf(!redisUrl).each([
         config: { ...llm.config, vision: true }
       };
       addModelTestModel(vlm);
-      await dataset.updateOne({
-        $set: {
-          agentModelId: llm.modelId,
-          vectorModelId: embedding.modelId,
-          vlmModelId: vlm.modelId
-        }
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: embedding.modelId
+      });
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: { agentModelId: llm.modelId, vlmModelId: vlm.modelId }
       });
       await appendDatasetIndexTraining({
         ...scope,

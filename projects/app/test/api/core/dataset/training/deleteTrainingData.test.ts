@@ -4,7 +4,8 @@ import handler, {
 } from '@/pages/api/core/dataset/training/deleteTrainingData';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { mockVectorDelete, resetVectorMocks } from '@test/mocks/common/vector';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
@@ -88,7 +89,7 @@ describe('delete training data test', () => {
             type: 'collection',
             id: String(collection._id),
             name: collection.name,
-            datasetId: dataset._id,
+            datasetId: new Types.ObjectId(dataset._id),
             collectionType: collection.type
           }
         ]);
@@ -106,19 +107,23 @@ describe('delete training data test', () => {
   it('should ignore legacy datasetId and only delete data from the authorized collection', async () => {
     const root = await getRootUser();
     const [dataset, foreignDataset] = await Promise.all([
-      MongoDataset.create({
-        name: 'test',
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        vectorModel: 'test',
-        agentModel: 'test'
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'test',
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          vectorModel: 'test',
+          agentModel: 'test'
+        }
       }),
-      MongoDataset.create({
-        name: 'foreign',
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        vectorModel: 'test',
-        agentModel: 'test'
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'foreign',
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          vectorModel: 'test',
+          agentModel: 'test'
+        }
       })
     ]);
     const [collection, foreignCollection] = await Promise.all([

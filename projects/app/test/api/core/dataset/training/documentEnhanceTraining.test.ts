@@ -4,6 +4,8 @@ import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingE
 import hasTrainingErrorHandler from '@/pages/api/core/dataset/training/hasDatasetTrainingError';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -84,7 +86,7 @@ it.skipIf(!redisUrl).each([
   global.concatUsageHandler = concatUsage;
 
   try {
-    const { root, dataset, collection, scope } = await createDatasetCollectionFixture();
+    const { root, collection, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
     if (!llm || !embedding) throw new Error('Default test models are not initialized');
     const vlmModel = {
@@ -97,9 +99,14 @@ it.skipIf(!redisUrl).each([
     if (enhancement === 'proLicense' || enhancement === 'skipImage') {
       addModelTestModel(vlmModel);
     }
-    await dataset.updateOne({
-      $set: {
-        vectorModelId: embedding.modelId,
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: {
         agentModelId: llm.modelId,
         ...((enhancement === 'proLicense' || enhancement === 'skipImage') && {
           vlmModelId: vlmModel.modelId
@@ -304,7 +311,7 @@ it.skipIf(!redisUrl).each([
     setTestLicenseActive(true);
 
     try {
-      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { root, scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
       const vlm = {
@@ -315,10 +322,15 @@ it.skipIf(!redisUrl).each([
         config: { ...llm.config, vision: true }
       };
       addModelTestModel(vlm);
-      await dataset.updateOne({
-        $set: {
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: embedding.modelId
+      });
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: {
           agentModelId: llm.modelId,
-          vectorModelId: embedding.modelId,
           vlmModelId: vlm.modelId
         }
       });

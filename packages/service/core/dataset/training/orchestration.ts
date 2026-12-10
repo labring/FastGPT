@@ -1,11 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
@@ -36,7 +36,6 @@ import { persistChunkImageReferences } from '../data/inlineImages/entity';
 import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '../data/query';
 import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
-import { MongoDataset } from '../schema';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
@@ -584,22 +583,14 @@ export const switchDatasetEmbeddingModel = async ({
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx);
       const isBatchReplacement = expectedModelId !== undefined;
-      const datasetMatch = {
-        _id: datasetId,
-        teamId,
-        deleteTime: null,
-        ...(isBatchReplacement && { type: { $ne: DatasetTypeEnum.folder } })
-      };
-      const dataset = await MongoDataset.findOne(datasetMatch, {
-        _id: 1,
-        name: 1,
-        avatar: 1,
-        vectorModelId: 1,
-        ...(!isBatchReplacement && { vectorModel: 1, vlmModel: 1 }),
-        vlmModelId: 1
-      })
-        .session(session ?? null)
-        .lean();
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const dataset = await datasetRepo.findActiveForEmbeddingSwitch({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        excludeFolder: isBatchReplacement,
+        includeLegacyModelNames: !isBatchReplacement,
+        tx
+      });
       const modelId = dataset?.vectorModelId?.toString();
       if (isBatchReplacement && modelId !== expectedModelId) {
         throw new DatasetEmbeddingReferenceChangedError('Dataset index model changed');
@@ -613,12 +604,17 @@ export const switchDatasetEmbeddingModel = async ({
         throw datasetEmbeddingRebuildInProgress;
       }
 
-      const imageIndex = supportsImageEmbedding || !!(dataset.vlmModelId || dataset.vlmModel);
-      await MongoDataset.updateOne(
-        datasetMatch,
-        { $set: { vectorModelId, ...(!imageIndex && { 'chunkSettings.imageIndex': false }) } },
-        { session }
-      );
+      const imageIndex =
+        supportsImageEmbedding ||
+        Boolean(dataset.vlmModelId || (!isBatchReplacement && dataset.vlmModel));
+      await datasetRepo.updateEmbeddingModel({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        excludeFolder: isBatchReplacement,
+        vectorModelId,
+        disableImageIndex: !imageIndex,
+        tx
+      });
       if (!imageIndex) {
         await MongoDatasetCollection.updateMany(
           { teamId, datasetId },

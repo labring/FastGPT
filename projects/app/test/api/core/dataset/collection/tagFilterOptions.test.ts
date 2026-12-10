@@ -7,7 +7,7 @@ import {
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -15,12 +15,14 @@ import { describe, expect, it } from 'vitest';
 describe('collection tag filter options and listV2 tagFilters', () => {
   it('returns used values and filters collections by tag values', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'tag-filter-dataset',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'tag-filter-dataset',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
 
     const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);

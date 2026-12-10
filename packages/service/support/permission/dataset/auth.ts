@@ -4,12 +4,13 @@ import { getPublicDatasetDataIndexStatus } from '@fastgpt/global/core/dataset/da
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbPermission } from '../controller';
 import {
-  type CollectionWithDatasetType,
+  type CollectionWithDatasetEntityType,
   type DatasetDataItemType,
-  type DatasetSchemaType
+  type DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoDataset } from '../../../core/dataset/schema';
 import {
   AuthUserTypeEnum,
   ManageRoleVal,
@@ -61,14 +62,14 @@ export const authDatasetByTmbId = async ({
     | Promise<Pick<TeamTmbItemType, 'teamId' | 'permission'>>;
   allowPendingLeave?: boolean;
 }): Promise<{
-  dataset: DatasetSchemaType & {
+  dataset: DatasetEntityType & {
     permission: DatasetPermission;
   };
 }> => {
   const dataset = await (async () => {
     const [{ teamId, permission: tmbPer }, dataset] = await Promise.all([
       tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
-      MongoDataset.findOne({ _id: datasetId, deleteTime: null }).lean()
+      injectRepo(DatasetRepoToken).findById({ id: String(datasetId), activeOnly: true })
     ]);
 
     if (!dataset) {
@@ -138,7 +139,7 @@ export const authDataset = async ({
   per: PermissionValueType;
 }): Promise<
   AuthResponseType & {
-    dataset: DatasetSchemaType & {
+    dataset: DatasetEntityType & {
       permission: DatasetPermission;
     };
   }
@@ -221,7 +222,7 @@ export async function authDatasetCollection({
   isRoot?: boolean;
 }): Promise<
   AuthResponseType<CollectionPermission> & {
-    collection: CollectionWithDatasetType;
+    collection: CollectionWithDatasetEntityType;
   }
 > {
   // 保留认证来源，调用方可区分站内登录操作与 API Key 请求。
@@ -232,15 +233,15 @@ export async function authDatasetCollection({
     authType,
     isRoot: isRootFromHeader
   } = await parseHeaderCert(props);
-  const collection = await getCollectionWithDataset(collectionId);
+  const rawCollection = await getCollectionWithDataset(collectionId);
 
-  if (!collection) {
+  if (!rawCollection) {
     return Promise.reject(DatasetErrEnum.unExist);
   }
 
   // 全局开关对 API 文件库要求超管也按文件权限走：root 与团队 owner 的短路全部关闭。
   // Dataset read 门槛保留（否则连知识库都不可见），只在 Collection 维度取消旁路。
-  const disableSuperAdmin = isDisableSuperAdmin(collection.dataset?.apiDatasetServer);
+  const disableSuperAdmin = isDisableSuperAdmin(rawCollection.dataset?.apiDatasetServer);
   const isRoot = isRootFromHeader && !disableSuperAdmin;
 
   const tmbInfo = await getTmbInfoByTmbId({
@@ -252,11 +253,16 @@ export async function authDatasetCollection({
   //    `disableSuperAdmin` 在 authDatasetByTmbId 内同样生效：超管没有 dataset ACL 时这一层就会被拒。
   const { dataset } = await authDatasetByTmbId({
     tmbId,
-    datasetId: collection.datasetId,
+    datasetId: rawCollection.datasetId,
     per: ReadPermissionVal,
     isRoot: isRootFromHeader,
     tmbInfo
   });
+
+  const collection = {
+    ...rawCollection,
+    dataset: rawCollection.dataset ?? dataset
+  };
 
   // collection 与 dataset 必须属于同一团队；否则说明对象归属已经损坏，不能继续按 datasetId 授权。
   if (String(collection.teamId) !== String(dataset.teamId)) {
