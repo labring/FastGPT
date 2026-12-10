@@ -743,7 +743,8 @@ export class DatasetDataIndexOperation {
           teamId: String(currentData.teamId),
           datasetId: String(currentData.datasetId),
           collectionId: String(currentData.collectionId),
-          updateTime: currentData.updateTime,
+          // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
+          updateTime: currentData.updateTime === undefined ? new Date() : currentData.updateTime,
           indexes: currentData.indexes
         }
       : data;
@@ -815,14 +816,14 @@ export class DatasetDataIndexOperation {
               id: String(sourceData.id),
               oldVectorId: targetIndex.dataId,
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? (sourceData.updateTime ?? null) : undefined,
+              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
               updateTime: now,
               tx
             })
           : await datasetDataRepo.prependCustomIndex({
               id: String(sourceData.id),
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? (sourceData.updateTime ?? null) : undefined,
+              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
               updateTime: now,
               tx
             });

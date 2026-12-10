@@ -383,7 +383,8 @@ export class DatasetDataOperation {
     // 先保存旧向量 id；insertVectorForPatch 会原地把 update 项替换成新 dataId。
     const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
 
-    const updateTime = mongoData.updateTime;
+    // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
+    const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     let tokens = 0;
     let newVectorIdList: string[] = [];
     try {
@@ -425,12 +426,12 @@ export class DatasetDataOperation {
             ...(nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '')
               ? {
                   history: [
-                    { q: mongoData.q, a: mongoData.a, updateTime: updateTime ?? null },
+                    { q: mongoData.q, a: mongoData.a, updateTime },
                     ...(mongoData.history?.slice(0, 9) ?? [])
                   ]
                 }
               : {}),
-            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime ?? null } : {}),
+            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
             ...(isFailed || isDocumentTraining
               ? { expectedIndexStatus: mongoData.indexStatus }
               : {}),
@@ -734,7 +735,8 @@ export class DatasetDataOperation {
     });
     // insertVectorForPatch 会覆盖 update 项的 dataId，因此需先保留旧向量 id。
     const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
-    const updateTime = mongoData.updateTime;
+    // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
+    const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     const isDataChanged = nextQ !== mongoData.q || nextA !== mongoData.a;
     let tokens = 0;
     let newVectorIdList: string[] = [];
@@ -773,7 +775,7 @@ export class DatasetDataOperation {
                   {
                     q: mongoData.q,
                     a: mongoData.a,
-                    updateTime: updateTime ?? null
+                    updateTime
                   },
                   ...(mongoData.history?.slice(0, 9) || [])
                 ]
@@ -781,7 +783,7 @@ export class DatasetDataOperation {
             : {}),
           replaceAllIndexes: isFailed,
           nextIndexes,
-          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime ?? null } : {}),
+          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
           ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
           ...(isDocumentTraining ? { requireIndexError: true } : {}),
           ...(synonymContext || isFailed

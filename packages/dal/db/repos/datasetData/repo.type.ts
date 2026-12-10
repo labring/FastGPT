@@ -69,7 +69,7 @@ export const DatasetDataIndexItemReadSchema = z.object({
 });
 export type DatasetDataIndexItemDTO = z.infer<typeof DatasetDataIndexItemReadSchema>;
 
-const OptionalTolerantPersistedDateSchema = z.preprocess((value) => {
+const parseTolerantPersistedDate = (value: unknown): Date | undefined => {
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? undefined : value;
   }
@@ -78,7 +78,22 @@ const OptionalTolerantPersistedDateSchema = z.preprocess((value) => {
     return Number.isNaN(parsed.getTime()) ? undefined : parsed;
   }
   return undefined;
-}, PersistedDateSchema.optional());
+};
+
+const OptionalTolerantPersistedDateSchema = z.preprocess(
+  parseTolerantPersistedDate,
+  PersistedDateSchema.optional()
+);
+
+/**
+ * 保留显式 `null` 与字段缺失 `undefined` 的区分：
+ * 普通写入 CAS 需对齐非 lean Mongoose（显式 `null` 保留、缺失水合为当前 Date），
+ * 重建快照 CAS 则将缺失与 `null` 均传 `null` 对齐 `.lean()` 基线。
+ */
+const NullableOptionalTolerantPersistedDateSchema = z.preprocess(
+  (value) => (value === null ? null : parseTolerantPersistedDate(value)),
+  PersistedDateSchema.nullable().optional()
+);
 
 const TolerantPersistedDateWithFallbackSchema = OptionalTolerantPersistedDateSchema.transform(
   (val) => val ?? new Date(0)
@@ -163,7 +178,7 @@ const DatasetDataBaseReadSchema = z.object({
   indexes: TolerantIndexesReadSchema,
   draftIndexes: TolerantDraftIndexesReadSchema,
   createTime: OptionalTolerantPersistedDateSchema,
-  updateTime: OptionalTolerantPersistedDateSchema,
+  updateTime: NullableOptionalTolerantPersistedDateSchema,
   chunkIndex: nullishToDefault(z.number(), 0),
   indexStatus: DatasetDataStoredIndexStatusReadSchema,
   indexError: optionalNullToUndefined(z.boolean()),

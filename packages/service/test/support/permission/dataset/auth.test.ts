@@ -971,4 +971,28 @@ describe('authDatasetData imageId signing binding', () => {
     expect(typeof result.datasetData.teamId).toBe('string');
     expect(result.datasetData.updateTime).toEqual(new Date(0));
   });
+
+  it('falls back null updateTime to epoch Date(0) in authDatasetData', async () => {
+    mockFindDatasetDataById.mockResolvedValue({
+      _id: dataId,
+      teamId: 'team-a',
+      collectionId,
+      datasetId,
+      q: 'q',
+      a: 'a',
+      updateTime: null,
+      chunkIndex: 0,
+      indexes: [],
+      tmbId: 'tmb-a'
+    });
+
+    const result = await authDatasetData({
+      req: mockReq,
+      authToken: true,
+      dataId,
+      per: ReadPermissionVal
+    });
+
+    expect(result.datasetData.updateTime).toEqual(new Date(0));
+  });
 });

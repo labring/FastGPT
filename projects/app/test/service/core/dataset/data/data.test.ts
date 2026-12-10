@@ -1129,6 +1129,117 @@ describe('Dataset data service', () => {
       }
     });
 
+    it.each([
+      {
+        name: 'missing updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $unset: { updateTime: '' } })
+      },
+      {
+        name: 'ISO string updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
+      }
+    ])(
+      'rejects updateDatasetDataByIndexes CAS and rolls back vectors on $name (failed repair & synonym)',
+      async ({ mutateRaw }) => {
+        const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+        try {
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+          const { data: failedData } = await createMongoData({
+            q: 'legacy failed q',
+            a: 'legacy failed a'
+          });
+          await mutateRaw(failedData._id);
+          await updateOneDatasetDataDoc(
+            { _id: failedData._id },
+            {
+              $set: {
+                indexStatus: DatasetDataIndexStageEnum.index,
+                indexError: true,
+                indexErrorMsg: 'old error'
+              }
+            }
+          );
+
+          await expect(
+            updateDatasetDataByIndexes({
+              dataId: String(failedData._id),
+              q: 'repaired q',
+              a: 'repaired a',
+              indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'repaired custom' }],
+              model: embeddingModel
+            })
+          ).rejects.toThrow('数据已变化，请重试索引更新');
+          expect(await findDatasetDataDocById(failedData._id)).toMatchObject({
+            q: 'legacy failed q',
+            a: 'legacy failed a',
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true
+          });
+          expect(mockVectorDelete).toHaveBeenCalledWith(
+            expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
+          );
+
+          resetVectorMocks();
+          mockVectorDelete.mockClear();
+          mockVectorInsert.mockResolvedValue({
+            insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5', 'id_6']
+          });
+
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+          const { root, dataset, data: synonymData } = await createMongoData({ q: 'synonym q' });
+          await datasetSynonymService.createConfig({
+            data: {
+              teamId: String(root.teamId),
+              datasetId: String(dataset._id),
+              version: 1,
+              enabled: true,
+              schemaVersion: DatasetSynonymSchemaVersion
+            }
+          });
+          await mutateRaw(synonymData._id);
+
+          await expect(
+            updateDatasetDataByIndexes({
+              dataId: String(synonymData._id),
+              q: 'synonym updated',
+              indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'synonym updated index' }],
+              model: embeddingModel
+            })
+          ).rejects.toThrow('数据已变化，请重试索引更新');
+          expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('synonym q');
+          expect(mockVectorDelete).toHaveBeenCalledWith(
+            expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
+          );
+        } finally {
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+        }
+      }
+    );
+
+    it('hydrates missing updateTime to Date in history when non-CAS updateDatasetDataByIndexes runs', async () => {
+      const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+      try {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data } = await createMongoData({ q: 'missing time q', a: 'missing time a' });
+        await updateOneDatasetDataDoc({ _id: data._id }, { $unset: { updateTime: '' } });
+
+        await updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'updated q',
+          a: 'updated a',
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'updated custom' }],
+          model: embeddingModel
+        });
+
+        const updatedDoc = await findDatasetDataDocById(data._id);
+        expect(updatedDoc?.history?.[0]?.updateTime).toBeInstanceOf(Date);
+      } finally {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+      }
+    });
+
     it('should reject invalid update-by-indexes requests', async () => {
       const { data } = await createMongoData();
 
@@ -2173,6 +2284,122 @@ describe('Dataset data service', () => {
         expect(mockVectorDelete).toHaveBeenCalledWith(
           expect.objectContaining({ idList: ['id_1'] })
         );
+      } finally {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+      }
+    });
+
+    it.each([
+      {
+        name: 'missing updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $unset: { updateTime: '' } })
+      },
+      {
+        name: 'ISO string updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
+      }
+    ])(
+      'rejects updateDatasetDataSystemIndexes CAS and rolls back vectors on $name (failed repair & synonym)',
+      async ({ mutateRaw }) => {
+        const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+        try {
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+          const { data: failedData } = await createMongoData({
+            q: 'sys legacy failed q',
+            a: 'sys legacy failed a'
+          });
+          await mutateRaw(failedData._id);
+          await updateOneDatasetDataDoc(
+            { _id: failedData._id },
+            {
+              $set: {
+                indexStatus: DatasetDataIndexStageEnum.index,
+                indexError: true,
+                indexErrorMsg: 'sys error'
+              }
+            }
+          );
+
+          await expect(
+            updateDatasetDataSystemIndexes({
+              dataId: String(failedData._id),
+              q: 'repaired sys q',
+              a: 'repaired sys a',
+              model: embeddingModel
+            })
+          ).rejects.toThrow('数据已变化，请重试索引更新');
+          expect(await findDatasetDataDocById(failedData._id)).toMatchObject({
+            q: 'sys legacy failed q',
+            a: 'sys legacy failed a',
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true
+          });
+          expect(mockVectorDelete).toHaveBeenCalledWith(
+            expect.objectContaining({ idList: ['id_1', 'id_2'] })
+          );
+
+          resetVectorMocks();
+          mockVectorDelete.mockClear();
+          mockVectorInsert.mockResolvedValue({
+            insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5', 'id_6']
+          });
+
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+          const {
+            root,
+            dataset,
+            data: synonymData
+          } = await createMongoData({
+            q: 'sys synonym q',
+            a: ''
+          });
+          await datasetSynonymService.createConfig({
+            data: {
+              teamId: String(root.teamId),
+              datasetId: String(dataset._id),
+              version: 1,
+              enabled: true,
+              schemaVersion: DatasetSynonymSchemaVersion
+            }
+          });
+          await mutateRaw(synonymData._id);
+
+          await expect(
+            updateDatasetDataSystemIndexes({
+              dataId: String(synonymData._id),
+              q: 'sys synonym updated',
+              a: '',
+              model: embeddingModel
+            })
+          ).rejects.toThrow('数据已变化，请重试索引更新');
+          expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('sys synonym q');
+          expect(mockVectorDelete).toHaveBeenCalledWith(
+            expect.objectContaining({ idList: ['id_1'] })
+          );
+        } finally {
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
+        }
+      }
+    );
+
+    it('hydrates missing updateTime to Date in history when non-CAS updateDatasetDataSystemIndexes runs', async () => {
+      const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
+      try {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data } = await createMongoData({ q: 'sys missing q', a: 'sys missing a' });
+        await updateOneDatasetDataDoc({ _id: data._id }, { $unset: { updateTime: '' } });
+
+        await updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'sys updated q',
+          a: 'sys updated a',
+          model: embeddingModel
+        });
+
+        const updatedDoc = await findDatasetDataDocById(data._id);
+        expect(updatedDoc?.history?.[0]?.updateTime).toBeInstanceOf(Date);
       } finally {
         Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
       }
