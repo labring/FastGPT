@@ -22,6 +22,12 @@ import {
   ChatGenerateStatusEnum,
   ChatSourceEnum
 } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatFileTypeWriteSchema,
+  ChatGenerateStatusReadSchema,
+  ChatSourceReadSchema,
+  ChatSourceWriteSchema
+} from '@fastgpt/global/core/chat/schema';
 
 describe('ChatSchema', () => {
   const chatId = 'chat-1';
@@ -78,8 +84,11 @@ describe('ChatSchema', () => {
   });
 
   it('日常会话、统计桶和日志响应统一兼容无效来源，保留有效来源及渠道信息', () => {
-    for (const schema of [ChatSchema, AppChatLogSchema, ChatLogItemSchema]) {
-      const sources = schema.pick({ source: true, publishSource: true });
+    for (const sources of [
+      ChatSchema.pick({ source: true, publishSource: true }),
+      AppChatLogSchema.pick({ source: true, publishSource: true }),
+      ChatLogItemSchema.pick({ source: true, publishSource: true })
+    ]) {
       for (const value of ['历史渠道名', null, '', 0, false, {}]) {
         expect(sources.parse({ source: value, publishSource: { type: value } })).toEqual({
           source: ChatSourceEnum.unknown,
@@ -184,12 +193,34 @@ describe('UserChatItemFileItemSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('should reject invalid file type', () => {
+  it('falls back invalid file type to unknown on read while rejecting invalid type on write', () => {
     const result = UserChatItemFileItemSchema.safeParse({
-      type: 'invalid',
+      type: 'future_attachment',
       url: 'http://example.com/test.png'
     });
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.type).toBe(ChatFileTypeEnum.unknown);
+      expect(result.data.url).toBe('http://example.com/test.png');
+    }
+    expect(ChatFileTypeWriteSchema.safeParse('future_attachment').success).toBe(false);
+    expect(ChatFileTypeWriteSchema.parse(ChatFileTypeEnum.image)).toBe(ChatFileTypeEnum.image);
+  });
+
+  it('normalizes numeric ChatGenerateStatusReadSchema to done while preserving undefined when optional', () => {
+    expect(ChatGenerateStatusReadSchema.parse(ChatGenerateStatusEnum.generating)).toBe(
+      ChatGenerateStatusEnum.generating
+    );
+    expect(ChatGenerateStatusReadSchema.parse(ChatGenerateStatusEnum.done)).toBe(
+      ChatGenerateStatusEnum.done
+    );
+    for (const invalid of [2, -1, 99, 'generating', 'unknown', null]) {
+      expect(ChatGenerateStatusReadSchema.parse(invalid)).toBe(ChatGenerateStatusEnum.done);
+    }
+    expect(ChatGenerateStatusReadSchema.optional().parse(undefined)).toBeUndefined();
+    expect(ChatGenerateStatusReadSchema.optional().parse(2)).toBe(ChatGenerateStatusEnum.done);
+    expect(ChatSourceWriteSchema.safeParse('future_channel').success).toBe(false);
+    expect(ChatSourceReadSchema.unwrap().options).toContain(ChatSourceEnum.unknown);
   });
 
   it('should reject missing url', () => {

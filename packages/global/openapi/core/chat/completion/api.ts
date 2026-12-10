@@ -21,6 +21,7 @@ import {
 } from '../../workflow/node';
 import { AppChatConfigInputSchema } from '../../app/common/api';
 import { optionalNullToUndefined } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { InteractiveActionSchema } from '../../../../core/workflow/template/system/interactive/type';
 
 /** 带默认值的字段仅归一空值，保留原 Schema 的必填输出类型和默认值。 */
@@ -244,7 +245,9 @@ export const AuthResponseSchema = z.object({
   showSkillReferences: z.boolean().default(false).optional().meta({
     description: '是否显示技能引用'
   }),
-  authType: z.enum(AuthUserTypeEnum).meta({ description: '认证类型' }),
+  authType: strictEnum(AuthUserTypeEnum, {
+    reason: '对话鉴权上下文认证类型属安全边界，严禁静默降级'
+  }).meta({ description: '认证类型' }),
   apikey: z.string().optional().meta({ description: 'API密钥' }),
   canReadModerationRecords: z.boolean().optional().meta({
     description: '是否具有应用写权限，可查看节点审核详情；未提供时不开放'

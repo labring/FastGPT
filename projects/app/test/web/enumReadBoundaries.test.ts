@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
+import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
 import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
@@ -26,6 +28,7 @@ vi.mock('@/web/admin/common/request', () => ({
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
+import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
@@ -197,5 +200,89 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(getMarketplaceTools({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce(null);
     await expect(getMarketplaceToolDetail({ toolId: 't1' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown app chat log sources and folds unknown chart source keys into unknown', async () => {
+    mocks.post.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'log-1',
+          chatId: 'c1',
+          source: 'future_channel',
+          publishSource: { type: 'future_channel', name: 'Future Bot' }
+        },
+        {
+          _id: 'log-2',
+          chatId: 'c2',
+          source: ChatSourceEnum.online
+        }
+      ]
+    });
+    const logs = await searchAppChatLogs({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z'
+    });
+    expect(logs.list[0]?.source).toBe(ChatSourceEnum.unknown);
+    expect(logs.list[0]?.publishSource?.type).toBe(ChatSourceEnum.unknown);
+    expect(logs.list[1]?.source).toBe(ChatSourceEnum.online);
+
+    mocks.post.mockResolvedValueOnce({
+      userData: [
+        {
+          timestamp: 1704067200,
+          summary: {
+            userCount: 10,
+            newUserCount: 4,
+            retentionUserCount: 2,
+            points: 100,
+            inputTokens: 10,
+            outputTokens: 20,
+            sourceCountMap: {
+              [ChatSourceEnum.online]: 5,
+              [ChatSourceEnum.unknown]: 1,
+              future_channel_a: 2,
+              future_channel_b: 3
+            }
+          }
+        }
+      ],
+      chatData: [],
+      appData: []
+    });
+    const chart = await getAppChartData({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      offset: 0,
+      userTimespan: AppLogTimespanEnum.day,
+      chatTimespan: AppLogTimespanEnum.day,
+      appTimespan: AppLogTimespanEnum.day
+    });
+    expect(chart.userData[0]?.summary.sourceCountMap).toEqual({
+      [ChatSourceEnum.online]: 5,
+      [ChatSourceEnum.unknown]: 6
+    });
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(
+      searchAppChatLogs({
+        appId: '68ad85a7463006c963799a05',
+        dateStart: '2026-01-01T00:00:00Z',
+        dateEnd: '2026-01-02T00:00:00Z'
+      })
+    ).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(
+      getAppChartData({
+        appId: '68ad85a7463006c963799a05',
+        dateStart: '2026-01-01T00:00:00Z',
+        dateEnd: '2026-01-02T00:00:00Z',
+        offset: 0,
+        userTimespan: AppLogTimespanEnum.day,
+        chatTimespan: AppLogTimespanEnum.day,
+        appTimespan: AppLogTimespanEnum.day
+      })
+    ).rejects.toThrow(TypeError);
   });
 });

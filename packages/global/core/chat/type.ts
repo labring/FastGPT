@@ -1,12 +1,12 @@
-import { ChatIdSchema, ChatSourceSchema } from './schema';
+import {
+  ChatFileTypeReadSchema,
+  ChatGenerateStatusReadSchema,
+  ChatIdSchema,
+  ChatSourceSchema
+} from './schema';
 import { ChatPublishSourceSchema } from './publishSource/type';
 import { SearchDataResponseQuoteListItemSchema } from '../dataset/type';
-import {
-  ChatFileTypeEnum,
-  ChatGenerateStatusEnum,
-  ChatRoleEnum,
-  ChatSourceTypeEnum
-} from './constants';
+import { type ChatFileTypeEnum, ChatRoleEnum, ChatSourceTypeEnum } from './constants';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
@@ -177,7 +177,7 @@ export type ChatWithAppSchema = z.infer<typeof ChatWithAppSchema>;
 /* --------- chat item ---------- */
 // User
 export const UserChatItemFileItemSchema = z.object({
-  type: z.enum(ChatFileTypeEnum),
+  type: ChatFileTypeReadSchema,
   name: z.string().optional(),
   // 外链附件的 null key 按缺省处理，解析后仍保持 string | undefined。
   key: optionalNullToUndefined(z.string()),
@@ -387,7 +387,7 @@ export type HistoryItemType = z.infer<typeof HistoryItemSchema>;
 
 const ChatHistoryItemExtraShape = {
   top: z.boolean().optional(),
-  chatGenerateStatus: z.enum(ChatGenerateStatusEnum).optional(),
+  chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
   hasBeenRead: z.boolean().optional()
 };
 export const ChatHistoryItemSchema = z.union([
