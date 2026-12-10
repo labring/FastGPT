@@ -287,7 +287,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.3.0
+    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.3.1
     container_name: fastgpt-plugin
     restart: always
     networks:

@@ -9,6 +9,7 @@ releaseTime: '2026-12-10'
 ### 镜像更新
 
 - 更新 fastgpt-app（FastGPT 主服务）镜像 tag: v4.18.1
+- 更新 fastgpt-plugin 镜像 tag: v1.3.1
 
 ### 配置说明
 
@@ -18,6 +19,7 @@ releaseTime: '2026-12-10'
 
 1. 优化多模态媒体强制转 base64 的读取路径：开启 `multipleDataToBase64` 时，对话图片、音视频、知识库图片检索及商业版 VLM 图片处理命中本实例签发的下载短链后，改为验签并直接从对象存储读取，不再通过 HTTP 自取公开域名，减少网络回环，同时避免内网部署或未配置公开域名时被 SSRF 防护拦截。
 2. 优化 PostgreSQL 18 向量检索与多库 HNSW 联合召回性能：集合白名单过滤改用 `BooleanTest`（`IS TRUE`）阻止误选 B-tree Skip Scan 回表并保留列选择率估算，同时在多库 HNSW 召回事务内显式关闭 LLVM JIT，降低检索延迟与高并发内存开销。
+3. 升级伴生插件服务 `fastgpt-plugin` 至 `v1.3.1`：同步 DeepSeek、火山方舟、百灵、通义千问、Meta 与 MiniMax 等预设模型及结构化输出配置，修复纯 ASCII 文本与空文件的 MIME 扩展名回退识别问题，并升级安全依赖。
 
 ## 🔒 安全修复
 

@@ -320,7 +320,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.io/labring/fastgpt-plugin:v1.3.0
+    image: ghcr.io/labring/fastgpt-plugin:v1.3.1
     container_name: fastgpt-plugin
     restart: always
     networks:

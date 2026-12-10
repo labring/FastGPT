@@ -1,7 +1,7 @@
 {
   "tags": {
     "fastgpt": "v4.18.1",
-    "fastgpt-plugin": "v1.3.0",
+    "fastgpt-plugin": "v1.3.1",
     "fastgpt-code-sandbox": "v5.0.2",
     "volume-manager": "v0.5.0",
     "agent-sandbox-image": "v0.5.0",

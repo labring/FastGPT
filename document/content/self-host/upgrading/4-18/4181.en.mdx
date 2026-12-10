@@ -9,6 +9,7 @@ releaseTime: '2026-12-10'
 ### Image updates
 
 - Update the fastgpt-app (FastGPT main service) image tag to v4.18.1.
+- Update the fastgpt-plugin image tag to v1.3.1.
 
 ### Configuration
 
@@ -18,6 +19,7 @@ This update requires no new environment variables or app upgrade scripts.
 
 1. Optimized multimodal media reads when Base64 conversion is enabled: with `multipleDataToBase64` turned on, chat images, audio, video, Dataset image search, and Commercial edition VLM image processing now verify self-issued download short links and read directly from object storage instead of fetching the public domain over HTTP. This avoids an extra network loopback and prevents SSRF checks from blocking private-network deployments or instances without a public domain.
 2. Optimized PostgreSQL 18 vector search and multi-Dataset HNSW recall performance: switched collection allowlist filtering to `BooleanTest` (`IS TRUE`) to avoid B-tree Skip Scan heap lookups while preserving column selectivity estimates, and disabled LLVM JIT inside multi-Dataset HNSW recall transactions to lower latency and high-concurrency memory usage.
+3. Upgraded the companion `fastgpt-plugin` service to `v1.3.1`: synced DeepSeek, Ark, AntLing, Qwen, Meta, and MiniMax model presets and structured output support, fixed filename-extension MIME fallback for ASCII text and empty files, and applied security dependency updates.
 
 ## 🔒 Security fixes
 
