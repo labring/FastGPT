@@ -1,3 +1,4 @@
+import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationStatusEnum as Status } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
@@ -62,9 +63,6 @@ export const cleanupInvalidModelsAndInitIssues = async (context: SystemMigration
   };
   const previousFailures = await context.getFailedRecords();
   const failures = new Map(previousFailures.map((record) => [failureKey(record), record]));
-  const retryPublishedApps = previousFailures.flatMap(({ data }) =>
-    typeof data.appId === 'string' ? [ObjectIdSchema.parse(data.appId)] : []
-  );
   const writeBatch = createBatchWriter({ assertActive, signal: context.signal });
 
   const saveFailureSnapshot = async () => {
@@ -78,7 +76,23 @@ export const cleanupInvalidModelsAndInitIssues = async (context: SystemMigration
 
     const processBatch = async (ids: string[]) => {
       const batchFailures = await writeBatch(stage, ids);
-      for (const id of ids) failures.delete(`${stage}:${id}`);
+      const processedKeys = ids.map((id) => `${stage}:${id}`);
+      if (stage === 'appVersions' && failures.size > 0) {
+        const failedKeys = new Set(batchFailures.map(failureKey));
+        const appIds = toUniqueEntityIds(
+          processedKeys.flatMap((key) => {
+            const appId = failures.get(key)?.data.appId;
+            return typeof appId === 'string' && !failedKeys.has(key) ? [appId] : [];
+          })
+        );
+        if (appIds.length > 0) {
+          // 版本提交后仍保留失败记录，直到应用标记也已刷新，确保中途退出后可以重放。
+          const appFailures = await writeBatch('appIssues', appIds);
+          processedKeys.push(...appIds.map((id) => `appIssues:${id}`));
+          batchFailures.push(...appFailures);
+        }
+      }
+      for (const key of processedKeys) failures.delete(key);
       for (const record of batchFailures) failures.set(failureKey(record), record);
       await saveFailureSnapshot();
     };
@@ -86,7 +100,6 @@ export const cleanupInvalidModelsAndInitIssues = async (context: SystemMigration
     const failedIds = previousFailures.flatMap(({ data }) =>
       data.target === stage ? [ObjectIdSchema.parse(data.id)] : []
     );
-    if (stage === 'appIssues') failedIds.push(...retryPublishedApps);
     for (const ids of chunk([...new Set(failedIds)], stage === 'appVersions' ? 200 : 500)) {
       await processBatch(ids);
       await context.saveCheckpoint(checkpoint);
@@ -129,8 +142,13 @@ export const cleanupInvalidModelsAndInitIssues = async (context: SystemMigration
       const last = ids.at(-1);
       if (!last) break;
       const invalidRows = await validateBatch(stage, ids);
-      for (const record of invalidRows) failures.set(failureKey(record), record);
-      if (invalidRows.length) await saveFailureSnapshot();
+      const previousFailureCount = failures.size;
+      for (const record of invalidRows) {
+        const key = failureKey(record);
+        // 批次写入已经记录具体失败原因，复查只补充新发现的记录。
+        if (!failures.has(key)) failures.set(key, record);
+      }
+      if (failures.size > previousFailureCount) await saveFailureSnapshot();
       lastId = last;
       validated += ids.length;
       await context.reportProgress({ key: validation, status: Status.running, current: validated });

@@ -456,6 +456,60 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(writeDataset).not.toHaveBeenCalled();
   });
 
+  it('keeps the missing vision default failure after validation and repairs the dataset on retry', async () => {
+    const { llm, embedding, vision } = await seedDefaults({ vision: true });
+    if (!vision) throw new Error('Expected a configured vision default');
+    const teamId = new Types.ObjectId();
+    const datasetId = await addDataset(teamId, {
+      vlmModel: 'unavailable-vision',
+      vectorModelId: embedding
+    });
+    const healthyId = await addDataset(teamId, { agentModel: llm, vectorModelId: embedding });
+    const { context, failures } = createContext();
+    const setVisionActive = (isActive: boolean) =>
+      runModelTransaction({ scope: ModelScopeEnum.system }, (tx) =>
+        getAIModelCollection().updateOne(
+          { _id: new Types.ObjectId(vision) },
+          { $set: { isActive } },
+          { session: bridgeDbSessionToClientSession(tx, 'main') }
+        )
+      );
+    context.reportProgress.mockImplementation(async ({ key, status }) => {
+      if (key === 'preflight' && status === Status.succeeded) await setVisionActive(false);
+    });
+
+    await expect(cleanupInvalidModelsAndInitIssues(context)).rejects.toThrow(
+      arabicMessages[
+        'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.unresolvedReferences'
+      ]
+    );
+    expect(await getDatasetRawCollection().findOne({ _id: datasetId })).not.toHaveProperty(
+      'vlmModelId'
+    );
+    expect(await findDatasetRawDoc(healthyId)).toMatchObject({ agentModelId: llm });
+    expect(failures()).toEqual([
+      {
+        stageKey: 'datasets',
+        data: { target: 'datasets', id: String(datasetId) },
+        reason: {
+          message: arabicMessages[
+            'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.missingDefaultModel'
+          ].replace('{{slot}}', 'datasetImageLLM')
+        }
+      }
+    ]);
+
+    context.reportProgress.mockReset();
+    await setVisionActive(true);
+    await cleanupInvalidModelsAndInitIssues(context);
+    expect(await findDatasetRawDoc(datasetId)).toMatchObject({
+      vlmModel: 'unavailable-vision',
+      vlmModelId: vision,
+      vectorModelId: embedding
+    });
+    expect(failures()).toEqual([]);
+  });
+
   it('repairs numeric Agent tool model bindings even when the saved resources omit them', async () => {
     const { llm } = await seedDefaults();
     const getToolDetail = vi
@@ -618,6 +672,64 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
       resources: [{ type: 'model', id: llm }]
     });
+  });
+
+  it('replays a repaired published version until its app model issues have been written', async () => {
+    const { llm } = await seedDefaults();
+    const disabled = await seedModel(ModelTypeEnum.llm, { isActive: false });
+    const appId = new Types.ObjectId();
+    const versionId = await addVersion({ appId, isPublish: true, nodes: null });
+    await MongoApp.collection.insertOne({
+      _id: appId,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      publishedVersionId: versionId,
+      type: AppTypeEnum.workflow
+    });
+    const { context, failures } = createContext();
+    const expectedFailure = {
+      stageKey: 'appVersions',
+      data: { target: 'appVersions', id: String(versionId), appId: String(appId) },
+      reason: {
+        message:
+          arabicMessages[
+            'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.workflowNormalizationFailed'
+          ]
+      }
+    };
+    await expect(cleanupInvalidModelsAndInitIssues(context)).rejects.toThrow(
+      arabicMessages[
+        'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.unresolvedReferences'
+      ]
+    );
+    expect(failures()).toEqual([expectedFailure]);
+
+    await getAppVersionCollection().updateOne(
+      { _id: versionId },
+      {
+        $set: { nodes: [chatNode(disabled), { ...chatNode(modelId()), nodeId: 'missing-model' }] }
+      }
+    );
+    // 模拟重试已提交版本修复，但尚未写回应用标记时中断。
+    vi.spyOn(MongoApp.collection, 'bulkWrite').mockRejectedValueOnce(
+      new Error('app issue write interrupted')
+    );
+    await expect(cleanupInvalidModelsAndInitIssues(context)).rejects.toThrow(
+      'app issue write interrupted'
+    );
+    expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
+      resources: expect.arrayContaining([
+        { type: 'model', id: disabled },
+        { type: 'model', id: llm }
+      ])
+    });
+    expect(failures()).toEqual([expectedFailure]);
+
+    await cleanupInvalidModelsAndInitIssues(context);
+    expect(await MongoApp.collection.findOne({ _id: appId })).toMatchObject({
+      modelIssues: [{ modelId: disabled, status: 'disabled' }]
+    });
+    expect(failures()).toEqual([]);
   });
 
   it('retries a knowledge base update against its newest model after a real Mongo write conflict', async () => {
