@@ -1,15 +1,20 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { MemberGroupSchemaType } from '@fastgpt/global/support/permission/memberGroup/type';
 import { TeamManagePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
@@ -52,10 +57,12 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
     teamId: String(team._id)
   });
 
-  const tmb = await MongoTeamMember.create({
-    teamId: team._id,
-    userId: rootUser._id,
-    status: 'active'
+  const tmb = await injectRepo(TeamMemberRepoToken).create({
+    data: {
+      teamId: String(team._id),
+      userId: String(rootUser._id),
+      status: TeamMemberStatusEnum.active
+    }
   });
 
   return {
@@ -89,12 +96,15 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
         teamId: String(team._id)
       });
 
-      const tmb = await MongoTeamMember.create({
-        name: username,
-        teamId: team._id,
-        userId: user._id,
-        status: 'active',
-        role: 'owner'
+      const tmb = await injectRepo(TeamMemberRepoToken).create({
+        data: {
+          name: username,
+          nameSortKey: buildTeamMemberNameSortKey(username),
+          teamId: String(team._id),
+          userId: String(user._id),
+          status: TeamMemberStatusEnum.active,
+          role: TeamMemberRoleEnum.owner
+        }
       });
 
       await injectRepo(MemberGroupRepoToken).create({
@@ -107,10 +117,12 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
 
       return tmb;
     }
-    return MongoTeamMember.create({
-      teamId,
-      userId: user._id,
-      status: 'active'
+    return injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(teamId),
+        userId: String(user._id),
+        status: TeamMemberStatusEnum.active
+      }
     });
   })();
 

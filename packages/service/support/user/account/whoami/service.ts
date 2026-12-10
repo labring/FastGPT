@@ -11,12 +11,12 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
 import { MongoUser } from '../../schema';
 import { getTmbInfoByTmbId } from '../../team/controller';
-import { MongoTeamMember } from '../../team/teamMemberSchema';
 import { MongoTeam } from '../../team/teamSchema';
 
 /**
@@ -138,10 +138,10 @@ export async function getWhoamiDetail({
       const [user, team, tmb] = await Promise.all([
         MongoUser.findById(certificate.userId, 'username').lean(),
         MongoTeam.findOne({ _id: certificate.teamId, deleteTime: null }, 'name').lean(),
-        MongoTeamMember.findOne(
-          { _id: certificate.tmbId, teamId: certificate.teamId },
-          'role'
-        ).lean()
+        injectRepo(TeamMemberRepoToken).findRoleByIdAndTeam({
+          id: String(certificate.tmbId),
+          teamId: String(certificate.teamId)
+        })
       ]);
 
       if (!user || !team || !tmb) {

@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -22,14 +24,12 @@ import {
   lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
-import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/service';
 import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
 import { orgService } from '../../permission/org/service';
 import { resourcePermissionService } from '../../permission/resourcePermissionService';
-import { findActiveTeamMemberForTransfer } from './mongo/memberQuery';
 
 /** 成员离职指定转移人时需要按资源合并的非集合权限类型；刻意排除 team 级权限以避免团队管理/创建权限越权提升。 */
 const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
@@ -82,7 +82,7 @@ export async function transferTeamMemberResources({
     const normalizedToTmbId = toTmbId ? normalizeEntityId(String(toTmbId)) : undefined;
 
     // 1. 解析并校验接收人：显式指定时必须是同团队活跃成员，缺省时回退到团队活跃所有者。
-    const targetMember = await findActiveTeamMemberForTransfer({
+    const targetMember = await injectRepo(TeamMemberRepoToken).findActiveForTransfer({
       teamId: normalizedTeamId,
       tmbId: normalizedToTmbId,
       tx: activeTx

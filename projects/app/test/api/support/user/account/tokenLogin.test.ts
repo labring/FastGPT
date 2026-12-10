@@ -2,9 +2,16 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as tokenLoginApi from '@/pages/api/support/user/account/tokenLogin';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import {
+  TeamMemberCollectionName,
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -27,11 +34,13 @@ describe('tokenLogin API', () => {
       ownerId: testUser._id
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: testUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(testUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     await MongoUser.findByIdAndUpdate(testUser._id, {
       lastLoginTmbId: testTmb._id
@@ -177,9 +186,12 @@ describe('tokenLogin API', () => {
   });
 
   it('should mask openaiAccount key but keep baseUrl', async () => {
-    await MongoTeamMember.findByIdAndUpdate(testTmb._id, {
-      openaiAccount: { key: 'sk-secret-key', baseUrl: 'https://api.openai.com' }
-    });
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne(
+        { _id: new Types.ObjectId(testTmb._id) },
+        { $set: { openaiAccount: { key: 'sk-secret-key', baseUrl: 'https://api.openai.com' } } }
+      );
 
     const res = await Call(tokenLoginApi.default, {
       auth: {
@@ -199,9 +211,12 @@ describe('tokenLogin API', () => {
   });
 
   it('should mask all values in externalWorkflowVariables', async () => {
-    await MongoTeamMember.findByIdAndUpdate(testTmb._id, {
-      externalWorkflowVariables: { SECRET: 'top-secret', API_KEY: 'sk-123' }
-    });
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne(
+        { _id: new Types.ObjectId(testTmb._id) },
+        { $set: { externalWorkflowVariables: { SECRET: 'top-secret', API_KEY: 'sk-123' } } }
+      );
 
     const res = await Call(tokenLoginApi.default, {
       auth: {

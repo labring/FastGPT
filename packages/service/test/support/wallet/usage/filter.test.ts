@@ -33,11 +33,12 @@ import {
   buildUsageTeamFilter,
   getUsageDepartmentSubtreeIds
 } from '@fastgpt/service/support/wallet/usage/filter/utils';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   getUsageFilterOptions,
   resolveUsageScope
 } from '@fastgpt/service/support/wallet/usage/filter/service';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -63,13 +64,45 @@ const fixture = async () => {
   const teamId = id(),
     otherTeamId = id();
   await MongoTeam.create({ _id: teamId, name: 'Team', ownerId: id() });
-  const members = await MongoTeamMember.create([
-    { teamId, userId: id(), name: 'Direct', status: 'active' },
-    { teamId, userId: id(), name: 'A member', status: 'active' },
-    { teamId, userId: id(), name: 'B member', status: 'leave' },
-    { teamId, userId: id(), name: 'Both', status: 'forbidden' },
-    { teamId: otherTeamId, userId: id(), name: 'Foreign', status: 'active' }
-  ]);
+  const members = await injectRepo(TeamMemberRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        userId: id(),
+        name: 'Direct',
+        nameSortKey: buildTeamMemberNameSortKey('Direct'),
+        status: TeamMemberStatusEnum.active
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'A member',
+        nameSortKey: buildTeamMemberNameSortKey('A member'),
+        status: TeamMemberStatusEnum.active
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'B member',
+        nameSortKey: buildTeamMemberNameSortKey('B member'),
+        status: TeamMemberStatusEnum.leave
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'Both',
+        nameSortKey: buildTeamMemberNameSortKey('Both'),
+        status: TeamMemberStatusEnum.forbidden
+      },
+      {
+        teamId: otherTeamId,
+        userId: id(),
+        name: 'Foreign',
+        nameSortKey: buildTeamMemberNameSortKey('Foreign'),
+        status: TeamMemberStatusEnum.active
+      }
+    ]
+  });
   await connectionMongo.connection.collection('team_orgs').insertMany(
     tree.map((item) => ({
       ...item,

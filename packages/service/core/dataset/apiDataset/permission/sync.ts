@@ -11,7 +11,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import type { DatasetCollectionPermissionSyncRowDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
-import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { pickCollaboratorIdFields } from '../../../../support/permission/utils';
@@ -29,7 +29,7 @@ const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
 const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 const userRepo = injectRepo(UserLookupRepoToken);
-const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
+const teamMemberRepo = injectRepo(TeamMemberRepoToken);
 const memberGroupRepo = injectRepo(MemberGroupRepoToken);
 const orgRepo = injectRepo(OrgRepoToken);
 

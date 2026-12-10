@@ -40,6 +40,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
@@ -57,10 +58,13 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 
 const axiosPostMock = vi.hoisted(() => vi.fn());
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
@@ -159,14 +163,16 @@ describe('pushChatRecords', () => {
     testTeamId = String(team._id);
 
     // Create team member
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 

@@ -6,8 +6,11 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
 
@@ -23,7 +26,10 @@ const cleanup = async () => {
   await Promise.all([
     createdIds.teams.length && MongoTeam.deleteMany({ _id: { $in: createdIds.teams } }),
     createdIds.users.length && MongoUser.deleteMany({ _id: { $in: createdIds.users } }),
-    createdIds.tmbs.length && MongoTeamMember.deleteMany({ _id: { $in: createdIds.tmbs } }),
+    createdIds.tmbs.length &&
+      connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .deleteMany({ _id: { $in: createdIds.tmbs } }),
     createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
     createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
   ]);
@@ -53,10 +59,13 @@ describe('admin agentSandboxOps enrichment service', () => {
 
     const user = await MongoUser.create({ username: `ops-user-${Date.now()}` });
     const team = await MongoTeam.create({ name: 'Ops Platform Team', ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Alice Member'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Alice Member',
+        nameSortKey: buildTeamMemberNameSortKey('Alice Member')
+      }
     });
     const activeApp = await MongoApp.create({
       teamId: team._id,
@@ -74,7 +83,7 @@ describe('admin agentSandboxOps enrichment service', () => {
     });
     createdIds.users.push(user._id);
     createdIds.teams.push(team._id);
-    createdIds.tmbs.push(member._id);
+    createdIds.tmbs.push(new Types.ObjectId(member._id));
     createdIds.apps.push(activeApp._id);
     createdIds.skills.push(softDeletedSkill._id);
 
@@ -136,10 +145,13 @@ describe('admin agentSandboxOps enrichment service', () => {
   it('keeps live skillEdit sourceName and sourceDeleted=false when skill document has legacy numeric avatar', async () => {
     const user = await MongoUser.create({ username: `ops-dirty-avatar-${Date.now()}` });
     const team = await MongoTeam.create({ name: 'Ops Legacy Avatar Team', ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Bob Member'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Bob Member',
+        nameSortKey: buildTeamMemberNameSortKey('Bob Member')
+      }
     });
     const liveSkill = await insertAgentSkillDoc({
       teamId: team._id,

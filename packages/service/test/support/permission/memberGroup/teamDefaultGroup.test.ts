@@ -1,3 +1,4 @@
+import z from 'zod';
 import { serviceEnv } from '@fastgpt/service/env';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import {
@@ -12,8 +13,10 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
@@ -24,7 +27,7 @@ import {
 import { memberGroupService } from '@fastgpt/service/support/permission/memberGroup/service';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   findOneResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -104,11 +107,14 @@ describe('createTeamDefaultGroup', () => {
   it('allows an ordinary member to inherit the default group basic permissions', async () => {
     setDefaultPermissionsEnabled(true);
     const teamId = String(new Types.ObjectId());
-    const member = await MongoTeamMember.create({
-      teamId,
-      userId: new Types.ObjectId(),
-      name: 'Member',
-      status: 'active'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId,
+        userId: new Types.ObjectId().toHexString(),
+        name: 'Member',
+        nameSortKey: buildTeamMemberNameSortKey('Member'),
+        status: TeamMemberStatusEnum.active
+      }
     });
     await createTeamDefaultGroup({ teamId });
 
@@ -161,12 +167,14 @@ describe('createTeamDefaultGroup', () => {
 
   it('reads member groups and default group cleanly via getGroupsByTmbId both inside and outside a transaction', async () => {
     const teamId = String(new Types.ObjectId());
-    const member = await MongoTeamMember.create({
-      teamId,
-      userId: new Types.ObjectId(),
-      name: 'Group Member',
-      role: 'member',
-      status: 'active'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId,
+        userId: new Types.ObjectId().toHexString(),
+        name: 'Group Member',
+        nameSortKey: buildTeamMemberNameSortKey('Group Member'),
+        status: TeamMemberStatusEnum.active
+      }
     });
     const customGroup = await injectRepo(MemberGroupRepoToken).create({
       data: {
@@ -199,21 +207,23 @@ describe('createTeamDefaultGroup', () => {
   it('normalizes legacy runtime ObjectId inputs across compatibility entrypoints without throwing or dropping group memberships', async () => {
     setDefaultPermissionsEnabled(true);
     const teamObjectId = new Types.ObjectId();
-    const member = await MongoTeamMember.create({
-      teamId: teamObjectId,
-      userId: new Types.ObjectId(),
-      name: 'Legacy ObjectId Member',
-      role: 'member',
-      status: 'active'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: teamObjectId.toHexString(),
+        userId: new Types.ObjectId().toHexString(),
+        name: 'Legacy ObjectId Member',
+        nameSortKey: buildTeamMemberNameSortKey('Legacy ObjectId Member'),
+        status: TeamMemberStatusEnum.active
+      }
     });
-    // Mongoose Document 的 TS 声明为 string，但运行时实际持有 ObjectId 实例。
-    expect(member.teamId).toBeInstanceOf(Types.ObjectId);
-    expect(member._id).toBeInstanceOf(Types.ObjectId);
+    const runtimeOidAsString = z.custom<string>((val) => val instanceof Types.ObjectId);
+    const runtimeTeamId = runtimeOidAsString.parse(teamObjectId);
+    const runtimeTmbId = runtimeOidAsString.parse(new Types.ObjectId(member._id));
 
-    const createdDefault = await createTeamDefaultGroup({ teamId: member.teamId });
+    const createdDefault = await createTeamDefaultGroup({ teamId: runtimeTeamId });
     expect(createdDefault.teamId).toBe(teamObjectId.toHexString());
 
-    const fetchedDefault = await getTeamDefaultGroup({ teamId: member.teamId });
+    const fetchedDefault = await getTeamDefaultGroup({ teamId: runtimeTeamId });
     expect(fetchedDefault._id).toBe(createdDefault._id);
 
     const customGroup = await injectRepo(MemberGroupRepoToken).create({
@@ -225,14 +235,14 @@ describe('createTeamDefaultGroup', () => {
     await injectRepo(GroupMemberRepoToken).create({
       data: {
         groupId: customGroup._id,
-        tmbId: String(member._id),
+        tmbId: member._id,
         role: GroupMemberRole.admin
       }
     });
 
     const groups = await getGroupsByTmbId({
-      teamId: member.teamId,
-      tmbId: member._id
+      teamId: runtimeTeamId,
+      tmbId: runtimeTmbId
     });
     expect(groups.map((g) => g.name).sort()).toEqual(
       [DefaultGroupName, 'Legacy Compat Group'].sort()
@@ -240,8 +250,8 @@ describe('createTeamDefaultGroup', () => {
 
     const role = await getTmbPermission({
       resourceType: PerResourceTypeEnum.team,
-      teamId: member.teamId,
-      tmbId: member._id
+      teamId: runtimeTeamId,
+      tmbId: runtimeTmbId
     });
     expect(role).toBe(defaultBasicRole);
   });
@@ -252,22 +262,24 @@ describe('createTeamDefaultGroup', () => {
     const corruptedDefaultGroupId = new Types.ObjectId();
     const corruptedNormalGroupId = new Types.ObjectId();
 
-    const [member, receiver] = await MongoTeamMember.create([
-      {
-        teamId: teamObjectId,
-        userId: new Types.ObjectId(),
-        name: 'Corrupted Group Member',
-        role: 'member',
-        status: 'active'
-      },
-      {
-        teamId: teamObjectId,
-        userId: new Types.ObjectId(),
-        name: 'Transfer Receiver',
-        role: 'member',
-        status: 'active'
-      }
-    ]);
+    const [member, receiver] = await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          userId: new Types.ObjectId().toHexString(),
+          name: 'Corrupted Group Member',
+          nameSortKey: buildTeamMemberNameSortKey('Corrupted Group Member'),
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId,
+          userId: new Types.ObjectId().toHexString(),
+          name: 'Transfer Receiver',
+          nameSortKey: buildTeamMemberNameSortKey('Transfer Receiver'),
+          status: TeamMemberStatusEnum.active
+        }
+      ]
+    });
 
     // 写入与仓储契约测试一致的历史损坏非空 updateTime 样本，同时覆盖默认组与普通组
     await connectionMongo.connection.collection('team_member_groups').insertMany([

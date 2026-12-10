@@ -1,5 +1,7 @@
 import { serviceEnv } from '@fastgpt/service/env';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
@@ -9,9 +11,7 @@ const {
   mockUserFind,
   mockUserCreate,
   mockUserUpdateOne,
-  mockTeamMemberFindOne,
-  mockTeamMemberFind,
-  mockTeamMemberCreate,
+  teamMemberRepoOverrides,
   mockCreateDefaultTeam,
   mockWithLease
 } = vi.hoisted(() => ({
@@ -19,9 +19,7 @@ const {
   mockUserFind: vi.fn(),
   mockUserCreate: vi.fn(),
   mockUserUpdateOne: vi.fn(),
-  mockTeamMemberFindOne: vi.fn(),
-  mockTeamMemberFind: vi.fn(),
-  mockTeamMemberCreate: vi.fn(),
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
   mockCreateDefaultTeam: vi.fn(),
   mockWithLease: vi.fn()
 }));
@@ -35,13 +33,17 @@ vi.mock('@fastgpt/service/support/user/schema', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: {
-    findOne: mockTeamMemberFindOne,
-    find: mockTeamMemberFind,
-    create: mockTeamMemberCreate
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/support/user/team/controller', () => ({
   createDefaultTeam: mockCreateDefaultTeam
@@ -59,9 +61,13 @@ vi.mock('@fastgpt/dal/redis/caches', async () => {
   };
 });
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: (fn: (session: any) => Promise<any>) => fn({} as any)
-}));
+vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/mongo/sessionRun')>();
+  return {
+    ...actual,
+    mongoSessionRun: (fn: (session: any) => Promise<any>) => fn({} as any)
+  };
+});
 
 import {
   checkIsAgentUser,
@@ -86,13 +92,13 @@ describe('system user initialization and agent user check', () => {
     mockUserFindOne.mockResolvedValue(null);
     mockUserCreate.mockResolvedValue([{ _id: 'root-id' }]);
     mockUserUpdateOne.mockResolvedValue({ matchedCount: 1 });
-    mockTeamMemberFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ teamId: 'root-team-id' })
-    });
+    teamMemberRepoOverrides.createMany = vi.fn(async () => []);
+    teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => []);
     mockCreateDefaultTeam.mockResolvedValue({ teamId: 'root-team-id' });
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(teamMemberRepoOverrides);
     mutableServiceEnv.AGENT_USERS = originalAgentUsers;
     mutableServiceEnv.DEFAULT_AGENT_PSW = originalAgentPsw;
   });
@@ -138,9 +144,7 @@ describe('system user initialization and agent user check', () => {
       { _id: 'user-b', username: 'agent-b' }
     ]);
 
-    mockTeamMemberFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'tmb-a' }, { _id: 'tmb-b' }])
-    });
+    teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => ['tmb-a', 'tmb-b']);
 
     await initSystemUser();
 
@@ -158,9 +162,7 @@ describe('system user initialization and agent user check', () => {
     mockUserFind.mockReturnValue({
       lean: vi.fn().mockResolvedValue([{ username: 'agent-a' }])
     });
-    mockTeamMemberFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'tmb-agent-a' }])
-    });
+    teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => ['tmb-agent-a']);
 
     // 第一次调用 withLease 抛出 RedisLeaseUnavailableError，模拟锁被占用；第二次成功获得租约执行
     mockWithLease

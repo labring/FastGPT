@@ -11,10 +11,10 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { readFromSecondary } from '../../../common/mongo/utils';
-import { MongoTeamMember } from '../team/teamMemberSchema';
 import { MongoTeam } from '../team/teamSchema';
 import type {
   AdminAuditEventEnum,
@@ -128,14 +128,14 @@ export const resolvePersistentAdminAuditTmbId = async ({
     .lean()
     .catch(() => null);
   if (ownedTeam?._id) {
-    const ownMember = await MongoTeamMember.findOne(
-      { teamId: ownedTeam._id, userId },
-      '_id',
-      readFromSecondary
-    )
-      .lean()
+    const ownMemberId = await injectRepo(TeamMemberRepoToken)
+      .findIdByTeamAndUser({
+        teamId: String(ownedTeam._id),
+        userId: String(userId),
+        useReadReplica: true
+      })
       .catch(() => null);
-    if (ownMember?._id) return String(ownMember._id);
+    if (ownMemberId) return ownMemberId;
   }
   return String(fallbackTmbId);
 };

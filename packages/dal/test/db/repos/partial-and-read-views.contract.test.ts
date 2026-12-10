@@ -11,16 +11,11 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
-import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
 import { datasetCollectionMongoCollection } from '../../../db/repos/datasetCollection/mongo/schema';
 import { datasetQaTrainingMongoCollection } from '../../../db/repos/datasetQaTraining/mongo/schema';
 import { datasetTrainingErrorMongoCollection } from '../../../db/repos/datasetTrainingError/mongo/schema';
-import {
-  TeamMemberCollectionName,
-  teamMemberLookupMongoCollection
-} from '../../../db/repos/teamMember/mongo/schema';
 import { UserCollectionName, userLookupMongoCollection } from '../../../db/repos/user/mongo/schema';
 
 describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
@@ -32,8 +27,7 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
         datasetCollectionMongoCollection,
         datasetQaTrainingMongoCollection,
         datasetTrainingErrorMongoCollection,
-        userLookupMongoCollection,
-        teamMemberLookupMongoCollection
+        userLookupMongoCollection
       ]
     });
   }, 60_000);
@@ -50,42 +44,21 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     }
   });
 
-  it('covers all 2 frozen transitional partial repos, invalid ObjectId guards, and first-line txOpts fail-closed', async () => {
+  it('covers the remaining frozen transitional partial repo (UserLookupRepository), invalid ObjectId guards, and first-line txOpts fail-closed', async () => {
     const userRepo = injectRepo(UserLookupRepoToken);
-    const tmbRepo = injectRepo(TeamMemberLookupRepoToken);
 
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
     const userId = createEntityId();
 
     await harness.insertRawRow({
       collection: UserCollectionName,
       doc: { _id: new Types.ObjectId(userId), username: 'alice@example.com' }
     });
-    await harness.insertRawRow({
-      collection: TeamMemberCollectionName,
-      doc: {
-        _id: new Types.ObjectId(tmbId),
-        teamId: new Types.ObjectId(teamId),
-        userId: new Types.ObjectId(userId),
-        status: 'active'
-      }
-    });
 
-    // User / TeamMember lookup repos
+    // User lookup repo
     const userMap = await userRepo.findUserIdMapByUsernames({
       usernames: ['alice@example.com', 'missing@example.com']
     });
     expect(userMap).toEqual(new Map([[userId, 'alice@example.com']]));
-
-    const tmbByUser = await tmbRepo.findActiveTeamMemberIdsByUserIds({
-      teamId,
-      userIds: [userId, 'invalid-id']
-    });
-    expect(tmbByUser).toEqual(new Map([[userId, tmbId]]));
-    expect(
-      await tmbRepo.findActiveTeamMemberIds({ teamId, tmbIds: [tmbId, 'invalid-id'] })
-    ).toEqual(new Set([tmbId]));
 
     // 跨方言 tx 必须在首行即 fail-closed（即使输入为空数组或非法 ID）
     const fakeObTx = createManagedDbSession({
@@ -95,9 +68,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     }).session;
     await expect(
       userRepo.findUserIdMapByUsernames({ usernames: [], tx: fakeObTx })
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(
-      tmbRepo.findActiveTeamMemberIds({ teamId: 'invalid', tmbIds: [], tx: fakeObTx })
     ).rejects.toThrow(DbConfigurationError);
   });
 

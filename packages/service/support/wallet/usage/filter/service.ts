@@ -1,9 +1,8 @@
-import {
-  UsageFilterContextSchema,
-  type UsageSubjectFilter,
-  type UsageFilterOption
+import type {
+  UsageSubjectFilter,
+  UsageFilterOption
 } from '@fastgpt/global/support/wallet/usage/filter';
-import type { TeamMemberSchema } from '@fastgpt/global/support/user/team/type';
+import { UsageFilterContextSchema } from '@fastgpt/global/support/wallet/usage/filter';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
@@ -12,9 +11,9 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
-import { MongoTeamMember } from '../../../user/team/teamMemberSchema';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { LEGACY_TEAM_MEMBER_WAITING_STATUS } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { MongoTeam } from '../../../user/team/teamSchema';
-import { Types } from '../../../../common/mongo';
 import { getTeamMemberMap } from '../../../user/team/utils';
 import { formatSourceMember } from '../../../user/utils';
 import {
@@ -230,39 +229,27 @@ export const getUsageFilterOptions = async ({
   const regex = new RegExp(replaceRegChars(effectiveSearchKey), 'i');
 
   if (context.subjectFilter.type === 'member') {
-    const where = {
-      teamId: new Types.ObjectId(teamId),
-      ...(effectiveSearchKey ? { name: regex } : {})
-    };
-    const [members, total] = await Promise.all([
-      MongoTeamMember.aggregate<TeamMemberSchema>([
-        { $match: where },
-        {
-          $addFields: {
-            statusOrder: {
-              $switch: {
-                branches: [
-                  { case: { $eq: ['$status', 'active'] }, then: 1 },
-                  { case: { $eq: ['$status', 'pendingLeave'] }, then: 2 },
-                  { case: { $eq: ['$status', 'leave'] }, then: 3 },
-                  { case: { $eq: ['$status', 'forbidden'] }, then: 4 }
-                ],
-                default: 5
-              }
-            }
-          }
-        },
-        { $sort: { statusOrder: 1, _id: 1 } },
-        { $skip: effectiveOffset },
-        { $limit: pageSize }
-      ]).read('primary'),
-      MongoTeamMember.countDocuments(where).read('primary')
-    ]);
+    const { list: members, total } = await injectRepo(
+      TeamMemberRepoToken
+    ).findUsageFilterPageByTeam({
+      teamId: String(teamId),
+      searchKey: effectiveSearchKey,
+      offset: effectiveOffset,
+      pageSize,
+      useReadReplica: false
+    });
     return {
       ...empty,
       total,
       hasMore: effectiveOffset + members.length < total,
-      options: members.map((item) => ({ id: String(item._id), ...formatSourceMember(item) }))
+      options: members.map((item) => ({
+        id: item._id,
+        ...formatSourceMember({
+          name: item.name,
+          avatar: item.avatar,
+          status: item.status === LEGACY_TEAM_MEMBER_WAITING_STATUS ? undefined : item.status
+        })
+      }))
     };
   }
 

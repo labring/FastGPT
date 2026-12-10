@@ -1,11 +1,15 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 
 /* update user info */
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -30,8 +34,13 @@ async function handler(
   // const user = await getUserDetail({ tmbId });
 
   // 更新对应的记录
+  const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   await mongoSessionRun(async (session) => {
-    const tmb = await MongoTeamMember.findById(tmbId).session(session);
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const tmb = await teamMemberRepo.findUserAndAvatarById({
+      id: String(tmbId),
+      tx
+    });
     if (timezone || language) {
       await MongoUser.updateOne(
         {
@@ -45,7 +54,11 @@ async function handler(
     }
     // if avatar, update team member avatar
     if (avatar) {
-      await MongoTeamMember.updateOne({ _id: tmbId }, { avatar }).session(session);
+      await teamMemberRepo.updateAvatarById({
+        id: String(tmbId),
+        avatar,
+        tx
+      });
 
       await getS3AvatarSource().refreshAvatar(avatar, tmb?.avatar, session);
     }

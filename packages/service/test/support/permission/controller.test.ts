@@ -15,9 +15,10 @@ import {
 } from '@fastgpt/service/support/permission/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -191,10 +192,13 @@ describe('test getClbsInfo edge cases', () => {
     const users = await getFakeUsers(1);
 
     // team member pointing to a non-existent user (deleted/soft-deleted)
-    const orphanTmb = await MongoTeamMember.create({
-      teamId: users.owner.teamId,
-      userId: new Types.ObjectId(),
-      status: 'active'
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const orphanTmb = await teamMemberRepo.create({
+      data: {
+        teamId: users.owner.teamId,
+        userId: new Types.ObjectId().toHexString(),
+        status: TeamMemberStatusEnum.active
+      }
     });
 
     const result = await getClbsInfo({
@@ -217,10 +221,12 @@ describe('test getClbsInfo edge cases', () => {
       username: '',
       password: '123456'
     });
-    const tmb = await MongoTeamMember.create({
-      teamId: users.owner.teamId,
-      userId: insertedId,
-      status: 'active'
+    const tmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: users.owner.teamId,
+        userId: String(insertedId),
+        status: TeamMemberStatusEnum.active
+      }
     });
 
     const result = await getClbsInfo({

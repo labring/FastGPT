@@ -1,11 +1,8 @@
 import { defineRepoToken } from '../../container';
-import type { TeamMemberLookupRepository } from './repo.type';
-import { MongoTeamMemberLookupRepository } from './mongo/repo';
+import type { TeamMemberRepository } from './repo.type';
+import { MongoTeamMemberRepository } from './mongo/repo';
 
-/** TeamMember 主体解析仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const TeamMemberLookupRepoToken = defineRepoToken<TeamMemberLookupRepository>(
-  'TeamMemberLookupRepository',
-  {
-    mongo: (runtime) => new MongoTeamMemberLookupRepository(runtime)
-  }
-);
+/** 团队成员领域仓储 DI Token（Phase 1A Mongo 先行收口）。 */
+export const TeamMemberRepoToken = defineRepoToken<TeamMemberRepository>('TeamMemberRepository', {
+  mongo: (runtime) => new MongoTeamMemberRepository(runtime)
+});
