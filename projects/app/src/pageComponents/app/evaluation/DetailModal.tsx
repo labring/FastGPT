@@ -209,7 +209,13 @@ const EvaluationDetailModal = ({
     }
   );
 
-  const { register, handleSubmit } = useForm<updateEvalItemBody>();
+  const { register, handleSubmit, reset } = useForm<updateEvalItemBody>();
+
+  const buildEditFormValues = (item: listEvalItemsItem): Partial<updateEvalItemBody> => ({
+    question: item.question,
+    expectedResponse: item.expectedResponse,
+    ...(item.globalVariables ? { variables: { ...item.globalVariables } } : {})
+  });
 
   return (
     <>
@@ -379,6 +385,8 @@ const EvaluationDetailModal = ({
                             variant={'whitePrimary'}
                             icon={<MyIcon name={'edit'} w={4} />}
                             onClick={() => {
+                              // 重置整份表单值（含变量映射），防止跨记录复用 useForm 时把上一条的旧字段提交给当前项。
+                              reset(buildEditFormValues(evalItem));
                               setEditingItemId(evalItem.evalItemId);
                             }}
                           />
@@ -565,6 +573,7 @@ const EvaluationDetailModal = ({
                                   <Box w={2 / 3}>
                                     {isEditingCurrentItem ? (
                                       <Input
+                                        key={`${evalItem.evalItemId}-var-${key}`}
                                         {...register(`variables.${key}`)}
                                         bg={'myGray.25'}
                                         defaultValue={value}
@@ -588,6 +597,7 @@ const EvaluationDetailModal = ({
                     <Box>{t('dashboard_evaluation:question')}</Box>
                     {isEditingCurrentItem ? (
                       <Textarea
+                        key={`${evalItem.evalItemId}-question`}
                         {...register('question')}
                         bg={'myGray.25'}
                         defaultValue={evalItem?.question}
@@ -603,6 +613,7 @@ const EvaluationDetailModal = ({
                     <Box>{t('dashboard_evaluation:standard_response')}</Box>
                     {isEditingCurrentItem ? (
                       <Textarea
+                        key={`${evalItem.evalItemId}-expectedResponse`}
                         {...register('expectedResponse')}
                         bg={'myGray.25'}
                         defaultValue={evalItem?.expectedResponse}

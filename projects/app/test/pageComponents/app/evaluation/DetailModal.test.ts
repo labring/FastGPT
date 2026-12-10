@@ -324,4 +324,166 @@ describe('evaluation model display', () => {
       });
     }
   });
+
+  it('resets form fields and variables when starting edit on item B after previously editing item A', async () => {
+    const itemA: listEvalItemsItem = {
+      evalItemId: 'item-a-queuing',
+      evalId: 'eval',
+      question: 'Question A',
+      expectedResponse: 'Answer A',
+      globalVariables: { varA: 'valueA' },
+      response: '',
+      retry: 0,
+      status: EvaluationStatusEnum.queuing
+    };
+    const itemB: listEvalItemsItem = {
+      evalItemId: 'item-b-queuing',
+      evalId: 'eval',
+      question: 'Question B',
+      expectedResponse: 'Answer B',
+      globalVariables: { varB: 'valueB' },
+      response: '',
+      retry: 0,
+      status: EvaluationStatusEnum.queuing
+    };
+    const itemCNoVars: listEvalItemsItem = {
+      evalItemId: 'item-c-queuing',
+      evalId: 'eval',
+      question: 'Question C',
+      expectedResponse: 'Answer C',
+      response: '',
+      retry: 0,
+      status: EvaluationStatusEnum.queuing
+    };
+    mocks.items = [itemA];
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevHTMLInputElement = globalThis.HTMLInputElement;
+    const prevHTMLTextAreaElement = globalThis.HTMLTextAreaElement;
+    const rafQueue: Array<FrameRequestCallback> = [];
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      HTMLInputElement: dom.window.HTMLInputElement,
+      HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+      IS_REACT_ACT_ENVIRONMENT: true
+    });
+    dom.window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    dom.window.cancelAnimationFrame = () => {};
+
+    const container = dom.window.document.getElementById('root')!;
+    const root = createRoot(container);
+    const renderModal = () =>
+      React.createElement(DetailModal, {
+        evalDetail: buildEvalDetail('id'),
+        onClose: vi.fn(),
+        fetchEvalList: vi.fn()
+      });
+    try {
+      await act(async () => {
+        root.render(renderModal());
+      });
+
+      // 1. 开始编辑项 A，修改 A 的输入框脏值并注册变量 varA
+      const editBtnA = container.querySelector<HTMLButtonElement>('[aria-label="edit"]');
+      expect(editBtnA).not.toBeNull();
+      await act(async () => {
+        editBtnA!.click();
+      });
+      const inputVarA = container.querySelector<HTMLInputElement>('input[name="variables.varA"]');
+      const textareaQuestionA = container.querySelector<HTMLTextAreaElement>(
+        'textarea[name="question"]'
+      );
+      expect(inputVarA).not.toBeNull();
+      expect(textareaQuestionA).not.toBeNull();
+      await act(async () => {
+        inputVarA!.value = 'Dirty varA';
+        inputVarA!.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        textareaQuestionA!.value = 'Dirty Question A';
+        textareaQuestionA!.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+
+      // 2. 翻页至另一个可编辑项 B，退出旧编辑态并执行下一帧清理
+      mocks.items = [itemB];
+      await act(async () => {
+        root.render(renderModal());
+      });
+      await act(async () => {
+        for (const cb of rafQueue.splice(0)) cb(0);
+      });
+      expect(
+        Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('common:Save')
+        )
+      ).toBeUndefined();
+
+      // 3. 点击编辑 B 并保存：提交正文必须为 B 的完整字段且不含 A 的脏值或旧变量
+      const editBtnB = container.querySelector<HTMLButtonElement>('[aria-label="edit"]');
+      expect(editBtnB).not.toBeNull();
+      await act(async () => {
+        editBtnB!.click();
+      });
+
+      const saveBtnB = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('common:Save')
+      );
+      expect(saveBtnB).not.toBeUndefined();
+      await act(async () => {
+        saveBtnB!.click();
+      });
+
+      expect(mocks.updateEvalItem).toHaveBeenCalledTimes(1);
+      expect(mocks.updateEvalItem).toHaveBeenCalledWith({
+        evalItemId: 'item-b-queuing',
+        question: 'Question B',
+        expectedResponse: 'Answer B',
+        variables: { varB: 'valueB' }
+      });
+
+      // 4. 翻页至无全局变量的项 C，编辑并保存：不得残留 B 的 variables 字段
+      mocks.updateEvalItem.mockClear();
+      mocks.items = [itemCNoVars];
+      await act(async () => {
+        root.render(renderModal());
+      });
+      const editBtnC = container.querySelector<HTMLButtonElement>('[aria-label="edit"]');
+      expect(editBtnC).not.toBeNull();
+      await act(async () => {
+        editBtnC!.click();
+      });
+      const saveBtnC = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('common:Save')
+      );
+      expect(saveBtnC).not.toBeUndefined();
+      await act(async () => {
+        saveBtnC!.click();
+      });
+
+      expect(mocks.updateEvalItem).toHaveBeenCalledTimes(1);
+      expect(mocks.updateEvalItem).toHaveBeenCalledWith({
+        evalItemId: 'item-c-queuing',
+        question: 'Question C',
+        expectedResponse: 'Answer C'
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+      Object.assign(globalThis, {
+        window: prevWindow,
+        document: prevDocument,
+        HTMLElement: prevHTMLElement,
+        HTMLInputElement: prevHTMLInputElement,
+        HTMLTextAreaElement: prevHTMLTextAreaElement
+      });
+    }
+  });
 });

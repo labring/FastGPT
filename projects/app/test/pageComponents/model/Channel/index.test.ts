@@ -282,6 +282,46 @@ describe('ChannelTable protocol display', () => {
         disableOnlyUnknown?.click();
       });
       expect(mocks.postBatchUpdateChannelStatus).not.toHaveBeenCalled();
+
+      // 3. 已勾选时为停用态的渠道 27，列表刷新后变为未知态：批量启用/禁用按最新状态对齐为禁用且零请求
+      const staleSelectedChannel27: ChannelListItem = {
+        id: 27,
+        type: 1,
+        name: 'Channel 27',
+        models: [],
+        status: ChannelStatusEnum.ChannelStatusDisabled,
+        priority: 1,
+        relatedModelCount: 0
+      };
+      const refreshedUnknownChannel27: ChannelListItem = {
+        ...staleSelectedChannel27,
+        status: ChannelStatusEnum.ChannelStatusUnknown
+      };
+      mocks.list = [refreshedUnknownChannel27];
+      mocks.selectedItems = [staleSelectedChannel27];
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(ChannelTable, { Tab: null, channelType: 'system' })
+          )
+        );
+      });
+
+      const enableAfterRefresh = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('config_model:channel.batch_enable')
+      );
+      const disableAfterRefresh = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('config_model:channel.batch_disable')
+      );
+      expect(enableAfterRefresh?.disabled).toBe(true);
+      expect(disableAfterRefresh?.disabled).toBe(true);
+      await act(async () => {
+        enableAfterRefresh?.click();
+        disableAfterRefresh?.click();
+      });
+      expect(mocks.postBatchUpdateChannelStatus).not.toHaveBeenCalled();
     } finally {
       await act(async () => {
         root.unmount();
