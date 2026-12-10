@@ -27,8 +27,8 @@ x-agent-sandbox-proxy-secret: &x-agent-sandbox-proxy-secret 'default_fastgpt_age
 # aiproxy token
 x-aiproxy-token: &x-aiproxy-token 'token'
 # RustFS credentials shared by the object store and FastGPT services
-x-rustfs-access-key: &x-rustfs-access-key 'minioadmin'
-x-rustfs-secret-key: &x-rustfs-secret-key 'minioadmin'
+x-rustfs-access-key: &x-rustfs-access-key 'rustfsadmin'
+x-rustfs-secret-key: &x-rustfs-secret-key 'rustfsadmin'
 # 数据库连接相关配置
 x-share-db-config: &x-share-db-config
   MONGODB_URI: mongodb://myusername:mypassword@fastgpt-mongo:27017/fastgpt?authSource=admin
@@ -203,8 +203,8 @@ services:
       RUSTFS_OBS_LOGGER_LEVEL: error
       RUSTFS_OBS_LOG_DIRECTORY: /logs
     volumes:
-      # Keep the existing volume so this service rename preserves local object data.
-      - fastgpt-minio:/data
+      # 命名卷继承镜像内 rustfs(uid 10001) 的目录属主；改成 bind mount 时需保证宿主机目录对 10001 可写
+      - fastgpt-rustfs:/data
     healthcheck:
       test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health && curl -fsS http://127.0.0.1:9001/rustfs/console/health']
       interval: 30s
@@ -459,7 +459,7 @@ volumes:
   fastgpt-pg:
   fastgpt-mongo:
   fastgpt-redis:
-  fastgpt-minio:
+  fastgpt-rustfs:
   fastgpt-aiproxy_pg:
 
 configs:
