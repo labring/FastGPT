@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { systemMigrationDefaultTiming, systemMigrationIndependentConcurrency } from './constants';
 import {
   LeaseCache,
@@ -594,6 +595,9 @@ export const createSystemMigrationRunner = ({
             // 失败只阻止显式依赖它的任务，其他可执行任务继续。
             if (!startup) continue;
           }
+
+          // 未知状态来自更高版本或脏数据，调度层保守跳过，不抢占也不阻断后续可执行任务。
+          if (state?.status === UNKNOWN_ENUM_VALUE) continue;
 
           migration = item;
           // 选中即记账：首次从 pending 跑成 succeeded 的同一轮也不该再被补跑。

@@ -4,6 +4,7 @@ import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
 import enMigration from '@fastgpt/web/i18n/en/system_migration.json';
 import zhHantMigration from '@fastgpt/web/i18n/zh-Hant/system_migration.json';
 import koMigration from '@fastgpt/web/i18n/ko-KR/system_migration.json';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationListItem } from '@fastgpt/global/migration/schema';
 import {
@@ -213,5 +214,19 @@ describe('system migration UI state', () => {
     ]);
     // 不修改入参数组
     expect(input.map((item) => item.id)).toEqual(originalIds);
+
+    const unknownMigration = createMigration({ id: 'unknown-1', status: UNKNOWN_ENUM_VALUE });
+    expect(getSystemMigrationDisplayStatus({ migration: unknownMigration, serverTime })).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(
+      sortSystemMigrationsForDisplay({
+        migrations: [
+          unknownMigration,
+          createMigration({ id: 'ok-1', status: SystemMigrationStatusEnum.succeeded })
+        ],
+        serverTime
+      }).map((item) => item.id)
+    ).toEqual(['ok-1', 'unknown-1']);
   });
 });
