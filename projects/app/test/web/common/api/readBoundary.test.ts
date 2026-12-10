@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
@@ -67,11 +68,25 @@ describe('frontend HTTP read boundary helpers', () => {
     const nullList: { total: number; list: { v: number }[] } = JSON.parse('null');
     const nullArray: number[] = JSON.parse('null');
     const objectArray: number[] = JSON.parse('{}');
-    expect(() => normalizeListResponse(malformedList, (item) => item)).toThrow(TypeError);
+    expect(() => normalizeListResponse(malformedList, (item) => item)).toThrow(
+      i18nT('common:core.chat.error.data_error')
+    );
     expect(() => normalizeListResponse(nullList, (item) => item)).toThrow(TypeError);
-    expect(() => normalizeArrayResponse(nullArray, (v) => v)).toThrow(TypeError);
+    expect(() => normalizeArrayResponse(nullArray, (v) => v)).toThrow(
+      i18nT('common:core.chat.error.data_error')
+    );
     expect(() => normalizeArrayResponse(objectArray, (v) => v)).toThrow(TypeError);
-    expect(() => assertResponseObject(JSON.parse('null'), 'status')).toThrow(TypeError);
+    let capturedError: unknown;
+    try {
+      assertResponseObject(JSON.parse('null'), 'status');
+    } catch (error) {
+      capturedError = error;
+    }
+    expect(capturedError).toBeInstanceOf(TypeError);
+    if (capturedError instanceof TypeError) {
+      expect(capturedError.message).toBe(i18nT('common:core.chat.error.data_error'));
+      expect(capturedError.cause).toBe('Invalid status response payload');
+    }
     expect(() => assertResponseObject(JSON.parse('[]'), 'status')).toThrow(TypeError);
   });
 
