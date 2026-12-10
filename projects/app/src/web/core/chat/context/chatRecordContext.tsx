@@ -8,7 +8,7 @@ import {
 import React, { type ReactNode, useState } from 'react';
 import { createContext } from 'use-context-selector';
 import { getChatRecords } from '../record/api';
-import { ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import {
   GetRecordsV2BodyRawSchema,
@@ -62,12 +62,14 @@ const ChatRecordContextProvider = ({
   children,
   params,
   feedbackRecordId,
+  feedbackReadChanges,
   fetchFn,
   showPrevLoading = true
 }: {
   children: ReactNode;
   params: ChatRecordProviderParams;
   feedbackRecordId?: string;
+  feedbackReadChanges?: ReadonlyMap<string, boolean>;
   fetchFn?: (
     data: LinkedPaginationProps<ChatRecordProviderParams>
   ) => Promise<GetRecordsV2ResponseType>;
@@ -165,7 +167,14 @@ const ChatRecordContextProvider = ({
       isLoadingRecords: isLoading,
       isInitialLoadingRecords: isInitialLoading,
       paginationLoading,
-      chatRecords,
+      chatRecords: feedbackReadChanges?.size
+        ? chatRecords.map((record) => {
+            const isFeedbackRead = feedbackReadChanges.get(record.dataId);
+            return record.obj === ChatRoleEnum.AI && isFeedbackRead !== undefined
+              ? { ...record, isFeedbackRead }
+              : record;
+          })
+        : chatRecords,
       setChatRecords,
       refreshChatRecords,
       truncateChatRecords,
@@ -179,6 +188,7 @@ const ChatRecordContextProvider = ({
     isInitialLoading,
     paginationLoading,
     chatRecords,
+    feedbackReadChanges,
     setChatRecords,
     refreshChatRecords,
     truncateChatRecords,

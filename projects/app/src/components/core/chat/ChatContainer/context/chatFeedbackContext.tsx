@@ -21,7 +21,7 @@ import type { ChatSiteItemType } from '../ChatBox/type';
 type AdminMarkState = AdminMarkType & { dataId: string };
 type AiChatRecord = Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }>;
 export type ChatFeedbackChange =
-  | { type: 'read'; record: AiChatRecord; isRead: boolean }
+  | { type: 'read'; dataId: string; isRead: boolean }
   | { type: 'customRemoved' | 'markAdded' };
 
 type UserFeedbackInput = Pick<
@@ -304,7 +304,7 @@ export const ChatFeedbackProvider = ({
 
       try {
         await updateFeedbackReadStatus({ ...chatAuthTarget, chatId, dataId: chat.dataId, isRead });
-        onFeedbackSaved?.({ type: 'read', record: chat, isRead });
+        onFeedbackSaved?.({ type: 'read', dataId: chat.dataId, isRead });
         if (latestScopeKey.current !== scope) return;
 
         setChatRecords((state) =>

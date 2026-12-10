@@ -34,7 +34,7 @@ type Props = {
   appId: string;
   chatId: string;
   feedbackUserName?: string;
-  loadUnreadFeedback: () => Promise<void>;
+  readChanges: ReadonlyMap<string, boolean>;
   onFeedbackSaved: (change: ChatFeedbackChange) => void;
   onClose: () => void;
 };
@@ -43,7 +43,7 @@ const DetailLogsModal = ({
   appId,
   chatId,
   feedbackUserName,
-  loadUnreadFeedback,
+  readChanges,
   onFeedbackSaved,
   onClose,
 
@@ -56,7 +56,6 @@ const DetailLogsModal = ({
   const { t } = useTranslation();
   const { isPc } = useSystem();
 
-  const [readChanges, setReadChanges] = useState(() => new Map<string, boolean>());
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
 
@@ -71,10 +70,7 @@ const DetailLogsModal = ({
 
   const { data: chat } = useRequest(
     async () => {
-      const [res] = await Promise.all([
-        getInitChatInfo({ appId, chatId, loadCustomFeedbacks: true }),
-        loadUnreadFeedback()
-      ]);
+      const res = await getInitChatInfo({ appId, chatId, loadCustomFeedbacks: true });
       res.userAvatar = HUMAN_ICON;
 
       setChatBoxData({
@@ -97,13 +93,6 @@ const DetailLogsModal = ({
       }
     }
   );
-
-  const handleFeedbackSaved = (change: ChatFeedbackChange) => {
-    if (change.type === 'read') {
-      setReadChanges((previous) => new Map(previous).set(change.record.dataId, change.isRead));
-    }
-    onFeedbackSaved(change);
-  };
 
   const title = chat?.title || '';
 
@@ -242,7 +231,7 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  onFeedbackSaved={handleFeedbackSaved}
+                  onFeedbackSaved={onFeedbackSaved}
                 />
               ) : null}
             </Box>
@@ -338,6 +327,7 @@ const Render = (props: Props) => {
       <ChatRecordContextProvider
         params={params}
         feedbackRecordId={feedbackRecordId}
+        feedbackReadChanges={props.readChanges}
         showPrevLoading={false}
       >
         <DetailLogsModal

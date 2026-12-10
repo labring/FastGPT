@@ -146,6 +146,20 @@ LogSearchInput.displayName = 'LogSearchInput';
 
 type LogTableProps = HeaderControlProps;
 type LogRow = AppLogsListItemType & { hidden?: boolean };
+type LogRowPatch = Partial<Pick<LogRow, 'hidden' | 'markCount' | 'customFeedbacksCount'>>;
+type UnreadFeedbackType = Exclude<NonNullable<SearchAppChatLogsBody['feedbackType']>, 'all'>;
+type LogFeedback = {
+  key: symbol;
+  counts: Pick<LogRow, 'markCount' | 'customFeedbacksCount'>;
+  unreadRequest?: symbol;
+};
+
+const mergeLogRows = (rows: LogRow[], changes: ReadonlyMap<string, LogRowPatch | null>) =>
+  rows.flatMap((row) => {
+    const change = changes.get(row.chatId);
+    if (change === null) return [];
+    return [change ? { ...row, ...change } : row];
+  });
 
 const LogTable = ({
   appId,
@@ -163,7 +177,8 @@ const LogTable = ({
   const [detailLogData, setDetailLogData] = useState<{
     chatId: string;
     feedbackUserName?: string;
-    params: SearchAppChatLogsBody & { appId: string };
+    feedbackKey: symbol;
+    readChanges: ReadonlyMap<string, boolean>;
   }>();
   const appName = useContextSelector(AppContext, (v) => v.appDetail.name);
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
@@ -200,9 +215,11 @@ const LogTable = ({
   const pendingSearch = useRef<{
     appId: string;
     controller: AbortController;
-    deletedChatIds: Set<string>;
+    rowChanges: Map<string, LogRowPatch | null>;
   }>();
-  const unreadIdsByChat = useRef(new Map<string, Set<string>>());
+  const feedbackByChat = useMemoEnhance(() => new Map<string, LogFeedback>(), [appId]);
+  const latestFeedbackByChat = useLatest(feedbackByChat);
+  React.useEffect(() => () => feedbackByChat.clear(), [feedbackByChat]);
 
   // log keys
   const [storedLogKeys, setLogKeys] = useLocalStorageState<AppLogKeysType[]>(
@@ -320,7 +337,7 @@ const LogTable = ({
 
   /**
    * 加载一页搜索结果。重置请求会取消旧搜索；追加请求保留已有列表。
-   * 只接收当前请求的响应，并排除查询期间已确认删除的会话。
+   * 只接收当前请求的响应，并合入查询期间已确认的写入。
    */
   const loadSearchPage = useCallback(
     async ({ reset = false }: { reset?: boolean } = {}) => {
@@ -329,12 +346,15 @@ const LogTable = ({
       if (reset) {
         pendingSearch.current?.controller.abort();
         searchNextCursorRef.current = undefined;
-        unreadIdsByChat.current = new Map();
         if (virtualContainerRef.current) virtualContainerRef.current.scrollTop = 0;
       }
 
       const controller = new AbortController();
-      const request = { appId: params.appId, controller, deletedChatIds: new Set<string>() };
+      const request = {
+        appId: params.appId,
+        controller,
+        rowChanges: new Map<string, LogRowPatch | null>()
+      };
       pendingSearch.current = request;
       setSearchResult((prev) => ({
         list: reset ? [] : prev.list,
@@ -354,7 +374,7 @@ const LogTable = ({
         );
         if (pendingSearch.current !== request) return;
 
-        const page = res.list.filter((item) => !request.deletedChatIds.has(item.chatId));
+        const page = mergeLogRows(res.list, request.rowChanges);
         searchNextCursorRef.current = res.nextCursor;
         setSearchResult((prev) => ({
           list: reset ? page : [...prev.list, ...page],
@@ -418,54 +438,96 @@ const LogTable = ({
   }, [params, setSelectedItems]);
   const chatIds = useMemoEnhance(() => selectedItems.map((item) => item.chatId), [selectedItems]);
   const { loading, error, nextCursor } = searchResult;
-  /** 同一轮搜索内，同一会话的详情实例共用完整未读集合。 */
-  const loadUnreadFeedback = async () => {
-    if (!detailLogData || latestParams.current !== detailLogData.params) return;
-    const {
-      chatId,
-      params: { appId, feedbackType, unreadOnly }
-    } = detailLogData;
-    if (!unreadOnly || !feedbackType || feedbackType === 'all') return;
-
-    const byChat = unreadIdsByChat.current;
-    if (byChat.has(chatId)) return;
-    const { dataIds } = await getFeedbackRecordIds({ appId, chatId, feedbackType, unreadOnly });
-    // 快速重开可发起两次读取，后返回的快照不能覆盖已接收的保存结果。
-    if (!byChat.has(chatId)) byChat.set(chatId, new Set(dataIds));
+  const openDetail = (row: LogRow) => {
+    const counts = { markCount: row.markCount, customFeedbacksCount: row.customFeedbacksCount };
+    const feedback = feedbackByChat.get(row.chatId) ?? { key: Symbol(), counts };
+    feedback.counts = counts;
+    feedbackByChat.set(row.chatId, feedback);
+    setDetailLogData({
+      chatId: row.chatId,
+      feedbackUserName: getLogIdentity(row).name,
+      feedbackKey: feedback.key,
+      readChanges: new Map()
+    });
   };
 
-  const updateLogRow = (chatId: string, update: (item: LogRow) => LogRow) => {
-    setSearchResult((prev) => ({
-      ...prev,
-      list: prev.list.map((item) => (item.chatId === chatId ? update(item) : item))
-    }));
+  /** 已确认的变更同时合入当前列表和在途分页，旧快照无法回写这些字段。 */
+  const applyRowChanges = (changes: ReadonlyMap<string, LogRowPatch | null>) => {
+    const request = pendingSearch.current;
+    if (request?.appId === appId) {
+      for (const [chatId, change] of changes) {
+        const previous = request.rowChanges.get(chatId);
+        if (previous !== null) {
+          request.rowChanges.set(chatId, change === null ? null : { ...previous, ...change });
+        }
+      }
+    }
+    setSearchResult((prev) => ({ ...prev, list: mergeLogRows(prev.list, changes) }));
+    setSelectedItems((items) =>
+      items.filter(({ chatId }) => {
+        const change = changes.get(chatId);
+        return change !== null && !change?.hidden;
+      })
+    );
   };
+
+  const isCurrentFeedback = (chatId: string, feedback: LogFeedback) =>
+    latestFeedbackByChat.current?.get(chatId) === feedback;
+
+  const { run: updateUnreadRow } = useRequest(
+    async (chatId: string, feedback: LogFeedback, feedbackType: UnreadFeedbackType) => {
+      // 写入已提交。用当前筛选读取会话的完整未读集合，忽略更早的查阅结果。
+      const request = Symbol();
+      feedback.unreadRequest = request;
+      const { dataIds } = await getFeedbackRecordIds({
+        appId,
+        chatId,
+        feedbackType,
+        unreadOnly: true
+      });
+      const current = latestParams.current;
+      if (
+        feedback.unreadRequest === request &&
+        isCurrentFeedback(chatId, feedback) &&
+        current?.unreadOnly &&
+        current.feedbackType === feedbackType
+      ) {
+        applyRowChanges(new Map([[chatId, { hidden: dataIds.length === 0 }]]));
+      }
+    }
+  );
 
   const applyDetailChange = (change: ChatFeedbackChange) => {
-    if (!detailLogData || latestParams.current !== detailLogData.params) return;
-    const {
-      chatId,
-      params: { feedbackType }
-    } = detailLogData;
-    if (change.type === 'read') {
-      const unreadIds = unreadIdsByChat.current.get(chatId);
-      if (!unreadIds) return;
-      const { record, isRead } = change;
-      const good = feedbackType !== 'bad' && typeof record.userGoodFeedback === 'string';
-      const bad = feedbackType !== 'good' && typeof record.userBadFeedback === 'string';
-      if (isRead) unreadIds.delete(record.dataId);
-      else if (good || bad) unreadIds.add(record.dataId);
+    if (!detailLogData) return;
+    const { chatId, feedbackKey } = detailLogData;
+    const feedback = latestFeedbackByChat.current?.get(chatId);
+    if (feedback?.key !== feedbackKey) return;
 
-      const hidden = unreadIds.size === 0;
-      if (hidden) setSelectedItems((items) => items.filter((item) => item.chatId !== chatId));
-      return updateLogRow(chatId, (item) => ({ ...item, hidden }));
+    if (change.type !== 'read') {
+      // 分页响应可能已计入这次写入，因此写回确认后的计数值。
+      const patch =
+        change.type === 'markAdded'
+          ? { markCount: (feedback.counts.markCount ?? 0) + 1 }
+          : { customFeedbacksCount: Math.max(0, (feedback.counts.customFeedbacksCount ?? 0) - 1) };
+      feedback.counts = { ...feedback.counts, ...patch };
+      applyRowChanges(new Map([[chatId, patch]]));
+      return;
     }
 
-    updateLogRow(chatId, (item) =>
-      change.type === 'markAdded'
-        ? { ...item, markCount: (item.markCount ?? 0) + 1 }
-        : { ...item, customFeedbacksCount: Math.max(0, (item.customFeedbacksCount ?? 0) - 1) }
+    setDetailLogData((current) =>
+      current?.feedbackKey === feedbackKey
+        ? {
+            ...current,
+            readChanges: new Map(current.readChanges).set(change.dataId, change.isRead)
+          }
+        : current
     );
+
+    // 标题等条件可以变化，反馈是否未读按当前反馈筛选判断。
+    const current = latestParams.current;
+    if (current?.unreadOnly && current.feedbackType && current.feedbackType !== 'all') {
+      updateUnreadRow(chatId, feedback, current.feedbackType);
+    }
   };
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
@@ -477,17 +539,8 @@ const LogTable = ({
       await batchDeleteChatHistories({ appId, chatIds });
       if (latestParams.current?.appId !== appId) return;
 
-      const deleted = new Set(chatIds);
-      const request = pendingSearch.current;
-      for (const chatId of deleted) {
-        unreadIdsByChat.current.delete(chatId);
-        if (request?.appId === appId) request.deletedChatIds.add(chatId);
-      }
-      setSearchResult((prev) => ({
-        ...prev,
-        list: prev.list.filter((item) => !deleted.has(item.chatId))
-      }));
-      setSelectedItems((items) => items.filter((item) => !deleted.has(item.chatId)));
+      chatIds.forEach((chatId) => latestFeedbackByChat.current?.delete(chatId));
+      applyRowChanges(new Map(chatIds.map((chatId) => [chatId, null])));
     },
     {
       successToast: t('common:delete_success')
@@ -838,12 +891,7 @@ const LogTable = ({
                   h={`${logRowHeight}px`}
                   _hover={{ bg: 'myWhite.600' }}
                   {...getRowSelectionProps(item, {
-                    onClick: () =>
-                      setDetailLogData({
-                        chatId: item.chatId,
-                        feedbackUserName: getLogIdentity(item).name,
-                        params
-                      })
+                    onClick: () => openDetail(item)
                   })}
                 >
                   <Td>
@@ -908,17 +956,18 @@ const LogTable = ({
         )}
       </FixedTableContainer>
 
-      {!!detailLogData && (
-        <DetailLogsModal
-          key={detailLogData.chatId}
-          appId={detailLogData.params.appId}
-          chatId={detailLogData.chatId}
-          feedbackUserName={detailLogData.feedbackUserName}
-          loadUnreadFeedback={loadUnreadFeedback}
-          onFeedbackSaved={applyDetailChange}
-          onClose={() => setDetailLogData(undefined)}
-        />
-      )}
+      {detailLogData &&
+        feedbackByChat.get(detailLogData.chatId)?.key === detailLogData.feedbackKey && (
+          <DetailLogsModal
+            key={detailLogData.chatId}
+            appId={appId}
+            chatId={detailLogData.chatId}
+            feedbackUserName={detailLogData.feedbackUserName}
+            readChanges={detailLogData.readChanges}
+            onFeedbackSaved={applyDetailChange}
+            onClose={() => setDetailLogData(undefined)}
+          />
+        )}
 
       <ConfirmDeleteModal />
     </Flex>
