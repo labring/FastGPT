@@ -388,7 +388,6 @@ class ChatCompletionsV2Req(FastGPTRequestModel):
     retain_dataset_cite: bool | None = Field(default=None, validation_alias=AliasChoices("retain_dataset_cite", "retainDatasetCite"), serialization_alias="retainDatasetCite", description="是否保留数据集引用")
     show_skill_references: bool | None = Field(default=None, validation_alias=AliasChoices("show_skill_references", "showSkillReferences"), serialization_alias="showSkillReferences", description="是否显示技能引用")
     interrupt_id: str | None = Field(default=None, validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝")
-    interrupt_action: Literal["cancel"] | None = Field(default=None, validation_alias=AliasChoices("interrupt_action", "interruptAction"), serialization_alias="interruptAction", description="对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）")
     custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
@@ -1370,10 +1369,25 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInputContext(FastGPTRes
 ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem: TypeAlias = ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant2 | ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant3
 
 
+class ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemSubAgentRef(FastGPTResponseModel):
+    """子 Agent 工具恢复完成后回填的执行引用指针"""
+    sub_session_id: Any = Field(validation_alias=AliasChoices("sub_session_id", "subSessionId"), serialization_alias="subSessionId", description="子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）")
+    run_seq: int = Field(validation_alias=AliasChoices("run_seq", "runSeq"), serialization_alias="runSeq", description="本次工具调用对应的子 Agent 单调运行轮次号")
+    status: Literal["completed", "failed", "stopped", "unknown"] = Field(description="本次子 Agent 调用的运行状态")
+
+
 class ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItem(FastGPTResponseModel):
     id: str
     response: str
     content: list[ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem] | None = Field(default=None, description="子工具恢复时返回给模型的结构化内容")
+    sub_agent_ref: ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemSubAgentRef | None = Field(default=None, validation_alias=AliasChoices("sub_agent_ref", "subAgentRef"), serialization_alias="subAgentRef", description="子 Agent 工具恢复完成后回填的执行引用指针")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1ItemSubAgentRef(FastGPTResponseModel):
+    """子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑"""
+    sub_session_id: Any = Field(validation_alias=AliasChoices("sub_session_id", "subSessionId"), serialization_alias="subSessionId", description="子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）")
+    run_seq: int = Field(validation_alias=AliasChoices("run_seq", "runSeq"), serialization_alias="runSeq", description="本次工具调用对应的子 Agent 单调运行轮次号")
+    status: Literal["completed", "failed", "stopped", "unknown"] = Field(description="本次子 Agent 调用的运行状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1Item(FastGPTResponseModel):
@@ -1383,6 +1397,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1Item(FastG
     params: str
     response: str | None = None
     content: list[ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem] | None = Field(default=None, description="工具实际返回给模型的结构化内容")
+    sub_agent_ref: ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1ItemSubAgentRef | None = Field(default=None, validation_alias=AliasChoices("sub_agent_ref", "subAgentRef"), serialization_alias="subAgentRef", description="子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑")
     hide_details: bool | None = Field(default=None, validation_alias=AliasChoices("hide_details", "hideDetails"), serialization_alias="hideDetails", description="仅展示工具信息，不提供参数或响应详情")
     hide_in_ui: bool | None = Field(default=None, validation_alias=AliasChoices("hide_in_ui", "hideInUI"), serialization_alias="hideInUI", description="隐藏内部工具展示，仍保留模型上下文")
     internal_only: bool | None = Field(default=None, validation_alias=AliasChoices("internal_only", "internalOnly"), serialization_alias="internalOnly", description="内部目录工具上下文，仅供服务端恢复，对外移除详情")
@@ -1412,11 +1427,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1(Fas
     type: Literal["userSelect"]
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    continuation_mode: Literal["submit", "query"] = Field(validation_alias=AliasChoices("continuation_mode", "continuationMode"), serialization_alias="continuationMode", description="续跑模式：submit 原位合并 / query 新建轮次")
-    status: Literal["pending", "submitted", "cancelled", "expired"] = Field(description="卡片展示状态")
-    source_node_id: str | None = Field(default=None, validation_alias=AliasChoices("source_node_id", "sourceNodeId"), serialization_alias="sourceNodeId", description="仅用于前端表单结果回填展示，服务端绝不信任")
-    parent_tool_call_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_tool_call_id", "parentToolCallId"), serialization_alias="parentToolCallId", description="该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask")
-    pending_interrupt_count: int | None = Field(default=None, validation_alias=AliasChoices("pending_interrupt_count", "pendingInterruptCount"), serialization_alias="pendingInterruptCount", description="并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem(FastGPTResponseModel):
@@ -1427,7 +1438,6 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Para
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItem(FastGPTResponseModel):
     max_files: int | None = Field(default=None, validation_alias=AliasChoices("max_files", "maxFiles"), serialization_alias="maxFiles", description="单次对话允许选择的最大文件数量")
     can_select_file: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_file", "canSelectFile"), serialization_alias="canSelectFile", description="是否允许在对话中选择普通文件")
-    custom_pdf_parse: bool | None = Field(default=None, validation_alias=AliasChoices("custom_pdf_parse", "customPdfParse"), serialization_alias="customPdfParse", description="是否使用自定义 PDF 解析配置")
     can_select_img: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_img", "canSelectImg"), serialization_alias="canSelectImg", description="是否允许在对话中选择图片")
     can_select_video: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_video", "canSelectVideo"), serialization_alias="canSelectVideo", description="是否允许在对话中选择视频")
     can_select_audio: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_audio", "canSelectAudio"), serialization_alias="canSelectAudio", description="是否允许在对话中选择音频")
@@ -1437,7 +1447,6 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Para
     key: str
     label: str
     value: Any | None = Field(default=None, description="当前填写值")
-    value_type: Literal["string", "number", "boolean", "object", "arrayString", "arrayNumber", "arrayBoolean", "arrayObject", "arrayAny", "any", "chatHistory", "datasetQuote", "dynamic", "selectDataset", "selectApp"] = Field(validation_alias=AliasChoices("value_type", "valueType"), serialization_alias="valueType")
     description: str | None = None
     default_value: Any | None = Field(default=None, validation_alias=AliasChoices("default_value", "defaultValue"), serialization_alias="defaultValue", description="默认值")
     required: bool
@@ -1449,8 +1458,6 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Para
     max: float | None = None
     min: float | None = None
     list: _builtins.list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem] | None = None
-    list_input_type: Literal["input", "reference"] | None = Field(default=None, validation_alias=AliasChoices("list_input_type", "listInputType"), serialization_alias="listInputType", description="选项配置方式（input 手动输入 / reference 变量引用）")
-    list_reference: _builtins.list[tuple[str, str]] | None = Field(default=None, validation_alias=AliasChoices("list_reference", "listReference"), serialization_alias="listReference", description="动态选项引用变量列表")
     can_local_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_local_upload", "canLocalUpload"), serialization_alias="canLocalUpload")
     can_url_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_url_upload", "canUrlUpload"), serialization_alias="canUrlUpload")
 
@@ -1458,34 +1465,24 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Para
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Params(FastGPTResponseModel):
     description: str
     input_form: list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItem] = Field(validation_alias=AliasChoices("input_form", "inputForm"), serialization_alias="inputForm")
-    submitted: bool | None = None
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2(FastGPTResponseModel):
     type: Literal["userInput"]
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    continuation_mode: Literal["submit", "query"] = Field(validation_alias=AliasChoices("continuation_mode", "continuationMode"), serialization_alias="continuationMode", description="续跑模式：submit 原位合并 / query 新建轮次")
-    status: Literal["pending", "submitted", "cancelled", "expired"] = Field(description="卡片展示状态")
-    source_node_id: str | None = Field(default=None, validation_alias=AliasChoices("source_node_id", "sourceNodeId"), serialization_alias="sourceNodeId", description="仅用于前端表单结果回填展示，服务端绝不信任")
-    parent_tool_call_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_tool_call_id", "parentToolCallId"), serialization_alias="parentToolCallId", description="该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask")
-    pending_interrupt_count: int | None = Field(default=None, validation_alias=AliasChoices("pending_interrupt_count", "pendingInterruptCount"), serialization_alias="pendingInterruptCount", description="并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params(FastGPTResponseModel):
     description: str | None = None
-    continue_: bool | None = Field(default=None, validation_alias=AliasChoices("continue_", "continue"), serialization_alias="continue")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3(FastGPTResponseModel):
     type: Literal["paymentPause"]
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    continuation_mode: Literal["submit", "query"] = Field(validation_alias=AliasChoices("continuation_mode", "continuationMode"), serialization_alias="continuationMode", description="续跑模式：submit 原位合并 / query 新建轮次")
-    status: Literal["pending", "submitted", "cancelled", "expired"] = Field(description="卡片展示状态")
-    source_node_id: str | None = Field(default=None, validation_alias=AliasChoices("source_node_id", "sourceNodeId"), serialization_alias="sourceNodeId", description="仅用于前端表单结果回填展示，服务端绝不信任")
-    parent_tool_call_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_tool_call_id", "parentToolCallId"), serialization_alias="parentToolCallId", description="该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask")
-    pending_interrupt_count: int | None = Field(default=None, validation_alias=AliasChoices("pending_interrupt_count", "pendingInterruptCount"), serialization_alias="pendingInterruptCount", description="并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params(FastGPTResponseModel):
@@ -1497,11 +1494,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4(Fas
     type: Literal["agentAsk"]
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    continuation_mode: Literal["submit", "query"] = Field(validation_alias=AliasChoices("continuation_mode", "continuationMode"), serialization_alias="continuationMode", description="续跑模式：submit 原位合并 / query 新建轮次")
-    status: Literal["pending", "submitted", "cancelled", "expired"] = Field(description="卡片展示状态")
-    source_node_id: str | None = Field(default=None, validation_alias=AliasChoices("source_node_id", "sourceNodeId"), serialization_alias="sourceNodeId", description="仅用于前端表单结果回填展示，服务端绝不信任")
-    parent_tool_call_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_tool_call_id", "parentToolCallId"), serialization_alias="parentToolCallId", description="该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask")
-    pending_interrupt_count: int | None = Field(default=None, validation_alias=AliasChoices("pending_interrupt_count", "pendingInterruptCount"), serialization_alias="pendingInterruptCount", description="并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params(FastGPTResponseModel):
@@ -1513,11 +1506,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5(Fas
     type: Literal["workflowBuilderPreview"]
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    continuation_mode: Literal["submit", "query"] = Field(validation_alias=AliasChoices("continuation_mode", "continuationMode"), serialization_alias="continuationMode", description="续跑模式：submit 原位合并 / query 新建轮次")
-    status: Literal["pending", "submitted", "cancelled", "expired"] = Field(description="卡片展示状态")
-    source_node_id: str | None = Field(default=None, validation_alias=AliasChoices("source_node_id", "sourceNodeId"), serialization_alias="sourceNodeId", description="仅用于前端表单结果回填展示，服务端绝不信任")
-    parent_tool_call_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_tool_call_id", "parentToolCallId"), serialization_alias="parentToolCallId", description="该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask")
-    pending_interrupt_count: int | None = Field(default=None, validation_alias=AliasChoices("pending_interrupt_count", "pendingInterruptCount"), serialization_alias="pendingInterruptCount", description="并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1StepsItem(FastGPTResponseModel):

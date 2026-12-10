@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestInteractiveDetectionUnwrapAndReply(t *testing.T) {
+func TestInteractiveDetectionStatusAndReply(t *testing.T) {
 	var sentBodies []map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,160 +41,117 @@ func TestInteractiveDetectionUnwrapAndReply(t *testing.T) {
 		WithAPIKey("fastgpt-app-key-123456"),
 	)
 
-	// 1. Extract & unwrap nested childrenInteractive -> userSelect from typed ChatCompletionsV2Res.
-	completionJSON := []byte(`{
-		"id": "cmpl-1",
-		"model": "",
-		"usage": {"prompt_tokens":1,"completion_tokens":1,"total_tokens":1},
-		"choices": [{
-			"index": 0,
-			"finish_reason": "stop",
-			"message": {
-				"role": "assistant",
-				"content": [{
-					"interactive": {
-						"type": "childrenInteractive",
-						"params": {
-							"childrenResponse": {
-								"type": "loopInteractive",
-								"params": {
-									"childrenResponse": {
-										"type": "userSelect",
-										"params": {
-											"description": "请选择审批路径",
-											"userSelectOptions": [
-												{"key": "opt1", "value": "通过"},
-												{"key": "opt2", "value": "驳回"}
-											]
-										}
-									}
-								}
-							}
-						}
-					}
-				}]
-			}
-		}]
-	}`)
+	// 1. Extract flat userSelect from typed ChatCompletionsV2Res (status / interruptId omitted on non-streaming).
+	completionJSON := []byte(`{"id":"cmpl-1","model":"","usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":1},"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":[{"interactive":{"type":"userSelect","params":{"description":"请选择审批路径","userSelectOptions":[{"key":"opt1","value":"通过"},{"key":"opt2","value":"驳回"}]}}}]}}]}`)
 	var nonStreamCompletion ChatCompletionsV2Res
 	if err := json.Unmarshal(completionJSON, &nonStreamCompletion); err != nil {
 		t.Fatalf("unmarshal ChatCompletionsV2Res: %v", err)
 	}
 
-	if !client.Chat.Interactive.IsInteractivePending(&nonStreamCompletion) {
-		t.Fatal("expected IsInteractivePending to be true")
+	prompt := client.Chat.Interactive.ExtractInteractive(&nonStreamCompletion)
+	if !client.Chat.Interactive.IsInteractivePending(&nonStreamCompletion) || !IsUserSelectInteractive(prompt) || IsUserInputInteractive(prompt) {
+		t.Fatalf("unexpected userSelect prompt: %+v", prompt)
 	}
-	outer := client.Chat.Interactive.ExtractInteractive(&nonStreamCompletion)
-	if outer == nil || outer.Type != InteractiveTypeChildrenInteractive {
-		t.Fatalf("outer interactive = %+v, want childrenInteractive", outer)
+	if prompt.InterruptID != "" || prompt.Status != "" || prompt.Raw != nil || prompt.UserSelect.UserSelectOptions[0].Value != "通过" {
+		t.Fatalf("unexpected userSelect fields: %+v", prompt)
 	}
-	inner := client.Chat.Interactive.UnwrapInteractive(outer)
-	if inner == nil || inner.Type != InteractiveTypeUserSelect {
-		t.Fatalf("inner interactive = %+v, want userSelect", inner)
-	}
-	if !IsUserSelectInteractive(inner) || IsUserInputInteractive(inner) || IsPaymentPauseInteractive(inner) {
-		t.Fatalf("unexpected interactive predicate flags for %+v", inner)
-	}
-	if inner.UserSelect.UserSelectOptions[0].Value != "通过" {
-		t.Fatalf("first option value = %q, want 通过", inner.UserSelect.UserSelectOptions[0].Value)
+	if opts, ok := prompt.Params["userSelectOptions"].([]any); !ok || len(opts) != 2 {
+		t.Fatalf("expected public Params[userSelectOptions] on known flat card, got %+v", prompt.Params)
 	}
 
-	// 2. Extract from ChatStreamFinalResult and handle unknown interactive node safely.
-	unknownPrompt := client.Chat.Interactive.ExtractInteractive(map[string]any{
-		"interactive": map[string]any{
-			"type":   "futureCustomNode",
-			"params": map[string]any{"step": float64(1)},
-		},
-	})
-	if unknownPrompt == nil || unknownPrompt.Type != InteractiveTypeUnknown || unknownPrompt.RawType != "futureCustomNode" {
-		t.Fatalf("unknownPrompt = %+v, want InteractiveTypeUnknown with RawType=futureCustomNode", unknownPrompt)
+	// 2. Cover remaining 4 flat types, pointer *ChatSSEInteractiveEvent, status fail-closed, and unknown degradation.
+	formPrompt := ExtractInteractive([]byte(`{"type":"userInput","interruptId":"int_form_01","status":"pending","params":{"description":"填写信息","inputForm":[{"key":"project","type":"input"}]}}`))
+	if !IsUserInputInteractive(formPrompt) || !IsInteractivePending(formPrompt) || formPrompt.InterruptID != "int_form_01" {
+		t.Fatalf("expected pending userInput interactive, got %+v", formPrompt)
+	}
+	if got := ExtractInteractive(&ChatSSEInteractiveEvent{Interactive: formPrompt}); !IsUserInputInteractive(got) || got.InterruptID != "int_form_01" {
+		t.Fatalf("expected *ChatSSEInteractiveEvent extraction, got %+v", got)
 	}
 
-	// UserInput and PaymentPause payloads.
-	formPrompt := ExtractInteractive(map[string]any{
-		"type": "userInput",
-		"params": map[string]any{
-			"description": "填写信息",
-			"inputForm": []any{
-				map[string]any{"key": "project", "type": "input"},
-			},
-		},
-	})
-	if !IsUserInputInteractive(formPrompt) {
-		t.Fatalf("expected userInput interactive, got %+v", formPrompt)
-	}
-	pausePrompt := ExtractInteractive(map[string]any{
-		"type": "paymentPause",
-		"params": map[string]any{
-			"description": "余额不足",
-			"continue":    false,
-		},
-	})
-	if !IsPaymentPauseInteractive(pausePrompt) {
-		t.Fatalf("expected paymentPause interactive, got %+v", pausePrompt)
+	for _, status := range []string{"submitted", "expired", "future_terminal_state"} {
+		pause := ExtractInteractive([]byte(`{"type":"paymentPause","interruptId":"int_pay_01","status":"` + status + `","params":{"description":"余额不足"}}`))
+		if !IsPaymentPauseInteractive(pause) || IsInteractivePending(pause) {
+			t.Fatalf("expected non-pending paymentPause for status %q, got %+v", status, pause)
+		}
 	}
 
-	// Non-interactive completion returns nil.
-	if got := client.Chat.Interactive.ExtractInteractive(map[string]any{
-		"choices": []any{map[string]any{"message": map[string]any{"content": "普通回复"}}},
-	}); got != nil {
-		t.Fatalf("expected nil for plain text completion, got %+v", got)
+	if ask := ExtractInteractive([]byte(`{"type":"agentAsk","interruptId":"int_ask_01","status":"pending","params":{"toolCallId":"call_1","arguments":"{\"q\":\"env?\"}"}}`)); !IsAgentAskInteractive(ask) || ask.AgentAsk.ToolCallID != "call_1" {
+		t.Fatalf("expected agentAsk interactive, got %+v", ask)
+	}
+	if prev := ExtractInteractive([]byte(`{"type":"workflowBuilderPreview","interruptId":"int_prev_01","status":"submitted","params":{"toolCallId":"call_2","arguments":"{\"nodes\":[]}"}}`)); !IsWorkflowBuilderPreviewInteractive(prev) || IsInteractivePending(prev) {
+		t.Fatalf("expected submitted workflowBuilderPreview, got %+v", prev)
 	}
 
-	// 3. ReplyUserSelect & ReplyUserSelectStream.
-	res1, err := client.Chat.Interactive.ReplyUserSelect(t.Context(), ReplyUserSelectParams{
-		ChatID: "c-interactive",
-		Value:  "通过",
-	})
+	unknownPrompt := client.Chat.Interactive.ExtractInteractive([]byte(`{"interactive":{"type":"futureCustomNode","interruptId":"int_unk_01","status":"expired","params":{"step":1}}}`))
+	if unknownPrompt == nil || unknownPrompt.Type != InteractiveTypeUnknown || unknownPrompt.RawType != "futureCustomNode" || IsInteractivePending(unknownPrompt) || unknownPrompt.Params["step"] != float64(1) {
+		t.Fatalf("unexpected unknownPrompt: %+v", unknownPrompt)
+	}
+	malformed := ExtractInteractive([]byte(`{"type":"userSelect","interruptId":"   ","status":"   ","params":{"userSelectOptions":"invalid"}}`))
+	if malformed == nil || malformed.Type != InteractiveTypeUnknown || malformed.InterruptID != "" || malformed.Status != "" {
+		t.Fatalf("expected malformed userSelect to degrade with blank meta omitted, got %+v", malformed)
+	}
+
+	// Non-interactive inputs (SSE events, content parts, plain completions) return nil; typed envelopes fall through to choices.
+	for _, nonInteractive := range []any{
+		ChatSSEAnswerEvent{TextDelta: "hi"},
+		&ChatSSEAnswerEvent{TextDelta: "hi"},
+		[]byte(`{"type":"answer","textDelta":"hi"}`),
+		[]byte(`{"type":"text","text":{"content":"hi"}}`),
+		[]byte(`{"choices":[{"message":{"content":"普通回复"}}]}`),
+	} {
+		if got := client.Chat.Interactive.ExtractInteractive(nonInteractive); got != nil || client.Chat.Interactive.IsInteractivePending(nonInteractive) {
+			t.Fatalf("expected nil/non-pending for %#v, got %+v", nonInteractive, got)
+		}
+	}
+	if env := ExtractInteractive([]byte(`{"type":"chat.completion","choices":[{"message":{"content":[{"interactive":{"type":"paymentPause","params":{"description":"余额不足"}}}]}}]}`)); !IsPaymentPauseInteractive(env) {
+		t.Fatalf("expected choices extraction from typed envelope, got %+v", env)
+	}
+
+	// 3. ReplyUserSelect / ReplyUserForm (sync + stream) omit blank interruptId and forward valid interruptId.
+	res1, err := client.Chat.Interactive.ReplyUserSelect(t.Context(), ReplyUserSelectParams{ChatID: "c-interactive", Value: "通过", InterruptID: prompt.InterruptID})
 	if err != nil {
 		t.Fatalf("ReplyUserSelect() error = %v", err)
 	}
 	if text, ok := res1.Choices[0].Message.Content.Text(); !ok || text != "已继续执行完成" {
 		t.Fatalf("unexpected reply text: (%q, %v)", text, ok)
 	}
-	if gotStream, _ := sentBodies[0]["stream"].(bool); gotStream {
-		t.Fatal("ReplyUserSelect should send stream=false")
+	if _, err := client.Chat.Interactive.ReplyUserSelect(t.Context(), ReplyUserSelectParams{ChatID: "c-interactive", Value: "驳回", InterruptID: "   "}); err != nil {
+		t.Fatalf("ReplyUserSelect(blank) error = %v", err)
 	}
-
-	stream1, err := client.Chat.Interactive.ReplyUserSelectStream(t.Context(), ReplyUserSelectParams{
-		ChatID: "c-interactive",
-		Value:  "通过",
-	})
+	stream1, err := client.Chat.Interactive.ReplyUserSelectStream(t.Context(), ReplyUserSelectParams{ChatID: "c-interactive", Value: "通过", InterruptID: "int_sel_01"})
 	if err != nil {
 		t.Fatalf("ReplyUserSelectStream() error = %v", err)
 	}
-	streamText, err := stream1.FinalText()
-	if err != nil || streamText != "恢复流完成" {
-		t.Fatalf("ReplyUserSelectStream FinalText = (%q, %v)", streamText, err)
+	if text, err := stream1.FinalText(); err != nil || text != "恢复流完成" {
+		t.Fatalf("ReplyUserSelectStream FinalText = (%q, %v)", text, err)
 	}
-
-	// 4. ReplyUserForm & ReplyUserFormStream serialize form values as JSON content.
-	_, err = client.Chat.Interactive.ReplyUserForm(t.Context(), ReplyUserFormParams{
-		ChatID: "c-interactive",
-		Values: map[string]any{"project": "FastGPT", "budget": 1000},
-	})
-	if err != nil {
+	if _, err := client.Chat.Interactive.ReplyUserForm(t.Context(), ReplyUserFormParams{ChatID: "c-interactive", Values: map[string]any{"project": "FastGPT", "budget": 1000}, InterruptID: formPrompt.InterruptID}); err != nil {
 		t.Fatalf("ReplyUserForm() error = %v", err)
 	}
-	msgs, _ := sentBodies[2]["messages"].([]any)
-	msg0, _ := msgs[0].(map[string]any)
-	var decodedForm map[string]any
-	if err := json.Unmarshal([]byte(msg0["content"].(string)), &decodedForm); err != nil {
-		t.Fatalf("unmarshal form message content: %v", err)
-	}
-	if decodedForm["project"] != "FastGPT" || decodedForm["budget"] != float64(1000) {
-		t.Fatalf("decoded form values = %+v", decodedForm)
-	}
-
-	stream2, err := client.Chat.Interactive.ReplyUserFormStream(t.Context(), ReplyUserFormParams{
-		ChatID: "c-interactive",
-		Values: map[string]any{"ok": true},
-	})
+	stream2, err := client.Chat.Interactive.ReplyUserFormStream(t.Context(), ReplyUserFormParams{ChatID: "c-interactive", Values: map[string]any{"ok": true}, InterruptID: "   "})
 	if err != nil {
 		t.Fatalf("ReplyUserFormStream() error = %v", err)
 	}
 	if text, err := stream2.FinalText(); err != nil || text != "恢复流完成" {
 		t.Fatalf("ReplyUserFormStream FinalText = (%q, %v)", text, err)
+	}
+
+	if gotStream, _ := sentBodies[0]["stream"].(bool); gotStream {
+		t.Fatal("ReplyUserSelect should send stream=false")
+	}
+	for _, idx := range []int{0, 1, 4} {
+		if _, has := sentBodies[idx]["interruptId"]; has {
+			t.Fatalf("sentBodies[%d] should omit blank interruptId: %+v", idx, sentBodies[idx])
+		}
+	}
+	if sentBodies[2]["interruptId"] != "int_sel_01" || sentBodies[3]["interruptId"] != "int_form_01" {
+		t.Fatalf("unexpected forwarded interruptIds: %+v / %+v", sentBodies[2], sentBodies[3])
+	}
+	var decodedForm map[string]any
+	msgs, _ := sentBodies[3]["messages"].([]any)
+	msg0, _ := msgs[0].(map[string]any)
+	if err := json.Unmarshal([]byte(msg0["content"].(string)), &decodedForm); err != nil || decodedForm["project"] != "FastGPT" || decodedForm["budget"] != float64(1000) {
+		t.Fatalf("decoded form values = %+v, err = %v", decodedForm, err)
 	}
 }
 

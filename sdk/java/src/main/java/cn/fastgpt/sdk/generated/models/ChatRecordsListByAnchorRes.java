@@ -3395,6 +3395,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具恢复完成后回填的执行引用指针
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItem {
     @JsonProperty("id")
@@ -3405,6 +3461,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -3426,6 +3485,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具恢复完成后回填的执行引用指针
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     @JsonAnySetter
@@ -3679,6 +3746,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemToolsItem {
     @JsonProperty("id")
@@ -3698,6 +3821,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef subAgentRef;
 
     @JsonProperty("hideDetails")
     private Boolean hideDetails;
@@ -3746,6 +3872,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     /**
@@ -3941,20 +4075,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -3982,45 +4104,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4079,9 +4168,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("canSelectFile")
     private Boolean canSelectFile;
 
-    @JsonProperty("customPdfParse")
-    private Boolean customPdfParse;
-
     @JsonProperty("canSelectImg")
     private Boolean canSelectImg;
 
@@ -4108,9 +4194,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("value")
     private Object value;
-
-    @JsonProperty("valueType")
-    private String valueType;
 
     @JsonProperty("description")
     private String description;
@@ -4145,12 +4228,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("list")
     private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParamsInputFormItemListItem> list;
 
-    @JsonProperty("listInputType")
-    private String listInputType;
-
-    @JsonProperty("listReference")
-    private List<List<Object>> listReference;
-
     @JsonProperty("canLocalUpload")
     private Boolean canLocalUpload;
 
@@ -4175,14 +4252,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("canSelectFile")
     public Boolean canSelectFile() {
       return canSelectFile;
-    }
-
-    /**
-     * 是否使用自定义 PDF 解析配置
-     */
-    @JsonProperty("customPdfParse")
-    public Boolean customPdfParse() {
-      return customPdfParse;
     }
 
     /**
@@ -4251,14 +4320,6 @@ public final class ChatRecordsListByAnchorRes {
       return value;
     }
 
-    /**
-     * Allowed values: "string", "number", "boolean", "object", "arrayString", "arrayNumber", "arrayBoolean", "arrayObject", "arrayAny", "any", "chatHistory", "datasetQuote", "dynamic", "selectDataset", "selectApp".
-     */
-    @JsonProperty("valueType")
-    public String valueType() {
-      return valueType;
-    }
-
     @JsonProperty("description")
     public String description() {
       return description;
@@ -4320,23 +4381,6 @@ public final class ChatRecordsListByAnchorRes {
       return list;
     }
 
-    /**
-     * 选项配置方式（input 手动输入 / reference 变量引用）
-     * Allowed values: "input", "reference".
-     */
-    @JsonProperty("listInputType")
-    public String listInputType() {
-      return listInputType;
-    }
-
-    /**
-     * 动态选项引用变量列表
-     */
-    @JsonProperty("listReference")
-    public List<List<Object>> listReference() {
-      return listReference;
-    }
-
     @JsonProperty("canLocalUpload")
     public Boolean canLocalUpload() {
       return canLocalUpload;
@@ -4368,9 +4412,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("inputForm")
     private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParamsInputFormItem> inputForm;
 
-    @JsonProperty("submitted")
-    private Boolean submitted;
-
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParams() {}
@@ -4383,11 +4424,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("inputForm")
     public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParamsInputFormItem> inputForm() {
       return inputForm;
-    }
-
-    @JsonProperty("submitted")
-    public Boolean submitted() {
-      return submitted;
     }
 
     @JsonAnySetter
@@ -4417,20 +4453,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4458,45 +4482,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4517,9 +4508,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("description")
     private String description;
 
-    @JsonProperty("continue")
-    private Boolean continue_;
-
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseParams() {}
@@ -4527,11 +4515,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("description")
     public String description() {
       return description;
-    }
-
-    @JsonProperty("continue")
-    public Boolean continue_() {
-      return continue_;
     }
 
     @JsonAnySetter
@@ -4561,20 +4544,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4602,45 +4573,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4711,20 +4649,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4752,45 +4678,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4861,20 +4754,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4902,45 +4783,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -5676,6 +5524,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemTool {
     @JsonProperty("id")
@@ -5695,6 +5599,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef subAgentRef;
 
     @JsonProperty("hideDetails")
     private Boolean hideDetails;
@@ -5743,6 +5650,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     /**

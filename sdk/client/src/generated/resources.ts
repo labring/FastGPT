@@ -191,7 +191,6 @@ const CHAT_COMPLETIONS_V2_SPEC: OperationSpec = {
     'retainDatasetCite',
     'showSkillReferences',
     'interruptId',
-    'interruptAction',
     'customUid',
     'authProxy'
   ]

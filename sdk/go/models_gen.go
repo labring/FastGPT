@@ -894,9 +894,6 @@ type ChatCompletionsV2Params struct {
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
 	// 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
 	InterruptID Opt[string] `json:"interruptId,omitzero"`
-	// 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）
-	// Fixed literal value: "cancel".
-	InterruptAction Opt[string] `json:"interruptAction,omitzero"`
 	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -4138,11 +4135,24 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentIte
 	return &out, true
 }
 
+// 子 Agent 工具恢复完成后回填的执行引用指针
+type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
+	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+	SubSessionID any `json:"subSessionId"`
+	// 本次工具调用对应的子 Agent 单调运行轮次号
+	RunSeq int `json:"runSeq"`
+	// 本次子 Agent 调用的运行状态
+	// Allowed values: "completed", "failed", "stopped", "unknown".
+	Status string `json:"status"`
+}
+
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItem struct {
 	ID       string `json:"id"`
 	Response string `json:"response"`
 	// 子工具恢复时返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具恢复完成后回填的执行引用指针
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemReasoning struct {
@@ -4157,6 +4167,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemToolsItem struct {
 	Response   *string `json:"response,omitempty"`
 	// 工具实际返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 	// 仅展示工具信息，不提供参数或响应详情
 	HideDetails *bool `json:"hideDetails,omitempty"`
 	// 隐藏内部工具展示，仍保留模型上下文
@@ -4178,18 +4190,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractive struct {
 	Type string `json:"type"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -4240,18 +4243,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelectParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserSelect decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect when it matches that variant.
@@ -4280,8 +4274,6 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	MaxFiles *int `json:"maxFiles,omitempty"`
 	// 是否允许在对话中选择普通文件
 	CanSelectFile *bool `json:"canSelectFile,omitempty"`
-	// 是否使用自定义 PDF 解析配置
-	CustomPDFParse *bool `json:"customPdfParse,omitempty"`
 	// 是否允许在对话中选择图片
 	CanSelectImg *bool `json:"canSelectImg,omitempty"`
 	// 是否允许在对话中选择视频
@@ -4297,9 +4289,7 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	// 当前填写值
-	Value any `json:"value,omitempty"`
-	// Allowed values: "string", "number", "boolean", "object", "arrayString", "arrayNumber", "arrayBoolean", "arrayObject", "arrayAny", "any", "chatHistory", "datasetQuote", "dynamic", "selectDataset", "selectApp".
-	ValueType   string  `json:"valueType"`
+	Value       any     `json:"value,omitempty"`
 	Description *string `json:"description,omitempty"`
 	// 默认值
 	DefaultValue any  `json:"defaultValue,omitempty"`
@@ -4313,19 +4303,13 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	Max             *float64                                              `json:"max,omitempty"`
 	Min             *float64                                              `json:"min,omitempty"`
 	List            []ChatInitResAppPluginInputsItemInputListItemListItem `json:"list,omitempty"`
-	// 选项配置方式（input 手动输入 / reference 变量引用）
-	// Allowed values: "input", "reference".
-	ListInputType *string `json:"listInputType,omitempty"`
-	// 动态选项引用变量列表
-	ListReference  [][2]string `json:"listReference,omitempty"`
-	CanLocalUpload *bool       `json:"canLocalUpload,omitempty"`
-	CanURLUpload   *bool       `json:"canUrlUpload,omitempty"`
+	CanLocalUpload  *bool                                                 `json:"canLocalUpload,omitempty"`
+	CanURLUpload    *bool                                                 `json:"canUrlUpload,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams struct {
 	Description string                                                                                 `json:"description"`
 	InputForm   []ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInputFormItem `json:"inputForm"`
-	Submitted   *bool                                                                                  `json:"submitted,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
@@ -4334,18 +4318,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserInput decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput when it matches that variant.
@@ -4371,7 +4346,6 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsUserInput() 
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams struct {
 	Description *string `json:"description,omitempty"`
-	Continue    *bool   `json:"continue,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct {
@@ -4380,18 +4354,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsPaymentPause decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause when it matches that variant.
@@ -4428,18 +4393,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsAgentAsk decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk when it matches that variant.
@@ -4469,18 +4425,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPrev
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsWorkflowBuilderPreview decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview when it matches that variant.
@@ -4593,6 +4540,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemTool struct {
 	Response   *string `json:"response,omitempty"`
 	// 工具实际返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 	// 仅展示工具信息，不提供参数或响应详情
 	HideDetails *bool `json:"hideDetails,omitempty"`
 	// 隐藏内部工具展示，仍保留模型上下文

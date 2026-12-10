@@ -579,7 +579,7 @@ func parseChatSSEFrame(frame rawSSEFrame, raw RawResponse, extraSecrets []string
 			}
 		}
 		return ChatSSEInteractiveEvent{
-			Interactive: parseInteractivePayload(interactiveVal, 12),
+			Interactive: parseInteractivePayload(interactiveVal),
 			Value:       interactiveVal,
 			Raw:         rawJSON,
 		}, false
@@ -769,7 +769,7 @@ func newChatStream(
 		resp:         resp,
 		raw:          rawCopy,
 		requireDone:  requireDone,
-		extraSecrets: cloneStringSlice(extraSecrets),
+		extraSecrets: slices.Clone(extraSecrets),
 		doneCh:       make(chan struct{}),
 		state:        ChatStreamStatePending,
 	}

@@ -4,12 +4,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import cn.fastgpt.sdk.generated.models.AppsLogsListUsersParams;
 import cn.fastgpt.sdk.generated.models.AppsLogsSearchParams;
+import cn.fastgpt.sdk.interactive.InteractiveCardStatus;
 import cn.fastgpt.sdk.interactive.InteractivePayload;
 import cn.fastgpt.sdk.interactive.InteractiveType;
 import cn.fastgpt.sdk.interactive.ReplyUserFormParams;
 import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;
 import cn.fastgpt.sdk.pagination.AutoPager;
 import cn.fastgpt.sdk.pagination.PagerOptions;
+import cn.fastgpt.sdk.sse.ChatSseEvent;
+import cn.fastgpt.sdk.transport.JsonCodec;
 import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -22,35 +25,82 @@ import org.junit.jupiter.api.Test;
 class InteractiveAndPaginationTest {
 
   @Test
-  void interactiveUnwrapDegradationAndReplyHelpers() throws Exception {
-    InteractivePayload nested =
+  void interactiveFlatStatusDegradationAndReplyHelpers() throws Exception {
+    InteractivePayload selectCard =
         InteractivePayload.parse(
-            Map.of(
-                "type",
-                "childrenInteractive",
-                "params",
-                Map.of(
-                    "childrenResponse",
-                    Map.of(
-                        "type",
-                        "userSelect",
-                        "params",
-                        Map.of(
-                            "description",
-                            "Select option",
-                            "userSelectOptions",
-                            List.of(Map.of("key", "k1", "value", "Approve")))))));
-    assertNotNull(nested);
-    assertEquals(InteractiveType.CHILDREN_INTERACTIVE, nested.type());
-    InteractivePayload innermost = nested.unwrap();
-    assertTrue(innermost.isUserSelect());
-    assertEquals("Approve", innermost.userSelect().userSelectOptions().get(0).value());
+            JsonCodec.readTree(
+                "{\"type\":\"userSelect\",\"params\":{\"description\":\"\",\"userSelectOptions\":[{\"key\":\"k1\",\"value\":\"Approve\"}]}}"));
+    assertNotNull(selectCard);
+    assertTrue(selectCard.isUserSelect() && selectCard.isPending());
+    assertNull(selectCard.interruptId());
+    assertNull(selectCard.status());
+    assertEquals("Approve", selectCard.userSelect().userSelectOptions().get(0).value());
+    assertEquals(1, ((List<?>) selectCard.params().get("userSelectOptions")).size());
+    // Empty description is preserved on wire round-trip while null optional fields are omitted.
+    String roundTripJson = JsonCodec.writeValueAsString(selectCard);
+    assertTrue(roundTripJson.contains("\"description\":\"\""), roundTripJson);
+    assertFalse(roundTripJson.contains("\"userSelectedVal\""), roundTripJson);
+
+    InteractivePayload pendingForm =
+        InteractivePayload.parse(
+            JsonCodec.readTree(
+                "{\"type\":\"userInput\",\"interruptId\":\"int_form_1\",\"status\":\"pending\",\"params\":{\"description\":\"Form\",\"inputForm\":[{\"key\":\"name\"}]}}"));
+    assertNotNull(pendingForm);
+    assertTrue(pendingForm.isUserInput() && pendingForm.isPending());
+    assertEquals("int_form_1", pendingForm.interruptId());
+    assertEquals(InteractiveCardStatus.PENDING, pendingForm.status());
+
+    for (String nonPending : List.of("submitted", "expired", "future_terminal_state")) {
+      InteractivePayload pause =
+          InteractivePayload.parse(
+              JsonCodec.readTree(
+                  "{\"type\":\"paymentPause\",\"interruptId\":\"int_pay_1\",\"status\":\""
+                      + nonPending
+                      + "\",\"params\":{\"description\":\"Out of credits\"}}"));
+      assertNotNull(pause);
+      assertTrue(pause.isPaymentPause());
+      assertFalse(pause.isPending(), "status=" + nonPending);
+      assertEquals(nonPending, pause.rawStatus());
+      if ("future_terminal_state".equals(nonPending)) {
+        assertEquals(InteractiveCardStatus.UNKNOWN, pause.status());
+        assertTrue(JsonCodec.writeValueAsString(pause).contains("\"status\":\"future_terminal_state\""));
+      }
+    }
+
+    InteractivePayload askCard =
+        InteractivePayload.parse(
+            JsonCodec.readTree(
+                "{\"type\":\"agentAsk\",\"interruptId\":\"int_ask_1\",\"status\":\"pending\",\"params\":{\"toolCallId\":\"call_1\",\"arguments\":\"{\\\"q\\\":\\\"env?\\\"}\"}}"));
+    assertTrue(askCard != null && askCard.isAgentAsk() && "call_1".equals(askCard.agentAsk().toolCallId()));
+
+    InteractivePayload previewCard =
+        InteractivePayload.parse(
+            JsonCodec.readTree(
+                "{\"type\":\"workflowBuilderPreview\",\"interruptId\":\"int_prev_1\",\"status\":\"submitted\",\"params\":{\"toolCallId\":\"call_2\",\"arguments\":\"{\\\"nodes\\\":[]}\"}}"));
+    assertTrue(previewCard != null && previewCard.isWorkflowBuilderPreview() && !previewCard.isPending());
 
     InteractivePayload unknown =
-        InteractivePayload.parse(Map.of("type", "futureNodePause", "params", Map.of("x", 1)));
+        InteractivePayload.parse(
+            JsonCodec.readTree(
+                "{\"type\":\"futureNodePause\",\"interruptId\":\"int_unk_1\",\"status\":\"expired\",\"params\":{\"x\":1}}"));
     assertNotNull(unknown);
     assertEquals(InteractiveType.UNKNOWN, unknown.type());
     assertEquals("futureNodePause", unknown.rawType());
+    assertEquals("int_unk_1", unknown.interruptId());
+    assertEquals(1, unknown.params().get("x"));
+    assertFalse(unknown.isPending());
+
+    // Malformed known type degrades to UNKNOWN and normalizes blank interruptId / status to null.
+    InteractivePayload malformed =
+        InteractivePayload.parse(
+            JsonCodec.readTree(
+                "{\"type\":\"userSelect\",\"interruptId\":\"   \",\"status\":\"   \",\"params\":{\"userSelectOptions\":\"invalid\"}}"));
+    assertTrue(
+        malformed != null
+            && malformed.type() == InteractiveType.UNKNOWN
+            && malformed.interruptId() == null
+            && malformed.status() == null
+            && malformed.rawStatus() == null);
 
     List<String> postedBodies = new CopyOnWriteArrayList<>();
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -73,14 +123,48 @@ class InteractiveAndPaginationTest {
             .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
             .apiKey("fastgpt-interactive-key-123456")
             .build()) {
+      assertTrue(client.chat().interactive().isInteractivePending(pendingForm));
+      assertFalse(client.chat().interactive().isInteractivePending(unknown));
+
+      // Non-interactive SSE events & typed objects return null; typed envelopes fall through to choices.
+      for (Object nonInteractive :
+          List.of(
+              new ChatSseEvent.Answer("hi", null, false, null),
+              JsonCodec.readTree("{\"type\":\"answer\",\"textDelta\":\"hi\"}"),
+              JsonCodec.readTree("{\"type\":\"text\",\"text\":{\"content\":\"hi\"}}"))) {
+        assertNull(client.chat().interactive().extractInteractive(nonInteractive));
+        assertFalse(client.chat().interactive().isInteractivePending(nonInteractive));
+      }
+      InteractivePayload fromEnvelope =
+          client
+              .chat()
+              .interactive()
+              .extractInteractive(
+                  JsonCodec.readTree(
+                      "{\"type\":\"chat.completion\",\"choices\":[{\"message\":{\"content\":[{\"interactive\":{\"type\":\"paymentPause\",\"params\":{\"description\":\"Out of credits\"}}}]}}]}"));
+      assertTrue(fromEnvelope != null && fromEnvelope.isPaymentPause());
+
+      try (FastGPTAsyncClient async = client.async()) {
+        assertNotNull(async.chat().interactive().buildUserSelectMessage("Approve"));
+        assertNotNull(async.chat().interactive().buildUserFormMessage(Map.of("name", "Alice")));
+      }
+
       var r1 =
           client
               .chat()
               .interactive()
               .replyUserSelect(
-                  ReplyUserSelectParams.builder().chatId("chat_1").value("Approve").build());
+                  ReplyUserSelectParams.builder()
+                      .chatId("chat_1")
+                      .value("Approve")
+                      .interruptId(selectCard.interruptId())
+                      .build());
       assertEquals("Resumed", r1.choices().get(0).message().content().text());
-
+      client
+          .chat()
+          .interactive()
+          .replyUserSelect(
+              ReplyUserSelectParams.builder().chatId("chat_1").value("Reject").interruptId("   ").build());
       client
           .chat()
           .interactive()
@@ -88,11 +172,23 @@ class InteractiveAndPaginationTest {
               ReplyUserFormParams.builder()
                   .chatId("chat_1")
                   .values(Map.of("name", "Alice"))
+                  .interruptId(pendingForm.interruptId())
+                  .build());
+      client
+          .chat()
+          .interactive()
+          .replyUserForm(
+              ReplyUserFormParams.builder()
+                  .chatId("chat_1")
+                  .values(Map.of("name", "Bob"))
+                  .interruptId("   ")
                   .build());
 
-      assertTrue(postedBodies.get(0).contains("\"content\":\"Approve\""));
-      assertTrue(postedBodies.get(0).contains("\"stream\":false"));
-      assertTrue(postedBodies.get(1).contains("\\\"name\\\":\\\"Alice\\\""));
+      assertTrue(postedBodies.get(0).contains("\"content\":\"Approve\"") && postedBodies.get(0).contains("\"stream\":false"));
+      assertFalse(postedBodies.get(0).contains("\"interruptId\""));
+      assertFalse(postedBodies.get(1).contains("\"interruptId\""));
+      assertTrue(postedBodies.get(2).contains("\\\"name\\\":\\\"Alice\\\"") && postedBodies.get(2).contains("\"interruptId\":\"int_form_1\""));
+      assertFalse(postedBodies.get(3).contains("\"interruptId\""));
     } finally {
       server.stop(0);
     }

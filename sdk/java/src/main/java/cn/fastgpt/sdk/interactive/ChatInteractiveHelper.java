@@ -1,6 +1,5 @@
 package cn.fastgpt.sdk.interactive;
 
-import cn.fastgpt.sdk.JsonField;
 import cn.fastgpt.sdk.RequestOptions;
 import cn.fastgpt.sdk.errors.FastGPTBadRequestException;
 import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
@@ -18,7 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Synchronous workflow human-in-the-loop pause detection, unwrapping, and resumption helper
+ * Synchronous workflow human-in-the-loop flat interactive card detection and resumption helper
  * mounted on {@code client.chat().interactive()}.
  */
 public final class ChatInteractiveHelper {
@@ -30,20 +29,15 @@ public final class ChatInteractiveHelper {
 
   /** Reports whether {@code result} contains a pending workflow interactive pause. */
   public boolean isInteractivePending(Object result) {
-    return extractInteractive(result) != null;
+    return isPending(result);
   }
 
   /**
    * Extracts a normalized {@link InteractivePayload} from a completion response, stream result,
-   * SSE event, {@link JsonNode}, or raw JSON map; returns {@code null} if none is pending.
+   * SSE event, {@link JsonNode}, or raw JSON map; returns {@code null} if none is present.
    */
   public InteractivePayload extractInteractive(Object result) {
     return extract(result);
-  }
-
-  /** Unwraps nested {@code childrenResponse} wrappers to return the innermost prompt. */
-  public InteractivePayload unwrapInteractive(InteractivePayload payload) {
-    return payload == null ? null : payload.unwrap();
   }
 
   /** Builds a {@code userSelect} recovery message matching FastGPT's protocol. */
@@ -53,20 +47,16 @@ public final class ChatInteractiveHelper {
 
   /** Builds a {@code userInput} form recovery message matching FastGPT's protocol. */
   public ChatMessage buildUserFormMessage(Map<String, Object> values) {
+    return userFormMessage(values);
+  }
+
+  static ChatMessage userFormMessage(Map<String, Object> values) {
     try {
-      String encoded = JsonCodec.writeValueAsString(values == null ? Map.of() : values);
-      return ChatMessage.user(encoded);
+      return ChatMessage.user(JsonCodec.writeValueAsString(values == null ? Map.of() : values));
     } catch (IOException ex) {
       throw new FastGPTBadRequestException(
           "Failed to encode userInput form values as JSON",
-          400,
-          0,
-          "BAD_REQUEST",
-          "",
-          "",
-          null,
-          ex,
-          List.of());
+          400, 0, "BAD_REQUEST", "", "", null, ex, List.of());
     }
   }
 
@@ -74,8 +64,7 @@ public final class ChatInteractiveHelper {
     return replyUserSelect(params, RequestOptions.none());
   }
 
-  public ChatCompletionsV2Res replyUserSelect(
-      ReplyUserSelectParams params, RequestOptions options) {
+  public ChatCompletionsV2Res replyUserSelect(ReplyUserSelectParams params, RequestOptions options) {
     return chat.completionsV2(toSelectCompletionParams(params), options);
   }
 
@@ -83,8 +72,7 @@ public final class ChatInteractiveHelper {
     return replyUserSelectStream(params, RequestOptions.none());
   }
 
-  public ChatStream replyUserSelectStream(
-      ReplyUserSelectParams params, RequestOptions options) {
+  public ChatStream replyUserSelectStream(ReplyUserSelectParams params, RequestOptions options) {
     return chat.completionsV2Stream(toSelectCompletionParams(params), options);
   }
 
@@ -110,6 +98,7 @@ public final class ChatInteractiveHelper {
         .appIdField(params.appId())
         .chatId(params.chatId())
         .messages(List.of(ChatMessage.user(params.value())))
+        .interruptIdField(params.interruptId())
         .metadataField(params.metadata())
         .variablesField(params.variables())
         .responseChatItemIdField(params.responseChatItemId())
@@ -123,25 +112,11 @@ public final class ChatInteractiveHelper {
 
   static ChatCompletionsV2Params toFormCompletionParams(ReplyUserFormParams params) {
     Objects.requireNonNull(params, "params must not be null");
-    String encoded;
-    try {
-      encoded = JsonCodec.writeValueAsString(params.values());
-    } catch (IOException ex) {
-      throw new FastGPTBadRequestException(
-          "Failed to encode userInput form values as JSON",
-          400,
-          0,
-          "BAD_REQUEST",
-          "",
-          "",
-          null,
-          ex,
-          List.of());
-    }
     return ChatCompletionsV2Params.builder()
         .appIdField(params.appId())
         .chatId(params.chatId())
-        .messages(List.of(ChatMessage.user(encoded)))
+        .messages(List.of(userFormMessage(params.values())))
+        .interruptIdField(params.interruptId())
         .metadataField(params.metadata())
         .variablesField(params.variables())
         .responseChatItemIdField(params.responseChatItemId())
@@ -153,24 +128,23 @@ public final class ChatInteractiveHelper {
         .build();
   }
 
+  public static boolean isPending(Object result) {
+    InteractivePayload payload = extract(result);
+    return payload != null && payload.isPending();
+  }
+
   public static InteractivePayload extract(Object result) {
-    if (result == null) {
-      return null;
-    }
-    if (result instanceof InteractivePayload payload) {
-      return payload;
-    }
+    if (result == null) return null;
+    if (result instanceof InteractivePayload payload) return payload;
     if (result instanceof ChatStreamFinalResult finalResult) {
-      if (finalResult.interactive() != null) {
-        return finalResult.interactive();
-      }
-      return InteractivePayload.parse(finalResult.rawInteractive());
+      return finalResult.interactive() != null
+          ? finalResult.interactive()
+          : InteractivePayload.parse(finalResult.rawInteractive());
     }
-    if (result instanceof ChatSseEvent.Interactive event) {
-      if (event.interactive() != null) {
-        return event.interactive();
-      }
-      return InteractivePayload.parse(event.value());
+    if (result instanceof ChatSseEvent event) {
+      return event instanceof ChatSseEvent.Interactive ie
+          ? (ie.interactive() != null ? ie.interactive() : InteractivePayload.parse(ie.value()))
+          : null;
     }
     if (result instanceof ChatCompletionsV2Res completion) {
       return extractFromCompletion(completion);
@@ -179,62 +153,41 @@ public final class ChatInteractiveHelper {
       return extractFromJsonNode(node);
     }
     try {
-      byte[] rawBytes = JsonCodec.writeValueAsBytes(result);
-      return extractFromJsonNode(JsonCodec.readTree(rawBytes));
+      return extractFromJsonNode(JsonCodec.readTree(JsonCodec.writeValueAsBytes(result)));
     } catch (IOException ignored) {
       return null;
     }
   }
 
   private static InteractivePayload extractFromCompletion(ChatCompletionsV2Res completion) {
-    if (completion.choices() == null || completion.choices().isEmpty()) {
-      return null;
-    }
-    ChatCompletionsV2Res.ChatCompletionsV2ResChoicesItem choice = completion.choices().get(0);
+    if (completion.choices() == null || completion.choices().isEmpty()) return null;
+    var choice = completion.choices().get(0);
     if (choice == null || choice.message() == null || choice.message().content() == null) {
       return null;
     }
-    ChatCompletionsV2Res.ChatCompletionsV2ResChoicesItemMessageContent content =
-        choice.message().content();
-    if (content.rawJson() != null && content.rawJson().isArray()) {
-      for (JsonNode part : content.rawJson()) {
-        if (part.isObject() && part.has("interactive")) {
-          InteractivePayload parsed = InteractivePayload.parse(part.get("interactive"));
-          if (parsed != null) {
-            return parsed;
-          }
-        }
-      }
-    }
-    return null;
+    return extractFromContentParts(choice.message().content().rawJson());
   }
 
   private static InteractivePayload extractFromJsonNode(JsonNode node) {
-    if (node == null || !node.isObject()) {
-      return null;
-    }
+    if (node == null || !node.isObject()) return null;
     if (node.has("interactive")) {
       InteractivePayload top = InteractivePayload.parse(node.get("interactive"));
-      if (top != null) {
-        return top;
-      }
+      if (top != null) return top;
     }
     InteractivePayload direct = InteractivePayload.parse(node);
-    if (direct != null && direct.type() != InteractiveType.UNKNOWN) {
-      return direct;
-    }
+    if (direct != null) return direct;
     JsonNode choices = node.path("choices");
-    if (choices.isArray() && !choices.isEmpty()) {
-      JsonNode content = choices.get(0).path("message").path("content");
-      if (content.isArray()) {
-        for (JsonNode part : content) {
-          if (part.isObject() && part.has("interactive")) {
-            InteractivePayload parsed = InteractivePayload.parse(part.get("interactive"));
-            if (parsed != null) {
-              return parsed;
-            }
-          }
-        }
+    return choices.isArray() && !choices.isEmpty()
+        ? extractFromContentParts(choices.get(0).path("message").path("content"))
+        : null;
+  }
+
+  private static InteractivePayload extractFromContentParts(JsonNode content) {
+    if (content == null || !content.isArray()) return null;
+    for (JsonNode part : content) {
+      if (part.isObject() && part.has("interactive")) {
+        InteractivePayload parsed = InteractivePayload.parse(part.get("interactive"));
+        if (parsed != null) return parsed;
       }
     }
     return null;

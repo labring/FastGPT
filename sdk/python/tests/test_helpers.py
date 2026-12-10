@@ -10,23 +10,22 @@ import httpx
 from fastgpt_sdk import AsyncFastGPT, FastGPT
 from fastgpt_sdk.generated.models import ChatCompletionsV2Res
 from fastgpt_sdk.interactive import (
-    NestedInteractivePayload,
-    PaymentPauseInteractivePayload,
-    UserInputInteractivePayload,
+    UnknownInteractivePayload,
     UserSelectInteractivePayload,
     extract_interactive,
+    is_agent_ask_interactive,
     is_interactive_pending,
     is_payment_pause_interactive,
     is_user_input_interactive,
     is_user_select_interactive,
-    unwrap_interactive,
+    is_workflow_builder_preview_interactive,
 )
 from fastgpt_sdk.pagination import (
     PageSlice,
     create_async_page_num_paginator,
     create_page_num_paginator,
 )
-from fastgpt_sdk.sse import ChatStreamFinalResult
+from fastgpt_sdk.sse import AnswerSseEvent, ChatStreamFinalResult, InteractiveSseEvent
 
 
 def _json_response(body: Any) -> httpx.Response:
@@ -80,38 +79,32 @@ def _completion_res(content: Any) -> dict[str, Any]:
     }
 
 
-def test_interactive_extract_unwrap_and_typeguards() -> None:
+def test_interactive_extract_status_and_typeguards() -> None:
     assert not is_interactive_pending(None)
     assert not is_interactive_pending(ChatCompletionsV2Res.model_validate(_completion_res("hello")))
 
-    nested_raw = {
-        "type": "childrenInteractive",
+    select_raw = {
+        "type": "userSelect",
         "params": {
-            "childrenResponse": {
-                "type": "userSelect",
-                "params": {
-                    "description": "Choose mode",
-                    "userSelectOptions": [
-                        {"key": "fast", "value": "Fast Mode"},
-                        {"key": "deep", "value": "Deep Mode"},
-                    ],
-                },
-            }
+            "description": "Choose mode",
+            "userSelectOptions": [
+                {"key": "fast", "value": "Fast Mode"},
+                {"key": "deep", "value": "Deep Mode"},
+            ],
         },
     }
-
-    res = ChatCompletionsV2Res.model_validate(_completion_res([{"interactive": nested_raw}]))
+    res = ChatCompletionsV2Res.model_validate(_completion_res([{"interactive": select_raw}]))
     assert is_interactive_pending(res)
-    outer = extract_interactive(res)
-    assert isinstance(outer, NestedInteractivePayload)
-    inner = unwrap_interactive(outer)
-    assert is_user_select_interactive(inner)
-    assert isinstance(inner, UserSelectInteractivePayload)
-    assert [opt.key for opt in inner.params.user_select_options] == ["fast", "deep"]
+    select_payload = extract_interactive(res)
+    assert is_user_select_interactive(select_payload)
+    assert (select_payload.interrupt_id, select_payload.status) == (None, None)
+    assert [opt.key for opt in select_payload.params.user_select_options] == ["fast", "deep"]
 
     stream_snap = ChatStreamFinalResult(
         interactive={
             "type": "userInput",
+            "interruptId": "int_form_1",
+            "status": "pending",
             "params": {
                 "description": "Fill details",
                 "inputForm": [{"type": "input", "key": "city", "label": "City", "required": True}],
@@ -119,16 +112,86 @@ def test_interactive_extract_unwrap_and_typeguards() -> None:
         }
     )
     form_payload = extract_interactive(stream_snap)
-    assert is_user_input_interactive(form_payload)
-    assert isinstance(form_payload, UserInputInteractivePayload)
+    assert is_user_input_interactive(form_payload) and is_interactive_pending(stream_snap)
+    assert (form_payload.interrupt_id, form_payload.status) == ("int_form_1", "pending")
     assert form_payload.params.input_form[0]["key"] == "city"
 
-    pay_payload = extract_interactive(
-        {"type": "paymentPause", "params": {"description": "Out of credits", "continue": False}}
+    for status in ("submitted", "expired", "future_terminal_state"):
+        pay = extract_interactive(
+            {
+                "type": "paymentPause",
+                "interruptId": "int_pay_1",
+                "status": status,
+                "params": {"description": "Out of credits"},
+            }
+        )
+        assert is_payment_pause_interactive(pay) and pay.status == status
+        assert not is_interactive_pending(pay)
+
+    ask = extract_interactive(
+        {
+            "type": "agentAsk",
+            "interruptId": "int_ask_1",
+            "status": "pending",
+            "params": {"toolCallId": "call_1", "arguments": '{"q":"env?"}'},
+        }
     )
-    assert is_payment_pause_interactive(pay_payload)
-    assert isinstance(pay_payload, PaymentPauseInteractivePayload)
-    assert pay_payload.params.continue_ is False
+    assert is_agent_ask_interactive(ask) and ask.params.tool_call_id == "call_1"
+
+    preview = extract_interactive(
+        {
+            "type": "workflowBuilderPreview",
+            "interruptId": "int_prev_1",
+            "status": "submitted",
+            "params": {"toolCallId": "call_2", "arguments": '{"nodes":[]}'},
+        }
+    )
+    assert is_workflow_builder_preview_interactive(preview) and not is_interactive_pending(preview)
+
+    unknown = extract_interactive(
+        {
+            "type": "futureCard",
+            "interruptId": "int_unk_1",
+            "status": "expired",
+            "params": {"step": 1},
+        }
+    )
+    assert isinstance(unknown, UnknownInteractivePayload) and unknown.raw_type == "futureCard"
+    assert (unknown.interrupt_id, unknown.status) == ("int_unk_1", "expired")
+    assert not is_interactive_pending(unknown)
+    # 已解析模型直接透传，不触发 model_dump 重解析
+    assert extract_interactive(select_payload) is select_payload
+    assert extract_interactive(unknown) is unknown
+
+    # 残缺已知交互类型降级为 unknown 并清空空白元信息；非交互带 type 对象返回 None
+    malformed = extract_interactive(
+        {
+            "type": "userSelect",
+            "interruptId": "   ",
+            "status": "   ",
+            "params": {"userSelectOptions": "invalid"},
+        }
+    )
+    assert isinstance(malformed, UnknownInteractivePayload)
+    assert (malformed.interrupt_id, malformed.status) == (None, None)
+
+    for non_interactive in (
+        AnswerSseEvent(text_delta="hi"),
+        InteractiveSseEvent(interactive=None),
+        {"type": "answer", "textDelta": "hi"},
+        {"type": "text", "text": {"content": "hi"}},
+        {"type": "unknown", "event": "custom", "data": {}},
+    ):
+        assert extract_interactive(non_interactive) is None
+        assert not is_interactive_pending(non_interactive)
+
+    typed_envelope = extract_interactive(
+        {
+            "type": "chat.completion",
+            "choices": _completion_res([{"interactive": select_raw}])["choices"],
+        }
+    )
+    assert isinstance(typed_envelope, UserSelectInteractivePayload)
 
 
 def test_sync_interactive_reply_and_all_auto_paginators() -> None:
@@ -203,14 +266,32 @@ def test_sync_interactive_reply_and_all_auto_paginators() -> None:
         default_app_id="app-1",
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
     ) as client:
-        sel_res = client.chat.interactive.reply_user_select(chat_id="c1", value="fast")
+        sel_res = client.chat.interactive.reply_user_select(
+            chat_id="c1", value="fast", interrupt_id=None
+        )
         assert sel_res.choices[0].message.content == "Resumed!"
         assert sent_bodies[-1]["body"]["messages"] == [{"role": "user", "content": "fast"}]
+        assert "interruptId" not in sent_bodies[-1]["body"]
 
-        client.chat.interactive.reply_user_form(chat_id="c1", values={"city": "Hangzhou", "n": 2})
+        client.chat.interactive.reply_user_select(chat_id="c1", value="fast", interrupt_id="   ")
+        assert "interruptId" not in sent_bodies[-1]["body"]
+
+        client.chat.interactive.reply_user_form(
+            chat_id="c1",
+            values={"city": "Hangzhou", "n": 2},
+            interrupt_id="int_form_1",
+        )
+        assert sent_bodies[-1]["body"]["interruptId"] == "int_form_1"
         assert sent_bodies[-1]["body"]["messages"] == [
             {"role": "user", "content": '{"city":"Hangzhou","n":2}'}
         ]
+
+        client.chat.interactive.reply_user_form(
+            chat_id="c1",
+            values={"city": "Hangzhou"},
+            interrupt_id="",
+        )
+        assert "interruptId" not in sent_bodies[-1]["body"]
 
         # Offset paginator across 3 pages (2 + 2 + 1), and max_items truncation
         ds_items = client.datasets.list_auto_paging(page_size=2).to_list()
@@ -279,7 +360,9 @@ async def test_async_interactive_and_auto_paginators() -> None:
         default_app_id="app-1",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     ) as client:
-        res = await client.chat.interactive.reply_user_select(chat_id="ac", value="deep")
+        res = await client.chat.interactive.reply_user_select(
+            chat_id="ac", value="deep", interrupt_id="int_async_1"
+        )
         assert res.choices[0].message.content == "Async resumed"
 
         datasets = await client.datasets.list_auto_paging(page_size=2).to_list()

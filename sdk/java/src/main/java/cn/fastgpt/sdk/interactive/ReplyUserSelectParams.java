@@ -14,6 +14,7 @@ public final class ReplyUserSelectParams {
   private final JsonField<String> appId;
   private final String chatId;
   private final String value;
+  private final JsonField<String> interruptId;
   private final JsonField<Map<String, Object>> metadata;
   private final JsonField<Map<String, Object>> variables;
   private final JsonField<String> responseChatItemId;
@@ -27,6 +28,7 @@ public final class ReplyUserSelectParams {
     this.appId = builder.appId;
     this.chatId = Objects.requireNonNull(builder.chatId, "chatId must not be null");
     this.value = Objects.requireNonNull(builder.value, "value must not be null");
+    this.interruptId = builder.interruptId;
     this.metadata = builder.metadata;
     this.variables = builder.variables;
     this.responseChatItemId = builder.responseChatItemId;
@@ -51,6 +53,10 @@ public final class ReplyUserSelectParams {
 
   public String value() {
     return value;
+  }
+
+  public JsonField<String> interruptId() {
+    return interruptId;
   }
 
   public JsonField<Map<String, Object>> metadata() {
@@ -89,6 +95,7 @@ public final class ReplyUserSelectParams {
     private JsonField<String> appId = JsonField.ofMissing();
     private String chatId;
     private String value;
+    private JsonField<String> interruptId = JsonField.ofMissing();
     private JsonField<Map<String, Object>> metadata = JsonField.ofMissing();
     private JsonField<Map<String, Object>> variables = JsonField.ofMissing();
     private JsonField<String> responseChatItemId = JsonField.ofMissing();
@@ -112,6 +119,15 @@ public final class ReplyUserSelectParams {
 
     public Builder value(String value) {
       this.value = value;
+      return this;
+    }
+
+    public Builder interruptId(String interruptId) {
+      String trimmed = interruptId == null ? null : interruptId.trim();
+      this.interruptId =
+          (trimmed == null || trimmed.isEmpty())
+              ? JsonField.ofMissing()
+              : JsonField.of(trimmed);
       return this;
     }
 

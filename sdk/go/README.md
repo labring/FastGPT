@@ -131,20 +131,20 @@ fmt.Printf("Title=%q Quotes=%d\n", summary.ChatTitle, len(summary.Quotes))
 ### Workflow Interactive Pause & Resume (`client.Chat.Interactive`)
 
 ```go
-if userClient.Chat.Interactive.IsInteractivePending(completion) {
-	outer := userClient.Chat.Interactive.ExtractInteractive(completion)
-	prompt := userClient.Chat.Interactive.UnwrapInteractive(outer)
-
+prompt := userClient.Chat.Interactive.ExtractInteractive(completion)
+if userClient.Chat.Interactive.IsInteractivePending(prompt) {
 	switch {
 	case fastgpt.IsUserSelectInteractive(prompt):
 		_, err = userClient.Chat.Interactive.ReplyUserSelect(ctx, fastgpt.ReplyUserSelectParams{
-			ChatID: "chat_001",
-			Value:  prompt.UserSelect.UserSelectOptions[0].Value,
+			ChatID:      "chat_001",
+			Value:       prompt.UserSelect.UserSelectOptions[0].Value,
+			InterruptID: prompt.InterruptID,
 		})
 	case fastgpt.IsUserInputInteractive(prompt):
 		_, err = userClient.Chat.Interactive.ReplyUserForm(ctx, fastgpt.ReplyUserFormParams{
-			ChatID: "chat_001",
-			Values: map[string]any{"project": "FastGPT", "priority": "P0"},
+			ChatID:      "chat_001",
+			Values:      map[string]any{"project": "FastGPT", "priority": "P0"},
+			InterruptID: prompt.InterruptID,
 		})
 	}
 }
