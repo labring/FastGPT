@@ -10,7 +10,9 @@ import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { McpOutLinkAppTypes, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { assertCanEnableOutLinkMcpAuthProxy } from '@/service/support/mcp/auth';
+import { McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -28,15 +30,22 @@ export async function handler(
     bodySchema: OutLinkCreateBodySchema
   }).body;
 
-  const { teamId, tmbId, app } = await authApp({
+  const { teamId, tmbId, app, permission } = await authApp({
     req,
     authToken: true,
     appId,
     per: ManagePermissionVal
   });
 
-  if (props.type === PublishChannelEnum.mcp && !McpOutLinkAppTypes.includes(app.type)) {
-    return Promise.reject(CommonErrEnum.invalidResource);
+  if (props.type === PublishChannelEnum.mcp) {
+    if (!McpPublishAppTypes.includes(app.type)) throw CommonErrEnum.invalidResource;
+    if (props.app.authProxy) {
+      await assertCanEnableOutLinkMcpAuthProxy({
+        tmbId,
+        teamId,
+        isAppOwner: permission.isOwner
+      });
+    }
   }
 
   const shareId = getNanoid(24);
@@ -65,7 +74,8 @@ export async function handler(
       params: {
         appName: app.name,
         channelName: props.name,
-        appType: getI18nAppType(app.type)
+        appType: getI18nAppType(app.type),
+        ...(props.type === PublishChannelEnum.mcp && { authProxy: props.app.authProxy ?? false })
       }
     });
   })();

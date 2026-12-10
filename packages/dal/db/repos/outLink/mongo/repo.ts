@@ -575,6 +575,7 @@ export class MongoOutLinkRepository
         name: parsed.name,
         'app.toolName': parsed.app?.toolName,
         'app.description': parsed.app?.description,
+        'app.authProxy': parsed.app?.authProxy,
         'limit.expiredTime': parsed.limit?.expiredTime ?? undefined,
         'limit.QPM': parsed.limit?.QPM,
         'limit.maxUsagePoints': parsed.limit?.maxUsagePoints

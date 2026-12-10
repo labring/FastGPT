@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Box, Button, Flex, HStack } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
 
-import { McpOutLinkAppTypes, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import dynamic from 'next/dynamic';
 
@@ -46,7 +47,7 @@ const OutLink = () => {
   const appName = useContextSelector(AppContext, (v) => v.appDetail.name);
   const appIntro = useContextSelector(AppContext, (v) => v.appDetail.intro);
   const showMcpPublish = useContextSelector(AppContext, (v) =>
-    McpOutLinkAppTypes.includes(v.appDetail.type)
+    McpPublishAppTypes.includes(v.appDetail.type)
   );
   const isPro = !!feConfigs.isPlus;
   const { data: outLinkCounts, refetch: refetchOutLinkCounts } = useQuery(

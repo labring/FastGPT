@@ -61,6 +61,9 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
       ? result.map((item) => withListDefaultLimit(normalizeShareOutLinkAllowAnonymous(item)))
       : result.map(({ allowAnonymous: _allowAnonymous, isShowBrand: _isShowBrand, ...item }) => {
           const normalizedItem = withListDefaultLimit(item);
+          if (normalizedItem.type === PublishChannelEnum.mcp) {
+            return { ...normalizedItem, showCite: false };
+          }
           if (normalizedItem.type !== PublishChannelEnum.wechat) return normalizedItem;
 
           const { data: app } = StoredWechatListAppSchema.safeParse(normalizedItem.app);

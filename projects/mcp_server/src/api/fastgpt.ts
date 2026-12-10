@@ -4,7 +4,8 @@ import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import {
   McpServerToolCallResponseSchema,
-  McpServerToolListResponseSchema
+  McpServerToolListResponseSchema,
+  type McpAuthProxyType
 } from '@fastgpt/global/openapi/support/mcpServer/api';
 import type { OutLinkMcpToolCallBodyType } from '@fastgpt/global/openapi/support/outLink/api';
 import z from 'zod';
@@ -12,19 +13,19 @@ import z from 'zod';
 export const getTools = (key: string) =>
   GET<Tool[]>({ url: '/support/mcp/server/toolList', params: { key } });
 
+const getMcpAuthProxyHeaders = (authProxy?: McpAuthProxyType) => ({
+  ...(authProxy?.username !== undefined && { [McpAuthProxyHeader.username]: authProxy.username }),
+  ...(authProxy?.tmbId !== undefined && { [McpAuthProxyHeader.tmbId]: authProxy.tmbId })
+});
+
 export const callTool = (
   data: { key: string; toolName: string; inputs: Record<string, any> },
-  authProxy?: { username?: string; tmbId?: string }
+  authProxy?: McpAuthProxyType
 ) =>
   POST({
     url: '/support/mcp/server/toolCall',
     data,
-    config: {
-      headers: {
-        ...(authProxy?.username && { [McpAuthProxyHeader.username]: authProxy.username }),
-        ...(authProxy?.tmbId && { [McpAuthProxyHeader.tmbId]: authProxy.tmbId })
-      }
-    }
+    config: { headers: getMcpAuthProxyHeaders(authProxy) }
   });
 
 export const getOutLinkTools = async (shareId: OutLinkMcpToolCallBodyType['shareId']) =>
@@ -32,9 +33,16 @@ export const getOutLinkTools = async (shareId: OutLinkMcpToolCallBodyType['share
     await GET<unknown>({ url: '/support/outLink/mcp/toolList', params: { shareId } })
   );
 
-export const callOutLinkTool = async (data: OutLinkMcpToolCallBodyType) =>
+export const callOutLinkTool = async (
+  data: OutLinkMcpToolCallBodyType,
+  authProxy?: McpAuthProxyType
+) =>
   McpServerToolCallResponseSchema.parse(
-    await POST<unknown>({ url: '/support/outLink/mcp/toolCall', data })
+    await POST<unknown>({
+      url: '/support/outLink/mcp/toolCall',
+      data,
+      config: { headers: getMcpAuthProxyHeaders(authProxy) }
+    })
   );
 
 const OutLinkApiErrorSchema = z.object({

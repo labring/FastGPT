@@ -356,12 +356,14 @@ export type AuditEventParamsType = {
     appName: string;
     channelName: string;
     appType: string;
+    authProxy?: boolean;
   };
   [AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL]: {
     name?: string;
     appName: string;
     channelName: string;
     appType: string;
+    authProxy?: boolean;
   };
   [AuditEventEnum.DELETE_APP_PUBLISH_CHANNEL]: {
     name?: string;

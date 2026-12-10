@@ -18,7 +18,11 @@ import {
   OutLinkUpdateResponseSchema
 } from './api';
 import { WechatOutLinkPath } from './provider/wechat';
-import { McpServerToolCallResponseSchema, McpServerToolListResponseSchema } from '../mcpServer/api';
+import {
+  McpAuthProxyHeadersSchema,
+  McpServerToolCallResponseSchema,
+  McpServerToolListResponseSchema
+} from '../mcpServer/api';
 
 const mcpJsonRpcErrorContent = {
   'application/json': { schema: OutLinkMcpStreamableErrorSchema }
@@ -156,8 +160,12 @@ export const OutLinkPath: OpenAPIPath = {
   '/support/outLink/mcp/toolCall': {
     post: {
       summary: '调用单应用 MCP 发布工具',
-      description: '通过 OutLink shareId 调用单应用 MCP 发布的工具并返回文本结果',
+      description:
+        '通过 OutLink shareId 调用单应用工具并返回无引用标记的文本。开启身份代理后，可通过请求头指定同团队且有应用访问权限的成员。',
       tags: [DevApiTagsMap.publishChannel],
+      requestParams: {
+        header: McpAuthProxyHeadersSchema
+      },
       requestBody: {
         content: {
           'application/json': {
@@ -181,10 +189,11 @@ export const OutLinkPath: OpenAPIPath = {
     post: {
       summary: '接入应用内 MCP 发布',
       description:
-        '使用发布链接的 shareId 发送 MCP JSON-RPC 消息。Accept 必须同时包含 application/json 和 text/event-stream。',
+        '使用发布链接的 shareId 发送 MCP JSON-RPC 消息。Accept 必须同时包含 application/json 和 text/event-stream。开启身份代理后，可通过 tools/call 的请求头指定同团队且有应用访问权限的成员。',
       tags: [DevApiTagsMap.publishChannel],
       requestParams: {
-        path: OutLinkMcpToolListQuerySchema
+        path: OutLinkMcpToolListQuerySchema,
+        header: McpAuthProxyHeadersSchema
       },
       requestBody: {
         content: {

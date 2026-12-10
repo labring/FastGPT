@@ -899,7 +899,15 @@ export const formatAuditSummary = ({
     case AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL:
     case AuditEventEnum.DELETE_APP_PUBLISH_CHANNEL: {
       const channelName = asNonEmptyString(processed.channelName);
-      return channelName ? t('account_team:audit_detail_publish_channel', { channelName }) : '-';
+      const channel = channelName
+        ? t('account_team:audit_detail_publish_channel', { channelName })
+        : '-';
+      if (typeof processed.authProxy !== 'boolean') return channel;
+
+      const status = processed.authProxy
+        ? t('account_team:audit_status_enabled')
+        : t('account_team:audit_status_disabled');
+      return `${channel}\n${t('dashboard_mcp:auth_proxy')} · ${status}`;
     }
 
     case AuditEventEnum.CREATE_EVALUATION:

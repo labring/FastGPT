@@ -4,6 +4,7 @@ import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getMcpAuthProxyFromHeaders, resolveMcpEffectiveTmbId } from '@/service/support/mcp/auth';
 
 const teamMemberRepoOverrides = vi.hoisted<Partial<TeamMemberRepository>>(() => ({}));
@@ -65,6 +66,12 @@ describe('MCP auth proxy', () => {
 
     expect(teamMemberRepoOverrides.findActiveIdByIdAndTeam).not.toHaveBeenCalled();
     expect(teamMemberRepoOverrides.findActiveIdByTeamAndUser).not.toHaveBeenCalled();
+  });
+
+  it('classifies malformed proxy headers as request input errors', () => {
+    expect(() => getMcpAuthProxyFromHeaders({ [McpAuthProxyHeader.tmbId]: 'invalid' })).toThrow(
+      ApiRequestInputParseError
+    );
   });
 
   it('rejects proxy identity when the publisher did not enable authProxy', async () => {

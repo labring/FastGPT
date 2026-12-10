@@ -83,6 +83,7 @@
   "create_mcp_publish": "إنشاء رابط MCP",
   "edit_mcp_publish": "تعديل رابط MCP",
   "mcp_tool_config": "إعدادات الأداة",
+  "mcp_auth_proxy_tip": "السماح للمستدعين بتشغيل الأدوات كأعضاء في الفريق عبر ترويسات الطلب. لا يمكن تفعيله إلا من قِبل مالكي التطبيق أو مالكي الفريق.",
   "mcp_tool_name": "اسم الأداة",
   "mcp_tool_name_placeholder": "يُفضّل استخدام اسم بالإنجليزية",
   "mcp_tool_description": "وصف الأداة",

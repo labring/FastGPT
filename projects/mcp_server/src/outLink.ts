@@ -10,6 +10,7 @@ import {
   type CallToolResult
 } from '@modelcontextprotocol/sdk/types.js';
 import { OutLinkMcpToolListQuerySchema } from '@fastgpt/global/openapi/support/outLink/api';
+import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
 import z from 'zod';
 import { callOutLinkTool, getOutLinkApiErrorMessage, getOutLinkTools } from './api/fastgpt';
 import { getLogger, LogCategories } from './logger';
@@ -45,6 +46,10 @@ outLinkMcpRouter.get('/outLink/:shareId/sse', async (req, res) => {
 
   const { shareId } = params.data;
   const { pathPrefix = '' } = query.data;
+  const authProxy = {
+    username: req.header(McpAuthProxyHeader.username),
+    tmbId: req.header(McpAuthProxyHeader.tmbId)
+  };
   const connectionId = randomUUID();
   const transport = new SSEServerTransport(`${pathPrefix}/outLink/${shareId}/messages`, res);
   const server = new Server(
@@ -69,11 +74,14 @@ outLinkMcpRouter.get('/outLink/:shareId/sse', async (req, res) => {
   });
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     try {
-      const text = await callOutLinkTool({
-        shareId,
-        toolName: request.params.name,
-        inputs: request.params.arguments ?? {}
-      });
+      const text = await callOutLinkTool(
+        {
+          shareId,
+          toolName: request.params.name,
+          inputs: request.params.arguments ?? {}
+        },
+        authProxy
+      );
       return { content: [{ type: 'text', text }], isError: false };
     } catch (error) {
       return {
