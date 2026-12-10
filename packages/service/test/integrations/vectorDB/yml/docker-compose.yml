@@ -89,7 +89,7 @@ services:
       - 'milvus-test-minio'
   # Ob
   ob-test:
-    image: oceanbase/oceanbase-ce:4.3.5-lts
+    image: ghcr.io/oceanbase/oceanbase-ce:4.3.5-lts
     container_name: ob-test
     restart: always
     ports: # 生产环境建议不要暴露
@@ -127,7 +127,7 @@ services:
       start_period: 60s
   # Seekdb
   seekdb-test:
-    image: oceanbase/seekdb:1.0.1.0-100000392025122619
+    image: ghcr.io/oceanbase/seekdb:1.0.1.0-100000392025122619
     container_name: seekdb-test
     restart: always
     ports: # 生产环境建议不要暴露

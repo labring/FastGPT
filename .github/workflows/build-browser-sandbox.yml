@@ -12,9 +12,6 @@ concurrency:
   group: browser-sandbox-${{ github.event.inputs.version }}
   cancel-in-progress: false
 
-env:
-  DOCKER_HUB_NAME: ${{ secrets.DOCKER_HUB_NAME }}
-
 jobs:
   validate-version:
     runs-on: ubuntu-24.04
@@ -223,13 +220,6 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Login to Docker Hub
-        if: ${{ env.DOCKER_HUB_NAME != '' }}
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_HUB_NAME }}
-          password: ${{ secrets.DOCKER_HUB_PASSWORD }}
-
       - name: Download digests
         uses: actions/download-artifact@v4
         with:
@@ -245,10 +235,6 @@ jobs:
           VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/fastgpt-browser-sandbox:${VERSION}" >> $GITHUB_ENV
           echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/fastgpt-browser-sandbox:latest" >> $GITHUB_ENV
-          if [[ -n "$DOCKER_HUB_NAME" ]]; then
-            echo "Docker_Hub_Tag=${{ secrets.DOCKER_IMAGE_NAME }}/fastgpt-browser-sandbox:${VERSION}" >> $GITHUB_ENV
-            echo "Docker_Hub_Latest=${{ secrets.DOCKER_IMAGE_NAME }}/fastgpt-browser-sandbox:latest" >> $GITHUB_ENV
-          fi
 
       - name: Create manifest lists
         working-directory: ${{ runner.temp }}/digests
@@ -265,9 +251,6 @@ jobs:
             exit 1
           fi
           TAGS=("${Git_Tag}")
-          if [[ -n "$DOCKER_HUB_NAME" ]]; then
-            TAGS+=("${Docker_Hub_Tag}")
-          fi
           for tag in "${TAGS[@]}"; do
             docker buildx imagetools create -t "${tag}" "${GHCR_SOURCES[@]}"
             sleep 5
@@ -275,9 +258,6 @@ jobs:
 
           if [[ "${{ needs.validate-version.outputs.stable }}" == "true" ]]; then
             LATEST_TAGS=("${Git_Latest}")
-            if [[ -n "$DOCKER_HUB_NAME" ]]; then
-              LATEST_TAGS+=("${Docker_Hub_Latest}")
-            fi
             for tag in "${LATEST_TAGS[@]}"; do
               docker buildx imagetools create -t "${tag}" "${GHCR_SOURCES[@]}"
               sleep 5
