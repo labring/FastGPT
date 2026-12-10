@@ -5,6 +5,10 @@ import {
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import {
+  EvaluationStatusReadSchema,
+  EvaluationStatusWriteSchema
+} from '@fastgpt/global/core/app/evaluation/type';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -22,7 +26,11 @@ export const DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT = 500;
 /** 评测项导出 keyset 分批最大条数上限。 */
 export const MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT = 1000;
 
-export const EvalItemStatusSchema = z.enum(EvaluationStatusEnum);
+/** 列表读路径状态归一化：保留历史缺省/null 归约 queuing 的兼容，跨版本未知数值回退为 `undefined` 避免列表丢行或误判。 */
+const EvalItemListStatusReadSchema = z.preprocess(
+  (value) => (value === null || value === undefined ? EvaluationStatusEnum.queuing : value),
+  EvaluationStatusReadSchema
+);
 
 /**
  * EvalItem 读路径归一化基准 Schema（读宽写严，兼容历史缺省或为 null 的可选字段）。
@@ -36,7 +44,7 @@ export const EvalItemReadSchema = z.object({
   globalVariables: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   response: optionalNullToUndefined(z.string()),
   responseTime: optionalNullToUndefined(PersistedDateSchema),
-  status: nullishToDefault(EvalItemStatusSchema, EvaluationStatusEnum.queuing),
+  status: nullishToDefault(EvaluationStatusWriteSchema, EvaluationStatusEnum.queuing),
   retry: nullishToDefault(z.number(), DEFAULT_EVAL_ITEM_RETRY),
   finishTime: optionalNullToUndefined(PersistedDateSchema),
   accuracy: optionalNullToUndefined(z.number()),
@@ -56,12 +64,13 @@ export const EvalItemListItemReadSchema = EvalItemReadSchema.pick({
   expectedResponse: true,
   response: true,
   globalVariables: true,
-  status: true,
   errorMessage: true,
   accuracy: true,
   relevance: true,
   semanticAccuracy: true,
   score: true
+}).extend({
+  status: EvalItemListStatusReadSchema
 });
 export type EvalItemListItemDTO = z.infer<typeof EvalItemListItemReadSchema>;
 
@@ -106,7 +115,7 @@ export const CreateEvalItemWriteSchema = z.object({
   expectedResponse: z.string(),
   history: z.string().optional(),
   globalVariables: z.record(z.string(), z.unknown()).optional(),
-  status: EvalItemStatusSchema.optional(),
+  status: EvaluationStatusWriteSchema.optional(),
   retry: z.number().int().nonnegative().optional(),
   response: z.string().optional(),
   responseTime: PersistedDateSchema.optional(),

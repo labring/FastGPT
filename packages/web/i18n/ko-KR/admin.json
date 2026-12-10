@@ -655,6 +655,8 @@
   "recommendation_copy": "추천 문구",
   "submitted_completed": "제출 / 완료 시간",
   "submission_status": "제출 상태",
+  "invoice_status_submitted": "청구서 대기 중",
+  "invoice_status_completed": "완료됨",
   "actions": "작업",
   "operator": "작업자",
   "operation_content": "작업 내용",

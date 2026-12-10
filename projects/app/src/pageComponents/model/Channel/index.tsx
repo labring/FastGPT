@@ -52,9 +52,28 @@ import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelec
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
+import ChannelStatusTag from '../ChannelStatusTag';
 
 const EditChannelModal = dynamic(() => import('./EditChannelModal'), { ssr: false });
 const ModelTest = dynamic(() => import('./ModelTest'), { ssr: false });
+
+const isActionableChannelStatus = (item: ChannelListItem) =>
+  item.status !== ChannelStatusEnum.ChannelStatusUnknown;
+
+/** 单趟按最新列表行同步已选渠道状态，保留当前搜索或分页外已选项的最新观测状态。 */
+const syncSelectedChannels = (selectedItems: ChannelListItem[], channelList: ChannelListItem[]) => {
+  const latestById = new Map(channelList.map((item) => [item.id, item]));
+  let hasChanged = false;
+  const syncedItems = selectedItems.map((item) => {
+    const latest = latestById.get(item.id);
+    if (latest && latest.status !== item.status) {
+      hasChanged = true;
+      return latest;
+    }
+    return item;
+  });
+  return { syncedItems, hasChanged };
+};
 
 const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: ChannelType }) => {
   const { t, i18n } = useSafeTranslation();
@@ -206,12 +225,20 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
 
   // Batch operations
   const [batchOperating, setBatchOperating] = useState(false);
+  const { syncedItems: syncedSelectedItems, hasChanged: hasStaleSelectedStatus } =
+    syncSelectedChannels(selectedItems, channelList);
+  if (hasStaleSelectedStatus) {
+    setSelectedItems(syncedSelectedItems);
+  }
+  const actionableSelectedItems = syncedSelectedItems.filter(isActionableChannelStatus);
   const handleBatchStatus = async (status: 1 | 2) => {
-    if (selectedItems.length === 0) return;
+    // 批量启停与单行开关共用同一状态门槛，跳过未知跨版本渠道防止覆盖原状态。
+    const targetIds = actionableSelectedItems.map((c) => c.id);
+    if (targetIds.length === 0) return;
     setBatchOperating(true);
     try {
       await postBatchUpdateChannelStatus({
-        ids: selectedItems.map((c) => c.id),
+        ids: targetIds,
         status,
         channelType
       });
@@ -219,8 +246,8 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
         status: 'success',
         title:
           status === 1
-            ? t('config_model:channel.batch_status_enabled', { count: selectedItems.length })
-            : t('config_model:channel.batch_status_disabled', { count: selectedItems.length })
+            ? t('config_model:channel.batch_status_enabled', { count: targetIds.length })
+            : t('config_model:channel.batch_status_disabled', { count: targetIds.length })
       });
       setSelectedItems([]);
       refreshChannelList();
@@ -409,28 +436,32 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
                       </Td>
                       <Td>{item.models.length}</Td>
                       <Td>
-                        <Flex w={'32px'} justifyContent={'center'}>
-                          {updatingChannelIds.has(item.id) ? (
-                            <Spinner size={'sm'} color={'primary.600'} />
-                          ) : (
-                            <Switch
-                              size={'sm'}
-                              cursor={'pointer'}
-                              isDisabled={channelMutationLoading}
-                              isChecked={item.status === ChannelStatusEnum.ChannelStatusEnabled}
-                              onChange={(e) =>
-                                updateChannelStatus({
-                                  channelId: item.id,
-                                  channelName: item.name,
-                                  status: e.target.checked
-                                    ? ChannelStatusEnum.ChannelStatusEnabled
-                                    : ChannelStatusEnum.ChannelStatusDisabled
-                                })
-                              }
-                              colorScheme={'myBlue'}
-                            />
-                          )}
-                        </Flex>
+                        {!isActionableChannelStatus(item) ? (
+                          <ChannelStatusTag status={item.status} />
+                        ) : (
+                          <Flex w={'32px'} justifyContent={'center'}>
+                            {updatingChannelIds.has(item.id) ? (
+                              <Spinner size={'sm'} color={'primary.600'} />
+                            ) : (
+                              <Switch
+                                size={'sm'}
+                                cursor={'pointer'}
+                                isDisabled={channelMutationLoading}
+                                isChecked={item.status === ChannelStatusEnum.ChannelStatusEnabled}
+                                onChange={(e) =>
+                                  updateChannelStatus({
+                                    channelId: item.id,
+                                    channelName: item.name,
+                                    status: e.target.checked
+                                      ? ChannelStatusEnum.ChannelStatusEnabled
+                                      : ChannelStatusEnum.ChannelStatusDisabled
+                                  })
+                                }
+                                colorScheme={'myBlue'}
+                              />
+                            )}
+                          </Flex>
+                        )}
                       </Td>
                       <Td>
                         <MyNumberInput
@@ -501,6 +532,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
                     <Button
                       size="sm"
                       variant="whiteBase"
+                      isDisabled={actionableSelectedItems.length === 0}
                       isLoading={batchOperating}
                       onClick={() => handleBatchStatus(1)}
                     >
@@ -509,6 +541,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
                     <Button
                       size="sm"
                       variant="whiteBase"
+                      isDisabled={actionableSelectedItems.length === 0}
                       isLoading={batchOperating}
                       onClick={() => handleBatchStatus(2)}
                     >

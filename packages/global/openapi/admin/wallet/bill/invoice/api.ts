@@ -1,7 +1,7 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { IntSchema, NumSchema, optionalEmptyToUndefined } from '../../../../../common/zod';
-import { InvoiceStatusEnum } from '../../../../../support/wallet/bill/invoice/constants';
+import { InvoiceStatusReadSchema } from '../../../../../support/wallet/bill/invoice/type';
 import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
 
 export const InvoiceItemSchema = z.object({
@@ -17,7 +17,7 @@ export const InvoiceItemSchema = z.object({
   contactPhone: z.string().optional().meta({ description: '联系电话' }),
   emailAddress: z.string().meta({ description: '邮箱地址' }),
   amount: NumSchema.meta({ description: '开票金额' }),
-  status: z.nativeEnum(InvoiceStatusEnum).meta({
+  status: InvoiceStatusReadSchema.meta({
     description: '发票状态：1-申请中，2-已完成'
   }),
   billIdList: z.array(z.string()).optional().meta({ description: '关联订单ID列表' }),

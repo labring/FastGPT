@@ -658,6 +658,8 @@
   "recommendation_copy": "Öneri metni",
   "submitted_completed": "Gönderilme zamanı / Tamamlanma zamanı",
   "submission_status": "Gönderim durumu",
+  "invoice_status_submitted": "Fatura bekleniyor",
+  "invoice_status_completed": "Tamamlandı",
   "actions": "İşlemler",
   "operator": "İşlemi yapan",
   "operation_content": "İşlem içeriği",

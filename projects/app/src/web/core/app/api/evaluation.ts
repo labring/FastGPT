@@ -5,7 +5,11 @@ import type {
   retryEvalItemBody,
   updateEvalItemBody
 } from '@fastgpt/global/core/app/evaluation/api';
-import type { evaluationType, listEvalItemsItem } from '@fastgpt/global/core/app/evaluation/type';
+import {
+  EvaluationStatusReadSchema,
+  type evaluationType,
+  type listEvalItemsItem
+} from '@fastgpt/global/core/app/evaluation/type';
 import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import type { DeleteEvaluationItemQueryType } from '@fastgpt/global/openapi/core/app/evaluation/api';
 
@@ -47,11 +51,21 @@ export const getEvaluationList = (data: listEvaluationsBody) =>
 export const deleteEvaluation = (data: { evalId: string }) =>
   DELETE({ url: '/proApi/core/app/evaluation/delete', data });
 
-export const getEvalItemsList = (data: listEvalItemsBody) =>
-  POST<PaginationResponse<listEvalItemsItem>>({
+export const getEvalItemsList = async (
+  data: listEvalItemsBody
+): Promise<PaginationResponse<listEvalItemsItem>> => {
+  const response = await POST<PaginationResponse<listEvalItemsItem>>({
     url: '/proApi/core/app/evaluation/listItems',
     data
   });
+  return {
+    ...response,
+    list: response.list.map((item) => ({
+      ...item,
+      status: EvaluationStatusReadSchema.parse(item.status)
+    }))
+  };
+};
 
 export const deleteEvalItem = (data: DeleteEvaluationItemQueryType) =>
   DELETE({ url: '/proApi/core/app/evaluation/deleteItem', data });

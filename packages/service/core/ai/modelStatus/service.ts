@@ -11,9 +11,13 @@ import {
 } from '@fastgpt/global/common/system/config/modelStatus';
 import { batchRun, delay, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  isHealthyModelStatusProbe,
   ModelStatusProbeStatusEnum,
-  type ModelStatusProbeStatus
+  summarizeModelStatuses,
+  type ModelStatusProbeStatus,
+  type ModelStatusProbeStatusRead
 } from '@fastgpt/global/core/ai/model/status';
 import type {
   GetModelStatusResponse,
@@ -45,8 +49,12 @@ import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
 import type { ModelStatusProbeRecordDomainDTO } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
 import { modelStatusProbeRecordService } from './recordService';
 
-/** 单次模型探测产出的未落库记录结构，直接派生自 DAL 领域契约（不含持久层 `_id`）。 */
-export type ModelStatusProbeResult = Omit<ModelStatusProbeRecordDomainDTO, '_id'>;
+/** 单次模型探测产出的未落库记录结构，写路径状态严格限定为已知探测枚举。 */
+export type ModelStatusProbeResult = Omit<ModelStatusProbeRecordDomainDTO, '_id' | 'status'> & {
+  status: ModelStatusProbeStatus;
+};
+
+type ModelStatusProbeReadableRecord = Omit<ModelStatusProbeRecordDomainDTO, '_id'>;
 
 /** 模型探测单次调用的超时时间（复用模型测试统一超时常量） */
 const MODEL_STATUS_REQUEST_TIMEOUT_MS = MODEL_TEST_TIMEOUT_MS;
@@ -218,7 +226,7 @@ const getRootTeamId = async () => {
 /**
  * 将数据库探测记录转换为对齐 OpenAPI 契约的响应对象，时间格式化为 ISO 8601 字符串。
  */
-const toRecordResponse = (record: ModelStatusProbeResult): ModelStatusProbeRecord => ({
+const toRecordResponse = (record: ModelStatusProbeReadableRecord): ModelStatusProbeRecord => ({
   modelId: record.modelId,
   name: record.name,
   model: record.model,
@@ -239,19 +247,20 @@ const toRecordResponse = (record: ModelStatusProbeResult): ModelStatusProbeRecor
  * 桶内聚合规则：
  * 1. 存在任意一次 red（失败），则桶状态判定为 red；
  * 2. 无 red 但存在 yellow（高延迟），则判定为 yellow；
- * 3. 否则判定为 green；
- * 4. 记录该时间桶内的总次数、失败次数、最后一次有效延迟及最近一次报错。
+ * 3. 无 red/yellow 且存在 green（正常），则判定为 green；
+ * 4. 仅含无法识别的跨版本状态（unknown）时保留 unknown，不伪造为健康；
+ * 5. 记录该时间桶内的总次数、失败次数、最后一次有效延迟及最近一次报错。
  */
 export const aggregateRecordsToTimelinePoints = ({
   records,
   bucketStepMs = MODEL_STATUS_BUCKET_STEP_MS
 }: {
-  records: ModelStatusProbeResult[];
+  records: ModelStatusProbeReadableRecord[];
   bucketStepMs?: number;
 }): ModelStatusProbeTimelinePoint[] => {
   if (records.length === 0) return [];
 
-  const buckets = new Map<number, ModelStatusProbeResult[]>();
+  const buckets = new Map<number, ModelStatusProbeReadableRecord[]>();
   for (const record of records) {
     const time = record.requestEndedAt.getTime();
     const bucketKey = Math.floor(time / bucketStepMs) * bucketStepMs;
@@ -266,7 +275,8 @@ export const aggregateRecordsToTimelinePoints = ({
     const totalChecks = list.length;
     const failedChecks = list.filter((r) => r.status === ModelStatusProbeStatusEnum.red).length;
     const hasYellow = list.some((r) => r.status === ModelStatusProbeStatusEnum.yellow);
-    const latestSuccess = list.filter((r) => r.status !== ModelStatusProbeStatusEnum.red).at(-1);
+    const hasGreen = list.some((r) => r.status === ModelStatusProbeStatusEnum.green);
+    const latestSuccess = list.filter((r) => isHealthyModelStatusProbe(r.status)).at(-1);
     const latestError = list.filter((r) => !!r.error).at(-1)?.error;
 
     const status =
@@ -274,7 +284,9 @@ export const aggregateRecordsToTimelinePoints = ({
         ? ModelStatusProbeStatusEnum.red
         : hasYellow
           ? ModelStatusProbeStatusEnum.yellow
-          : ModelStatusProbeStatusEnum.green;
+          : hasGreen
+            ? ModelStatusProbeStatusEnum.green
+            : UNKNOWN_ENUM_VALUE;
 
     return {
       startTime: new Date(bucketStart).toISOString(),
@@ -303,8 +315,10 @@ const getModelStatusItem = ({
   records: ModelStatusProbeRecordDomainDTO[];
 }): ModelStatusProbeModel => {
   const latest = records.at(-1);
-  const successfulCount = records.filter(
-    (record) => record.status !== ModelStatusProbeStatusEnum.red
+  // 保守 fail-closed 稳定率口径：分子仅计入显式识别为 green / yellow 的记录，
+  // 分母包含跨版本 unknown 探测（不虚高可用率，如 1 green + 1 unknown = 50%），时间线 failedChecks 仅计确认失败的 red。
+  const successfulCount = records.filter((record) =>
+    isHealthyModelStatusProbe(record.status)
   ).length;
   const stabilityPercent = records.length
     ? Number(((successfulCount / records.length) * 100).toFixed(2))
@@ -317,7 +331,7 @@ const getModelStatusItem = ({
     provider: model.provider,
     ...(model.avatar ? { avatar: model.avatar } : {}),
     type: model.type,
-    status: latest?.status ?? 'unknown',
+    status: latest?.status ?? UNKNOWN_ENUM_VALUE,
     latest: latest ? toRecordResponse(latest) : null,
     points: aggregateRecordsToTimelinePoints({ records }),
     stabilityPercent,
@@ -352,14 +366,7 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
   const statusModels = models.map((model) =>
     getModelStatusItem({ model, records: recordsByModelId.get(model.modelId) ?? [] })
   );
-  const summary = statusModels.reduce(
-    (result, model) => {
-      if (model.status === 'unknown') result.unknown += 1;
-      else result[model.status] += 1;
-      return result;
-    },
-    { enabledModels: models.length, green: 0, yellow: 0, red: 0, unknown: 0 }
-  );
+  const summary = summarizeModelStatuses(statusModels);
   const lastProbeTime = records.at(-1)?.requestEndedAt.toISOString() ?? null;
 
   return {
@@ -534,14 +541,14 @@ const sendModelWebhook = async ({
 }: {
   config: ModelStatusProbeConfig;
   record: ModelStatusProbeRecordDomainDTO;
-  previousStatus?: ModelStatusProbeStatus;
+  previousStatus?: ModelStatusProbeStatusRead;
 }) => {
   if (!config.webhookUrl) return;
 
   const event =
     record.status === ModelStatusProbeStatusEnum.red && previousStatus !== record.status
       ? 'model_status_error'
-      : record.status !== ModelStatusProbeStatusEnum.red &&
+      : isHealthyModelStatusProbe(record.status) &&
           previousStatus === ModelStatusProbeStatusEnum.red
         ? 'model_status_recovered'
         : undefined;

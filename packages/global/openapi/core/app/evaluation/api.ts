@@ -2,6 +2,7 @@ import z from 'zod';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { IntSchema, NumSchema } from '../../../../common/zod';
 import { EvaluationStatusEnum } from '../../../../core/app/evaluation/constants';
+import { EvaluationStatusReadSchema } from '../../../../core/app/evaluation/type';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 
 const EvaluationIdSchema = EntityIdStringSchema.meta({
@@ -14,7 +15,7 @@ const EvaluationItemIdSchema = EntityIdStringSchema.meta({
   description: '评测项 ID'
 });
 
-const EvaluationStatusSchema = z.nativeEnum(EvaluationStatusEnum).meta({
+const EvaluationStatusSchema = EvaluationStatusReadSchema.meta({
   example: EvaluationStatusEnum.completed,
   description: '评测项状态：0-排队中，1-评测中，2-已完成'
 });

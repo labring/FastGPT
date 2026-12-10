@@ -3,7 +3,7 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
+import { ModelPricingSchema, ModelScopeWriteSchema } from '@fastgpt/global/core/ai/model/schema';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
@@ -35,10 +35,6 @@ const AIModelClearableConfigFieldSchema = strictEnum(AI_MODEL_CLEARABLE_CONFIG_F
 
 const AIModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
   reason: '模型写入契约仅接受已知模型类型，拒绝非法类型落库'
-});
-
-const AIModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
-  reason: '模型实例按 system/team 作用域物理分桶与唯一索引隔离，写入拒绝非法作用域'
 });
 
 /**
@@ -145,7 +141,7 @@ export const CreateAIModelWriteSchema = z.object({
   type: AIModelTypeWriteSchema,
   provider: z.string().min(1),
   name: z.string().min(1),
-  scope: AIModelScopeWriteSchema.default(ModelScopeEnum.system),
+  scope: ModelScopeWriteSchema.default(ModelScopeEnum.system),
   sortOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   tmbId: EntityIdStringSchema.nullish(),
   teamId: EntityIdStringSchema.nullish(),
