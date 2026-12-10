@@ -21,6 +21,7 @@ type PublishedApp = Pick<
   AppSchemaType,
   '_id' | 'avatar' | 'type' | 'name' | 'intro' | 'tmbId' | 'updateTime' | 'publishedVersionId'
 >;
+type ReferencedAppPagination = { offset: number; pageSize: number };
 
 export type ListReadableReferencedAppsParams = {
   teamId: string;
@@ -28,6 +29,7 @@ export type ListReadableReferencedAppsParams = {
   isTeamOwner: boolean;
   resourceType: AppResourceType;
   resourceIds: string | string[];
+  pagination?: ReferencedAppPagination;
 };
 
 /**
@@ -38,12 +40,14 @@ export const formatReadableReferencedApps = async ({
   apps,
   teamId,
   tmbId,
-  isTeamOwner
+  isTeamOwner,
+  pagination
 }: {
   apps: PublishedApp[];
   teamId: string;
   tmbId: string;
   isTeamOwner: boolean;
+  pagination?: ReferencedAppPagination;
 }): Promise<ReferencedAppsResponse> => {
   const readableAppIds = await (async () => {
     if (isTeamOwner) return;
@@ -67,13 +71,21 @@ export const formatReadableReferencedApps = async ({
     );
   })();
 
-  const readableApps = apps.filter(
-    (app) =>
-      isTeamOwner || String(app.tmbId) === String(tmbId) || readableAppIds?.has(String(app._id))
-  );
-  const hiddenApps = apps.filter((app) => !readableApps.includes(app));
-  // 按更新时间倒序保留最新 100 条，避免 Popover 一次加载过多数据。
-  const visibleApps = readableApps.slice(0, 100);
+  const readableApps: PublishedApp[] = [];
+  const hiddenOwners: { tmbId: string }[] = [];
+  for (const app of apps) {
+    if (
+      isTeamOwner ||
+      String(app.tmbId) === String(tmbId) ||
+      readableAppIds?.has(String(app._id))
+    ) {
+      readableApps.push(app);
+    } else if (!pagination) {
+      hiddenOwners.push({ tmbId: String(app.tmbId) });
+    }
+  }
+  const { offset, pageSize } = pagination ?? { offset: 0, pageSize: 100 };
+  const visibleApps = readableApps.slice(offset, offset + pageSize);
   const publishedVersionNames = await findPublishedAppVersionNames(visibleApps);
   const formattedApps = visibleApps.map((app) => ({
     _id: String(app._id),
@@ -88,13 +100,14 @@ export const formatReadableReferencedApps = async ({
 
   const [list, hiddenAppsWithSourceMember] = await Promise.all([
     addSourceMember({ list: formattedApps }),
-    addSourceMember({ list: hiddenApps.map((app) => ({ tmbId: String(app.tmbId) })) })
+    addSourceMember({ list: hiddenOwners })
   ]);
 
   return {
     list,
+    ...(pagination && { total: readableApps.length }),
     hiddenApps: hiddenAppsWithSourceMember.map(({ sourceMember }) => ({ sourceMember })),
-    hiddenCount: hiddenApps.length
+    hiddenCount: apps.length - readableApps.length
   };
 };
 
@@ -106,16 +119,21 @@ export const listReadableReferencedApps = async ({
   tmbId,
   isTeamOwner,
   resourceType,
-  resourceIds
+  resourceIds,
+  pagination
 }: ListReadableReferencedAppsParams): Promise<ReferencedAppsResponse> => {
   const { apps } = await findTeamAppsByPublishedResource({
     teamId,
     type: resourceType,
     ids: resourceIds
   });
-  apps.sort((a, b) => +new Date(b.updateTime) - +new Date(a.updateTime));
+  apps.sort(
+    (a, b) =>
+      +new Date(b.updateTime) - +new Date(a.updateTime) ||
+      String(b._id).localeCompare(String(a._id))
+  );
 
   return ReferencedAppsResponseSchema.parse(
-    await formatReadableReferencedApps({ apps, teamId, tmbId, isTeamOwner })
+    await formatReadableReferencedApps({ apps, teamId, tmbId, isTeamOwner, pagination })
   );
 };

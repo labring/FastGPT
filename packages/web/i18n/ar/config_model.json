@@ -388,8 +388,6 @@
   "personal_related_apps": "التطبيقات المرتبطة",
   "personal_related_app_count": "التطبيقات المرتبطة ({{count}})",
   "personal_view": "عرض",
-  "personal_prev_page": "السابق",
-  "personal_next_page": "التالي",
   "personal_selection_limit": "اختر ما يصل إلى {{count}} من الموارد في كل عملية استبدال.",
   "personal_target_for": "اختر نموذجًا بديلًا لـ {{model}} في {{resource}}",
   "personal_unknown_model_type": "نوع النموذج الأصلي غير معروف",

@@ -173,5 +173,19 @@ describe('listReadableReferencedApps', () => {
       Array.from({ length: 100 }, (_, index) => `Visible app ${100 - index}`)
     );
     expect(result.hiddenCount).toBe(1);
+
+    const nextPage = await listReadableReferencedApps({
+      teamId: 'team-1',
+      tmbId: '64a000000000000000000003',
+      isTeamOwner: false,
+      resourceType: 'skill',
+      resourceIds: 'skill-1',
+      pagination: { offset: 100, pageSize: 20 }
+    });
+    expect(nextPage.list.map(({ _id }) => _id)).toEqual([visibleApps[0]._id]);
+    expect(nextPage.total).toBe(101);
+    expect(nextPage.hiddenCount).toBe(1);
+    expect(nextPage.hiddenApps).toEqual([]);
+    expect(mocks.findPublishedAppVersionNames).toHaveBeenLastCalledWith([visibleApps[0]]);
   });
 });

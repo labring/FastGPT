@@ -1,4 +1,4 @@
-import { Box, Button, Flex, Table, Tbody, Td, Text, Th, Thead, Tr } from '@chakra-ui/react';
+import { Button, Flex, Table, Tbody, Td, Text, Th, Thead, Tr } from '@chakra-ui/react';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -9,12 +9,13 @@ import Link from 'next/link';
 
 const actionColumnWidth = '96px';
 
-/** 展示模型替换流程中的发布应用或知识库，支持调用方接入滚动分页。 */
+/** 滚动查看模型替换流程中的发布应用或知识库。 */
 const ModelReferenceListModal = ({
   title,
   resourceType,
   list,
   isLoading,
+  isLoadingMore,
   isEmpty,
   hiddenCount = 0,
   ScrollData,
@@ -25,16 +26,17 @@ const ModelReferenceListModal = ({
   resourceType: 'app' | 'dataset';
   list: ModelImpactResourcesResponse['list'];
   isLoading: boolean;
+  isLoadingMore: boolean;
   isEmpty: boolean;
   hiddenCount?: number;
-  ScrollData?: ScrollListType;
+  ScrollData: ScrollListType;
   onRetry?: () => void;
   onClose: () => void;
 }) => {
   const { t } = useSafeTranslation();
   const isApp = resourceType === 'app';
   const viewLabel = t('config_model:personal_view');
-  const ScrollContainer = ScrollData ?? Box;
+  const rows = [...new Map(list.map((row) => [row.id, row])).values()];
 
   return (
     <MyModal
@@ -48,13 +50,13 @@ const ModelReferenceListModal = ({
       headerStyles={{ px: [4, 8] }}
       bodyStyles={{ px: [4, 8] }}
     >
-      <ScrollContainer
+      <ScrollData
         h={'auto'}
         maxH={'min(360px, 48vh)'}
         overflowY={'auto'}
         borderRadius={'sm'}
         flexShrink={0}
-        {...(ScrollData && { showPaginationTip: !onRetry })}
+        showPaginationTip={false}
       >
         <Table
           variant={'unstyled'}
@@ -94,7 +96,7 @@ const ModelReferenceListModal = ({
             </Tr>
           </Thead>
           <Tbody>
-            {list.map(({ id, name, avatar, publishedVersionName }) => (
+            {rows.map(({ id, name, avatar, publishedVersionName }) => (
               <Tr key={id}>
                 <Td>
                   <Flex align={'center'} minW={0} gap={2}>
@@ -158,6 +160,11 @@ const ModelReferenceListModal = ({
             {t('common:related_apps_hidden', { count: hiddenCount })}
           </Text>
         )}
+        {isLoadingMore && (
+          <Text role={'status'} py={2} textAlign={'center'} fontSize={'xs'} color={'myGray.500'}>
+            {t('common:is_requesting')}
+          </Text>
+        )}
         {onRetry && (
           <Flex role={'alert'} py={4} align={'center'} justify={'center'} gap={2}>
             <Text>{t('common:request_error')}</Text>
@@ -166,7 +173,7 @@ const ModelReferenceListModal = ({
             </Button>
           </Flex>
         )}
-      </ScrollContainer>
+      </ScrollData>
     </MyModal>
   );
 };

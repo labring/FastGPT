@@ -361,8 +361,6 @@
   "personal_related_apps": "İlişkili uygulamalar",
   "personal_related_app_count": "İlişkili uygulamalar ({{count}})",
   "personal_view": "Görüntüle",
-  "personal_prev_page": "Önceki sayfa",
-  "personal_next_page": "Sonraki sayfa",
   "personal_selection_limit": "Bir defada en fazla {{count}} kaynak seçebilirsiniz.",
   "personal_target_for": "{{resource}} içindeki {{model}} için model seçin",
   "personal_unknown_model_type": "Önceki modelin türü bilinmiyor",

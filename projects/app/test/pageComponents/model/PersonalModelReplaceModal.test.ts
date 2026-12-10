@@ -1,5 +1,5 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -84,6 +84,7 @@ vi.mock('next-i18next', () => ({
 let dom: JSDOM;
 let root: ReturnType<typeof createRoot>;
 let client: QueryClient;
+let reachListEnd: (() => void) | undefined;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -101,6 +102,23 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
   vi.stubGlobal('React', React);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      private endCallback?: () => void;
+      constructor(
+        private readonly onIntersection: (entries: { isIntersecting: boolean }[]) => void
+      ) {}
+      observe(element: Element) {
+        if (element.tagName !== 'DIV' || element.getAttribute('aria-hidden') !== 'true') return;
+        this.endCallback = () => this.onIntersection([{ isIntersecting: true }]);
+        reachListEnd = this.endCallback;
+      }
+      disconnect() {
+        if (reachListEnd === this.endCallback) reachListEnd = undefined;
+      }
+    }
+  );
   const container = dom.window.document.createElement('div');
   dom.window.document.body.appendChild(container);
   root = createRoot(container);
@@ -178,22 +196,29 @@ it('opens related apps only for an owned dataset with a positive count', async (
   });
   vi.mocked(getDatasetsV2, { partial: true, deep: true }).mockResolvedValue({
     total: 3,
-    list: [{ _id: owned, appCount: 2 }, { _id: managed }, { _id: unused, appCount: 0 }]
+    list: [{ _id: owned, appCount: 22 }, { _id: managed }, { _id: unused, appCount: 0 }]
   });
+  const app = {
+    _id: appId,
+    name: 'Support assistant',
+    intro: '',
+    tmbId: '695acdbc5555957b22815606',
+    type: AppTypeEnum.workflow,
+    updateTime: new Date(),
+    publishedVersionName: 'Production v3'
+  };
   vi.mocked(getReferencedApps).mockResolvedValue({
+    hiddenApps: [],
+    hiddenCount: 1,
+    total: 21,
     list: [
-      {
-        _id: appId,
-        name: 'Support assistant',
-        intro: '',
-        tmbId: '695acdbc5555957b22815606',
-        type: AppTypeEnum.workflow,
-        updateTime: new Date(),
-        publishedVersionName: 'Production v3'
-      }
-    ],
-    hiddenApps: [{}],
-    hiddenCount: 1
+      app,
+      ...Array.from({ length: 19 }, (_, index) => ({
+        ...app,
+        _id: (index + 1).toString(16).padStart(24, '0'),
+        name: `Related app ${index + 1}`
+      }))
+    ]
   });
 
   const appLinks = () =>
@@ -225,7 +250,10 @@ it('opens related apps only for an owned dataset with a positive count', async (
   expect(resource?.textContent).toMatch(/Deleted model.*Disabled model.*Upcoming model/);
   expect(resource?.textContent).not.toMatch(/personal_(agent|vlm|embedding)_slot/);
   await act(async () => link.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
-  expect(getReferencedApps).toHaveBeenCalledWith({ resourceType: 'dataset', resourceId: owned });
+  expect(getReferencedApps).toHaveBeenCalledExactlyOnceWith(
+    { resourceType: 'dataset', resourceId: owned, offset: 0, pageSize: 20 },
+    expect.any(AbortController)
+  );
   const table = dom.window.document.querySelector('table');
   expect(Array.from(table?.querySelectorAll('th') ?? [], (cell) => cell.textContent)).toEqual([
     'chat:all_apps.title',
@@ -240,6 +268,7 @@ it('opens related apps only for an owned dataset with a positive count', async (
   expect(view?.textContent).toBe('config_model:personal_view');
   expect(view?.getAttribute('href')).toBe(`/app/detail?appId=${appId}&version=published`);
   expect(dom.window.document.body.textContent).toContain('common:related_apps_hidden');
+  expect(table?.parentElement?.textContent).not.toContain('common:request_more');
 });
 
 const firstId = '000000000000000000000011';
@@ -303,7 +332,7 @@ it.each([false, true])(
     const embeddingIssue = { ...agentIssue, modelId: 'embedding', slot: 'embedding' } as const;
     const firstPage = { ...issuePage({ id: firstId, issues: [embeddingIssue] }), total: 1 };
     const emptyPage = { ...firstPage, resources: [] };
-    const queryKey = ['modelIssues', 'team', 'dataset', 1];
+    const queryKey = ['modelIssues', 'team', 'dataset', 'list'];
     vi.mocked(getModelIssues).mockResolvedValue(firstPage);
     vi.mocked(getDatasetsV2, { partial: true }).mockResolvedValue({ list: [], total: 0 });
     vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
@@ -326,16 +355,17 @@ it.each([false, true])(
     if (reuseEmptyPage) {
       await refresh(emptyPage);
       await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
-      expect(getButton(submitLabel).disabled).toBe(false);
+      expect(getButton(submitLabel).disabled).toBe(true);
     }
 
-    const previousResources = client.getQueryData<GetModelIssuesResponse>(queryKey)?.resources;
+    const previousResources =
+      client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources;
     await refresh({ ...emptyPage, total: 0 });
     await waitForModal(() => expect(dom.window.document.querySelector('section')).toBeNull());
     if (reuseEmptyPage) {
-      expect(client.getQueryData<GetModelIssuesResponse>(queryKey)?.resources).toBe(
-        previousResources
-      );
+      expect(
+        client.getQueryData<InfiniteData<GetModelIssuesResponse>>(queryKey)?.pages[0]?.resources
+      ).toBe(previousResources);
     }
 
     await act(async () => onConfirm());
@@ -352,7 +382,7 @@ it.each([
   { field: 'status', issue: { ...agentIssue, status: UNKNOWN_ENUM_VALUE } },
   { field: 'slot', issue: { ...agentIssue, slot: undefined } }
 ])(
-  'drops a refreshed unknown $field and submits the selection from another page',
+  'appends the next page, drops a refreshed unknown $field and submits the other selection',
   async ({ issue }) => {
     const firstPage = issuePage({ id: firstId, issues: [agentIssue] });
     const secondPage = issuePage({
@@ -369,15 +399,31 @@ it.each([
     await renderModal();
     await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
     await click(getButton(selectLabel));
-    await click(getButton('config_model:personal_next_page'));
-    await waitForModal(() => expect(getButton(selectLabel)).toBeTruthy());
+    expect(getModelIssues).toHaveBeenCalledTimes(1);
+    expect(dom.window.document.body.textContent).not.toMatch(/personal_(next|prev)_page/);
+    expect(reachListEnd).toBeDefined();
+    await act(async () => reachListEnd?.());
+    await waitForModal(() =>
+      expect(dom.window.document.querySelectorAll('section')).toHaveLength(2)
+    );
+    expect(dom.window.document.querySelector('section')?.textContent).toContain('replacement');
+    expect(getModelIssues).toHaveBeenLastCalledWith({
+      category: 'dataset',
+      pageNum: 2,
+      pageSize: 30,
+      withResourceDetails: true
+    });
     await click(getButton(selectLabel));
 
     currentFirstPage = issuePage({ id: firstId, issues: [issue] });
-    await click(getButton('config_model:personal_prev_page'));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['modelIssues', 'team', 'dataset', 'list'] });
+    });
     await waitForModal(() => {
       expect(dom.window.document.querySelector('section')?.textContent).toContain(firstId);
-      expect(dom.window.document.querySelector('section button')).toBeNull();
+      expect(dom.window.document.querySelector('section')?.querySelectorAll('button').length).toBe(
+        0
+      );
     });
 
     await click(getButton(submitLabel));
@@ -415,7 +461,7 @@ it.each([
     expect(openConfirm).toHaveBeenCalledTimes(1);
     const [{ onConfirm }] = openConfirm.mock.calls[0];
 
-    const queryKey = ['modelIssues', 'team', 'dataset', 1];
+    const queryKey = ['modelIssues', 'team', 'dataset', 'list'];
     const refreshedPage = issuePage({
       id: firstId,
       issues: [{ ...embeddingIssue, status: UNKNOWN_ENUM_VALUE }, ...otherIssues]

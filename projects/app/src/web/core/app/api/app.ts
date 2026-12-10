@@ -31,5 +31,9 @@ export const postCopyApp = (data: CopyAppBodyType) =>
   POST<CopyAppResponseType>({ url: '/core/app/copy', data });
 
 /* referenced apps */
-export const getReferencedApps = (params: GetReferencedAppsQuery) =>
-  GET<ReferencedAppsResponse>({ url: '/core/app/referencedApps', params });
+export const getReferencedApps = (params: GetReferencedAppsQuery, cancelToken?: AbortController) =>
+  GET<ReferencedAppsResponse>({
+    url: '/core/app/referencedApps',
+    params,
+    config: { cancelToken }
+  });

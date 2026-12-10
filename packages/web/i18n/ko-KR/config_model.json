@@ -361,8 +361,6 @@
   "personal_related_apps": "관련 앱",
   "personal_related_app_count": "관련 앱 {{count}}개",
   "personal_view": "보기",
-  "personal_prev_page": "이전 페이지",
-  "personal_next_page": "다음 페이지",
   "personal_selection_limit": "한 번에 최대 {{count}}개의 리소스를 교체할 수 있습니다.",
   "personal_target_for": "{{resource}}의 {{model}} 대체 모델 선택",
   "personal_unknown_model_type": "기존 모델 유형을 확인할 수 없습니다",

@@ -371,13 +371,17 @@ export type ReferencedApp = z.infer<typeof ReferencedAppSchema>;
 export const ReferencedAppsResponseSchema = z
   .object({
     list: z.array(ReferencedAppSchema).meta({ description: '当前用户有权限读取的引用应用' }),
+    total: IntSchema.nonnegative().optional().meta({
+      description: '启用分页时返回当前用户有权限读取的引用应用总数',
+      example: 120
+    }),
     hiddenApps: z
       .array(
         z.object({
           sourceMember: SourceMemberSchema.optional().meta({ description: '应用创建者信息' })
         })
       )
-      .meta({ description: '当前用户无权查看的引用应用创建者' }),
+      .meta({ description: '当前用户无权查看的引用应用创建者，启用分页时为空' }),
     hiddenCount: IntSchema.meta({
       description: '当前用户无权限查看的引用应用数量',
       example: 0

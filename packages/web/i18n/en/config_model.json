@@ -361,8 +361,6 @@
   "personal_related_apps": "Related apps",
   "personal_related_app_count": "Related apps ({{count}})",
   "personal_view": "View",
-  "personal_prev_page": "Previous",
-  "personal_next_page": "Next",
   "personal_selection_limit": "Select up to {{count}} resources per replacement.",
   "personal_target_for": "Select a replacement for {{model}} in {{resource}}",
   "personal_unknown_model_type": "Original model type is unknown",

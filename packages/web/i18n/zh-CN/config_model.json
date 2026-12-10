@@ -361,8 +361,6 @@
   "personal_related_apps": "关联应用",
   "personal_related_app_count": "关联 {{count}} 个应用",
   "personal_view": "查看",
-  "personal_prev_page": "上一页",
-  "personal_next_page": "下一页",
   "personal_selection_limit": "单次最多替换 {{count}} 个资源。",
   "personal_target_for": "为 {{resource}} 的 {{model}} 选择目标模型",
   "personal_unknown_model_type": "无法确定原模型类型",

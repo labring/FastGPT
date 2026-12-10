@@ -566,6 +566,14 @@ export const GetReferencedAppsQuerySchema = z.object({
   resourceId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',
     description: '目标资源 ID 或包含该类资源的文件夹 ID'
+  }),
+  offset: IntSchema.nonnegative().optional().meta({
+    description: '可读引用应用的分页偏移量，传入时启用分页，默认从 0 开始',
+    example: 0
+  }),
+  pageSize: IntSchema.positive().max(100).optional().meta({
+    description: '启用分页时每页条数，默认 20，最大 100',
+    example: 20
   })
 });
 export type GetReferencedAppsQuery = z.infer<typeof GetReferencedAppsQuerySchema>;

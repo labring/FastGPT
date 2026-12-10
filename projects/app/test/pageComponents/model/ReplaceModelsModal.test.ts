@@ -408,7 +408,7 @@ describe('ReplaceModelsModal', () => {
     expect(postReplaceModelReferences).not.toHaveBeenCalled();
   });
 
-  it('shows the published version in the affected app list and only two columns for datasets', async () => {
+  it('shows resource-specific columns without a manual load more control', async () => {
     const impact = getSummary(['upcoming-1']);
     impact.items[0].datasetCount = 1;
     vi.mocked(getModelImpactSummary).mockResolvedValue({ ...impact, datasetCount: 1 });
@@ -420,9 +420,16 @@ describe('ReplaceModelsModal', () => {
       ['dataset', `/dataset/detail?datasetId=${id}`]
     ] as const) {
       const publishedVersionName = type === 'app' ? 'Production v3' : undefined;
+      const resource = { id, name: 'Affected', publishedVersionName };
       vi.mocked(getModelImpactResources).mockResolvedValue({
-        total: 1,
-        list: [{ id, name: 'Affected', publishedVersionName }]
+        total: 21,
+        list: [
+          resource,
+          ...Array.from({ length: 19 }, (_, index) => ({
+            id: (index + 1).toString(16).padStart(24, '0'),
+            name: `Affected resource ${index + 1}`
+          }))
+        ]
       });
       await click(`config_model:replace_${type}_count`);
       expect(getModelImpactResources).toHaveBeenLastCalledWith(
@@ -442,6 +449,7 @@ describe('ReplaceModelsModal', () => {
       expect(table?.querySelector(`a[href="${href}"]`)?.textContent).toBe(
         'config_model:personal_view'
       );
+      expect(table?.parentElement?.textContent).not.toContain('common:request_more');
       await click('close-impact');
       expect(container.querySelector(`a[href="${href}"]`)).toBeNull();
     }

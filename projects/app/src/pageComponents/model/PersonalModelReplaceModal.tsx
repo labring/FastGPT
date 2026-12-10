@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Box, Button, Flex, Grid, Text } from '@chakra-ui/react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueries } from '@tanstack/react-query';
 import { useMemoizedFn } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -66,10 +66,10 @@ const PersonalModelReplaceModal = ({
 }) => {
   const { t } = useSafeTranslation();
   const { toast } = useToast();
-  const [page, setPage] = useState(1);
   const [selection, setSelection] = useState<PersonalReplacementSelection>(() => new Map());
   const [failures, setFailures] = useState<ReplacePersonalModelReferencesResponse['failedItems']>();
   const [relatedDatasetId, setRelatedDatasetId] = useState<string>();
+  const endOfList = useRef<HTMLDivElement>(null);
   const { openConfirm, ConfirmModal } = useConfirm({
     title: t('common:action_confirm'),
     content: t('dataset:confirm_to_rebuild_embedding_tip'),
@@ -77,26 +77,29 @@ const PersonalModelReplaceModal = ({
   });
   const isDataset = category === 'dataset';
 
-  const issuesQuery = useQuery({
-    queryKey: ['modelIssues', teamId, category, page],
-    queryFn: () => getModelIssues({ category, pageNum: page, pageSize, withResourceDetails: true }),
-    keepPreviousData: false
+  const issuesQuery = useInfiniteQuery({
+    queryKey: ['modelIssues', teamId, category, 'list'],
+    queryFn: ({ pageParam = 1 }) =>
+      getModelIssues({ category, pageNum: pageParam, pageSize, withResourceDetails: true }),
+    getNextPageParam: ({ resources, total }, pages) =>
+      resources.length > 0 && pages.length * pageSize < total ? pages.length + 1 : undefined
   });
   const replace = useMutation({ mutationFn: postReplacePersonalModelReferences });
   const [updatingList, setUpdatingList] = useState(false);
   const busy = replace.isLoading || updatingList;
-  const canSubmit = selection.size > 0 && !busy && !issuesQuery.isError;
-  const data = issuesQuery.data;
-  const resources = data?.resources;
+  const { data, hasNextPage, isError, isFetching, fetchNextPage } = issuesQuery;
+  const canSubmit = selection.size > 0 && !busy && !isError;
+  const resources = useMemo(() => {
+    const rows = data?.pages.flatMap((page) => page.resources) ?? [];
+    return [...new Map(rows.map((resource) => [resource.id, resource])).values()];
+  }, [data]);
   const [previousData, setPreviousData] = useState<typeof data>();
 
-  // 在新列表显示前清理已刷新的资源，其他页的选择继续保留。
+  // 追加保留已加载行的选择，刷新后只提交当前列表仍提供的槽位。
   if (data !== previousData) {
     setPreviousData(data);
-    if (data?.total === 0 && selection.size > 0) {
-      setSelection(new Map());
-    } else if (resources && selection.size > 0) {
-      const next = new Map(selection);
+    if (data && selection.size > 0) {
+      const next: PersonalReplacementSelection = new Map();
       for (const resource of resources) {
         const selected = selection.get(resource.id);
         if (!selected) continue;
@@ -108,23 +111,38 @@ const PersonalModelReplaceModal = ({
         );
         const valid = new Map([...selected].filter(([key]) => availableKeys.has(key)));
         if (valid.size > 0) next.set(resource.id, valid);
-        else next.delete(resource.id);
       }
       setSelection(next);
     }
   }
 
-  const totalPages = Math.ceil((data?.total ?? 0) / pageSize);
-  const datasetIds = isDataset ? (data?.resources ?? []).map(({ id }) => id) : [];
-  const { data: relatedCounts } = useQuery({
-    queryKey: ['modelIssues', teamId, 'dataset', 'appCounts', datasetIds],
-    queryFn: async () => {
-      // 精确查询弹窗当前页，复用知识库列表接口的 Owner 计数权限。
-      const { list } = await getDatasetsV2({ datasetIds, withAppCount: true });
-      return new Map(list.map(({ _id, appCount }) => [_id, appCount]));
-    },
-    enabled: datasetIds.length > 0
+  useEffect(() => {
+    const target = endOfList.current;
+    if (!target || !hasNextPage || busy || isFetching || isError) return;
+
+    // 每页落地后重新观察，确认底部仍在可视范围内才继续加载。
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) void fetchNextPage({ cancelRefetch: false });
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [busy, fetchNextPage, hasNextPage, isError, isFetching]);
+
+  const appCounts = useQueries({
+    queries: (isDataset ? (data?.pages ?? []) : []).flatMap(({ resources }) => {
+      if (resources.length === 0) return [];
+      const datasetIds = resources.map(({ id }) => id);
+      return {
+        queryKey: ['modelIssues', teamId, 'dataset', 'appCounts', datasetIds],
+        queryFn: async () => {
+          // 按已加载的页查询，复用知识库列表接口的 Owner 计数权限。
+          const { list } = await getDatasetsV2({ datasetIds, withAppCount: true });
+          return list.map(({ _id, appCount }) => [_id, appCount] as const);
+        }
+      };
+    })
   });
+  const relatedCounts = new Map(appCounts.flatMap(({ data }) => data ?? []));
 
   // 向量重建确认可能跨越列表刷新，提交时读取弹窗当前的选择。
   const submit = useMemoizedFn(async () => {
@@ -144,10 +162,8 @@ const PersonalModelReplaceModal = ({
       });
       onReplaced();
       const refreshed = await issuesQuery.refetch();
-      if (!refreshed.isError && refreshed.data) {
-        if (result.completed && refreshed.data.total === 0) onClose();
-        else if (page > 1 && refreshed.data.resources.length === 0) setPage(1);
-      }
+      if (result.completed && !refreshed.isError && refreshed.data?.pages[0]?.total === 0)
+        onClose();
     } catch (error) {
       toast({
         status: 'error',
@@ -233,11 +249,11 @@ const PersonalModelReplaceModal = ({
           </>
         }
       >
-        {issuesQuery.isError ? (
+        {isError && resources.length === 0 ? (
           <Button variant={'link'} my={8} onClick={() => issuesQuery.refetch()}>
             {t('config_model:replace_impact_retry')}
           </Button>
-        ) : data && data.resources.length > 0 ? (
+        ) : resources.length > 0 ? (
           <>
             <Box position={'sticky'} top={0} pt={6} zIndex={1} bg={'white'}>
               <Grid
@@ -256,14 +272,14 @@ const PersonalModelReplaceModal = ({
                 <Text>{t('config_model:replace_target')}</Text>
               </Grid>
             </Box>
-            {data.resources.map((resource) => {
+            {resources.map((resource) => {
               const selected = selection.get(resource.id);
               return (
                 <ModelIssueResource
                   key={resource.id}
                   category={category}
                   resource={resource}
-                  relatedCount={relatedCounts?.get(resource.id)}
+                  relatedCount={relatedCounts.get(resource.id)}
                   onShowRelated={() => setRelatedDatasetId(resource.id)}
                   selection={selected}
                   disabled={busy || (!selected && selection.size >= maxPersonalReplacementItems)}
@@ -287,29 +303,23 @@ const PersonalModelReplaceModal = ({
                 {t('config_model:personal_selection_limit', { count: maxPersonalReplacementItems })}
               </Text>
             )}
-            {totalPages > 1 && (
-              <Flex pt={4} gap={2} alignItems={'center'} justifyContent={'flex-end'}>
-                <Button
-                  size={'sm'}
-                  variant={'grayBase'}
-                  isDisabled={page <= 1 || busy}
-                  onClick={() => setPage(page - 1)}
-                >
-                  {t('config_model:personal_prev_page')}
-                </Button>
-                <Text fontSize={'xs'}>
-                  {page} / {totalPages}
-                </Text>
-                <Button
-                  size={'sm'}
-                  variant={'grayBase'}
-                  isDisabled={page >= totalPages || busy}
-                  onClick={() => setPage(page + 1)}
-                >
-                  {t('config_model:personal_next_page')}
-                </Button>
-              </Flex>
+            {issuesQuery.isFetchingNextPage && (
+              <Text
+                role={'status'}
+                py={2}
+                textAlign={'center'}
+                fontSize={'xs'}
+                color={'myGray.500'}
+              >
+                {t('common:is_requesting')}
+              </Text>
             )}
+            {isError && (
+              <Button variant={'link'} my={4} onClick={() => issuesQuery.refetch()}>
+                {t('config_model:replace_impact_retry')}
+              </Button>
+            )}
+            {hasNextPage && <div ref={endOfList} style={{ height: 1 }} aria-hidden />}
           </>
         ) : (
           <Text py={8} textAlign={'center'} color={'myGray.500'}>
@@ -320,6 +330,7 @@ const PersonalModelReplaceModal = ({
       <ConfirmModal />
       {relatedDatasetId && (
         <RelatedDatasetAppsModal
+          key={relatedDatasetId}
           datasetId={relatedDatasetId}
           onClose={() => setRelatedDatasetId(undefined)}
         />
