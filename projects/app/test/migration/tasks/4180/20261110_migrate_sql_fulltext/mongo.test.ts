@@ -5,7 +5,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
 import { mongoFullTextAdapter } from '@fastgpt/service/common/vectorDB/mongo/fullText';
@@ -20,13 +19,13 @@ import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/sche
 
 const config = vi.hoisted(() => {
   const endpoint = process.env.FASTGPT_MONGO_FULLTEXT_TEST_URL;
-  if (!endpoint) return { compatibility: true };
+  if (!endpoint) return {};
   const url = new URL(endpoint);
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
     throw new Error('Mongo full-text integration tests require an isolated loopback endpoint');
   }
   url.pathname = `/fastgpt_test_mongo_fulltext_${process.pid}_${Date.now()}`;
-  return { compatibility: true, searchUrl: url.toString() };
+  return { searchUrl: url.toString() };
 });
 vi.mock('@fastgpt/service/env', async (original) => {
   const { serviceEnv, ...rest } = await original<typeof import('@fastgpt/service/env')>();
@@ -34,10 +33,7 @@ vi.mock('@fastgpt/service/env', async (original) => {
     ...rest,
     serviceEnv: {
       ...serviceEnv,
-      SEARCH_MONGO_URL: config.searchUrl,
-      get TMP_MIGRATE_FULL_TEXT() {
-        return config.compatibility;
-      }
+      SEARCH_MONGO_URL: config.searchUrl
     }
   };
 });
@@ -112,7 +108,6 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
   }, 200_000);
 
   beforeEach(() => {
-    config.compatibility = true;
     expect(connectionMongo.connection.readyState).toBe(1);
   });
 
@@ -123,9 +118,6 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
 
   it('backfills legacy vector documents from index.text, switches reads, and follows new vector writes and deletes', async () => {
     const { scope, vectorId, dataId, query } = await seed();
-    const fullText = getFullTextStore();
-    await fullText.write([{ ...scope, dataId, fullText: 'oldquestion' }]);
-    expect(await fullText.search({ ...query, query: 'oldquestion' })).toMatchObject([{ dataId }]);
 
     const migration = createContext();
     expect(await migrateSqlFullTextMigration(migration)).toMatchObject({
@@ -144,7 +136,6 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
       fulltextTokens: expect.stringContaining('constellation')
     });
 
-    config.compatibility = false;
     expect(await searchVectorFullTextDocs({ ...query, query: '数据库' })).toMatchObject([
       { dataId }
     ]);
@@ -198,7 +189,6 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
       fulltextTokens: expect.stringContaining('constellation'),
       vector: expect.arrayContaining([expect.any(Number)])
     });
-    config.compatibility = false;
     expect(await searchVectorFullTextDocs({ ...query, query: 'constellation' })).toMatchObject([
       { dataId }
     ]);

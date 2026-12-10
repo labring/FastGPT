@@ -281,11 +281,6 @@ it.skipIf(!redisUrl)(
                 call.texts.length > 0
             )
           ).toHaveLength(3);
-          expect(
-            await connectionMongo.connection
-              .collection('dataset_data_texts')
-              .countDocuments({ collectionId: new Types.ObjectId(scope.collectionId) })
-          ).toBe(0);
           const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
           expect(collection?.training).toBeUndefined();
           expect(

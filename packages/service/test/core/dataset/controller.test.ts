@@ -6,7 +6,6 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import {
   delDatasetRelevantData,
@@ -308,105 +307,6 @@ describe('delDatasetRelevantData', () => {
       global.s3BucketMap = originalBuckets;
       enqueue.mockRestore();
     }
-  });
-});
-
-describe('legacy dataset_data_texts bridged transaction deletion', () => {
-  const originalMigrateFullText = serviceEnv.TMP_MIGRATE_FULL_TEXT;
-
-  afterAll(() => {
-    Object.assign(serviceEnv, { TMP_MIGRATE_FULL_TEXT: originalMigrateFullText });
-  });
-
-  it('rolls back and commits dataset_data_texts cleanup through bridged DbSession in dataset & collection delete controllers', async () => {
-    Object.assign(serviceEnv, { TMP_MIGRATE_FULL_TEXT: true });
-    const teamId = new Types.ObjectId().toString();
-    const datasetId = new Types.ObjectId().toString();
-    const tmbId = new Types.ObjectId().toString();
-    const colA = await MongoDatasetCollection.create({
-      teamId,
-      datasetId,
-      tmbId,
-      name: 'Col A',
-      type: DatasetCollectionTypeEnum.virtual
-    });
-    const colB = await MongoDatasetCollection.create({
-      teamId,
-      datasetId,
-      tmbId,
-      name: 'Col B',
-      type: DatasetCollectionTypeEnum.virtual
-    });
-    const dataA = new Types.ObjectId().toString();
-    const dataB = new Types.ObjectId().toString();
-    const dataTextRepo = injectRepo(DatasetDataTextRepoToken);
-    const dataTextCol = connectionMongo.connection.collection('dataset_data_texts');
-
-    await dataTextRepo.upsertMany({
-      items: [
-        {
-          teamId,
-          datasetId,
-          collectionId: String(colA._id),
-          dataId: dataA,
-          fullTextToken: 'col a token'
-        },
-        {
-          teamId,
-          datasetId,
-          collectionId: String(colB._id),
-          dataId: dataB,
-          fullTextToken: 'col b token'
-        }
-      ]
-    });
-
-    // 1. 集合删除事务回滚保留 dataset_data_texts，提交仅删除目标集合行
-    const abortCol = new Error('abort collection delete');
-    await expect(
-      mongoSessionRun(async (session) => {
-        await delCollection({
-          collections: [colA.toObject()],
-          session,
-          delImg: false,
-          delFile: false
-        });
-        throw abortCol;
-      })
-    ).rejects.toBe(abortCol);
-    expect(await dataTextCol.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(2);
-
-    await mongoSessionRun((session) =>
-      delCollection({
-        collections: [colA.toObject()],
-        session,
-        delImg: false,
-        delFile: false
-      })
-    );
-    expect(await dataTextCol.countDocuments({ dataId: new Types.ObjectId(dataA) })).toBe(0);
-    expect(await dataTextCol.countDocuments({ dataId: new Types.ObjectId(dataB) })).toBe(1);
-
-    // 2. 知识库删除事务回滚保留剩余行，提交后清理干净
-    const abortDataset = new Error('abort dataset delete');
-    await expect(
-      mongoSessionRun(async (session) => {
-        await delDatasetRelevantData({
-          datasets: [{ _id: datasetId, teamId }],
-          session
-        });
-        throw abortDataset;
-      })
-    ).rejects.toBe(abortDataset);
-    expect(await dataTextCol.countDocuments({ dataId: new Types.ObjectId(dataB) })).toBe(1);
-
-    await mongoSessionRun((session) =>
-      delDatasetRelevantData({
-        datasets: [{ _id: datasetId, teamId }],
-        session
-      })
-    );
-    expect(await dataTextCol.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(0);
   });
 });
 
