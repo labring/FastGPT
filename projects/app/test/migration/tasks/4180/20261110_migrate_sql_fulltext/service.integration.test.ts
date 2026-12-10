@@ -44,11 +44,9 @@ import {
 } from '@fastgpt/service/common/vectorDB/pg/fullText';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import {
   findSystemMigrationState,
@@ -69,12 +67,6 @@ import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schem
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as vectorUsage from '@/service/support/wallet/usage/push';
-
-// 本用例验证显式选择原生读取后的业务行为；默认 Mongo 与手动回退由 textStore 用例覆盖。
-vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => 'pg',
-  shouldWriteMongoFullText: () => true
-}));
 
 /** 仅模拟框架恢复状态，业务读写使用真实隔离的 Mongo 副本集和 PG。 */
 const createContext = () => {
@@ -184,19 +176,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
           : DatasetDataIndexTypeEnum.custom
       }))
     });
-    if (!options.native) {
-      await injectRepo(DatasetDataTextRepoToken).upsertMany({
-        items: [
-          {
-            dataId: String(data._id),
-            teamId: owner,
-            datasetId,
-            collectionId: collection,
-            fullTextToken: text
-          }
-        ]
-      });
-    }
     return { id: String(data._id), insertIds };
   };
 
@@ -233,7 +212,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     await admin.end();
   });
 
-  it('runs the registered automatic migration through the real Runner, preserves originals and retains legacy Mongo text rows', async () => {
+  it('runs the registered automatic migration through the real Runner and preserves originals', async () => {
     const cases = [
       ['南京市长江大桥通行指南', '长江大桥'],
       ['FastGPT API authentication token', 'authentication'],
@@ -244,9 +223,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     for (const [text, query] of cases) fixtures.push({ ...(await seed(text)), query });
     const original = await snapshot();
     const source = await MongoDatasetData.find().sort({ _id: 1 }).lean();
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      4
-    );
 
     const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
     const stateRepo = injectRepo(SystemMigrationStateRepoToken);
@@ -276,9 +252,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       }
       expect(await snapshot()).toEqual(original);
       expect(await MongoDatasetData.find().sort({ _id: 1 }).lean()).toEqual(source);
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(4);
     } finally {
       runner.stop();
     }
@@ -289,11 +262,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     await pool.query('DELETE FROM modeldata WHERE id=$1', [fixture.insertIds[0]]);
     const healthy = await seed('正常向量 healthyvectorproof');
     const original = await MongoDatasetData.find().sort({ _id: 1 }).lean();
-    const oldText = await connectionMongo.connection
-      .collection('dataset_data_texts')
-      .find()
-      .sort({ _id: 1 })
-      .toArray();
     const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
     const runner = createSystemMigrationRunner({ migrations });
     const points = vi
@@ -313,13 +281,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         { stageKey: 'scan', data: { id: fixture.id } }
       ]);
       expect(await MongoDatasetData.find().sort({ _id: 1 }).lean()).toEqual(original);
-      expect(
-        await connectionMongo.connection
-          .collection('dataset_data_texts')
-          .find()
-          .sort({ _id: 1 })
-          .toArray()
-      ).toEqual(oldText);
       expect(
         (
           await pool.query(
@@ -373,9 +334,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect((await searchVectorFullTextDocs(props('missingvectorproof')))[0]?.dataId).toBe(
         fixture.id
       );
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(2);
       expect(mockGetVectors).toHaveBeenCalledOnce();
       expect(points).not.toHaveBeenCalled();
       expect(usage).not.toHaveBeenCalled();
@@ -406,9 +364,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(state.context.saveCheckpoint).toHaveBeenLastCalledWith(
       expect.objectContaining({ scanned: 5, lastId: fixtures[4].id })
     );
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      5
-    );
 
     await pool.query('UPDATE modeldata SET team_id=$1 WHERE id=$2', [
       teamId,
@@ -437,9 +392,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       validated: 5
     });
     expect(state.failures()).toEqual([]);
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      5
-    );
   });
 
   it('validates NULL, matching, conflicting, missing and foreign-owned rows without writes', async () => {
@@ -561,9 +513,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         )
       ).rows[0].n
     ).toBe(2);
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      5
-    );
     state.context.signal = new AbortController().signal;
     state.context.runId = randomUUID();
     state.context.saveCheckpoint.mockImplementation(save);
@@ -571,9 +520,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       scanned: 5,
       validated: 5
     });
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      5
-    );
   });
 
   it('retries validation failures behind the validation cursor instead of stopping in the scan stage', async () => {
@@ -591,9 +537,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(state.failures()).toEqual([
       expect.objectContaining({ stageKey: 'validation', data: { id: fixture.id } })
     ]);
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      2
-    );
     state.context.reportProgress.mockReset();
     const valid = await toExpectedFullText('校验恢复 validationproof');
     await pool.query(
@@ -604,9 +547,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       validated: 2
     });
     expect(state.failures()).toEqual([]);
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      2
-    );
   });
 
   it('handles concurrent replacement, deletion and post-boundary inserts without resurrecting old IDs', async () => {
@@ -902,13 +842,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       a: '',
       embeddingModel: model
     });
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      1
-    );
     expect((await searchVectorFullTextDocs(props('createproof')))[0]?.dataId).toBe(
-      created.insertId
-    );
-    expect((await new MongoFullTextStore().search(props('createproof')))[0]?.dataId).toBe(
       created.insertId
     );
     const first = await MongoDatasetData.findById(created.insertId).lean();
@@ -934,9 +868,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     await operation.delete({ ...current, id: String(current._id) });
     expect(await searchVectorFullTextDocs(props('updateproof'))).toEqual([]);
     expect(await MongoDatasetData.countDocuments()).toBe(0);
-    expect(await connectionMongo.connection.collection('dataset_data_texts').countDocuments()).toBe(
-      0
-    );
     expect((await pool.query('SELECT count(*)::int AS n FROM modeldata')).rows[0].n).toBe(0);
     const calls = mockGetVectors.mock.calls.length;
     await migrateSqlFullTextMigration(state.context);
@@ -944,15 +875,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
   });
 
   it.skipIf(!process.env.FASTGPT_FULLTEXT_SNAPSHOT_PATH)(
-    'migrates a read-only snapshot of local legacy data, preserves vectors and retains legacy Mongo text table',
+    'migrates a read-only snapshot of local legacy data and preserves vectors',
     async () => {
       const snapshotData = mongo.BSON.EJSON.parse(
         readFileSync(process.env.FASTGPT_FULLTEXT_SNAPSHOT_PATH!, 'utf8')
       );
       await MongoDatasetData.collection.insertMany(snapshotData.documents);
-      await connectionMongo.connection
-        .collection('dataset_data_texts')
-        .insertMany(snapshotData.textDocs);
       for (const row of snapshotData.vectorRows) {
         await pool.query(
           `INSERT INTO modeldata(id,vector,team_id,dataset_id,collection_id,createtime)
@@ -973,9 +901,6 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       });
       expect(await snapshot()).toEqual(original);
       expect(await MongoDatasetData.find().sort({ _id: 1 }).lean()).toEqual(originalDocs);
-      expect(
-        await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
-      ).toBe(snapshotData.textDocs.length);
       expect(
         (
           await pool.query(

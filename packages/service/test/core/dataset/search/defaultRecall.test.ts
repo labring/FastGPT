@@ -21,8 +21,6 @@ const mockMongoDatasetCollectionFind = vi.hoisted(() => vi.fn());
 const mockMongoDatasetDataFind = vi.hoisted(() => vi.fn());
 const mockSearchVectorFullTextDocs = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
-const mockLegacyFullTextSearch = vi.hoisted(() => vi.fn());
-const mockFullTextProvider = vi.hoisted(() => ({ value: 'pg' as string }));
 const mockCountPromptTokens = vi.hoisted(() => vi.fn(async (prompt: string) => prompt.length));
 const mockCountPromptTokensBatch = vi.hoisted(() =>
   vi.fn(async (prompts: string[]) => prompts.map((prompt) => prompt.length))
@@ -122,27 +120,10 @@ vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
   searchVectorFullTextDocs: mockSearchVectorFullTextDocs
 }));
 
-vi.mock('@fastgpt/service/core/dataset/data/textStore', async (importOriginal) => {
-  const orig =
-    await importOriginal<typeof import('@fastgpt/service/core/dataset/data/textStore')>();
-  return {
-    ...orig,
-    getFullTextStore: () => ({
-      search: mockLegacyFullTextSearch
-    })
-  };
-});
-
 import { searchDatasetData } from '../../../../core/dataset/search/defaultRecall';
 import { reRankSearchResults } from '../../../../core/dataset/search/defaultRecall/rerank';
 import { filterSearchResultsByScore } from '../../../../core/dataset/search/defaultRecall/result';
 import { fullTextRecall } from '../../../../core/dataset/search/defaultRecall/fullTextRecall';
-
-// 默认验证向量库原生全文路径（6 大向量库统一入口）；兼容旧 Mongo 读取在独立用例切到 legacy-mongo 验证。
-vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => mockFullTextProvider.value,
-  shouldWriteMongoFullText: () => mockFullTextProvider.value === 'legacy-mongo'
-}));
 
 afterEach(() => {
   getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
@@ -153,8 +134,6 @@ describe('default recall dataset search', () => {
     vi.clearAllMocks();
     global.systemInstanceConfig!.vector = getDomainDefaultConfig('vector');
     global.systemInstanceConfig!.feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    mockFullTextProvider.value = 'pg';
-    mockLegacyFullTextSearch.mockReset();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
     mockCountPromptTokensBatch.mockImplementation(async (prompts: string[]) =>
       prompts.map((prompt) => prompt.length)
@@ -805,8 +784,6 @@ describe('default recall dataset search', () => {
 describe('fullTextRecall engine dispatch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFullTextProvider.value = 'pg';
-    mockLegacyFullTextSearch.mockReset().mockResolvedValue([]);
     mockSearchVectorFullTextDocs.mockReset().mockResolvedValue([]);
   });
 
@@ -841,7 +818,6 @@ describe('fullTextRecall engine dispatch', () => {
     });
 
     expect(mockSearchVectorFullTextDocs).toHaveBeenCalledOnce();
-    expect(mockLegacyFullTextSearch).not.toHaveBeenCalled();
     expect(mockMongoDatasetDataFind).not.toHaveBeenCalled();
     expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
     expect(res.textFullTextRecallResults[0].score).toEqual([
@@ -849,56 +825,7 @@ describe('fullTextRecall engine dispatch', () => {
     ]);
   });
 
-  it('TC-13.2 legacy-mongo compatibility mode reads legacy store and hydrates MongoDatasetData', async () => {
-    mockFullTextProvider.value = 'legacy-mongo';
-    mockLegacyFullTextSearch.mockResolvedValue([
-      { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 0.9 }
-    ]);
-    mockMongoDatasetDataFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: '68ad85a7463006c963799a05',
-          datasetId: 'd',
-          collectionId: 'col1',
-          updateTime: new Date('2026-01-01'),
-          q: '苹果',
-          a: '一种水果',
-          imageId: 'img1',
-          chunkIndex: 0,
-          indexes: [{ dataId: 'idx1' }]
-        }
-      ])
-    });
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([{ _id: 'col1', name: 'Source' }])
-      };
-    });
-
-    const res = await fullTextRecall({
-      teamId: 't',
-      datasetIds: ['d'],
-      queryGroups: [{ source: 'text', queries: ['苹果'] }],
-      limit: 10,
-      forbidCollectionIdList: []
-    });
-
-    expect(mockSearchVectorFullTextDocs).not.toHaveBeenCalled();
-    expect(mockLegacyFullTextSearch).toHaveBeenCalledWith({
-      teamId: 't',
-      datasetIds: ['d'],
-      query: '苹果',
-      limit: 10,
-      forbidCollectionIdList: [],
-      filterCollectionIdList: undefined
-    });
-    expect(mockMongoDatasetDataFind).toHaveBeenCalledOnce();
-    expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
-  });
-
-  it('TC-13.3 groups imageCaption recall items by dataId across unified vector providers (including milvus)', async () => {
-    mockFullTextProvider.value = 'milvus';
+  it('TC-13.2 groups imageCaption recall items by dataId across unified vector providers (including milvus)', async () => {
     const doc = {
       _id: '68ad85a7463006c963799a05',
       datasetId: 'd',

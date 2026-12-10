@@ -5,7 +5,6 @@ import {
   getVectorDataByTime
 } from '@fastgpt/service/common/vectorDB/controller';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
@@ -64,18 +63,11 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
             collectionId: String(item.collectionId)
           });
 
-          await Promise.all([
-            getFullTextStore().deleteByCollectionIds({
-              teamId: String(item.teamId),
-              datasetIds: [String(item.datasetId)],
-              collectionIds: [String(item.collectionId)]
-            }),
-            deleteDatasetDataVector({
-              teamId: item.teamId,
-              datasetIds: [item.datasetId],
-              collectionIds: [item.collectionId]
-            })
-          ]);
+          await deleteDatasetDataVector({
+            teamId: item.teamId,
+            datasetIds: [item.datasetId],
+            collectionIds: [item.collectionId]
+          });
 
           await MongoDatasetData.deleteMany({
             teamId: item.teamId,

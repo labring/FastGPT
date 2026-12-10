@@ -1,5 +1,4 @@
 import z from 'zod';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetVectorSearchDataSchema } from '@fastgpt/global/core/dataset/vectorData/type';
 import {
   HNSW_EF_SEARCH_MIN,
@@ -175,31 +174,4 @@ export type FullTextSearchItem = {
   dataId: string; // dataset_datas._id，原生全文命中按有效向量引用反查为业务 ID
   collectionId: string;
   score: number;
-};
-
-export type FullTextWriteProps = {
-  dataId: string;
-  teamId: string;
-  datasetId: string;
-  collectionId: string;
-  fullText: string;
-};
-
-/**
- * 旧 Mongo 全文集合（dataset_data_texts）兼容存储接口。
- * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
- * 原生全文检索统一经 VectorControllerType.fullTextRecall -> searchVectorFullTextDocs 执行，不经过本接口。
- */
-export type FullTextStore = {
-  search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;
-  write(props: FullTextWriteProps[], tx?: DbSession): Promise<void>;
-  deleteByDataId(dataId: string, tx?: DbSession): Promise<void>;
-  deleteByDatasetIds(
-    props: { teamId: string; datasetIds: string[] },
-    tx?: DbSession
-  ): Promise<void>;
-  deleteByCollectionIds(
-    props: { teamId: string; datasetIds: string[]; collectionIds: string[] },
-    tx?: DbSession
-  ): Promise<void>;
 };

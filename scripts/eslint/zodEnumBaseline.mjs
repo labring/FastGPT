@@ -18,7 +18,6 @@ export const legacyZodEnumFiles = [
   'packages/dal/db/repos/datasetQaTraining/repo.type.ts',
   'packages/dal/db/repos/datasetTrainingError/repo.type.ts',
   'packages/dal/db/repos/evalItem/repo.type.ts',
-  'packages/dal/db/repos/fullTextMigrationLog/repo.type.ts',
   'packages/dal/db/repos/groupMember/repo.type.ts',
   'packages/dal/db/repos/opsPerfBucket/mongo/repo.ts',
   'packages/dal/db/repos/opsPerfBucket/repo.type.ts',

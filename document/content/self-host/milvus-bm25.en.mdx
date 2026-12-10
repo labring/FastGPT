@@ -3,11 +3,19 @@ title: 'Milvus BM25 Full-Text Search Configuration and Migration'
 description: 'Upgrade Milvus to 2.5.16+ and enable FastGPT BM25 full-text search'
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 ## Background
 
-This guide applies to deployments using Milvus that are upgrading from a version earlier than FastGPT V4.16.2 to V4.16.2 or later. FastGPT full-text search defaults to MongoDB `$text`; when **Milvus is used as the vector store**, starting with V4.16.2 full-text search automatically switches to Milvus BM25 (single `modeldata_v2` table, vector + full-text in one collection) and stops writing the MongoDB full-text table. This requires Milvus **≥ 2.5.16**; below 2.5.16 FastGPT fails to start with an explicit error.
+<Alert icon="💡" context="info">
 
-> The full-text backend follows the actual vector store: Milvus → BM25; other vector stores (PG / OceanBase / SeekDB / openGauss) keep MongoDB `$text`. There is no separate full-text engine switch to configure.
+Later versions have removed the standalone `GET /api/admin/4162/milvus` migration endpoint along with the legacy full-text and migration-tracking collections (`dataset_data_texts`, `full_text_migration_logs`, and `full_text_migration_faileds`). If your Milvus deployment is still on a version earlier than `V4.16.2` and has not migrated `modeldata` to `modeldata_v2`, **you must first install and run a `V4.17.x` or `V4.18.x` image** (for example, `v4.18.1`) to complete this migration and run `?removeOld=1` cleanup before upgrading to the latest version.
+
+</Alert>
+
+This guide applies to deployments using Milvus that are upgrading from a version earlier than FastGPT `V4.16.2` to `V4.16.2` or later. When **Milvus is used as the vector store**, starting with `V4.16.2` full-text search automatically switches to Milvus BM25 (single `modeldata_v2` table, vector + full-text in one collection) and stops writing the legacy MongoDB full-text table. This requires Milvus **≥ 2.5.16**; below 2.5.16 FastGPT fails to start with an explicit error.
+
+> The full-text backend follows the actual vector store: Milvus uses BM25, and starting in V4.18.0 all vector stores use native full-text search (during 4.16.2–4.17.x, other vector stores used `dataset_data_texts` MongoDB `$text`). There is no separate full-text engine switch to configure.
 
 ## Configuration and Migration
 
@@ -73,7 +81,7 @@ The migration iterates Milvus `modeldata` vector rows, looks up the original tex
 
 After migration, the old `modeldata` table is **never auto-deleted**. Once the admin confirms the migration is correct, delete it explicitly:
 
-- Via the migration API (drop after validation + clear the MongoDB legacy full-text table):
+- Via the migration API (available in `4.17.x` / `4.18.x` images; drops `modeldata` after validation and clears the legacy MongoDB `dataset_data_texts` table):
 
   ```bash
   curl 'http://host/api/admin/4162/milvus?removeOld=1' \
