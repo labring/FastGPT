@@ -209,9 +209,11 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
       tmbId: new Types.ObjectId(tmbId),
       sourceType: null,
       sourceId: new Types.ObjectId(sourceId),
+      source: ['api'],
       hasBeenRead: null
     });
     expect(initMissingRead.sourceType).toBe(ChatSourceTypeEnum.app);
+    expect(Object.hasOwn(initMissingRead, 'source')).toBe(false);
     expect(Object.hasOwn(initMissingRead, 'hasBeenRead')).toBe(false);
 
     const missingTmbId = ChatInitDetailReadSchema.parse({
@@ -635,6 +637,57 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             sourceId: noTmbSourceId
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        // 历史非字符串 source: ['api'] 不得阻断初始化读取；旧版 source: 'test' 仍保留以供沙盒可用性识别
+        const legacySourceAppId = createEntityId();
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(legacySourceAppId),
+            chatId: 'array-source-chat',
+            source: ['api'],
+            title: '历史数组渠道标题',
+            variables: { region: 'hangzhou' },
+            welcomeText: '欢迎',
+            updateTime: now
+          }
+        });
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(legacySourceAppId),
+            chatId: 'legacy-test-source-chat',
+            source: ChatSourceEnum.test,
+            metadata: { appSandboxEnabled: true },
+            updateTime: now
+          }
+        });
+        const arraySourceInit = await repo.findInitDetailBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: legacySourceAppId,
+          chatId: 'array-source-chat'
+        });
+        expect(arraySourceInit).toMatchObject({
+          chatId: 'array-source-chat',
+          title: '历史数组渠道标题',
+          variables: { region: 'hangzhou' },
+          welcomeText: '欢迎'
+        });
+        expect(arraySourceInit?.source).toBeUndefined();
+        expect(Object.hasOwn(arraySourceInit ?? {}, 'source')).toBe(false);
+
+        const legacyTestInit = await repo.findInitDetailBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: legacySourceAppId,
+          chatId: 'legacy-test-source-chat'
+        });
+        expect(legacyTestInit?.source).toBe(ChatSourceEnum.test);
       });
 
       it('executes publishSource CAS, round lifecycle writes, feedback partial-index flags, and markAsRead updateTime semantics', async () => {
@@ -919,6 +972,44 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           before: new Date(now.getTime() + 1000)
         });
         expect(expired.some((item) => item.chatId === wbChatId)).toBe(true);
+
+        // chatId: '' 且缺少 tmbId/outLinkUid 的过期记录：清理需精确匹配并删除空串 chatId（空数组仍为 no-op）
+        const emptyIdTeam = createEntityId();
+        const emptyIdApp = createEntityId();
+        const pastTime = new Date(now.getTime() - HOUR_MS);
+        await ctx.insertRawRow({
+          table: ChatCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(emptyIdTeam),
+            appId: new Types.ObjectId(emptyIdApp),
+            chatId: '',
+            source: ChatSourceEnum.online,
+            updateTime: pastTime
+          }
+        });
+        expect(await repo.listExpiredForCleanup({ teamId: emptyIdTeam, before: now })).toEqual([
+          {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: emptyIdApp,
+            chatId: ''
+          }
+        ]);
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: emptyIdApp,
+            chatIds: []
+          })
+        ).toBe(0);
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: emptyIdApp,
+            chatIds: ['']
+          })
+        ).toBe(1);
+        expect(await repo.listExpiredForCleanup({ teamId: emptyIdTeam, before: now })).toEqual([]);
       });
 
       it('streams app logs with readReplica local readConcern and verifies index explain plans with zero COLLSCAN', async () => {

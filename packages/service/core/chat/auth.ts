@@ -51,7 +51,7 @@ type AuthChatTargetCrudResult = {
   userId?: string;
   teamId: string;
   tmbId: string;
-  uid: string;
+  uid?: string;
   chat?: ChatInitDetailDTO;
   /** 登录成员的访问范围；外链按已验证的 uid 和发布配置限制访问。 */
   scope?: ChatAccessScope;
@@ -225,8 +225,7 @@ export const authChatTargetCrud = async ({
 
   const uid = (() => {
     if (customUid !== undefined) return customUid;
-    if (sourceType === ChatSourceTypeEnum.app && chat)
-      return chat.outLinkUid ?? chat.tmbId ?? resource.tmbId;
+    if (sourceType === ChatSourceTypeEnum.app && chat) return chat.outLinkUid ?? chat.tmbId;
     if (sourceType === ChatSourceTypeEnum.chatAgentHelper && chat?.tmbId) return String(chat.tmbId);
     return resource.tmbId;
   })();

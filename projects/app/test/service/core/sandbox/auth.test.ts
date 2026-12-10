@@ -3,6 +3,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import {
   AGENT_SANDBOX_PROXY_HEADER,
@@ -139,5 +140,31 @@ describe('authSandboxSession', () => {
         chatId: 'chat-1'
       })
     );
+  });
+
+  it('rejects existing app chats with missing identity when authChatTargetCrud returns undefined uid', async () => {
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      uid: undefined,
+      isRoot: false,
+      canWrite: true,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      canDownloadSource: false
+    });
+
+    await expect(
+      authSandboxSession({
+        req: {} as any,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        chatId: 'legacy-chat'
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
   });
 });

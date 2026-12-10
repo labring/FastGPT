@@ -11,6 +11,7 @@ import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { getFakeUsers } from '@test/datas/users';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   countChatDocs,
@@ -26,6 +27,7 @@ import {
   extendChatPublishSources,
   updateChatPublishSource
 } from '@fastgpt/service/core/chat/publishSource/service';
+import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 
 const oid = () => new Types.ObjectId().toString();
@@ -490,5 +492,55 @@ describe('来源查询兼容的 Mongo 语义', () => {
     ).toEqual(['legacy-api', 'new-api']);
     expect(await countChatDocs(buildChatPublishSourceFilter())).toBe(records.length);
     expect(await countChatDocs(buildChatPublishSourceFilter([]))).toBe(0);
+  });
+
+  it('真库 authChatTargetCrud 读取历史 source: ["api"] 会话不抛错且保留标题与变量', async () => {
+    const { owner } = await getFakeUsers(1);
+    const shareId = `legacy-array-source-${oid()}`;
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        appId: scope.sourceId,
+        type: PublishChannelEnum.share,
+        shareId,
+        name: 'Legacy Array Source Share',
+        allowAnonymous: true
+      }
+    });
+    await insertRawChatDocs([
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(owner.teamId),
+        tmbId: new Types.ObjectId(owner.tmbId),
+        appId: new Types.ObjectId(scope.sourceId),
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: 'legacy-array-source-auth',
+        source: ['api'],
+        title: '历史数组渠道会话',
+        variables: { city: 'Hangzhou' },
+        outLinkUid: 'guest-array-source'
+      }
+    ]);
+
+    const authRes = await authChatTargetCrud({
+      req: { headers: {} } as any,
+      authToken: true,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: scope.sourceId,
+      chatId: 'legacy-array-source-auth',
+      outLinkAuthData: {
+        shareId,
+        outLinkUid: 'guest-array-source'
+      }
+    });
+
+    expect(authRes.uid).toBe('guest-array-source');
+    expect(authRes.chat).toMatchObject({
+      chatId: 'legacy-array-source-auth',
+      title: '历史数组渠道会话',
+      variables: { city: 'Hangzhou' }
+    });
+    expect(authRes.chat?.source).toBeUndefined();
   });
 });

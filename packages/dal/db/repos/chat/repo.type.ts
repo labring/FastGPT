@@ -10,6 +10,10 @@ import {
   ChatSourceReadSchema,
   ChatSourceWriteSchema
 } from '@fastgpt/global/core/chat/schema';
+import type {
+  AppChatLogSearchType,
+  getAppChatLogsBody
+} from '@fastgpt/global/openapi/core/app/log/api';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -33,26 +37,11 @@ export const ChatSourceTypeSchema = strictEnum(ChatSourceTypeEnum, {
   reason: '会话来源类型决定资源隔离域与索引前缀，读写边界不可静默降级'
 });
 
-/** 应用日志搜索类型严格枚举。 */
-export const ChatAppLogSearchTypeSchema = strictEnum(['title', 'chatId'] as const, {
-  reason: '应用日志搜索类型控制精确/模糊查询语义，不可静默降级'
-});
-export type ChatAppLogSearchType = z.infer<typeof ChatAppLogSearchTypeSchema>;
-
-/** 应用日志反馈筛选类型严格枚举。 */
-export const ChatAppLogFeedbackTypeSchema = strictEnum(
-  ['all', 'has_feedback', 'good', 'bad'] as const,
-  {
-    reason: '应用日志反馈筛选枚举控制查询条件，不可静默降级'
-  }
-);
-export type ChatAppLogFeedbackType = z.infer<typeof ChatAppLogFeedbackTypeSchema>;
-
-/** 应用日志错误筛选类型严格枚举。 */
-export const ChatAppLogErrorFilterSchema = strictEnum(['all', 'has_error'] as const, {
-  reason: '应用日志报错筛选枚举控制查询条件，不可静默降级'
-});
-export type ChatAppLogErrorFilter = z.infer<typeof ChatAppLogErrorFilterSchema>;
+/** 兼容历史非字符串 `source` 脏值（如 `['api']`），非字符串归一为 `undefined` 防阻断会话读取。 */
+const OptionalTolerantStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
 
 const PlainRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord, {
   message: 'Expected a plain object'
@@ -143,7 +132,8 @@ export const ChatInitDetailReadSchema = z
     sourceId: EntityIdSchema,
     outLinkUid: optionalNullToUndefined(z.string()),
     publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema),
-    source: optionalNullToUndefined(z.string()),
+    // sandbox/access.ts 通过 getChatPublishSourceType 读取旧版 source:'test'；非字符串脏值归一为 undefined。
+    source: OptionalTolerantStringSchema,
     title: optionalNullToUndefined(z.string()),
     customTitle: optionalNullToUndefined(z.string()),
     hasBeenRead: optionalNullToUndefined(z.boolean()),
@@ -242,7 +232,7 @@ export const ChatLogPushReadSchema = z
     title: optionalNullToUndefined(z.string()),
     tmbId: OptionalStringifiedIdSchema,
     outLinkUid: optionalNullToUndefined(z.string()),
-    source: optionalNullToUndefined(z.string()),
+    source: OptionalTolerantStringSchema,
     publishSource: optionalNullToUndefined(ChatRawPublishSourceReadSchema)
   })
   .transform(({ _id, chatId, ...rest }) => ({
@@ -425,10 +415,10 @@ export type ChatAppLogFilter = {
   tmbIds?: readonly string[];
   outLinkUids?: readonly string[];
   chatSearch?: string;
-  searchType?: ChatAppLogSearchType;
-  feedbackType?: ChatAppLogFeedbackType;
+  searchType?: AppChatLogSearchType;
+  feedbackType?: getAppChatLogsBody['feedbackType'];
   unreadOnly?: boolean;
-  errorFilter?: ChatAppLogErrorFilter;
+  errorFilter?: getAppChatLogsBody['errorFilter'];
   cursor?: {
     timestamp: number;
     id: string;

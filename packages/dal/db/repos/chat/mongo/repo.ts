@@ -716,7 +716,8 @@ export class MongoChatRepository
     }
 
     if (chatIds !== undefined) {
-      const uniqueChatIds = dedupeNonEmptyStrings(chatIds);
+      // 保留空字符串 chatId 的精确查询语义（与基线 `{ chatId: { $in: chatIds } }` 1:1 等价），仅空数组短路。
+      const uniqueChatIds = Array.from(new Set(chatIds));
       if (uniqueChatIds.length === 0) {
         return [];
       }
@@ -1397,8 +1398,14 @@ export class MongoChatRepository
       return this.deleteManyCount(baseFilter, txOpts);
     }
 
+    // 保留空字符串 chatId 的精确匹配，使 Pro 过期清理等调用方与基线 `{ chatId: { $in: batchChatIds } }` 等价，仅空数组返回 0。
+    const uniqueChatIds = Array.from(new Set(chatIds));
+    if (uniqueChatIds.length === 0) {
+      return 0;
+    }
+
     return this.deleteManyByInChunks({
-      values: dedupeNonEmptyStrings(chatIds),
+      values: uniqueChatIds,
       chunkSize: CHAT_CHUNK_SIZE,
       buildFilter: (chatIdFilter) => ({
         ...baseFilter,

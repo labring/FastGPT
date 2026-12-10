@@ -13,6 +13,7 @@ import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
+import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -932,11 +933,11 @@ describe('authChatTargetCrud resource context', () => {
     expect(authApp).not.toHaveBeenCalled();
   });
 
-  it('permits legacy chats missing tmbId for team-scoped access and falls back uid safely', async () => {
+  it('permits legacy chats missing tmbId and outLinkUid for team-scoped access while preserving undefined uid', async () => {
     vi.mocked(authApp).mockResolvedValueOnce({
       teamId: 'team-1',
       tmbId: 'member-1',
-      permission: new AppPermission({ isOwner: true })
+      permission: new AppPermission({ role: AppReadChatLogPerVal })
     } as any);
     chatRepoMocks.findInitDetailBySourceChatId.mockResolvedValueOnce({
       teamId: 'team-1'
@@ -946,7 +947,8 @@ describe('authChatTargetCrud resource context', () => {
       sourceType: ChatSourceTypeEnum.app,
       chatId: 'legacy-chat'
     });
-    expect(result.uid).toBe('member-1');
+    expect(result.uid).toBeUndefined();
+    expect(result.scope).toEqual({ teamId: 'team-1' });
   });
 
   it('rejects helper access without an authenticated user and empty resource targets', async () => {
