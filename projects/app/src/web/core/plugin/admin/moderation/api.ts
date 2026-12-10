@@ -1,17 +1,19 @@
-import type {
-  RestoreModerationPluginBodyType,
-  GetModerationPluginListQueryType,
-  GetModerationPluginListResponseType,
-  SaveModerationConfigBodyType,
-  SaveModerationConfigResponseType,
-  DeleteModerationPluginBodyType,
-  RawModerationCheckBodyType,
-  RawModerationCheckResponseType,
-  GetModerationPolicyResponseType,
-  UpdateModerationPolicyBodyType,
-  UpdateModerationPolicyResponseType,
-  GetModerationRecordsBodyType,
-  GetModerationRecordsResponseType
+import {
+  RawModerationCheckReadResponseSchema,
+  type RestoreModerationPluginBodyType,
+  type GetModerationPluginListQueryType,
+  type GetModerationPluginListResponseType,
+  type SaveModerationConfigBodyType,
+  type SaveModerationConfigResponseType,
+  type DeleteModerationPluginBodyType,
+  type RawModerationCheckBodyType,
+  type RawModerationCheckReadResponseType,
+  type RawModerationCheckResponseType,
+  type GetModerationPolicyResponseType,
+  type UpdateModerationPolicyBodyType,
+  type UpdateModerationPolicyResponseType,
+  type GetModerationRecordsBodyType,
+  type GetModerationRecordsResponseType
 } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
 import {
   ModerationActionReadSchema,
@@ -53,11 +55,13 @@ export const postAdminDeleteModerationPlugin = (data: DeleteModerationPluginBody
   POST<void>({ url: '/core/plugin/admin/moderation/delete', data });
 
 /** 测试调用审查插件 */
-export const postAdminCheckModeration = (data: RawModerationCheckBodyType) =>
+export const postAdminCheckModeration = (
+  data: RawModerationCheckBodyType
+): Promise<RawModerationCheckReadResponseType> =>
   POST<RawModerationCheckResponseType>({ url: '/core/plugin/admin/moderation/check', data }).then(
     (res) => ({
       ...res,
-      verdict: ModerationVerdictReadSchema.parse(res?.verdict)
+      verdict: RawModerationCheckReadResponseSchema.shape.verdict.parse(res?.verdict)
     })
   );
 

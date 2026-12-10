@@ -54,7 +54,12 @@ export const getOpenApiKeys = (params?: GetApiKeyListQueryType) => {
       ...rest,
       tags: tags && tags.length > 0 ? tags.join(',') : undefined
     }
-  });
+  }).then((res) =>
+    normalizeArrayResponse(res, (item) => ({
+      ...item,
+      tags: normalizeArrayResponse(item.tags, normalizeOpenApiTag)
+    }))
+  );
 };
 
 /**

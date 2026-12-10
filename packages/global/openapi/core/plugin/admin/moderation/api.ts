@@ -1,5 +1,5 @@
 import z from 'zod';
-import { ModerationCheckInputSchema, type ModerationResultType } from '@fastgpt-plugin/sdk-client';
+import { ModerationCheckInputSchema, ModerationResultSchema } from '@fastgpt-plugin/sdk-client';
 import { BoolSchema, IntSchema } from '../../../../../common/zod';
 import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import { ModerationStageEnum } from '../../../../../core/plugin/moderation/constants';
@@ -7,7 +7,7 @@ import {
   AdminModerationPluginItemSchema,
   type AdminModerationPluginItemType,
   ModerationRecordSchema,
-  type ModerationVerdictReadType,
+  ModerationVerdictReadSchema,
   ModerationVerdictValues,
   type SystemModerationPolicyReadType,
   type SystemModerationPolicyUpdateType
@@ -88,9 +88,14 @@ export const RawModerationCheckBodySchema = z.object({
 });
 export type RawModerationCheckBodyType = z.infer<typeof RawModerationCheckBodySchema>;
 
-export type RawModerationCheckResponseType = Omit<ModerationResultType, 'verdict'> & {
-  verdict: ModerationVerdictReadType;
-};
+export type RawModerationCheckResponseType = z.infer<typeof ModerationResultSchema>;
+/** 客户端读边界派生契约：由 SDK 严格响应 Schema 扩展宽松裁决枚举，兼容滚动升级期新裁决值。 */
+export const RawModerationCheckReadResponseSchema = ModerationResultSchema.extend({
+  verdict: ModerationVerdictReadSchema
+});
+export type RawModerationCheckReadResponseType = z.infer<
+  typeof RawModerationCheckReadResponseSchema
+>;
 
 /* ============================================================================
  * API: 删除（卸装）内容审查插件

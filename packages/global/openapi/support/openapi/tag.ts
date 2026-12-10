@@ -9,8 +9,6 @@ export const OpenApiTagTypeWriteSchema = strictEnum(OPEN_API_TAG_TYPES, {
   reason: '创建 API Key 标签写契约强校验，拒绝写入非法标签类型'
 });
 export const OpenApiTagTypeReadSchema = fallbackEnum(OPEN_API_TAG_TYPES);
-/** 兼容历史导出名；新代码优先显式使用 `OpenApiTagTypeReadSchema` / `OpenApiTagTypeWriteSchema`。 */
-export const OpenApiTagTypeSchema = OpenApiTagTypeReadSchema;
 
 export const OpenApiTagSchema = z.object({
   _id: ObjectIdSchema.meta({

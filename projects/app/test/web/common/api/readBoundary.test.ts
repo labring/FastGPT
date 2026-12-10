@@ -33,7 +33,7 @@ import {
   postAdminUpdateModerationPolicy
 } from '@/web/core/plugin/admin/moderation/api';
 import { getUserUsages } from '@/web/support/wallet/usage/api';
-import { createOpenApiTag, getOpenApiTags } from '@/web/support/openapi/api';
+import { createOpenApiTag, getOpenApiKeys, getOpenApiTags } from '@/web/support/openapi/api';
 
 describe('frontend HTTP read boundary helpers', () => {
   beforeEach(() => {
@@ -169,7 +169,7 @@ describe('frontend HTTP read boundary helpers', () => {
     expect(getUsageSourceLabel(undefined)).toBe('common:UnKnow');
   });
 
-  it('normalizes OpenAPI tag types to unknown for cross-version tags on list and create', async () => {
+  it('normalizes OpenAPI tag types to unknown for cross-version tags on list, create, and key list', async () => {
     mocks.GET.mockResolvedValueOnce([
       { _id: 't1', name: 'A', type: 'custom', order: 1 },
       { _id: 't2', name: 'B', type: 'managed', order: 2 }
@@ -180,6 +180,19 @@ describe('frontend HTTP read boundary helpers', () => {
     mocks.POST.mockResolvedValueOnce({ _id: 't3', name: 'C', type: 'future_tag_type', order: 0 });
     const created = await createOpenApiTag({ name: 'C' });
     expect(created.type).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.GET.mockResolvedValueOnce([
+      {
+        _id: 'k1',
+        name: 'Personal Key',
+        tags: [
+          { _id: 't1', name: 'A', type: 'custom', order: 1 },
+          { _id: 't2', name: 'B', type: 'managed', order: 2 }
+        ]
+      }
+    ]);
+    const keys = await getOpenApiKeys();
+    expect(keys[0].tags.map((tag) => tag.type)).toEqual(['custom', UNKNOWN_ENUM_VALUE]);
   });
 
   it('preserves default policy actions when server omits optional action fields', async () => {

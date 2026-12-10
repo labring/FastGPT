@@ -97,7 +97,6 @@ export const ModerationActionWriteSchema = strictEnum(ModerationActionEnum, {
 
 export const ModerationStageReadSchema = fallbackEnum(ModerationStageEnum);
 export const ModerationVerdictReadSchema = fallbackEnum(ModerationVerdictValues);
-export type ModerationVerdictReadType = z.infer<typeof ModerationVerdictReadSchema>;
 export const ModerationActionReadSchema = fallbackEnum(ModerationActionEnum);
 const ModerationRiskActionWriteSchema = strictEnum(ModerationRiskActionEnum, {
   reason: '全局内容审核策略写路径入参，非法疑似风险处理方式必须拒绝并返回 400'
