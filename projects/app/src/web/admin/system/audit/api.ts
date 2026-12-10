@@ -1,4 +1,5 @@
 import { POST } from '@/web/admin/common/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import type {
   AdminAuditFilterType,
@@ -19,18 +20,13 @@ export const getOperationLogs = async (
   });
 
   // 通用 HTTP 客户端直接返回 JSON 业务体，在前端读边界运行共享读契约防止滚动升级期未知事件/资源类型击穿页面。
-  return {
-    ...response,
-    list: Array.isArray(response?.list)
-      ? response.list.map((item) => {
-          const { resources: rawResources, ...rest } = item;
-          const resources = normalizeAuditListResources(rawResources);
-          return {
-            ...rest,
-            event: AdminAuditEventReadSchema.parse(item.event),
-            ...(resources !== undefined ? { resources } : {})
-          };
-        })
-      : []
-  };
+  return normalizeListResponse(response, (item) => {
+    const { resources: rawResources, ...rest } = item;
+    const resources = normalizeAuditListResources(rawResources);
+    return {
+      ...rest,
+      event: AdminAuditEventReadSchema.parse(item.event),
+      ...(resources !== undefined ? { resources } : {})
+    };
+  });
 };

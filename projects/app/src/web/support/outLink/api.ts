@@ -27,6 +27,7 @@ import type {
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
+import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 
 type OutLinkCreateRequestBodyType = z.input<typeof OutLinkCreateBodySchema>;
 type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
@@ -89,7 +90,7 @@ export async function getShareChatList(
     };
   };
 
-  return list.map((item) => {
+  return normalizeArrayResponse(list, (item) => {
     const type = PublishChannelReadSchema.parse(item.type);
     if (type === PublishChannelEnum.wechat) {
       return {

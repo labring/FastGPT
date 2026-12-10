@@ -1,4 +1,5 @@
 import { POST } from '@/web/admin/common/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import { InvoiceStatusReadSchema } from '@fastgpt/global/support/wallet/bill/invoice/type';
 import type {
   InvoiceListBodyType,
@@ -15,13 +16,10 @@ export const getInvoiceList = async (
       maxQuantity: 1
     }
   });
-  return {
-    ...response,
-    list: response.list.map((item) => ({
-      ...item,
-      status: InvoiceStatusReadSchema.parse(item.status)
-    }))
-  };
+  return normalizeListResponse(response, (item) => ({
+    ...item,
+    status: InvoiceStatusReadSchema.parse(item.status)
+  }));
 };
 
 export const finishInvoice = (data: FormData) =>

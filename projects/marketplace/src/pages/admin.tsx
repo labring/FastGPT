@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GetServerSidePropsContext } from 'next';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
   Box,
   Button,
@@ -61,6 +61,7 @@ import {
   buildAdminPluginDetailTarget,
   extractLocalizedText,
   formatNumber,
+  getAdminPluginTypeTagMeta,
   getSearchableText,
   isActionableAdminPluginType,
   isSortOption,
@@ -124,7 +125,7 @@ const KpiCard = ({
 );
 
 const MarketplaceAdminPage = () => {
-  const { t, i18n } = useTranslation();
+  const { t, i18n } = useSafeTranslation();
   const router = useRouter();
   const basePath = router.basePath || '';
   const { toast } = useToast();
@@ -1332,22 +1333,14 @@ const MarketplaceAdminPage = () => {
                           </Td>
 
                           <Td py={3} whiteSpace={'nowrap'}>
-                            <MyTag
-                              colorSchema={
-                                item.type === 'moderation'
-                                  ? 'purple'
-                                  : item.type === 'tool'
-                                    ? 'blue'
-                                    : 'gray'
-                              }
-                              type={'borderFill'}
-                            >
-                              {item.type === 'moderation'
-                                ? t('marketplace:tab_moderation')
-                                : item.type === 'tool'
-                                  ? t('marketplace:tab_system_tool')
-                                  : t('common:UnKnow')}
-                            </MyTag>
+                            {(() => {
+                              const typeTag = getAdminPluginTypeTagMeta(item.type);
+                              return (
+                                <MyTag colorSchema={typeTag.colorSchema} type={'borderFill'}>
+                                  {t(typeTag.labelKey)}
+                                </MyTag>
+                              );
+                            })()}
                           </Td>
 
                           <Td py={3} whiteSpace={'nowrap'}>

@@ -12,6 +12,7 @@ import {
   extractJsonSchemaFields,
   extractLocalizedText,
   formatNumber,
+  getAdminPluginTypeTagMeta,
   getSafeHttpUrl,
   hasMeaningfulSchema,
   isActionableAdminPluginType,
@@ -441,6 +442,18 @@ describe('admin web helpers', () => {
     expect(isActionableAdminPluginType('tool')).toBe(true);
     expect(isActionableAdminPluginType('moderation')).toBe(true);
     expect(isActionableAdminPluginType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(getAdminPluginTypeTagMeta('moderation')).toEqual({
+      colorSchema: 'purple',
+      labelKey: 'marketplace:tab_moderation'
+    });
+    expect(getAdminPluginTypeTagMeta('tool')).toEqual({
+      colorSchema: 'blue',
+      labelKey: 'marketplace:tab_system_tool'
+    });
+    expect(getAdminPluginTypeTagMeta(UNKNOWN_ENUM_VALUE)).toEqual({
+      colorSchema: 'gray',
+      labelKey: 'common:UnKnow'
+    });
 
     const data = createListFixture();
     const unknownItem = {

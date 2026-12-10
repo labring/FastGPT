@@ -229,29 +229,28 @@ describe('team audit date contracts', () => {
     });
   });
 
-  it('filters unrecognized team event filter items without crashing or widening to all records', () => {
+  it('rejects unrecognized team event filter items strictly to align with admin audit filters', () => {
     expect(
-      AuditListBodySchema.parse({
+      AuditListBodySchema.safeParse({
         ...filters,
         events: [AuditEventEnum.LOGIN, 'FUTURE_TEAM_EVENT']
-      }).events
-    ).toEqual([AuditEventEnum.LOGIN]);
+      }).success
+    ).toBe(false);
 
-    // 全部未知事件时返回空数组而非 undefined，避免把精确筛选误放宽为查询全部团队日志。
     expect(
-      AuditListBodySchema.parse({
+      AuditListBodySchema.safeParse({
         ...filters,
         events: ['FUTURE_TEAM_EVENT']
-      }).events
-    ).toEqual([]);
+      }).success
+    ).toBe(false);
 
     expect(
-      AuditExportBodySchema.parse({
+      AuditExportBodySchema.safeParse({
         ...filters,
         locale: 'zh-CN',
         events: ['FUTURE_TEAM_EVENT']
-      }).events
-    ).toEqual([]);
+      }).success
+    ).toBe(false);
 
     expect(AuditListBodySchema.safeParse({ ...filters, events: 'LOGIN' }).success).toBe(false);
   });

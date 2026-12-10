@@ -1,4 +1,5 @@
 import { GET, POST } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
 import { InvoiceStatusReadSchema } from '@fastgpt/global/support/wallet/bill/invoice/type';
 import { BillTypeReadSchema, type InvoiceType } from '@fastgpt/global/support/wallet/bill/type';
 import type { PaginationProps } from '@fastgpt/global/openapi/api';
@@ -14,7 +15,7 @@ export const getInvoiceBillsList = async (): Promise<UnInvoiceListResponseType> 
   const response = await GET<UnInvoiceListResponseType>({
     url: `/proApi/support/wallet/bill/invoice/unInvoiceList`
   });
-  return response.map((item) => ({
+  return normalizeArrayResponse(response, (item) => ({
     ...item,
     type: BillTypeReadSchema.parse(item.type)
   }));
@@ -30,11 +31,8 @@ export const getInvoiceRecords = async (
     url: `/proApi/support/wallet/bill/invoice/records`,
     data
   });
-  return {
-    ...response,
-    list: response.list.map((item) => ({
-      ...item,
-      status: InvoiceStatusReadSchema.parse(item.status)
-    }))
-  };
+  return normalizeListResponse(response, (item) => ({
+    ...item,
+    status: InvoiceStatusReadSchema.parse(item.status)
+  }));
 };

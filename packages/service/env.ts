@@ -4,8 +4,8 @@ import { isPhaseProductionBuild } from '@fastgpt/global/common/system/constants'
 import { BoolSchema, IntSchema, NumSchema, UrlSchema } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { StorageVendorSchema } from '@fastgpt/global/common/system/config/schemas/storage';
+import { LogLevelSchema, StorageCosProtocolSchema } from '@fastgpt/global/common/system/env';
 import { getRuntimeEnv, validateS3Env, validateAgentUsersEnv, validateDbEnv } from './env.util';
-import { LogLevelSchema, StorageCosProtocolSchema } from './env.const';
 
 const OptionalTrimmedStringSchema = z
   .string()
