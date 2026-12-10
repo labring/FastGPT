@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const deleteMocks = vi.hoisted(() => ({
@@ -228,6 +229,28 @@ describe('/api/admin/pkg/delete', () => {
     expect(res.body).toEqual({
       code: 405,
       message: 'Method not allowed'
+    });
+  });
+
+  it('rejects unknown plugin type with 400 without deleting packages', async () => {
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/delete');
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/admin/pkg/delete',
+      headers: { authorization: 'Bearer marketplace-token' },
+      body: {
+        pluginId: 'future-a',
+        version: '1.0.0',
+        type: 'unknown'
+      }
+    });
+    await handler(req, res);
+
+    expect(deleteMocks.deleteMarketplacePkg).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith({
+      code: 400,
+      message: 'Invalid request body'
     });
   });
 });

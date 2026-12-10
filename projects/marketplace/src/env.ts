@@ -1,11 +1,18 @@
 import { createEnv } from '@t3-oss/env-core';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { isHttpUrl } from '@fastgpt/global/common/string/url';
 
-const LogLevelSchema = z.enum(['trace', 'debug', 'info', 'warning', 'error', 'fatal']);
-const StorageVendorSchema = z.enum(['minio', 'aws-s3', 'r2', 'cos', 'oss']);
-const StorageCosProtocolSchema = z.enum(['https:', 'http:']);
+const LogLevelSchema = strictEnum(['trace', 'debug', 'info', 'warning', 'error', 'fatal'], {
+  reason: '启动期日志级别环境变量强校验，配置错误需立即失败'
+});
+const StorageVendorSchema = strictEnum(['minio', 'aws-s3', 'r2', 'cos', 'oss'], {
+  reason: '启动期对象存储供应商环境变量强校验，配置错误需立即失败'
+});
+const StorageCosProtocolSchema = strictEnum(['https:', 'http:'], {
+  reason: '启动期 COS 协议环境变量强校验，配置错误需立即失败'
+});
 // 将仅包含空白字符的令牌环境变量归一为 undefined，确保 AUTH_TOKEN / COMMUNITY_AUTH_TOKEN 严格 fail-closed。
 const OptionalTokenSchema = z
   .string()
@@ -14,7 +21,9 @@ const OptionalTokenSchema = z
 
 export const marketplaceEnv = createEnv({
   server: {
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    NODE_ENV: strictEnum(['development', 'test', 'production'], {
+      reason: '启动期运行环境标识强校验'
+    }).default('development'),
     NEXT_RUNTIME: z.string().optional(),
 
     AUTH_TOKEN: OptionalTokenSchema,

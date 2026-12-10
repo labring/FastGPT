@@ -28,7 +28,11 @@ function createMockContainer(isInteractive = false): CliContainer {
         config: { schemaVersion: 1, currentProfile: 'default', profiles: {} },
         warnings: []
       }),
-      write: async () => '/tmp/config.json'
+      write: async () => '/tmp/config.json',
+      setCurrentProfile: async () => '/tmp/config.json',
+      patchProfile: async () => '/tmp/config.json',
+      replaceProfile: async () => '/tmp/config.json',
+      deleteProfile: async () => '/tmp/config.json'
     },
     secretStore: {
       getBackendName: async () => 'file',

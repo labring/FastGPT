@@ -23,7 +23,7 @@ import {
   resolveServerAssetUrl
 } from '../../shared/url';
 import { resolveEffectiveAuth, type ResolvedAuthContext } from './auth-resolver';
-import { buildProfileFromProbe, upsertProfileInConfig } from './profile-mapper';
+import { buildProfileFromProbe, buildProfilePatchFromProbe } from './profile-mapper';
 import { runWhoamiProbeChain, type WhoamiProbeHandler } from './probe/probe-chain';
 import type { LoginInputOptions, LoginMethod, LoginStrategy } from './strategies/login-strategy';
 
@@ -246,7 +246,7 @@ export function createAuthService({
         auth
       });
 
-      const { backend, nextProfile, nextConfig } = await withCredentialLock({
+      const { backend, nextProfile, currentProfile } = await withCredentialLock({
         configDir: configRepo.getConfigDir(),
         fn: async (assertValid) => {
           const latest = (await configRepo.read()).config;
@@ -263,15 +263,18 @@ export function createAuthService({
             probe,
             storageMode: backend
           });
-          const nextConfig = upsertProfileInConfig({
-            config: latest,
+          const setAsCurrent = input.noSwitch !== true;
+          assertValid();
+          await configRepo.replaceProfile({
             profileName,
             profile: nextProfile,
-            setAsCurrent: input.noSwitch !== true
+            setAsCurrent
           });
-          assertValid();
-          await configRepo.write(nextConfig);
-          return { backend, nextProfile, nextConfig };
+          return {
+            backend,
+            nextProfile,
+            currentProfile: setAsCurrent ? profileName : latest.currentProfile
+          };
         }
       });
 
@@ -280,7 +283,7 @@ export function createAuthService({
         message: `Authenticated profile "${profileName}" (${auth.authType}${nextProfile.apiKeyType ? `:${nextProfile.apiKeyType}` : ''}).`,
         data: {
           profile: profileName,
-          currentProfile: nextConfig.currentProfile,
+          currentProfile,
           baseUrl: nextProfile.baseUrl,
           authType: nextProfile.authType,
           ...(nextProfile.apiKeyType ? { apiKeyType: nextProfile.apiKeyType } : {}),
@@ -346,34 +349,19 @@ export function createAuthService({
           await secretStore.deleteSecret(profileName);
 
           if (profile) {
-            const nextConfig = (() => {
-              if (purge) {
-                const remaining = { ...config.profiles };
-                delete remaining[profileName];
-                const fallbackCurrent =
-                  config.currentProfile === profileName
-                    ? (Object.keys(remaining)[0] ?? DEFAULT_PROFILE_NAME)
-                    : config.currentProfile;
-                return {
-                  ...config,
-                  currentProfile: fallbackCurrent,
-                  profiles: remaining
-                };
-              }
-              return {
-                ...config,
-                profiles: {
-                  ...config.profiles,
-                  [profileName]: {
-                    baseUrl: profile.baseUrl,
-                    ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
-                    updatedAt: Date.now()
-                  }
-                }
-              };
-            })();
             assertValid();
-            await configRepo.write(nextConfig);
+            if (purge) {
+              await configRepo.deleteProfile({ profileName });
+            } else {
+              await configRepo.replaceProfile({
+                profileName,
+                profile: {
+                  baseUrl: profile.baseUrl,
+                  ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
+                  updatedAt: Date.now()
+                }
+              });
+            }
           }
 
           return {
@@ -430,28 +418,15 @@ export function createAuthService({
             // 普通刷新可更新 Token 摘要；切团队 / 新登录后的旧探测结果不能覆盖缓存。
             if (!isSameSessionContext(credential.secret, current.secret)) return;
             const lifecycle = 'session' in current ? current.session : undefined;
-            const storageMode = profile.storageMode ?? (await secretStore.getBackendName());
-            const refreshed = buildProfileFromProbe({
-              existing: profile,
-              baseUrl: profile.baseUrl,
-              allowInsecureHttp: resolved.allowInsecureHttp,
-              secret: current.secret,
-              probe,
-              storageMode
-            });
             assertValid();
-            await configRepo.write(
-              upsertProfileInConfig({
-                config,
-                profileName: resolved.profileName,
-                profile: {
-                  ...refreshed,
-                  ...(lifecycle ? { sessionExpiresAt: lifecycle.refreshExpiresAt } : {}),
-                  refreshRetryAt: profile.refreshRetryAt
-                },
-                setAsCurrent: false
+            await configRepo.patchProfile({
+              profileName: resolved.profileName,
+              patch: buildProfilePatchFromProbe({
+                secret: current.secret,
+                probe,
+                sessionExpiresAt: lifecycle?.refreshExpiresAt
               })
-            );
+            });
           }
         });
       }
@@ -628,32 +603,26 @@ export function createAuthService({
           session: pair.session
         };
 
-        let clearedConfig: Awaited<ReturnType<ConfigRepository['read']>>['config'] | undefined;
         let storageMode = resolved.profile?.storageMode;
         if (initialAuth.source === 'profile') {
-          const { config } = await configRepo.read();
-          const profile = config.profiles[resolved.profileName];
           assertValid();
           const saved = await secretStore.setSecret(
             resolved.profileName,
             encodeSessionCredential(nextAuth)
           );
           storageMode = saved.backend;
-          clearedConfig = upsertProfileInConfig({
-            config,
+          assertValid();
+          await configRepo.patchProfile({
             profileName: resolved.profileName,
-            profile: {
-              ...profile,
+            patch: {
               team: undefined,
               maskedSecret: maskSecret(nextAuth.secret),
               sessionExpiresAt: nextAuth.session.refreshExpiresAt,
               refreshRetryAt: undefined,
+              storageMode,
               updatedAt: Date.now()
-            },
-            setAsCurrent: false
+            }
           });
-          assertValid();
-          await configRepo.write(clearedConfig);
         }
 
         const probe = await runWhoamiProbeChain({
@@ -662,24 +631,16 @@ export function createAuthService({
           auth: nextAuth
         });
 
-        if (initialAuth.source === 'profile' && clearedConfig && storageMode) {
-          const profile = clearedConfig.profiles[resolved.profileName];
+        if (initialAuth.source === 'profile') {
           assertValid();
-          await configRepo.write(
-            upsertProfileInConfig({
-              config: clearedConfig,
-              profileName: resolved.profileName,
-              profile: buildProfileFromProbe({
-                existing: profile,
-                baseUrl: profile.baseUrl,
-                allowInsecureHttp: resolved.allowInsecureHttp,
-                secret: nextAuth.secret,
-                probe,
-                storageMode
-              }),
-              setAsCurrent: false
+          await configRepo.patchProfile({
+            profileName: resolved.profileName,
+            patch: buildProfilePatchFromProbe({
+              secret: nextAuth.secret,
+              probe,
+              sessionExpiresAt: nextAuth.session.refreshExpiresAt
             })
-          );
+          });
         }
 
         return {

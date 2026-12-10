@@ -1,11 +1,9 @@
-import { MongoDownloadCount } from '../mongo/models/download';
-import type { pluginTypeEnum } from '../mongo/models/download';
-import type z from 'zod';
-import type {
-  AdminDownloadDailyPoint,
-  AdminPluginDownloadsDetail,
-  AdminPluginType
-} from '@/global/admin/type';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
+import { MongoDownloadCount, type MongoPluginSchemaType } from '../mongo/models/download';
+import type { AdminDownloadDailyPoint, AdminPluginDownloadsDetail } from '@/global/admin/type';
 import { getPluginDownloadStatKey } from '@/global/admin/utils';
 import { getLogger, LogCategories } from '../logger';
 
@@ -18,7 +16,7 @@ declare global {
   var __downloadCache:
     | Array<{
         toolId: string;
-        type: z.infer<typeof pluginTypeEnum>;
+        type: MongoPluginSchemaType['type'];
         hour: Date;
       }>
     | undefined;
@@ -103,7 +101,7 @@ const getHourStart = (date: Date = new Date()): Date => {
 // Increase download count (with cache)
 export const increaseDownloadCount = async (
   toolId: string,
-  type: z.infer<typeof pluginTypeEnum>
+  type: MongoPluginSchemaType['type']
 ) => {
   const hour = getHourStart();
 
@@ -145,7 +143,6 @@ export const getDownloadCounts = async () => {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const SUPPORTED_PLUGIN_TYPES: readonly AdminPluginType[] = ['tool', 'moderation'];
 
 const getUtcDayStart = (date: Date) =>
   new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
@@ -171,7 +168,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
 const buildAdminValidRecordMatch = () => ({
   toolId: { $type: 'string', $regex: '^[^/]' },
   $or: [
-    { type: { $in: [...SUPPORTED_PLUGIN_TYPES] } },
+    { type: { $in: [...MARKETPLACE_PLUGIN_TYPES] } },
     { type: { $exists: false } },
     { type: null }
   ]
@@ -183,7 +180,7 @@ const buildPluginRecordMatch = ({
   type
 }: {
   pluginId: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
 }) => {
   const toolIdMatch = { $regex: `^${escapeRegExp(pluginId)}(?:/|$)` };
   return type === 'tool'
@@ -287,7 +284,7 @@ export const getAdminDownloadStats = async ({
 
   const [perPluginRows, dailyCountMap] = await Promise.all([
     MongoDownloadCount.aggregate<{
-      _id: { type: AdminPluginType; toolId: string };
+      _id: { type: MarketplacePluginType; toolId: string };
       total: number;
       last7d: number;
       last30d: number;
@@ -363,7 +360,7 @@ export const getPluginDownloadStats = async ({
   now = new Date()
 }: {
   pluginId: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   days?: number;
   now?: Date;
 }): Promise<AdminPluginDownloadsDetail> => {

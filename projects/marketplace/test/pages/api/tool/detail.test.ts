@@ -89,7 +89,7 @@ vi.mock('@/service/s3', () => ({
 
 const versions = ['1.2.0', '1.10.0', '1.6.0'];
 
-const requestRoute = async (query: GetMarketplaceToolDetailQueryType, method = 'GET') => {
+const requestRoute = async (query: Record<string, string | undefined>, method = 'GET') => {
   const { default: handler } = await import('@/pages/api/tool/detail');
   let fixtureError: unknown;
   const server = createServer((req, res) => {
@@ -298,5 +298,13 @@ describe('/api/tool/detail', () => {
         tools: [{ toolId: 'mod-a', type: 'moderation', version: '1.10.0', isLatestVersion: true }]
       }
     });
+  });
+
+  it('rejects explicit invalid type with 400 instead of silently falling back to another type', async () => {
+    const response = await requestRoute({ toolId: 'tool-a', type: 'invalid-type' });
+    expect(response.status).toBe(400);
+    expect(modelMocks.find).not.toHaveBeenCalled();
+    expect(s3Mocks.downloadBufferFromS3).not.toHaveBeenCalled();
+    expect(downloadMocks.getDownloadCounts).not.toHaveBeenCalled();
   });
 });

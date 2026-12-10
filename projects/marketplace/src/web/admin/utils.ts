@@ -1,13 +1,68 @@
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type {
+  MarketplacePluginType,
+  MarketplacePluginTypeRead
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import {
   MarketplaceCommunitySource,
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import type {
   AdminPluginDetailResponse,
-  AdminPluginType,
+  AdminPluginListItem,
   AdminPluginsListResponse
 } from '@/global/admin/type';
 import { isPlainRecord, parseStringArray } from '@/global/admin/utils';
+import type { DeleteVersionTarget } from './DeleteVersionModal';
+
+/** 判断管理台插件类型是否受当前版本支持；未识别类型（'unknown'）不得触发详情或删除操作。 */
+export const isActionableAdminPluginType = (
+  type: MarketplacePluginTypeRead
+): type is MarketplacePluginType => type !== UNKNOWN_ENUM_VALUE;
+
+/** 从列表条目构造详情选中目标；未知类型返回 null，阻断以错误类型查询详情。 */
+export const buildAdminPluginDetailTarget = ({
+  item,
+  version
+}: {
+  item: Pick<AdminPluginListItem, 'pluginId' | 'type' | 'latestVersion'>;
+  version?: string;
+}): { pluginId: string; type: MarketplacePluginType; version: string } | null => {
+  if (!isActionableAdminPluginType(item.type)) {
+    return null;
+  }
+
+  return {
+    pluginId: item.pluginId,
+    type: item.type,
+    version: version ?? item.latestVersion
+  };
+};
+
+/** 从列表条目构造删除最新版本目标；未知类型返回 null，阻断误删错误插件类型。 */
+export const buildAdminLatestDeleteTarget = ({
+  item,
+  pluginName
+}: {
+  item: AdminPluginListItem;
+  pluginName: string;
+}): DeleteVersionTarget | null => {
+  if (!isActionableAdminPluginType(item.type)) {
+    return null;
+  }
+
+  const latestVersionMeta = item.versions[0];
+  return {
+    pluginId: item.pluginId,
+    pluginName,
+    version: latestVersionMeta?.version ?? item.latestVersion,
+    source: latestVersionMeta?.source ?? item.source,
+    type: item.type,
+    etag: latestVersionMeta?.etag ?? item.etag,
+    totalVersions: item.versionCount,
+    isLatest: true
+  };
+};
 
 export type SortOption = 'downloads' | 'downloads7d' | 'updated' | 'versions' | 'pluginId';
 
@@ -234,7 +289,7 @@ export const getSearchableText = (value: unknown): string => {
 
 export type DeletedVersionRef = {
   pluginId: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   version: string;
   source: string;
 };
@@ -331,7 +386,7 @@ export const reconcilePluginsListAfterDelete = ({
   for (const item of nextList) {
     if (item.type === 'moderation') {
       moderationCount += 1;
-    } else {
+    } else if (item.type === 'tool') {
       toolCount += 1;
     }
     totalVersions += item.versions.length;

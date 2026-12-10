@@ -1,5 +1,6 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
+import type { NextApiResponse } from 'next';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.API);
@@ -42,6 +43,16 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
         });
       }
     } catch (error) {
+      if (getZodParseErrorInputSource(error)) {
+        if (!res.writableFinished) {
+          res.status(400).json({
+            code: 400,
+            message: error instanceof Error ? error.message : 'Invalid request parameters'
+          });
+        }
+        return;
+      }
+
       logger.error('Marketplace API Error', { error });
 
       if (!res.writableFinished) {

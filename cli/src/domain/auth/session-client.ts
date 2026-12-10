@@ -142,12 +142,9 @@ export const prepareLockedProfileAuth = async ({
     refreshFailure = error;
     // 锁内持久化短退避，避免多个 CLI 进程在故障期间依次重打刷新接口。
     assertValid();
-    await configRepo.write({
-      ...config,
-      profiles: {
-        ...config.profiles,
-        [profileName]: { ...profile, refreshRetryAt: Date.now() + 3000 }
-      }
+    await configRepo.patchProfile({
+      profileName,
+      patch: { refreshRetryAt: Date.now() + 3000 }
     });
     return undefined;
   });
@@ -156,17 +153,13 @@ export const prepareLockedProfileAuth = async ({
   assertValid();
   await secretStore.setSecret(profileName, encoded);
   assertValid();
-  await configRepo.write({
-    ...config,
-    profiles: {
-      ...config.profiles,
-      [profileName]: {
-        ...profile,
-        maskedSecret: maskSecret(next.secret),
-        sessionExpiresAt: next.session!.refreshExpiresAt,
-        refreshRetryAt: undefined,
-        updatedAt: Date.now()
-      }
+  await configRepo.patchProfile({
+    profileName,
+    patch: {
+      maskedSecret: maskSecret(next.secret),
+      sessionExpiresAt: next.session!.refreshExpiresAt,
+      refreshRetryAt: undefined,
+      updatedAt: Date.now()
     }
   });
   return { auth: decodeSessionCredential(encoded) };

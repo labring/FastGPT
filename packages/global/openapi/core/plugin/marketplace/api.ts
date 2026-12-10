@@ -1,20 +1,29 @@
 import z from 'zod';
 import { IntSchema } from '../../../../common/zod';
+import { optionalFallbackEnum } from '../../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import { PluginTextSchema, PluginToolTagSchema } from '../../../../core/plugin/type';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  MarketplacePluginTypeReadSchema,
+  MarketplacePluginTypeStrictSchema
+} from '../../../../core/plugin/marketplace/type';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { PluginPermissionListSchema } from '../../../../sdk/fastgpt-plugin';
 
 export const MarketplaceOfficialSource = 'official';
 export const MarketplaceCommunitySource = 'community';
 export const MarketplacePkgSourceSchema = z.string().trim().min(1);
-export const MarketplaceSourceFilterSchema = z
-  .enum([MarketplaceOfficialSource, MarketplaceCommunitySource])
-  .meta({
-    example: MarketplaceOfficialSource,
-    description: '插件市场来源筛选条件'
-  });
-export type MarketplaceSourceFilterType = z.infer<typeof MarketplaceSourceFilterSchema>;
+export const MarketplaceSourceFilterSchema = optionalFallbackEnum([
+  MarketplaceOfficialSource,
+  MarketplaceCommunitySource
+]).meta({
+  example: MarketplaceOfficialSource,
+  description: '插件市场来源筛选条件'
+});
+export type MarketplaceSourceFilterType = NonNullable<
+  z.infer<typeof MarketplaceSourceFilterSchema>
+>;
 
 export const MarketplaceToolChildSchema = z.object({
   id: z.string().meta({ example: 'search', description: '子工具 ID' }),
@@ -50,7 +59,11 @@ export const MarketplaceToolDetailChildSchema = MarketplaceToolChildSchema.exten
 export type MarketplaceToolDetailChildType = z.infer<typeof MarketplaceToolDetailChildSchema>;
 
 export const MarketplaceToolBaseSchema = z.object({
-  type: z.enum(['tool', 'moderation']).meta({ example: 'tool', description: '插件类型' }),
+  // 旧版市场响应可能省略 type（默认按 'tool' 兼容）；显式返回未知类型（如 'future'）时经共享读 Schema 降级为 'unknown'。
+  type: MarketplacePluginTypeReadSchema.default('tool').meta({
+    example: 'tool',
+    description: '插件类型'
+  }),
   id: z.string().meta({ example: 'fastgpt-web-search', description: '市场工具记录 ID' }),
   toolId: z.string().meta({ example: 'fastgpt-web-search', description: '市场工具 ID' }),
   pluginId: z.string().meta({ example: 'fastgpt-web-search', description: '插件 ID' }),
@@ -186,7 +199,7 @@ export const MarketplaceToolDetailSchema = z.object({
  * ============================================================================ */
 
 export const GetMarketplaceToolsBodySchema = createPaginationSchema({
-  type: z.enum(['tool', 'moderation']).optional().meta({
+  type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
     description: '插件类型：系统工具 (tool) 或内容审核 (moderation)'
   }),
@@ -201,7 +214,7 @@ export const GetMarketplaceToolsBodySchema = createPaginationSchema({
       example: ['search'],
       description: '工具标签 ID 列表，命中任一标签即可'
     }),
-  source: MarketplaceSourceFilterSchema.optional()
+  source: MarketplaceSourceFilterSchema
 });
 export type GetMarketplaceToolsBodyType = z.infer<typeof GetMarketplaceToolsBodySchema>;
 
@@ -227,7 +240,7 @@ export const GetMarketplaceToolDetailQuerySchema = z.object({
     example: '1.0.0',
     description: '指定插件版本；为空时使用最新版本'
   }),
-  type: z.enum(['tool', 'moderation']).optional().meta({
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
     description: '插件类型 (tool 或 moderation)'
   })
@@ -333,7 +346,7 @@ export const DeleteMarketplacePkgBodySchema = z.object({
     example: MarketplaceOfficialSource,
     description: '插件来源, 默认 official'
   }),
-  type: z.enum(['tool', 'moderation']).optional().meta({
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
     description: '插件类型 (tool 或 moderation)'
   }),
@@ -390,7 +403,7 @@ export const GetMarketplaceToolVersionsQuerySchema = z.object({
     example: 'fastgpt-web-search',
     description: '工具 ID；为空时返回全部工具版本'
   }),
-  type: z.enum(['tool', 'moderation']).optional().meta({
+  type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
     description: '插件类型 (tool 或 moderation)'
   })
@@ -399,7 +412,7 @@ export type GetMarketplaceToolVersionsQueryType = z.infer<
   typeof GetMarketplaceToolVersionsQuerySchema
 >;
 export const MarketplaceToolVersionSchema = z.object({
-  type: z.enum(['tool', 'moderation']).optional().meta({
+  type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
     description: '插件类型'
   }),

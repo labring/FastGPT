@@ -33,6 +33,7 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { formatFileSize } from '@fastgpt/global/common/file/tools';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import {
   MarketplaceCommunitySource,
   MarketplaceOfficialSource
@@ -41,7 +42,6 @@ import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import type {
   AdminPluginDetailResponse,
   AdminPluginListItem,
-  AdminPluginType,
   AdminPluginsListResponse
 } from '@/global/admin/type';
 import {
@@ -57,9 +57,12 @@ import DeleteVersionModal, { type DeleteVersionTarget } from '@/web/admin/Delete
 import DownloadChart from '@/web/admin/DownloadChart';
 import PluginDetailDrawer from '@/web/admin/PluginDetailDrawer';
 import {
+  buildAdminLatestDeleteTarget,
+  buildAdminPluginDetailTarget,
   extractLocalizedText,
   formatNumber,
   getSearchableText,
+  isActionableAdminPluginType,
   isSortOption,
   readSessionStorage,
   reconcilePluginDetailAfterDelete,
@@ -73,12 +76,12 @@ import { serviceSideProps } from '@/web/common/i18n/utils';
 
 const ADMIN_TOKEN_STORAGE_KEY = 'fastgpt_marketplace_admin_token';
 
-type TypeFilter = 'all' | AdminPluginType;
+type TypeFilter = 'all' | MarketplacePluginType;
 type SourceFilter = 'all' | string;
 
 type SelectedPluginState = {
   pluginId: string;
-  type: AdminPluginType;
+  type: MarketplacePluginType;
   version?: string;
 };
 
@@ -374,7 +377,7 @@ const MarketplaceAdminPage = () => {
     }: {
       activeToken: string;
       pluginId: string;
-      type: AdminPluginType;
+      type: MarketplacePluginType;
       version?: string;
     }) => {
       const epoch = sessionEpochRef.current;
@@ -411,20 +414,17 @@ const MarketplaceAdminPage = () => {
 
   const handleOpenDetail = useCallback(
     (item: AdminPluginListItem, version?: string) => {
-      const targetVersion = version ?? item.latestVersion;
-      updateSelectedPlugin({
-        pluginId: item.pluginId,
-        type: item.type,
-        version: targetVersion
-      });
+      const target = buildAdminPluginDetailTarget({ item, version });
+      if (!target) return;
+      updateSelectedPlugin(target);
       setPluginDetail(null);
       setDetailError(null);
       if (token) {
         void loadPluginDetail({
           activeToken: token,
-          pluginId: item.pluginId,
-          type: item.type,
-          version: targetVersion
+          pluginId: target.pluginId,
+          type: target.type,
+          version: target.version
         });
       }
     },
@@ -566,7 +566,7 @@ const MarketplaceAdminPage = () => {
         const remaining = refreshed.list.find(
           (item) => item.pluginId === target.pluginId && item.type === target.type
         );
-        if (!remaining) {
+        if (!remaining || !isActionableAdminPluginType(remaining.type)) {
           handleCloseDetail();
         } else {
           const hasCurrentVersion = remaining.versions.some(
@@ -1228,7 +1228,8 @@ const MarketplaceAdminPage = () => {
                         value: item.description,
                         preferredLocale: i18n.language
                       });
-                      const latestVersionMeta = item.versions[0];
+                      const detailTarget = buildAdminPluginDetailTarget({ item });
+                      const latestDeleteTarget = buildAdminLatestDeleteTarget({ item, pluginName });
 
                       return (
                         <Tr
@@ -1321,12 +1322,20 @@ const MarketplaceAdminPage = () => {
 
                           <Td py={3} whiteSpace={'nowrap'}>
                             <MyTag
-                              colorSchema={item.type === 'moderation' ? 'purple' : 'blue'}
+                              colorSchema={
+                                item.type === 'moderation'
+                                  ? 'purple'
+                                  : item.type === 'tool'
+                                    ? 'blue'
+                                    : 'gray'
+                              }
                               type={'borderFill'}
                             >
                               {item.type === 'moderation'
                                 ? t('marketplace:tab_moderation')
-                                : t('marketplace:tab_system_tool')}
+                                : item.type === 'tool'
+                                  ? t('marketplace:tab_system_tool')
+                                  : t('common:UnKnow')}
                             </MyTag>
                           </Td>
 
@@ -1403,6 +1412,7 @@ const MarketplaceAdminPage = () => {
                               <Button
                                 size={'xs'}
                                 variant={'whitePrimary'}
+                                isDisabled={!detailTarget}
                                 onClick={() => handleOpenDetail(item)}
                               >
                                 {t('marketplace:admin_details_and_versions')}
@@ -1410,18 +1420,12 @@ const MarketplaceAdminPage = () => {
                               <Button
                                 size={'xs'}
                                 variant={'whiteDanger'}
-                                onClick={() =>
-                                  setDeleteTarget({
-                                    pluginId: item.pluginId,
-                                    pluginName,
-                                    version: latestVersionMeta?.version ?? item.latestVersion,
-                                    source: latestVersionMeta?.source ?? item.source,
-                                    type: item.type,
-                                    etag: latestVersionMeta?.etag ?? item.etag,
-                                    totalVersions: item.versionCount,
-                                    isLatest: true
-                                  })
-                                }
+                                isDisabled={!latestDeleteTarget}
+                                onClick={() => {
+                                  if (latestDeleteTarget) {
+                                    setDeleteTarget(latestDeleteTarget);
+                                  }
+                                }}
                               >
                                 {t('marketplace:admin_delete_latest')}
                               </Button>

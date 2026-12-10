@@ -1,8 +1,9 @@
 import z from 'zod';
 import { PluginTextSchema } from '@fastgpt/global/core/plugin/type';
-
-export const AdminPluginTypeSchema = z.enum(['tool', 'moderation']);
-export type AdminPluginType = z.infer<typeof AdminPluginTypeSchema>;
+import {
+  MarketplacePluginTypeReadSchema,
+  MarketplacePluginTypeStrictSchema
+} from '@fastgpt/global/core/plugin/marketplace/type';
 
 export const AdminDownloadDailyPointSchema = z.object({
   date: z.string(),
@@ -22,7 +23,7 @@ export type AdminPluginVersionSummary = z.infer<typeof AdminPluginVersionSummary
 
 export const AdminPluginListItemSchema = z.object({
   pluginId: z.string(),
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   source: z.string(),
   sources: z.array(z.string()),
   latestVersion: z.string(),
@@ -73,13 +74,13 @@ export type AdminPluginsListResponse = z.infer<typeof AdminPluginsListResponseSc
 
 export const AdminPluginDetailQuerySchema = z.object({
   pluginId: z.string().trim().min(1),
-  type: AdminPluginTypeSchema.optional().default('tool'),
+  type: MarketplacePluginTypeStrictSchema.optional().default('tool'),
   version: z.string().trim().min(1).optional()
 });
 export type AdminPluginDetailQuery = z.infer<typeof AdminPluginDetailQuerySchema>;
 
 export const AdminPluginManifestDetailSchema = z.object({
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   pluginId: z.string(),
   version: z.string(),
   etag: z.string(),
@@ -106,7 +107,7 @@ export type AdminPluginDownloadsDetail = z.infer<typeof AdminPluginDownloadsDeta
 
 export const AdminPluginDetailResponseSchema = z.object({
   pluginId: z.string(),
-  type: AdminPluginTypeSchema,
+  type: MarketplacePluginTypeReadSchema,
   latestVersion: z.string(),
   selectedVersion: z.string(),
   versions: z.array(AdminPluginVersionSummarySchema),

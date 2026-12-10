@@ -1,9 +1,14 @@
 import z from 'zod';
 import { BoolSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { ChatOperation } from '../../domain/chat/chat-service';
 import { CliArgumentError } from '../../shared/errors';
 import type { CommandOptionMeta } from '../../shared/types';
 import type { CliCommandSpec } from '../pipeline';
+
+const CliBooleanFlagSchema = strictEnum(['true', 'false'], {
+  reason: 'CLI 布尔参数严格校验，拒绝非法字符串值'
+});
 
 type ChatOption = CommandOptionMeta & {
   /** 映射到后端 OpenAPI 载荷的字段名；省略时默认等于 option.name。 */
@@ -282,7 +287,7 @@ export function createChatCommandSpecs(): CliCommandSpec[] {
                 .split(',')
                 .map((id) => id.trim());
             if (field.encoding === 'boolean')
-              return BoolSchema.parse(z.enum(['true', 'false']).parse(raw));
+              return BoolSchema.parse(CliBooleanFlagSchema.parse(raw));
             return raw;
           })();
         }
