@@ -111,16 +111,16 @@ describe('WechatAppSchema and connection error read/write separation', () => {
     expect(WechatConnectionErrorReadSchema.parse('future_error')).toBeUndefined();
   });
 
-  it('degrades unknown upstream WeChat QR login statuses to unknown', () => {
+  it('degrades explicit unknown upstream WeChat QR login statuses to unknown while rejecting missing or empty status', () => {
     expect(WechatQrcodeStatusResponseSchema.parse({ status: 'scaned' })).toEqual({
       status: 'scaned'
     });
     expect(WechatQrcodeStatusResponseSchema.parse({ status: 'future_wechat_status' })).toEqual({
       status: UNKNOWN_ENUM_VALUE
     });
-    expect(WechatQrcodeStatusResponseSchema.parse({ status: undefined })).toEqual({
-      status: UNKNOWN_ENUM_VALUE
-    });
+    for (const invalid of [{}, { status: undefined }, { status: '' }, { status: null }]) {
+      expect(WechatQrcodeStatusResponseSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 });
 

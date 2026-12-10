@@ -128,7 +128,7 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
     vi.unstubAllGlobals();
   });
 
-  it('normalizes raw cross-version WeChat status, errorReason, and channel types in getShareChatList', async () => {
+  it('normalizes raw cross-version WeChat status and errorReason in the WeChat getShareChatList overload', async () => {
     mocks.get.mockResolvedValue([
       {
         _id: '68ad85a7463006c963799a01',
@@ -147,10 +147,10 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
         teamId: '507f1f77bcf86cd799439011',
         tmbId: '507f1f77bcf86cd799439012',
         appId: '507f1f77bcf86cd799439013',
-        name: 'Error Bot',
+        name: 'Unknown Status Bot',
         usagePoints: 0,
         type: PublishChannelEnum.wechat,
-        app: { status: 'error', isBound: true, errorReason: 'future_reason' }
+        app: { status: UNKNOWN_ENUM_VALUE, isBound: true }
       },
       {
         _id: '68ad85a7463006c963799a03',
@@ -158,14 +158,79 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
         teamId: '507f1f77bcf86cd799439011',
         tmbId: '507f1f77bcf86cd799439012',
         appId: '507f1f77bcf86cd799439013',
-        name: 'Fresh Bot',
+        name: 'Error Bot',
         usagePoints: 0,
         type: PublishChannelEnum.wechat,
-        app: {}
+        app: { status: 'error', isBound: true, errorReason: 'future_reason' }
       },
       {
         _id: '68ad85a7463006c963799a04',
         shareId: 's4',
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012',
+        appId: '507f1f77bcf86cd799439013',
+        name: 'Known Error Bot',
+        usagePoints: 0,
+        type: PublishChannelEnum.wechat,
+        app: { status: 'error', isBound: true, errorReason: 'private_address' }
+      },
+      {
+        _id: '68ad85a7463006c963799a05',
+        shareId: 's5',
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012',
+        appId: '507f1f77bcf86cd799439013',
+        name: 'Fresh Bot',
+        usagePoints: 0,
+        type: PublishChannelEnum.wechat,
+        app: {}
+      }
+    ]);
+
+    const result = await getShareChatList({
+      appId: '507f1f77bcf86cd799439013',
+      type: PublishChannelEnum.wechat
+    });
+
+    expect(result.every((item) => item.type === PublishChannelEnum.wechat)).toBe(true);
+    expect(result[0].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
+    expect(result[1].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
+    expect(result[2].app).toEqual({ status: 'error', isBound: true });
+    expect(result[2].app).not.toHaveProperty('errorReason');
+    expect(result[3].app).toEqual({
+      status: 'error',
+      isBound: true,
+      errorReason: 'private_address'
+    });
+    expect(result[4].app).toEqual({ status: 'offline', isBound: false });
+  });
+
+  it('normalizes mixed and unknown channel types in the union-returning getShareChatList entry', async () => {
+    mocks.get.mockResolvedValue([
+      {
+        _id: '68ad85a7463006c963799a11',
+        shareId: 's1',
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012',
+        appId: '507f1f77bcf86cd799439013',
+        name: 'Feishu Bot',
+        usagePoints: 0,
+        type: PublishChannelEnum.feishu
+      },
+      {
+        _id: '68ad85a7463006c963799a12',
+        shareId: 's2',
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012',
+        appId: '507f1f77bcf86cd799439013',
+        name: 'Wechat Bot',
+        usagePoints: 0,
+        type: PublishChannelEnum.wechat,
+        app: { status: 'reconnecting', isBound: true }
+      },
+      {
+        _id: '68ad85a7463006c963799a13',
+        shareId: 's3',
         teamId: '507f1f77bcf86cd799439011',
         tmbId: '507f1f77bcf86cd799439012',
         appId: '507f1f77bcf86cd799439013',
@@ -175,16 +240,18 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
       }
     ]);
 
-    const result = await getShareChatList({
+    const unionQuery: { appId: string; type: PublishChannelEnum } = {
       appId: '507f1f77bcf86cd799439013',
-      type: PublishChannelEnum.wechat
-    });
+      type: PublishChannelEnum.feishu
+    };
+    const result = await getShareChatList(unionQuery);
 
-    expect(result[0].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
-    expect(result[1].app).toEqual({ status: 'error', isBound: true });
-    expect(result[1].app).not.toHaveProperty('errorReason');
-    expect(result[2].app).toEqual({ status: 'offline', isBound: false });
-    expect(result[3].type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(result[0].type).toBe(PublishChannelEnum.feishu);
+    expect(result[1]).toMatchObject({
+      type: PublishChannelEnum.wechat,
+      app: { status: UNKNOWN_ENUM_VALUE, isBound: true }
+    });
+    expect(result[2].type).toBe(UNKNOWN_ENUM_VALUE);
   });
 
   it('renders neutral unknown badge and hides status-dependent login/logout actions for unknown WeChat status', async () => {

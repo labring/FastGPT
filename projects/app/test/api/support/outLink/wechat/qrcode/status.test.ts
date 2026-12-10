@@ -123,8 +123,8 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
 
-  it('degrades unrecognized upstream QR status values to unknown instead of throwing 500', async () => {
-    mocks.getQRCodeStatus.mockResolvedValue({ status: 'future_wechat_status' });
+  it('degrades explicit unrecognized upstream QR status values to unknown instead of throwing 500', async () => {
+    mocks.getQRCodeStatus.mockResolvedValue({ ret: 0, errcode: 0, status: 'future_wechat_status' });
 
     await expect(invokeStatus({ outLinkId }).promise).resolves.toEqual({
       status: UNKNOWN_ENUM_VALUE
@@ -133,6 +133,31 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
     expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { ret: -1, errmsg: 'session_invalid' },
+    { errcode: 40001, errmsg: 'session_expired' },
+    { ret: -1, status: 'wait', errmsg: 'session_invalid' },
+    {},
+    { ret: 0 },
+    { status: '' },
+    { status: '   ' }
+  ])(
+    'rejects explicit upstream error or missing status payloads instead of returning unknown (%j)',
+    async (upstreamPayload) => {
+      mocks.getQRCodeStatus.mockResolvedValueOnce(upstreamPayload);
+
+      const caught = await invokeStatus({ outLinkId, attemptId }).promise.catch(
+        (err: unknown) => err
+      );
+      expect(caught).toBeInstanceOf(UserError);
+      expect(caught).toMatchObject({
+        displayMessage: 'publish:wechat.status_check_failed'
+      });
+      expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
+      expect(mocks.startWechatPolling).not.toHaveBeenCalled();
+    }
+  );
 
   it('persists confirmed credentials once for its attempt and starts polling', async () => {
     vi.useFakeTimers();
