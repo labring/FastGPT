@@ -46,6 +46,14 @@ const isKnownEvaluationStatus = (status?: EvaluationStatusEnum): status is Evalu
   status === EvaluationStatusEnum.evaluating ||
   status === EvaluationStatusEnum.completed;
 
+/** 判定评测项当前是否处于允许编辑的已知状态（排队中或已知状态报错）。 */
+const canEditEvaluationItem = (item?: listEvalItemsItem): item is listEvalItemsItem =>
+  Boolean(
+    item &&
+    isKnownEvaluationStatus(item.status) &&
+    (item.status === EvaluationStatusEnum.queuing || !!item.errorMessage)
+  );
+
 const formatEvaluationStatus = (
   item: { status?: EvaluationStatusEnum; errorMessage?: string },
   t: TFunction
@@ -101,7 +109,7 @@ const EvaluationDetailModal = ({
 }) => {
   const { t } = useSafeTranslation();
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [pollingInterval, setPollingInterval] = useState(10000);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const modelDetail = useModelSummary({ modelId: evalDetail.evalModelId });
@@ -140,6 +148,21 @@ const EvaluationDetailModal = ({
 
   const evalItem = evalItemsList[selectedIndex];
   const isSelectedStatusKnown = isKnownEvaluationStatus(evalItem?.status);
+  const isEditingCurrentItem = Boolean(
+    editingItemId &&
+    evalItem &&
+    evalItem.evalItemId === editingItemId &&
+    canEditEvaluationItem(evalItem)
+  );
+
+  // 翻页、切换选中项或轮询导致当前项 ID / 状态变化为不可编辑时，立即通过派生值关闭编辑界面，并在下一帧清理残留编辑目标。
+  useEffect(() => {
+    if (!editingItemId || isEditingCurrentItem) return;
+    const frameId = window.requestAnimationFrame(() => {
+      setEditingItemId(null);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [editingItemId, isEditingCurrentItem]);
 
   const statusMap = useMemo(
     () =>
@@ -175,8 +198,8 @@ const EvaluationDetailModal = ({
   });
 
   const { runAsync: updateItem, loading: isLoadingUpdate } = useRequest(
-    async (data: updateEvalItemBody) => {
-      await updateEvalItem({ ...data, evalItemId: evalItem.evalItemId });
+    async ({ targetItemId, data }: { targetItemId: string; data: updateEvalItemBody }) => {
+      await updateEvalItem({ ...data, evalItemId: targetItemId });
     },
     {
       onSuccess: () => {
@@ -327,32 +350,39 @@ const EvaluationDetailModal = ({
                 </Flex>
                 {evalItem && (
                   <Flex gap={2}>
-                    {editing ? (
+                    {isEditingCurrentItem ? (
                       <Button
                         fontSize={'sm'}
                         isLoading={isLoadingUpdate}
                         onClick={handleSubmit(async (data) => {
-                          await updateItem(data);
-                          setEditing(false);
+                          if (
+                            !editingItemId ||
+                            !evalItem ||
+                            evalItem.evalItemId !== editingItemId ||
+                            !canEditEvaluationItem(evalItem)
+                          ) {
+                            setEditingItemId(null);
+                            return;
+                          }
+                          await updateItem({ targetItemId: editingItemId, data });
+                          setEditingItemId(null);
                         })}
                       >
                         {t('common:Save')}
                       </Button>
                     ) : (
                       <>
-                        {isSelectedStatusKnown &&
-                          (evalItem.status === EvaluationStatusEnum.queuing ||
-                            !!evalItem.errorMessage) && (
-                            <IconButton
-                              aria-label="edit"
-                              size={'mdSquare'}
-                              variant={'whitePrimary'}
-                              icon={<MyIcon name={'edit'} w={4} />}
-                              onClick={() => {
-                                setEditing(true);
-                              }}
-                            />
-                          )}
+                        {canEditEvaluationItem(evalItem) && (
+                          <IconButton
+                            aria-label="edit"
+                            size={'mdSquare'}
+                            variant={'whitePrimary'}
+                            icon={<MyIcon name={'edit'} w={4} />}
+                            onClick={() => {
+                              setEditingItemId(evalItem.evalItemId);
+                            }}
+                          />
+                        )}
                         {isSelectedStatusKnown && !!evalItem.errorMessage && (
                           <IconButton
                             aria-label="restroe"
@@ -443,7 +473,7 @@ const EvaluationDetailModal = ({
                           cursor={'pointer'}
                           onClick={() => {
                             setSelectedIndex(index);
-                            setEditing(false);
+                            setEditingItemId(null);
                           }}
                         >
                           <Box flex={3} px={4}>
@@ -483,7 +513,7 @@ const EvaluationDetailModal = ({
                   flexDirection={'column'}
                   overflow={'auto'}
                 >
-                  {!editing && evalItem?.errorMessage && (
+                  {!isEditingCurrentItem && evalItem?.errorMessage && (
                     <Box
                       p={4}
                       bg={'red.50'}
@@ -533,7 +563,7 @@ const EvaluationDetailModal = ({
                                     {key}
                                   </Box>
                                   <Box w={2 / 3}>
-                                    {editing ? (
+                                    {isEditingCurrentItem ? (
                                       <Input
                                         {...register(`variables.${key}`)}
                                         bg={'myGray.25'}
@@ -556,7 +586,7 @@ const EvaluationDetailModal = ({
                   )}
                   <Box borderBottom={'1px solid'} borderColor={'myGray.200'} pb={5}>
                     <Box>{t('dashboard_evaluation:question')}</Box>
-                    {editing ? (
+                    {isEditingCurrentItem ? (
                       <Textarea
                         {...register('question')}
                         bg={'myGray.25'}
@@ -571,7 +601,7 @@ const EvaluationDetailModal = ({
 
                   <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
                     <Box>{t('dashboard_evaluation:standard_response')}</Box>
-                    {editing ? (
+                    {isEditingCurrentItem ? (
                       <Textarea
                         {...register('expectedResponse')}
                         bg={'myGray.25'}
@@ -584,7 +614,7 @@ const EvaluationDetailModal = ({
                     )}
                   </Box>
 
-                  {!editing && (
+                  {!isEditingCurrentItem && (
                     <Box borderBottom={'1px solid'} borderColor={'myGray.200'} py={5}>
                       <Box>{t('dashboard_evaluation:app_response')}</Box>
                       <Box color={'myGray.900'} mt={3}>

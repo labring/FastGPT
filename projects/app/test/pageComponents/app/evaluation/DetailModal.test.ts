@@ -10,12 +10,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
   items: [] as listEvalItemsItem[],
-  pollingIntervals: [] as Array<number | undefined>
+  pollingIntervals: [] as Array<number | undefined>,
+  updateEvalItem: vi.fn()
 }));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({ useModelSummary: mocks.detail }));
+vi.mock('@/web/core/app/api/evaluation', () => ({
+  deleteEvalItem: vi.fn(),
+  getEvalItemsList: vi.fn(),
+  retryEvalItem: vi.fn(),
+  updateEvalItem: mocks.updateEvalItem
+}));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ runAsync: vi.fn(), loading: false })
+  useRequest: (fn: (...args: unknown[]) => unknown) => ({
+    runAsync: (...args: unknown[]) => fn(...args),
+    loading: false
+  })
 }));
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_fn: unknown, options?: { pollingInterval?: number }) => {
@@ -63,6 +73,7 @@ describe('evaluation model display', () => {
     mocks.detail.mockReset().mockReturnValue({ loading: false, error: false });
     mocks.items = [];
     mocks.pollingIntervals = [];
+    mocks.updateEvalItem.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -223,6 +234,94 @@ describe('evaluation model display', () => {
       });
       dom.window.close();
       Object.assign(globalThis, { window: prevWindow, document: prevDocument });
+    }
+  });
+
+  it('exits edit mode and prevents saving item A payload onto unknown-status item B after pagination replaces the selected slot', async () => {
+    const itemA: listEvalItemsItem = {
+      evalItemId: 'item-a-queuing',
+      evalId: 'eval',
+      question: 'Question A',
+      expectedResponse: 'Answer A',
+      response: '',
+      retry: 0,
+      status: EvaluationStatusEnum.queuing
+    };
+    const itemBUnknown: listEvalItemsItem = {
+      evalItemId: 'item-b-unknown',
+      evalId: 'eval',
+      question: 'Question B',
+      expectedResponse: 'Answer B',
+      response: '',
+      retry: 0,
+      status: undefined
+    };
+    mocks.items = [itemA];
+
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const rafQueue: Array<FrameRequestCallback> = [];
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      IS_REACT_ACT_ENVIRONMENT: true
+    });
+    dom.window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    dom.window.cancelAnimationFrame = () => {};
+
+    const container = dom.window.document.getElementById('root')!;
+    const root = createRoot(container);
+    const renderModal = () =>
+      React.createElement(DetailModal, {
+        evalDetail: buildEvalDetail('id'),
+        onClose: vi.fn(),
+        fetchEvalList: vi.fn()
+      });
+    try {
+      await act(async () => {
+        root.render(renderModal());
+      });
+
+      // 1. 进入排队项 A 的编辑态，Save 按钮可见
+      const editBtn = container.querySelector<HTMLButtonElement>('[aria-label="edit"]');
+      expect(editBtn).not.toBeNull();
+      await act(async () => {
+        editBtn!.click();
+      });
+      const saveBtnBeforePage = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('common:Save')
+      );
+      expect(saveBtnBeforePage).not.toBeUndefined();
+
+      // 2. 翻页后同一索引槽位变为未知状态项 B -> 自动退出编辑态、隐藏 Save 与编辑按钮，绝不向 B 发起更新请求
+      mocks.items = [itemBUnknown];
+      await act(async () => {
+        root.render(renderModal());
+      });
+
+      const saveBtnAfterPage = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('common:Save')
+      );
+      expect(saveBtnAfterPage).toBeUndefined();
+      expect(container.querySelector('[aria-label="edit"]')).toBeNull();
+      expect(container.innerHTML).toContain('common:UnKnow');
+      expect(mocks.updateEvalItem).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+      Object.assign(globalThis, {
+        window: prevWindow,
+        document: prevDocument,
+        HTMLElement: prevHTMLElement
+      });
     }
   });
 });
