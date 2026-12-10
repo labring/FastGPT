@@ -76,6 +76,7 @@ import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
 import { useTableMultipleSelect } from '@fastgpt/web/hooks/useTableMultipleSelect';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyLoading from '@fastgpt/web/components/common/MyLoading';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
 import type { LogFeedbackChange } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
@@ -164,6 +165,7 @@ const LogTable = ({
   px = [4, 8]
 }: LogTableProps) => {
   const { t } = useSafeTranslation();
+  const { toast } = useToast();
   const labels = useCommonFilterLabels();
   const { feConfigs } = useSystemStore();
 
@@ -474,17 +476,19 @@ const LogTable = ({
     type: 'delete'
   });
 
-  const { runAsync: handleDelete } = useRequest(
-    async (chatIds: string[]) => {
-      await batchDeleteChatHistories({ appId, chatIds });
-      if (latestParams.current?.appId === appId) {
-        applyRowChanges(new Map(chatIds.map((chatId) => [chatId, null])));
-      }
-    },
-    {
-      successToast: t('common:delete_success')
+  /** 单条与批量共用的删除操作：各自独立向确认入口结算，成功后本地移除行并提示。 */
+  const deleteLogs = async (chatIds: string[]) => {
+    await batchDeleteChatHistories({ appId, chatIds });
+    if (latestParams.current?.appId === appId) {
+      applyRowChanges(new Map(chatIds.map((chatId) => [chatId, null])));
     }
-  );
+    toast({
+      status: 'success',
+      title: t('common:delete_success')
+    });
+  };
+
+  const { runAsync: handleBatchDelete } = useRequest(deleteLogs);
 
   const HeaderRenderMap = useMemoEnhance(
     () => ({
@@ -783,7 +787,7 @@ const LogTable = ({
                     variant={'whiteDanger'}
                     onClick={() =>
                       openConfirmDelete({
-                        onConfirm: () => handleDelete(chatIds),
+                        onConfirm: () => handleBatchDelete(chatIds),
                         customContent: t('app:confirm_delete_chats', {
                           n: chatIds.length
                         })
@@ -845,7 +849,7 @@ const LogTable = ({
                     <PopoverConfirm
                       content={t('app:confirm_delete_chat_content')}
                       type="delete"
-                      onConfirm={() => handleDelete([item.chatId])}
+                      onConfirm={() => deleteLogs([item.chatId])}
                       Trigger={
                         <Flex>
                           <MyIconButton icon={'delete'} hoverColor={'red.600'} hoverBg="red.100" />
