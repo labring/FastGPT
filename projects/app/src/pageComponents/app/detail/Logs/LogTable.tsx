@@ -425,7 +425,8 @@ const LogTable = ({
       unreadOnly && feedbackType && feedbackType !== 'all'
         ? await getFeedbackRecordIds({ appId, chatId: row.chatId, feedbackType, unreadOnly })
         : undefined;
-    if (latestParams.current === params) return { row, params, unreadIds: unread?.dataIds };
+    if (latestParams.current === params)
+      return { row, appId, feedbackType, unreadIds: unread?.dataIds };
   });
 
   /** 当前列表和在途页同时保留已确认的行变更。 */
@@ -444,8 +445,8 @@ const LogTable = ({
   const closeDetail = (changes: LogFeedbackChange[] = []) => {
     setDetailLogData((current) => (current === detailLogData ? undefined : current));
     const current = latestParams.current;
-    if (!detailLogData || !changes.length || current?.appId !== appId) return;
-    const { row, unreadIds, params: opened } = detailLogData;
+    if (!detailLogData || !changes.length || current?.appId !== detailLogData.appId) return;
+    const { row, unreadIds, feedbackType: openedFeedbackType } = detailLogData;
     const patch: RowPatch = {};
     const unread = unreadIds && new Set(unreadIds);
     for (const change of changes) {
@@ -453,8 +454,8 @@ const LogTable = ({
         if (!unread) continue;
         const { dataId, userGoodFeedback, userBadFeedback } = change.record;
         const matches =
-          (opened.feedbackType !== 'bad' && typeof userGoodFeedback === 'string') ||
-          (opened.feedbackType !== 'good' && typeof userBadFeedback === 'string');
+          (openedFeedbackType !== 'bad' && typeof userGoodFeedback === 'string') ||
+          (openedFeedbackType !== 'good' && typeof userBadFeedback === 'string');
         if (change.isRead) unread.delete(dataId);
         else if (matches) unread.add(dataId);
       } else {
@@ -464,7 +465,7 @@ const LogTable = ({
       }
     }
     const hide =
-      unread?.size === 0 && current.unreadOnly && current.feedbackType === opened.feedbackType;
+      unread?.size === 0 && current.unreadOnly && current.feedbackType === openedFeedbackType;
     if (hide || Object.keys(patch).length)
       applyRowChanges(new Map([[row.chatId, hide ? null : patch]]));
   };
@@ -898,7 +899,7 @@ const LogTable = ({
           !searchResult.error && <EmptyTip text={t('app:logs_empty')}></EmptyTip>}
       </FixedTableContainer>
 
-      {detailLogData?.params.appId === appId && (
+      {detailLogData?.appId === appId && (
         <DetailLogsModal
           key={detailLogData.row.chatId}
           appId={appId}

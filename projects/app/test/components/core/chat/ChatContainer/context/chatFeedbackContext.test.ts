@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ChatFeedbackContext,
   ChatFeedbackProvider,
-  type ChatFeedbackContextValue
+  type ChatFeedbackContextValue,
+  type TrackLogFeedback
 } from '@/components/core/chat/ChatContainer/context/chatFeedbackContext';
 import { useContextSelector } from 'use-context-selector';
 import { FeedbackTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   closeCustom: vi.fn(),
   updateRead: vi.fn(),
   toast: vi.fn(),
-  refresh: vi.fn()
+  trackLogFeedback: vi.fn<TrackLogFeedback>()
 }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
@@ -94,7 +95,7 @@ describe('ChatFeedbackProvider', () => {
       chatId,
       chatAuthTarget: target,
       setChatRecords,
-      trackLogFeedback: mocks.refresh,
+      trackLogFeedback: mocks.trackLogFeedback,
       children: React.createElement(Consumer)
     });
   };
@@ -454,34 +455,44 @@ describe('ChatFeedbackProvider', () => {
     });
   });
 
-  it('creates and edits admin marks through the feedback API', async () => {
-    await render();
-    expect(result.onMark(message, { q: '问题', a: '回答' })).toBeUndefined();
-    await render({ fbTypes: [FeedbackTypeEnum.mark] });
-    expect(result.onMark(human, { q: '问题', a: '回答' })).toBeUndefined();
-    await act(async () => result.onMark(message, { q: '问题', a: '回答' })?.());
-    expect(result.adminMarkData).toEqual({ dataId: message.dataId, q: '问题', a: '回答' });
+  it('saves a new admin mark while a read update is pending', async () => {
+    await render({ fbTypes: [FeedbackTypeEnum.mark, FeedbackTypeEnum.log] });
+    await act(async () => setRecords([{ ...message, userBadFeedback: '原因' }, human]));
 
-    const adminFeedback = {
-      datasetId: 'dataset-1',
-      collectionId: 'collection-1',
-      feedbackDataId: 'feedback-1',
-      q: '修改的问题',
-      a: '修改的回答'
-    };
+    const read = Promise.withResolvers<void>();
+    mocks.updateRead.mockReturnValueOnce(read.promise);
     await act(async () => {
-      setRecords([message, human]);
-      result.onAdminMarkSuccess(adminFeedback);
+      void result.onToggleFeedbackReadStatus(ai())?.();
     });
-    expect(mocks.updateAdmin).toHaveBeenCalledWith({
+
+    expect(result.onMark(human, { q: '问题', a: '回答' })).toBeUndefined();
+    await act(async () => result.onMark(ai(), { q: '问题', a: '回答' })?.());
+    const datasetId = 'dataset-1';
+    const collectionId = 'collection-1';
+    await act(async () =>
+      result.setAdminMarkData((draft) => draft && { ...draft, datasetId, collectionId })
+    );
+
+    const adminFeedback = { datasetId, collectionId, feedbackDataId: 'feedback-1', q: '问题' };
+    await act(async () => result.onAdminMarkSuccess(adminFeedback));
+    const markSave = mocks.trackLogFeedback.mock.lastCall?.[0];
+    expect(ai().isFeedbackRead).toBeUndefined();
+    expect(result.pendingFeedbackIds).toEqual([message.dataId]);
+    await act(async () => read.resolve());
+
+    expect(mocks.updateAdmin).toHaveBeenCalledExactlyOnceWith({
       ...requestTarget,
       dataId: message.dataId,
       ...adminFeedback
     });
+    expect(await markSave).toEqual({ type: 'markAdded' });
     expect(ai().adminFeedback).toEqual(adminFeedback);
     expect(records[1]).not.toHaveProperty('adminFeedback');
     await act(async () => result.onMark(ai(), { q: '默认问题', a: '默认回答' })?.());
     expect(result.adminMarkData).toEqual({ dataId: message.dataId, ...adminFeedback });
+    await act(async () => result.onAdminMarkSuccess({ ...adminFeedback, q: '修改的问题' }));
+    expect(ai().adminFeedback?.q).toBe('修改的问题');
+    expect(await mocks.trackLogFeedback.mock.lastCall?.[0]).toBeUndefined();
   });
 
   it('closes custom feedback and updates log feedback read state without modifying human records', async () => {
@@ -506,28 +517,21 @@ describe('ChatFeedbackProvider', () => {
       index: 1
     });
     expect(ai().customFeedbacks).toEqual(['保留']);
-    expect(await mocks.refresh.mock.lastCall?.[0]).toEqual({ type: 'customRemoved' });
+    expect(await mocks.trackLogFeedback.mock.lastCall?.[0]).toEqual({ type: 'customRemoved' });
     expect(result.onToggleFeedbackReadStatus(human)).toBeUndefined();
     mocks.updateRead.mockRejectedValueOnce(new Error('failed'));
     await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(ai().isFeedbackRead).toBeUndefined();
-    expect(await mocks.refresh.mock.lastCall?.[0]).toBeUndefined();
+    expect(await mocks.trackLogFeedback.mock.lastCall?.[0]).toBeUndefined();
 
-    const save = Promise.withResolvers<void>();
-    mocks.updateRead.mockReturnValueOnce(save.promise);
-    await act(async () => {
-      void result.onToggleFeedbackReadStatus(ai())?.();
-    });
-    expect(ai().isFeedbackRead).toBeUndefined();
-    const trackedSave = mocks.refresh.mock.lastCall?.[0];
-    await act(async () => save.resolve());
+    await act(async () => result.onToggleFeedbackReadStatus(ai())?.());
     expect(mocks.updateRead).toHaveBeenLastCalledWith({
       ...requestTarget,
       dataId: message.dataId,
       isRead: true
     });
     expect(ai().isFeedbackRead).toBe(true);
-    expect(await trackedSave).toMatchObject({
+    expect(await mocks.trackLogFeedback.mock.lastCall?.[0]).toMatchObject({
       type: 'read',
       record: { dataId: message.dataId },
       isRead: true

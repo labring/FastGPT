@@ -444,15 +444,16 @@ describe('LogTable identity columns UI', () => {
       const second = { ...first, _id: 'second', chatId: 'second', title: 'Second page' };
       const button = (label: string) =>
         [...container.querySelectorAll('button')].find((item) => item.textContent === label);
-      vi.mocked(searchAppChatLogs).mockImplementation(async ({ cursor: current, unreadOnly }) => {
-        if (!current) return { list: [first], nextCursor: unreadOnly ? cursor : undefined };
-        return current.id === cursor.id ? { list: [second], nextCursor } : { list: [] };
-      });
-      vi.mocked(getFeedbackRecordIds).mockResolvedValueOnce({ dataIds: ['a'], total: 1 });
+      const browsing = action === 'browse';
+      vi.mocked(searchAppChatLogs).mockResolvedValue({ list: [first], nextCursor: cursor });
+      vi.mocked(getFeedbackRecordIds).mockResolvedValue({ dataIds: ['a'], total: 1 });
       await render();
-      await click(button('app:logs_keys_feedback'));
-      await click(button('app:logs_has_bad_feedback'));
-      await click(button('app:logs_unread_only'));
+      if (!browsing) {
+        await click(button('app:logs_keys_feedback'));
+        await click(button('app:logs_has_bad_feedback'));
+        await click(button('app:logs_unread_only'));
+      }
+      vi.mocked(searchAppChatLogs).mockResolvedValueOnce({ list: [second], nextCursor });
       await click(button('common:request_more'));
 
       const scroll = container.querySelector('table')!.parentElement!;
@@ -461,27 +462,29 @@ describe('LogTable identity columns UI', () => {
         item.textContent?.includes('Second page')
       )!;
       await click(row);
-      expect(getFeedbackRecordIds).toHaveBeenCalledExactlyOnceWith({
-        appId: 'app-1',
-        chatId: 'second',
-        feedbackType: 'bad',
-        unreadOnly: true
-      });
-      vi.mocked(getFeedbackRecordIds).mockRejectedValue(new Error('503'));
-      const read: LogFeedbackChange = {
-        type: 'read',
-        record: { dataId: 'a', userBadFeedback: 'bad' },
-        isRead: true
-      };
-      if (action !== 'browse')
+      if (!browsing) {
+        expect(getFeedbackRecordIds).toHaveBeenCalledWith({
+          appId: 'app-1',
+          chatId: 'second',
+          feedbackType: 'bad',
+          unreadOnly: true
+        });
+        const read: LogFeedbackChange = {
+          type: 'read',
+          record: { dataId: 'a', userBadFeedback: 'bad' },
+          isRead: true
+        };
         savedFeedback.mockReturnValue(
           action === 'read' ? [read] : [read, { ...read, isRead: false }]
         );
+      }
+      vi.mocked(searchAppChatLogs).mockClear();
       await click(button('close-detail'));
       expect(row.isConnected).toBe(action !== 'read');
       expect(scroll.textContent).toContain(first.title);
       expect(scroll.scrollTop).toBe(45);
-      expect(getFeedbackRecordIds).toHaveBeenCalledOnce();
+      expect(getFeedbackRecordIds).toHaveBeenCalledTimes(browsing ? 0 : 1);
+      expect(searchAppChatLogs).not.toHaveBeenCalled();
       await click(button('common:request_more'));
       expect(vi.mocked(searchAppChatLogs).mock.lastCall?.[0].cursor).toEqual(nextCursor);
     }
