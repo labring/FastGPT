@@ -26,7 +26,6 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/config', async (
 });
 
 import {
-  assertSessionVolumeExists,
   buildVolumeConfig,
   createSessionVolumeClaimName,
   deleteSessionVolume,
@@ -285,7 +284,7 @@ describe('sandbox volume service', () => {
     ).toBeUndefined();
   });
 
-  it('assertSessionVolumeExists calls read-only GET endpoint and throws on 404 or mismatched claimName', async () => {
+  it('inspectSessionVolume throws on 404 or mismatched claimName', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -295,7 +294,7 @@ describe('sandbox volume service', () => {
       json: async () => ({ error: 'Volume not found' }),
       text: async () => JSON.stringify({ error: 'Volume not found' })
     });
-    await expect(assertSessionVolumeExists('fastgpt-session-missing')).rejects.toThrow(
+    await expect(inspectSessionVolume('fastgpt-session-missing')).rejects.toThrow(
       'volume-manager inspect error: 404 Volume not found'
     );
 
@@ -305,7 +304,7 @@ describe('sandbox volume service', () => {
       json: async () => ({ claimName: 'other-claim' }),
       text: async () => ''
     });
-    await expect(assertSessionVolumeExists('fastgpt-session-a')).rejects.toThrow(
+    await expect(inspectSessionVolume('fastgpt-session-a')).rejects.toThrow(
       'expected fastgpt-session-a, received other-claim'
     );
   });
@@ -444,7 +443,6 @@ describe('sandbox volume service', () => {
     );
 
     try {
-      await assertSessionVolumeExists('fastgpt-session-t-0');
       await inspectSessionVolume('fastgpt-session-t-0');
       await resizeSessionVolume('fastgpt-session-t-0', { storageSize: '2Gi' });
       await listSessionVolumes();
@@ -452,7 +450,7 @@ describe('sandbox volume service', () => {
       await deleteSessionVolume('fastgpt-session-t-0');
 
       expect(timeoutSpy.mock.calls.map(([ms]) => ms)).toEqual([
-        30_000, 30_000, 30_000, 30_000, 350_000, 350_000
+        30_000, 30_000, 30_000, 350_000, 350_000
       ]);
     } finally {
       timeoutSpy.mockRestore();

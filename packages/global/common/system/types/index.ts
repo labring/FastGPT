@@ -420,6 +420,26 @@ export const SystemEnvSchema = z.looseObject({
     }),
   openapiPrefix: z.string().optional(),
 
+  datasetParseMaxProcess: NumSchema.default(10).meta({
+    deprecated: true,
+    description:
+      '已弃用：旧知识库解析最大并发处理进程数，请改用 performance.dataset.documentMaxProcess'
+  }),
+  vectorMaxProcess: NumSchema.default(10).meta({
+    deprecated: true,
+    description: '已弃用：旧向量化处理最大并发进程数，请改用 performance.dataset.documentMaxProcess'
+  }),
+  qaMaxProcess: NumSchema.default(10).meta({
+    deprecated: true,
+    description:
+      '已弃用：旧 QA 问答对拆分最大并发处理进程数，请改用 performance.dataset.documentMaxProcess'
+  }),
+  vlmMaxProcess: NumSchema.default(10).meta({
+    deprecated: true,
+    description:
+      '已弃用：旧视觉语言模型处理最大并发进程数，请改用 performance.dataset.documentMaxProcess'
+  }),
+
   hnswEfSearch: NumSchema.default(200).meta({ description: 'HNSW 向量检索 efSearch 参数' }),
   vectorRecallConcurrency: IntSchema.min(0).max(1000).default(0).meta({
     description: '商业版所有向量库召回共享的并发上限，0 表示不限制，仅通过 Admin 配置',

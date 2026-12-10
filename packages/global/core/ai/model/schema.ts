@@ -119,6 +119,10 @@ export const LLMModelConfigSchema = z.object({
   showTopP: z.boolean().optional(),
   responseFormatList: z.array(z.string()).optional(),
   showStopSign: z.boolean().optional(),
+  censor: z.boolean().optional().meta({
+    deprecated: true,
+    description: '已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段'
+  }),
   vision: z.boolean().optional(),
   audio: z.boolean().optional(),
   video: z.boolean().optional(),

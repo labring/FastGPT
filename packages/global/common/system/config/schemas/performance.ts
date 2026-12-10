@@ -29,7 +29,24 @@ const DatasetTrainingConcurrencySchema = z
 
 const DatasetPerformanceConfigSchema = z.object({
   documentMaxProcess: DatasetTrainingConcurrencySchema.default(10),
-  documentChunkMaxProcess: DatasetTrainingConcurrencySchema.default(2)
+  documentChunkMaxProcess: DatasetTrainingConcurrencySchema.default(2),
+  // 保留已弃用字段标记，供历史配置读取与管理 DTO 映射。
+  parseMaxProcess: positiveInteger(10).meta({
+    deprecated: true,
+    description: '旧训练队列并发，文档队列使用 documentMaxProcess'
+  }),
+  vectorMaxProcess: positiveInteger(10).meta({
+    deprecated: true,
+    description: '旧训练队列并发，文档队列使用 documentMaxProcess'
+  }),
+  qaMaxProcess: positiveInteger(10).meta({
+    deprecated: true,
+    description: '旧训练队列并发，文档队列使用 documentMaxProcess'
+  }),
+  vlmMaxProcess: positiveInteger(10).meta({
+    deprecated: true,
+    description: '旧训练队列并发，文档队列使用 documentMaxProcess'
+  })
 });
 
 const ChatPerformanceConfigSchema = z.strictObject({

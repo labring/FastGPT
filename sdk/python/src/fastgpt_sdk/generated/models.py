@@ -2437,6 +2437,7 @@ class DatasetsDetailResAgentModelConfig(FastGPTResponseModel):
     show_top_p: bool | None = Field(default=None, validation_alias=AliasChoices("show_top_p", "showTopP"), serialization_alias="showTopP")
     response_format_list: list[str] | None = Field(default=None, validation_alias=AliasChoices("response_format_list", "responseFormatList"), serialization_alias="responseFormatList")
     show_stop_sign: bool | None = Field(default=None, validation_alias=AliasChoices("show_stop_sign", "showStopSign"), serialization_alias="showStopSign")
+    censor: bool | None = Field(default=None, description="已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段", deprecated=True)
     vision: bool | None = None
     audio: bool | None = None
     video: bool | None = None
@@ -2827,6 +2828,7 @@ class ModelsCatalogResDataModelsItemVariant1Config(FastGPTResponseModel):
     show_top_p: bool | None = Field(default=None, validation_alias=AliasChoices("show_top_p", "showTopP"), serialization_alias="showTopP")
     response_format_list: list[str] | None = Field(default=None, validation_alias=AliasChoices("response_format_list", "responseFormatList"), serialization_alias="responseFormatList")
     show_stop_sign: bool | None = Field(default=None, validation_alias=AliasChoices("show_stop_sign", "showStopSign"), serialization_alias="showStopSign")
+    censor: bool | None = Field(default=None, description="已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段", deprecated=True)
     vision: bool | None = None
     audio: bool | None = None
     video: bool | None = None

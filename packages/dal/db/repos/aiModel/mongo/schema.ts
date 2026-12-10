@@ -5,6 +5,8 @@ import { defineMongoCollection } from '../../../mongo/collection';
 export const AI_MODEL_COLLECTION_NAME = 'ai_models' as const;
 
 type AIModelPriceTierMongoDoc = {
+  /** @deprecated 历史阶梯上限字段，已由 maxInputTokensK 替代；计费仅使用 maxInputTokensK，保留字段标记弃用。 */
+  maxInputTokens?: number;
   maxInputTokensK?: number;
   inputPrice?: number;
   outputPrice?: number;
@@ -45,6 +47,8 @@ const aiModelPricingSchema = new Schema(
       type: [
         {
           _id: false,
+          /** @deprecated 历史阶梯上限字段，已由 maxInputTokensK 替代；计费仅使用 maxInputTokensK，保留字段标记弃用。 */
+          maxInputTokens: Number,
           maxInputTokensK: Number,
           inputPrice: Number,
           outputPrice: Number,

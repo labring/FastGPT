@@ -21,21 +21,25 @@ describe('service edition gating for Admin config APIs', () => {
     expect(getServiceEdition()).toBe('community');
   });
 
-  it('strips pro-only fields from community edition reads but keeps them for pro', async () => {
+  it('strips pro-only and deprecated hidden fields on admin reads while preserving active pro fields', async () => {
     await updateDomainConfig({
       domain: 'auth',
       expectedRevision: 0,
-      submittedOverrides: { passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
+      submittedOverrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 200 },
       actor: { actor: 'system' }
     });
 
     const community = await getDomainConfigForAdmin('auth', 'community');
+    expect(community.effectiveConfig.teamMode).toBeUndefined();
+    expect(community.overrides.teamMode).toBeUndefined();
     expect(community.effectiveConfig.passwordExpiredMonth).toBeUndefined();
     expect(community.overrides.passwordExpiredMonth).toBeUndefined();
     expect(community.effectiveConfig.openApiKeyMaxCount).toBe(200);
     expect(community).not.toHaveProperty('secretKeys');
 
     const pro = await getDomainConfigForAdmin('auth', 'pro');
+    expect(pro.effectiveConfig.teamMode).toBeUndefined();
+    expect(pro.overrides.teamMode).toBeUndefined();
     expect(pro.effectiveConfig.passwordExpiredMonth).toBe(6);
     expect(pro.overrides.passwordExpiredMonth).toBe(6);
   });
@@ -85,11 +89,11 @@ describe('service edition gating for Admin config APIs', () => {
   it('lists pro-only keys as offenders for community submissions', () => {
     const offenders = findOverridesNotAllowedByEdition({
       domain: 'auth',
-      submittedOverrides: { passwordExpiredMonth: 6, openApiKeyMaxCount: 100 },
+      submittedOverrides: { teamMode: 'multi', passwordExpiredMonth: 6, openApiKeyMaxCount: 100 },
       edition: 'community'
     });
 
-    expect(offenders).toEqual(['passwordExpiredMonth']);
+    expect(offenders).toEqual(['teamMode', 'passwordExpiredMonth']);
 
     const proOffenders = findOverridesNotAllowedByEdition({
       domain: 'auth',

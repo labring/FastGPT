@@ -1730,6 +1730,10 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     private Boolean showStopSign;
 
+    @Deprecated
+    @JsonProperty("censor")
+    private Boolean censor;
+
     @JsonProperty("vision")
     private Boolean vision;
 
@@ -1800,6 +1804,16 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     public Boolean showStopSign() {
       return showStopSign;
+    }
+
+    /**
+     * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("censor")
+    public Boolean censor() {
+      return censor;
     }
 
     @JsonProperty("vision")
@@ -2176,6 +2190,10 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     private Boolean showStopSign;
 
+    @Deprecated
+    @JsonProperty("censor")
+    private Boolean censor;
+
     @JsonProperty("vision")
     private Boolean vision;
 
@@ -2246,6 +2264,16 @@ public final class DatasetsDetailRes {
     @JsonProperty("showStopSign")
     public Boolean showStopSign() {
       return showStopSign;
+    }
+
+    /**
+     * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("censor")
+    public Boolean censor() {
+      return censor;
     }
 
     @JsonProperty("vision")

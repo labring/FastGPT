@@ -95,6 +95,14 @@ async function handler(
     bodySchema: UpdateDomainConfigBodySchema
   }).body;
 
+  // 团队模式是部署 ENV；field 保留在 Schema 中标记弃用，Admin API 不允许再写入。
+  if (items.some((item) => item.domain === 'auth' && Object.hasOwn(item.overrides, 'teamMode'))) {
+    throw new ApiHttpError(
+      400,
+      'Team mode is configured through the Pro TEAM_MODE environment variable'
+    );
+  }
+
   // 1. 服务端版本边界：当前部署版本不允许的字段直接拒绝
   const edition = getServiceEdition();
   // 套餐虽存于 commercial，仍使用专用输入与版本边界；空对象也代表替换套餐的写入意图。

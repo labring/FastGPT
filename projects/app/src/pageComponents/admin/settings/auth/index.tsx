@@ -231,8 +231,13 @@ const AuthSettingComponent = () => {
 
       // 单次请求、单个数据库事务原子保存 auth 与 security 两个域，避免分步提交导致半写状态。
       // 深度合并保留同域未在当前页编辑的字段（如 OpenAPI Key 上限等）及密钥；
+      // 团队模式由 Pro ENV 控制，不提交历史 teamMode。
+      const { teamMode: _preservedTeamMode, ...preservedAuthOverrides } = filterConfigDataByEdition(
+        'auth',
+        auth.overrides
+      ) as Record<string, unknown>;
       const authOverrides = deepMergeConfig(
-        filterConfigDataByEdition('auth', auth.overrides) as Record<string, unknown>,
+        preservedAuthOverrides,
         filterConfigData('auth', {
           passwordExpiredMonth:
             rest.passwordExpiredMonth && Number(rest.passwordExpiredMonth) > 0

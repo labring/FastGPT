@@ -238,17 +238,6 @@ export const inspectSessionVolume = async (
 };
 
 /**
- * 只读核验指定持久卷已存在且归属当前 volume-manager（绝不触发新建卷）。
- */
-export const assertSessionVolumeExists = async (
-  claimName: string,
-  options?: { signal?: AbortSignal }
-): Promise<string> => {
-  const result = await inspectSessionVolume(claimName, options);
-  return result.claimName;
-};
-
-/**
  * 只读检查指定持久卷是否存在于当前 volume-manager（404 返回 false，不抛异常，绝不触发建卷）。
  */
 export const checkSessionVolumeExists = async (

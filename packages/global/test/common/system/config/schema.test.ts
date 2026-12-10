@@ -1,6 +1,7 @@
 import { vi, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import { AuthConfigSchema } from '@fastgpt/global/common/system/config/schemas/auth';
+import { SystemEnvSchema } from '@fastgpt/global/common/system/types';
 import {
   clampLlmTraceRetentionHours,
   PerformanceConfigSchema
@@ -182,39 +183,26 @@ describe('Domain default config and overrides validation', () => {
     expect(() => parseDomainOverrides({ domain: 'performance', overrides })).toThrow();
   });
 
-  it('ignores retired retrieval and dataset concurrency overrides while preserving active concurrency settings', () => {
-    const overrides = {
-      dataset: {
-        retrievalResultsLimit: 20,
-        parseMaxProcess: 3,
-        vectorMaxProcess: 3,
-        qaMaxProcess: 3,
-        vlmMaxProcess: 3,
-        documentMaxProcess: 4
-      }
-    };
+  it('ignores the retired retrieval log limit while preserving deprecated dataset concurrency fields', () => {
+    const overrides = { dataset: { retrievalResultsLimit: 20, vectorMaxProcess: 3 } };
     expect(PerformanceConfigSchema.parse(overrides).dataset).toEqual({
       ...getDomainDefaultConfig('performance').dataset,
-      documentMaxProcess: 4
+      vectorMaxProcess: 3
     });
     expect(
       parseDomainOverrides({ domain: 'performance', overrides, options: { strict: false } })
     ).toEqual({
-      dataset: { documentMaxProcess: 4 }
+      dataset: { vectorMaxProcess: 3 }
     });
     expect(() => parseDomainOverrides({ domain: 'performance', overrides })).toThrow();
+    const datasetShape = PerformanceConfigSchema.shape.dataset.unwrap().shape;
     for (const legacyField of [
       'parseMaxProcess',
       'vectorMaxProcess',
       'qaMaxProcess',
       'vlmMaxProcess'
     ] as const) {
-      expect(() =>
-        parseDomainOverrides({
-          domain: 'performance',
-          overrides: { dataset: { [legacyField]: 3 } }
-        })
-      ).toThrow();
+      expect(datasetShape[legacyField].meta()?.deprecated).toBe(true);
     }
   });
 
@@ -739,13 +727,31 @@ describe('systemInstanceConfigRegistry', () => {
       return paths;
     };
 
-    // 套餐使用专用输入，不属于通用配置字段注册表。
+    // 旧团队模式与旧注册短信模板仅保留 Schema 标记 deprecated: true 兼容历史读取；套餐使用专用输入，均不属于通用配置字段注册表。
+    expect(AuthConfigSchema.shape.teamMode.meta()?.deprecated).toBe(true);
+    expect(
+      AuthConfigSchema.shape.loginProviders.unwrap().shape.sms.unwrap().shape.register.meta()
+        ?.deprecated
+    ).toBe(true);
+    for (const legacyEnvKey of [
+      'datasetParseMaxProcess',
+      'vectorMaxProcess',
+      'qaMaxProcess',
+      'vlmMaxProcess'
+    ] as const) {
+      expect(SystemEnvSchema.shape[legacyEnvKey].meta()?.deprecated).toBe(true);
+    }
     const editableConfig = Object.fromEntries(
       Object.entries(config).filter(([key]) =>
         systemInstanceConfigRegistry.some((item) => item.section === key)
       )
     );
-    const leafPaths = getLeafPaths(editableConfig).filter((path) => path !== 'commercial.subPlans');
+    const leafPaths = getLeafPaths(editableConfig).filter(
+      (path) =>
+        path !== 'auth.teamMode' &&
+        path !== 'auth.loginProviders.sms.register.zh' &&
+        path !== 'commercial.subPlans'
+    );
     const registryKeys = new Set(systemInstanceConfigRegistry.map((item) => item.key));
 
     expect(registryKeys.has('auth.teamMode')).toBe(false);
@@ -757,29 +763,6 @@ describe('systemInstanceConfigRegistry', () => {
     expect(() =>
       parseDomainOverrides({ domain: 'feature', overrides: { datasetSynonymEnabled: true } })
     ).toThrow();
-    expect(() =>
-      parseDomainOverrides({ domain: 'auth', overrides: { teamMode: 'multi' } })
-    ).toThrow();
-    expect(() =>
-      parseDomainOverrides({
-        domain: 'auth',
-        overrides: { loginProviders: { sms: { register: { zh: 'SMS_REG' } } } }
-      })
-    ).toThrow();
-    expect(
-      parseDomainOverrides({
-        domain: 'auth',
-        overrides: {
-          teamMode: 'multi',
-          openApiKeyMaxCount: 20,
-          loginProviders: { sms: { register: { zh: 'SMS_REG' }, login: { zh: 'SMS_LOGIN' } } }
-        },
-        options: { strict: false }
-      })
-    ).toEqual({
-      openApiKeyMaxCount: 20,
-      loginProviders: { sms: { login: { zh: 'SMS_LOGIN' } } }
-    });
   });
 
   it('filters commercial fields by edition and SaaS boundary', () => {
@@ -1092,6 +1075,7 @@ describe('unvalidated instance config reads and strict saves', () => {
 
   it('rejects invalid enum overrides on strict save while retaining them on lenient reads', () => {
     const cases = [
+      { domain: 'auth' as const, overrides: { teamMode: 'legacy_mode' } },
       { domain: 'storage' as const, overrides: { downloadMode: 'legacy_mode' } },
       {
         domain: 'providers' as const,
@@ -1225,13 +1209,13 @@ describe('unvalidated instance config reads and strict saves', () => {
           providers: {
             documentParse: { provider: 'custom', customPdf: { key: 'private-synthetic-secret' } }
           },
-          performance: { dataset: { documentMaxProcess: 'invalid-number' } }
+          performance: { dataset: { qaMaxProcess: 'invalid-number' } }
         },
         { strict: false }
       );
       expect(snapshot.site.name).toBe('Existing');
       expect(snapshot.providers.documentParse.customPdf.key).toBe('private-synthetic-secret');
-      expect(snapshot.performance.dataset.documentMaxProcess).toBe('invalid-number');
+      expect(snapshot.performance.dataset.qaMaxProcess).toBe('invalid-number');
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();

@@ -85,6 +85,17 @@ describe('buildLoginMethods', () => {
         })
       })
     ).toEqual([]);
+    // 已弃用的 sms.register 不应作为手机号登录开关回落。
+    expect(
+      buildLoginMethods({
+        auth: createAuth({
+          loginProviders: {
+            phone: { accessKeyId: 'ak', accessKeySecret: 'sk', signName: 'sign' },
+            sms: { register: { zh: 'REGISTER' } }
+          }
+        })
+      })
+    ).toEqual([]);
     expect(
       buildLoginMethods({
         auth: createAuth({

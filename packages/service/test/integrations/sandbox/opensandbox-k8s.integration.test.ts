@@ -24,11 +24,11 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getVolumeManagerEnvConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/config';
 import {
-  assertSessionVolumeExists,
   deleteSessionVolume,
   ensureSessionVolume,
   getOrphanVolumeMarkerKey,
   getSessionVolumeClaimName,
+  inspectSessionVolume,
   listSessionVolumes
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
@@ -517,7 +517,7 @@ describe
       applyPvcManifest(foreignPvc, { 'helm.sh/chart': 'external-stack' });
       applyPvcManifest(unlabeledPvc);
 
-      await expect(assertSessionVolumeExists(foreignPvc)).rejects.toThrow(
+      await expect(inspectSessionVolume(foreignPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
       await expect(deleteSessionVolume(foreignPvc)).rejects.toThrow(
@@ -527,7 +527,7 @@ describe
       await expect(ensureSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
-      await expect(assertSessionVolumeExists(unlabeledPvc)).rejects.toThrow(
+      await expect(inspectSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
       await expect(deleteSessionVolume(unlabeledPvc)).rejects.toThrow(

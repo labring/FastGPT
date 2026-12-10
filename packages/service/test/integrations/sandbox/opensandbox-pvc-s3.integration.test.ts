@@ -46,11 +46,11 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getVolumeManagerEnvConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/config';
 import {
-  assertSessionVolumeExists,
   deleteSessionVolume,
   ensureSessionVolume,
   getOrphanVolumeMarkerKey,
   getSessionVolumeClaimName,
+  inspectSessionVolume,
   listSessionVolumes
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { buildRuntimeHash, joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
@@ -523,10 +523,10 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       body: JSON.stringify({ Name: unlabeledVol })
     });
 
-    await expect(assertSessionVolumeExists(foreignVol)).rejects.toThrow(/Refusing to inspect/);
+    await expect(inspectSessionVolume(foreignVol)).rejects.toThrow(/Refusing to inspect/);
     await expect(deleteSessionVolume(foreignVol)).rejects.toThrow(/Refusing to delete/);
     await expect(ensureSessionVolume(unlabeledVol)).rejects.toThrow(/Refusing to inspect/);
-    await expect(assertSessionVolumeExists(unlabeledVol)).rejects.toThrow(/Refusing to inspect/);
+    await expect(inspectSessionVolume(unlabeledVol)).rejects.toThrow(/Refusing to inspect/);
     await expect(deleteSessionVolume(unlabeledVol)).rejects.toThrow(/Refusing to delete/);
 
     // 3. 两阶段孤儿卷 GC：第一轮写 Redis 观察标记，宽限期内不删，过 30m 宽限期后删除
