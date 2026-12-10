@@ -158,6 +158,14 @@ export const isTrustedProxyIp = (rawIp?: string | null) => {
   return getTrustProxyFn()(ip, 0);
 };
 
+// 对外:判断当前请求连接对端是否属于已开启校验的受信代理,避免各业务自行解析 socket/connection。
+export const isRequestFromTrustedProxy = (req: RequestWithClientIp) => {
+  if (!serviceEnv.TRUSTED_PROXY_ENABLE) return false;
+  const remoteIp = getRemoteIp(req);
+  if (!remoteIp) return false;
+  return getTrustProxyFn()(remoteIp, 0);
+};
+
 // 取 TCP 连接对端地址(socket / 旧版 connection 兜底),作为最可信的回退来源。
 const getRemoteIp = (req: RequestWithClientIp) => {
   return normalizeClientIp(req.socket?.remoteAddress ?? req.connection?.remoteAddress);

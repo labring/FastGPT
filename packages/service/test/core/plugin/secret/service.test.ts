@@ -4,13 +4,13 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import { encryptSystemToolSecrets } from '@fastgpt/service/core/app/tool/systemTool/secrets';
+import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import {
   PluginToolSecretService,
   resolveSystemToolInputConfig
 } from '@fastgpt/service/core/plugin/secret/service';
 import {
   evaluateToolSecretValues,
-  normalizeToolSecretPluginId,
   normalizeToolSecretSource
 } from '@fastgpt/service/core/plugin/secret/utils';
 import { createMockPluginToolSecretRepo } from './testHelpers';
@@ -60,6 +60,20 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
       normalizeToolSecretPluginId(normalizeToolSecretPluginId('systemTool-bocha-search'))
     ).toBe('bocha-search');
     expect(() => normalizeToolSecretPluginId('systemTool-')).toThrow('toolId not found');
+
+    // 系统工具本身带 http- / mcp- / personal- 前缀时，传入 system 来源不得误剥离
+    expect(normalizeToolSecretPluginId('systemTool-http-search', 'system')).toBe('http-search');
+    expect(normalizeToolSecretPluginId('http-search', 'system')).toBe('http-search');
+    expect(normalizeToolSecretPluginId('http-search/web', 'system')).toBe('http-search');
+    expect(normalizeToolSecretPluginId('systemTool-http-search/web', 'system')).toBe('http-search');
+    expect(normalizeToolSecretPluginId('mcp-bridge', 'system')).toBe('mcp-bridge');
+    expect(normalizeToolSecretPluginId('personal-note', 'teamId:team-1')).toBe('personal-note');
+    expect(
+      normalizeToolSecretPluginId(
+        normalizeToolSecretPluginId('systemTool-http-search', 'system'),
+        'system'
+      )
+    ).toBe('http-search');
 
     expect(normalizeToolSecretSource()).toBe('system');
     expect(normalizeToolSecretSource('   ')).toBe('system');
@@ -326,14 +340,50 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
       })
     ).rejects.toThrow(/reset|not configured/i);
 
-    // 未激活节点（无 systemInputConfig）且存在必填密钥字段时，直接报错而非回退系统密钥
+    // 历史兼容（方案 A）：非团队插件在缺省 systemInputConfig 时，若平台系统密钥已配置且满足必填项，沿用系统密钥与系统计费
+    const legacyFallbackRes = await resolveSystemToolInputConfig({
+      systemInputConfig: undefined,
+      teamId,
+      toolId: 'systemTool-dalle3',
+      runtimeToolSource: 'system',
+      toolSecretsVal: { apiKey: 'platform-key' },
+      inputList
+    });
+    expect(legacyFallbackRes).toEqual({
+      inputConfigParams: { apiKey: 'platform-key' },
+      useSystemKey: true
+    });
+
+    // 非团队插件在缺省 systemInputConfig 且未配置/缺少必填平台系统密钥时，仍直接报错
     await expect(
       resolveSystemToolInputConfig({
         systemInputConfig: undefined,
         teamId,
         toolId: 'systemTool-dalle3',
         runtimeToolSource: 'system',
-        toolSecretsVal: { apiKey: 'platform-key' },
+        toolSecretsVal: undefined,
+        inputList
+      })
+    ).rejects.toThrow(/not configured/i);
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: undefined,
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: { baseUrl: 'https://only-optional.example.com' },
+        inputList
+      })
+    ).rejects.toThrow(/not configured/i);
+
+    // 团队自安装插件在缺省 systemInputConfig 时即使传入 toolSecretsVal 也绝不回退到系统密钥
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: undefined,
+        teamId,
+        toolId: 'systemTool-teamPlugin',
+        runtimeToolSource: `teamId:${teamId}`,
+        toolSecretsVal: { apiKey: 'should-not-be-used' },
         inputList
       })
     ).rejects.toThrow(/not configured/i);
@@ -349,6 +399,64 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
     expect(noRequiredRes).toEqual({
       inputConfigParams: {},
       useSystemKey: true
+    });
+  });
+
+  it('passes pre-normalized pluginId cleanly in PluginToolSecretService and resolves http-prefixed system tool secrets', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const secret = makeSecretDoc({
+      teamId,
+      pluginId: 'http-search',
+      source: 'system'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi.fn().mockResolvedValue(secret),
+      listAccessibleByTool: vi.fn().mockResolvedValue([secret]),
+      create: vi.fn().mockResolvedValue(secret)
+    });
+    const service = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await service.listAccessibleByTool({
+      teamId,
+      tmbId,
+      source: 'system',
+      pluginId: 'http-search'
+    });
+    expect(repo.listAccessibleByTool).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: 'http-search', source: 'system' })
+    );
+
+    await service.create({
+      data: {
+        teamId,
+        tmbId,
+        pluginId: 'http-search',
+        source: 'system',
+        name: 'HTTP System Secret',
+        secretsVal: secret.secretsVal
+      }
+    });
+    expect(repo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ pluginId: 'http-search', source: 'system' })
+      })
+    );
+
+    const resolved = await resolveSystemToolInputConfig({
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: secret._id
+      },
+      teamId,
+      toolId: 'systemTool-http-search/web',
+      runtimeToolSource: 'system',
+      inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }],
+      secretService: service
+    });
+    expect(resolved).toEqual({
+      inputConfigParams: { apiKey: 'sk-live-123' },
+      useSystemKey: false
     });
   });
 });

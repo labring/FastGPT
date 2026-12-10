@@ -218,6 +218,16 @@ export const DatasetSchema = z
   .meta({ description: '知识库' });
 export type DatasetSchemaType = z.infer<typeof DatasetSchema>;
 
+/**
+ * 知识库持久化实体视图（供后端服务与仓储共享）：
+ * 保留 `avatar` 与 `createTime` 的可选原语义（不捏造默认图标或伪造创建时间），
+ * 同时兼容完整的 `DatasetSchemaType` 传参；HTTP 边界仍由 OpenAPI 响应 Schema 补全展示默认值。
+ */
+export type DatasetEntityType = Omit<DatasetSchemaType, 'avatar' | 'createTime'> & {
+  avatar?: string;
+  createTime?: Date;
+};
+
 /* ===== Collection ===== */
 export const DatasetCollectionTrainingPausedStatusSchema = z.enum([
   'paused_unpaid',
@@ -391,16 +401,6 @@ export const DatasetDataSchema = DatasetDataFieldSchema.extend({
 });
 export type DatasetDataSchemaType = z.infer<typeof DatasetDataSchema>;
 
-export const DatasetDataTextSchema = z.object({
-  _id: ObjectIdSchema.meta({ description: '数据文本 ID' }),
-  teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
-  datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
-  collectionId: ObjectIdSchema.meta({ description: '集合 ID' }),
-  dataId: ObjectIdSchema.meta({ description: '数据 ID' }),
-  fullTextToken: z.string().meta({ description: '全文 token' })
-});
-export type DatasetDataTextSchemaType = z.infer<typeof DatasetDataTextSchema>;
-
 /* ===== Training ===== */
 export type DatasetTrainingAppendResultType = { insertLen: number; dataIds: string[] };
 
@@ -439,6 +439,11 @@ export const CollectionWithDatasetSchema = DatasetCollectionSchema.extend({
   dataset: DatasetSchema
 });
 export type CollectionWithDatasetType = z.infer<typeof CollectionWithDatasetSchema>;
+
+/** 后端集合与持久化知识库实体组合视图（保留 `dataset.avatar`/`createTime` 可选原语义）。 */
+export type CollectionWithDatasetEntityType = DatasetCollectionSchemaType & {
+  dataset: DatasetEntityType;
+};
 
 export const CollectionTrainingStatusSchema = z.object({
   trainingAmount: z.number().optional().default(0).meta({ description: '剩余训练数量' }),

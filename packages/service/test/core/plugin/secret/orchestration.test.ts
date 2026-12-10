@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/service/core/app/tool/systemTool/secrets';
 import { PluginToolSecretService } from '@fastgpt/service/core/plugin/secret/service';
 import type { LoadTeamMemberMapFn } from '@fastgpt/service/core/plugin/secret/orchestration';
+import { setTestProLicense } from '../../../utils/instanceConfig';
 import { createMockPluginToolSecretRepo } from './testHelpers';
 
 const mocks = vi.hoisted(() => ({
@@ -120,6 +121,7 @@ describe('PluginToolSecret orchestration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    setTestProLicense(true);
     mocks.getSystemToolDetail.mockResolvedValue({
       secretSchema: sampleSecretSchema
     });
@@ -132,6 +134,10 @@ describe('PluginToolSecret orchestration', () => {
     mocks.runInTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({ dialect: 'mongo' })
     );
+  });
+
+  afterEach(() => {
+    setTestProLicense(false);
   });
 
   it('creates encrypted secret with deduped read-only collaborators, rejects missing required fields and name conflicts', async () => {
@@ -274,8 +280,7 @@ describe('PluginToolSecret orchestration', () => {
         teamId,
         tmbId: memberB,
         id: secretId,
-        secretService,
-        loadTeamMemberMap
+        secretService
       })
     ).rejects.toThrow(/No permission/i);
 
@@ -288,8 +293,7 @@ describe('PluginToolSecret orchestration', () => {
       teamId,
       tmbId: ownerA,
       id: secretId,
-      secretService,
-      loadTeamMemberMap
+      secretService
     });
     expect(detail.secretsVal).toEqual({
       apiKey: SystemToolSecretMaskedValue,
@@ -967,5 +971,210 @@ describe('PluginToolSecret orchestration', () => {
     expect(mocks.getSystemToolDetail).toHaveBeenLastCalledWith(
       expect.objectContaining({ pluginId: prefixedId, source: 'system' })
     );
+  });
+
+  it('supports http-prefixed system toolId (systemTool-http-search) without stripping http- as combine prefix', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const storedSecret: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'http-search',
+      source: 'system',
+      name: 'HTTP Search Secret',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-http-1' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        ...storedSecret,
+        pluginId: data.pluginId,
+        source: data.source,
+        name: data.name,
+        secretsVal: data.secretsVal
+      })),
+      findById: vi.fn().mockResolvedValue(storedSecret),
+      updateByOwner: vi.fn().mockImplementation(async ({ data }) => ({
+        ...storedSecret,
+        ...data,
+        updateTime: new Date('2026-12-02T11:00:00.000Z')
+      }))
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-http-search/web',
+      source: 'system',
+      name: 'HTTP Search Secret',
+      collaborators: [],
+      secretsVal: { apiKey: 'sk-http-1' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(repo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ pluginId: 'http-search', source: 'system' })
+      })
+    );
+
+    mocks.getSystemToolDetail.mockClear();
+    await getPluginToolSecretDetail({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+    expect(mocks.getSystemToolDetail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pluginId: 'systemTool-http-search', source: 'system' })
+    );
+
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretsVal: { apiKey: 'sk-http-2' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.getSystemToolDetail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pluginId: 'systemTool-http-search', source: 'system' })
+    );
+  });
+
+  it('re-reads latest secret inside update transaction so concurrent field updates do not overwrite each other', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const preTxSnapshot: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Concurrent Secret',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-initial', baseUrl: 'https://initial.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const latestCommittedSnapshot: PluginToolSecretDomainDTO = {
+      ...preTxSnapshot,
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-concurrent-winner', baseUrl: 'https://initial.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!
+    };
+
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi
+        .fn()
+        .mockImplementation(async ({ tx }) => (tx ? latestCommittedSnapshot : preTxSnapshot)),
+      updateByOwner: vi.fn().mockImplementation(async ({ data }) => ({
+        ...latestCommittedSnapshot,
+        ...data,
+        updateTime: new Date('2026-12-02T11:00:00.000Z')
+      }))
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        baseUrl: 'https://new.example.com'
+      },
+      secretService,
+      loadTeamMemberMap
+    });
+
+    const savedSecrets = repo.updateByOwner.mock.calls[0][0].data.secretsVal;
+    expect(decryptSystemToolSecrets(savedSecrets)).toEqual({
+      apiKey: 'sk-concurrent-winner',
+      baseUrl: 'https://new.example.com'
+    });
+  });
+
+  it('disables team sharing and hides collaborators when not in Pro version', async () => {
+    setTestProLicense(false);
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const ownSecret: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Community Secret',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-community' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      create: vi.fn().mockResolvedValue(ownSecret),
+      findById: vi.fn().mockResolvedValue(ownSecret),
+      listAccessibleByTool: vi.fn().mockResolvedValue([ownSecret]),
+      updateByOwner: vi.fn().mockResolvedValue(ownSecret)
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    const created = await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      name: 'Community Secret',
+      collaborators: [{ tmbId: memberB }],
+      secretsVal: { apiKey: 'sk-community' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(created.isShared).toBe(false);
+    expect(mocks.replaceResource).not.toHaveBeenCalled();
+
+    const listRes = await listPluginToolSecrets({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.getSharedToolSecretIds).not.toHaveBeenCalled();
+    expect(mocks.getResourceOwnedClbsByResourceIds).not.toHaveBeenCalled();
+    expect(listRes.mySecrets[0].isShared).toBe(false);
+    expect(listRes.teamSecrets).toEqual([]);
+
+    const detail = await getPluginToolSecretDetail({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+    expect(mocks.getResourceOwnedClbs).not.toHaveBeenCalled();
+    expect(detail.isShared).toBe(false);
+    expect(detail.collaborators).toEqual([]);
+
+    const updated = await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      name: 'Updated Name',
+      collaborators: [{ tmbId: memberB }],
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.replaceResource).not.toHaveBeenCalled();
+    expect(updated.isShared).toBe(false);
   });
 });

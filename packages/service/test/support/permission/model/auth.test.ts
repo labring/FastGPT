@@ -12,9 +12,7 @@ import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { createModel, updateModelStatus } from '@fastgpt/service/core/ai/model/service';
 import {
   assertAuthModels,
@@ -26,6 +24,7 @@ import {
   clearMemberModelsCache
 } from '@fastgpt/service/support/permission/model/cache';
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
+import { clearAIModelCollections } from '@test/utils/aiModelFixture';
 import {
   clearResourcePermissionCollection,
   insertResourcePermissionDoc,
@@ -89,8 +88,7 @@ const getModelIds = async (targetTeamId = teamId) =>
 
 beforeEach(async () => {
   await Promise.all([
-    MongoAIModel.deleteMany({}),
-    MongoAIModelCatalog.deleteMany({}),
+    clearAIModelCollections(),
     clearResourcePermissionCollection(),
     clearTmpDataCollection(),
     connectionMongo.connection.collection('team_group_members').deleteMany({}),

@@ -1,6 +1,9 @@
-import type { ClientSession } from '../../../../common/mongo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
-import { incrementModelCatalogRevision, type ModelCatalogScope } from './entity';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import type { ModelCatalogScope } from './entity';
 
 /**
  * 模型写入和目录修订号原子提交；同一目录的写入通过版本记录串行化。
@@ -8,12 +11,16 @@ import { incrementModelCatalogRevision, type ModelCatalogScope } from './entity'
  */
 export const runModelTransaction = <T>(
   context: ModelCatalogScope,
-  write: (session: ClientSession) => Promise<T>
+  write: (tx: DbSession) => Promise<T>
 ) =>
-  mongoSessionRun(
-    async (session) => {
-      await incrementModelCatalogRevision(context, session);
-      return write(session);
+  runInTransaction(
+    async (tx) => {
+      await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: context, tx });
+      return write(tx);
     },
-    { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }
+    {
+      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      readConsistency: 'snapshot',
+      writeDurability: 'majority'
+    }
   );

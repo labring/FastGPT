@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
@@ -6,6 +6,7 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { setTestProLicense } from '../../../utils/instanceConfig';
 import { createMockPluginToolSecretRepo } from './testHelpers';
 
 const mocks = vi.hoisted(() => ({
@@ -30,7 +31,8 @@ import {
   assertSelectedToolsTeamSecretAccess,
   hasTeamSecretBindingInNodes,
   hasTeamSecretBindingInSelectedTools,
-  stripUnauthorizedTeamSecretsFromNodes
+  stripUnauthorizedTeamSecretsFromNodes,
+  type TeamSecretInspectableNode
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 const makeToolNode = ({
@@ -123,9 +125,14 @@ const makeSecret = (
 describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setTestProLicense(true);
     mocks.getGroupsByTmbId.mockResolvedValue([]);
     mocks.getOrgIdSetWithParentByTmbId.mockResolvedValue(new Set());
     mocks.getTmbPermissionMap.mockResolvedValue(new Map());
+  });
+
+  afterEach(() => {
+    setTestProLicense(false);
   });
 
   it('allows collaborator to save unchanged secretId without querying DB, but blocks newly binding another user private secret', async () => {
@@ -795,6 +802,82 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
         ],
         secretId,
         pluginId: 'qa-pr8787-hyph-sec',
+        source: 'system'
+      })
+    ).toBe(true);
+  });
+
+  it('denies shared non-owner secrets in nodeGuard when not in Pro version', async () => {
+    setTestProLicense(false);
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const sharedSecret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([sharedSecret])
+    });
+    mocks.getTmbPermissionMap.mockResolvedValue(new Map([[sharedSecret._id, ReadRoleVal]]));
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [makeToolNode({ secretId: sharedSecret._id })],
+        previousNodes: [],
+        teamId,
+        tmbId: memberB,
+        secretRepo: repo
+      })
+    ).rejects.toThrow(/No permission/i);
+    expect(mocks.getTmbPermissionMap).not.toHaveBeenCalled();
+
+    const node = makeToolNode({ secretId: sharedSecret._id });
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: [node],
+      teamId,
+      tmbId: memberB,
+      secretRepo: repo
+    });
+    expect(node.inputs[0].value).toBeUndefined();
+  });
+
+  it('supports http-prefixed system pluginId in nodeGuard bindings without stripping http-', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const secret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'http-search',
+      source: 'system'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([secret])
+    });
+    const node = makeToolNode({
+      toolId: 'systemTool-http-search/web',
+      source: 'system',
+      secretId: secret._id
+    });
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [node],
+        previousNodes: [],
+        teamId,
+        tmbId: ownerA,
+        secretRepo: repo
+      })
+    ).resolves.toBeUndefined();
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes: [node],
+        secretId: secret._id,
+        pluginId: 'http-search',
         source: 'system'
       })
     ).toBe(true);

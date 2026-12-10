@@ -4,6 +4,8 @@ import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingE
 import hasTrainingErrorHandler from '@/pages/api/core/dataset/training/hasDatasetTrainingError';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -20,12 +22,12 @@ import {
   AdminDatasetTrainingEnhanceResponseSchema
 } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemConfigRuntimeState } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
@@ -84,7 +86,7 @@ it.skipIf(!redisUrl).each([
   global.concatUsageHandler = concatUsage;
 
   try {
-    const { root, dataset, collection, scope } = await createDatasetCollectionFixture();
+    const { root, collection, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
     if (!llm || !embedding) throw new Error('Default test models are not initialized');
     const vlmModel = {
@@ -97,9 +99,14 @@ it.skipIf(!redisUrl).each([
     if (enhancement === 'proLicense' || enhancement === 'skipImage') {
       addModelTestModel(vlmModel);
     }
-    await dataset.updateOne({
-      $set: {
-        vectorModelId: embedding.modelId,
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: {
         agentModelId: llm.modelId,
         ...((enhancement === 'proLicense' || enhancement === 'skipImage') && {
           vlmModelId: vlmModel.modelId
@@ -161,7 +168,7 @@ it.skipIf(!redisUrl).each([
         .filter(({ data }) => data.collectionId === scope.collectionId)
         .map(({ data }) => data)
     ).toEqual([{ collectionId: scope.collectionId }]);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 
     if (enhancement === 'failedAuto') {
       postToPro.mockReset().mockRejectedValue(new Error('Automatic enhancement failed'));
@@ -210,7 +217,10 @@ it.skipIf(!redisUrl).each([
       ])
     });
     expect(trained).not.toHaveProperty('draftIndexes');
-    const bills = await MongoUsage.find({ teamId: scope.teamId }).lean();
+    const bills = await connectionMongo.connection
+      .db!.collection('usages')
+      .find({ teamId: new Types.ObjectId(scope.teamId) })
+      .toArray();
     expect(bills).toHaveLength(1);
     expect(postToPro.mock.calls.map(([request]) => request.mode)).toEqual(expectedModes);
     if (enhancement !== 'completed') {
@@ -301,7 +311,7 @@ it.skipIf(!redisUrl).each([
     setTestLicenseActive(true);
 
     try {
-      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { root, scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
       const vlm = {
@@ -312,10 +322,15 @@ it.skipIf(!redisUrl).each([
         config: { ...llm.config, vision: true }
       };
       addModelTestModel(vlm);
-      await dataset.updateOne({
-        $set: {
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: embedding.modelId
+      });
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: {
           agentModelId: llm.modelId,
-          vectorModelId: embedding.modelId,
           vlmModelId: vlm.modelId
         }
       });

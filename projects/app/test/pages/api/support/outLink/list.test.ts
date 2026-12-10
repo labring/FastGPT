@@ -1,8 +1,36 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import {
+  WechatAppSchema,
+  WechatConnectionStatusValues
+} from '@fastgpt/global/support/outLink/type';
+import { isActiveWechatConnection } from '@fastgpt/service/support/outLink/wechat/utils';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { handler } from '@/pages/api/support/outLink/list';
+
+const mocks = vi.hoisted(() => ({
+  authApp: vi.fn(),
+  listByAppAndType: vi.fn<OutLinkRepository['listByAppAndType']>(),
+  updateById: vi.fn<OutLinkRepository['updateById']>(),
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: mocks.outLinkRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
   getTeamCanHideShareBrand: vi.fn()
@@ -13,73 +41,90 @@ vi.mock('@fastgpt/service/env', async (importOriginal) => {
   return { ...actual, serviceEnv: { ...actual.serviceEnv, SHOW_OUTLINK_BRAND: true } };
 });
 
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: { find: vi.fn(), updateOne: vi.fn() }
-}));
-
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
-  authApp: vi.fn()
+  authApp: mocks.authApp
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (fn: unknown) => fn
 }));
 
 const id = '68ad85a7463006c963799a05';
-const baseOutLink = {
+const baseOutLink: OutLinkDTO = {
   _id: id,
   shareId: 'share-id',
   teamId: id,
   tmbId: id,
   appId: id,
   name: 'link',
-  type: PublishChannelEnum.share
+  type: PublishChannelEnum.share,
+  usagePoints: 0,
+  showRunningStatus: false,
+  showSkillReferences: false,
+  showCite: false,
+  showFullText: false,
+  canDownloadSource: false,
+  showWholeResponse: true
 };
 
-const mockList = (outLink: Record<string, unknown>) => {
-  vi.mocked(MongoOutLink.find).mockReturnValue({
-    sort: vi.fn().mockResolvedValue([{ toObject: () => outLink }])
-  } as any);
-};
+const invokeList = (query: Record<string, string>) =>
+  handler(
+    createNextHttpContext({
+      method: 'GET',
+      url: '/api/support/outLink/list',
+      query
+    }).req
+  );
 
 describe('list outlink anonymous access', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+    mocks.outLinkRepoOverrides.listByAppAndType = mocks.listByAppAndType;
+    mocks.outLinkRepoOverrides.updateById = mocks.updateById;
+    mocks.authApp.mockResolvedValue({
+      teamId: id,
+      app: { teamId: id }
+    });
   });
 
   it('returns the saved hiding preference without checking or rewriting entitlement', async () => {
     vi.mocked(getTeamCanHideShareBrand).mockResolvedValue(false);
-    mockList({ ...baseOutLink, isShowBrand: false });
-    const result = await handler({ query: { appId: id, type: PublishChannelEnum.share } } as any);
+    mocks.listByAppAndType.mockResolvedValue([{ ...baseOutLink, isShowBrand: false }]);
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
     expect(result[0].isShowBrand).toBe(false);
+    expect(mocks.listByAppAndType).toHaveBeenCalledWith({
+      appId: id,
+      type: PublishChannelEnum.share
+    });
     expect(getTeamCanHideShareBrand).not.toHaveBeenCalled();
-    expect(MongoOutLink.updateOne).not.toHaveBeenCalled();
+    expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
   it('normalizes legacy share links to anonymous access', async () => {
-    mockList(baseOutLink);
+    mocks.listByAppAndType.mockResolvedValue([baseOutLink]);
 
-    const result = await handler({
-      query: { appId: id, type: PublishChannelEnum.share }
-    } as any);
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
 
     expect(result[0].allowAnonymous).toBe(true);
     expect(result[0]).not.toHaveProperty('isShowBrand');
   });
 
   it('only exposes WeChat binding status to the editor', async () => {
-    mockList({
-      ...baseOutLink,
-      type: PublishChannelEnum.wechat,
-      app: {
-        status: 'online',
-        token: 'stored-token',
-        baseUrl: 'https://ilinkai.weixin.qq.com',
-        syncBuf: 'stored-cursor'
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.wechat,
+        app: {
+          status: 'online',
+          token: 'stored-token',
+          baseUrl: 'https://ilinkai.weixin.qq.com',
+          syncBuf: 'stored-cursor'
+        }
       }
-    });
+    ]);
 
-    const result = await handler({ query: { appId: id, type: PublishChannelEnum.wechat } } as any);
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
     expect(result[0].app).toEqual({ isBound: true, status: 'online' });
   });
 
@@ -88,26 +133,30 @@ describe('list outlink anonymous access', () => {
     ['raw upstream failure', undefined],
     [{ detail: 'legacy failure' }, undefined]
   ])('only exposes a known WeChat error reason (%s)', async (lastError, errorReason) => {
-    mockList({
-      ...baseOutLink,
-      type: PublishChannelEnum.wechat,
-      app: { status: 'error', token: 'stored-token', lastError }
-    });
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.wechat,
+        app: { status: 'error', token: 'stored-token', lastError }
+      }
+    ]);
 
-    const [item] = await handler({ query: { appId: id, type: PublishChannelEnum.wechat } } as any);
+    const [item] = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
     expect(item.app).toMatchObject({ status: 'error', isBound: true });
     expect(item.app.errorReason).toBe(errorReason);
     expect(item.app).not.toHaveProperty('lastError');
   });
 
   it('preserves the error status and reason when a stored token is malformed', async () => {
-    mockList({
-      ...baseOutLink,
-      type: PublishChannelEnum.wechat,
-      app: { status: 'error', token: null, lastError: 'private_address' }
-    });
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.wechat,
+        app: { status: 'error', token: null, lastError: 'private_address' }
+      }
+    ]);
 
-    const [item] = await handler({ query: { appId: id, type: PublishChannelEnum.wechat } } as any);
+    const [item] = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
     expect(item.app).toEqual({
       status: 'error',
       isBound: false,
@@ -116,18 +165,108 @@ describe('list outlink anonymous access', () => {
   });
 
   it('removes allowAnonymous from non-share channel responses', async () => {
-    mockList({
-      ...baseOutLink,
-      type: PublishChannelEnum.feishu,
-      allowAnonymous: false,
-      isShowBrand: true
-    });
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.feishu,
+        allowAnonymous: false,
+        isShowBrand: true
+      }
+    ]);
 
-    const result = await handler({
-      query: { appId: id, type: PublishChannelEnum.feishu }
-    } as any);
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.feishu });
 
     expect(result[0]).not.toHaveProperty('allowAnonymous');
     expect(result[0]).not.toHaveProperty('isShowBrand');
+  });
+
+  it('queries channels by appId and type across teams and applies list display defaults', async () => {
+    const foreignTeamId = '68ad85a7463006c963799a99';
+    mocks.authApp.mockResolvedValueOnce({
+      teamId: id,
+      app: { teamId: foreignTeamId }
+    });
+    mocks.listByAppAndType.mockResolvedValueOnce([
+      {
+        _id: id,
+        shareId: 'legacy-share',
+        teamId: foreignTeamId,
+        tmbId: id,
+        appId: id,
+        name: 'legacy',
+        type: PublishChannelEnum.share,
+        usagePoints: 0,
+        limit: {}
+      }
+    ]);
+
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
+
+    expect(mocks.listByAppAndType).toHaveBeenCalledWith({
+      appId: id,
+      type: PublishChannelEnum.share
+    });
+    expect(result[0]).toMatchObject({
+      showRunningStatus: false,
+      showCite: false,
+      showWholeResponse: true,
+      allowAnonymous: true,
+      limit: {
+        QPM: 1000,
+        maxUsagePoints: -1
+      }
+    });
+  });
+
+  it('keeps WeChat list wire status within v4.18.1-compatible values while treating unknown stored status as inactive', async () => {
+    mocks.listByAppAndType.mockResolvedValue([
+      {
+        ...baseOutLink,
+        type: PublishChannelEnum.wechat,
+        app: undefined
+      },
+      {
+        ...baseOutLink,
+        _id: '68ad85a7463006c963799a06',
+        type: PublishChannelEnum.wechat,
+        app: {}
+      },
+      {
+        ...baseOutLink,
+        _id: '68ad85a7463006c963799a07',
+        type: PublishChannelEnum.wechat,
+        app: { status: 'reconnecting', token: 'stored-token' }
+      },
+      {
+        ...baseOutLink,
+        _id: '68ad85a7463006c963799a08',
+        type: PublishChannelEnum.wechat,
+        app: { status: UNKNOWN_ENUM_VALUE, token: 'stored-token' }
+      }
+    ]);
+
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
+
+    expect(result[0].app).toEqual({ status: 'offline', isBound: false });
+    expect(result[1].app).toEqual({ status: 'offline', isBound: false });
+    expect(result[2].app).toEqual({ status: 'offline', isBound: true });
+    expect(result[3].app).toEqual({ status: 'offline', isBound: true });
+    for (const item of result) {
+      expect(WechatConnectionStatusValues).toContain(item.app.status);
+    }
+    expect(
+      isActiveWechatConnection(
+        WechatAppSchema.parse({ status: 'reconnecting', token: 'stored-token' })
+      )
+    ).toBe(false);
+  });
+
+  it('returns an empty list after auth when querying an unknown future channel type and rejects missing type', async () => {
+    await expect(invokeList({ appId: id, type: 'future_channel' })).resolves.toEqual([]);
+    expect(mocks.authApp).toHaveBeenCalledTimes(1);
+    expect(mocks.listByAppAndType).not.toHaveBeenCalled();
+
+    await expect(invokeList({ appId: id })).rejects.toBeDefined();
+    await expect(invokeList({ appId: id, type: '' })).rejects.toBeDefined();
   });
 });

@@ -1,5 +1,3 @@
-import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
-import { parseAgentAskArguments } from '@fastgpt/global/core/ai/agent/utils';
 import { runFastAgentMainLoop } from './loop';
 import type {
   AgentLoopInput,
@@ -135,23 +133,6 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
       childrenInteractiveParams: input.childrenInteractiveParams
     }
   });
-
-  const askPause = AgentAskInteractiveSchema.safeParse(result.pause?.interactive);
-  const ask = askPause.success ? parseAgentAskArguments(askPause.data.params.arguments) : undefined;
-
-  if (input.userAnswer !== undefined) {
-    runtime.emitEvent?.({
-      type: 'ask_resume',
-      answer: input.userAnswer
-    });
-  }
-
-  if (ask) {
-    runtime.emitEvent?.({
-      type: 'ask',
-      ask
-    });
-  }
 
   const commonResult = {
     activePlan: result.activePlan,

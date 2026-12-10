@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { ToolSecretRolePerMap } from '@fastgpt/global/support/permission/toolSecret/constant';
 import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/permission';
+import { isProVersion } from '../../../common/system/constants';
 import { getTmbPermissionMap } from '../controller';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
@@ -40,6 +41,11 @@ export const getSharedToolSecretIds = async ({
   teamId: string;
   tmbId: string;
 }): Promise<string[]> => {
+  // 开源版不启用团队协作者共享查询，所有非本人密钥均不可被他人列表发现。
+  if (!isProVersion()) {
+    return [];
+  }
+
   const [groups, orgIdSet] = await Promise.all([
     getGroupsByTmbId({ tmbId, teamId }),
     getOrgIdSetWithParentByTmbId({ tmbId, teamId })
@@ -96,7 +102,7 @@ export const getAuthorizedToolSecretMap = async ({
     }
   }
 
-  if (nonOwned.length === 0) {
+  if (nonOwned.length === 0 || !isProVersion()) {
     return authorized;
   }
 

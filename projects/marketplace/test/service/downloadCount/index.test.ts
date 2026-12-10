@@ -1,3 +1,4 @@
+import { MARKETPLACE_PLUGIN_TYPES } from '@fastgpt/global/core/plugin/marketplace/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const aggregateMock = vi.hoisted(() => vi.fn());
@@ -87,7 +88,11 @@ describe('downloadCount admin stats helpers', () => {
 
     const expectedValidMatch = {
       toolId: { $type: 'string', $regex: '^[^/]' },
-      $or: [{ type: { $in: ['tool', 'moderation'] } }, { type: { $exists: false } }, { type: null }]
+      $or: [
+        { type: { $in: [...MARKETPLACE_PLUGIN_TYPES] } },
+        { type: { $exists: false } },
+        { type: null }
+      ]
     };
 
     expect(summaryPipeline).toEqual([

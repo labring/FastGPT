@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { CreateOpenApiWriteSchema } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -14,7 +16,6 @@ import { transferAppApiKeys } from '@fastgpt/service/support/openapi/service';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { getFakeUsers } from '@test/datas/users';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 import {
@@ -78,11 +79,13 @@ describe('application API key boundaries', () => {
         name: 'another permitted app',
         type: AppTypeEnum.simple
       });
-      const dataset = await MongoDataset.create({
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
-        name: 'member dataset',
-        type: 'dataset'
+      const dataset = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId: String(owner.teamId),
+          tmbId: String(member.tmbId),
+          name: 'member dataset',
+          type: DatasetTypeEnum.dataset
+        }
       });
       await insertRawOpenApiDoc({
         teamId: new Types.ObjectId(owner.teamId),
@@ -118,7 +121,10 @@ describe('application API key boundaries', () => {
           per: ReadPermissionVal
         })
       ).resolves.toMatchObject({ dataset: { name: 'member dataset' } });
-      await MongoDataset.updateOne({ _id: dataset._id }, { $set: { tmbId: owner.tmbId } });
+      await injectRepo(DatasetRepoToken).transferOwnerById({
+        id: dataset._id,
+        newOwnerTmbId: String(owner.tmbId)
+      });
       await expect(
         authDataset({
           req,

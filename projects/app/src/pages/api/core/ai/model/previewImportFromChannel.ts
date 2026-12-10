@@ -19,8 +19,8 @@ async function handler(
     req,
     querySchema: PreviewImportFromChannelQuerySchema
   }).query;
-  const actor = await authModelScope({ req, channelType });
-  const result = await previewImportFromChannel({ channelId, channelType, ...actor });
+  const { teamId, tmbId } = await authModelScope({ req, channelType });
+  const result = await previewImportFromChannel({ channelId, channelType, teamId, tmbId });
 
   return PreviewImportFromChannelResponseSchema.parse(result);
 }

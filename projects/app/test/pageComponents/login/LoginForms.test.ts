@@ -4,11 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handleSubmit: vi.fn(),
   submit: vi.fn(),
-  register: vi.fn(() => ({ name: 'field' })),
+  register: vi.fn((_field: string, _options?: { validate?: (value: string) => unknown }) => ({
+    name: 'field'
+  })),
   isPlus: true,
   loginMethods: ['email'] as Array<'email' | 'phone'>,
   requesting: false,
-  useSendCode: vi.fn()
+  useSendCode: vi.fn(),
+  routerQuery: {} as Record<string, string>,
+  routerReplace: vi.fn(),
+  lastRequestOptions: undefined as { onError?: (err: unknown) => void } | undefined
 }));
 
 vi.mock('react', async (importOriginal) => ({
@@ -24,7 +29,11 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('next/router', () => ({
-  useRouter: () => ({ query: {}, pathname: '/login', replace: vi.fn() })
+  useRouter: () => ({
+    query: mocks.routerQuery,
+    pathname: '/login',
+    replace: mocks.routerReplace
+  })
 }));
 
 vi.mock('ahooks', () => ({
@@ -70,7 +79,10 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({
 }));
 
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ runAsync: vi.fn(), loading: mocks.requesting })
+  useRequest: (_fn: unknown, options?: { onError?: (err: unknown) => void }) => {
+    mocks.lastRequestOptions = options;
+    return { runAsync: vi.fn(), loading: mocks.requesting };
+  }
 }));
 
 vi.mock('@/web/common/system/useSystemStore', () => ({
@@ -257,9 +269,9 @@ describe('code login method validation', () => {
       type: 'login',
       purpose: 'login'
     });
-    expect(validateField('user@example.com')).toBe(true);
-    expect(validateField('13800138000')).toBe('common:error.registration_method_not_supported');
-    expect(validateField('invalid-account')).toBe('user:password.email_phone_error');
+    expect(validateField?.('user@example.com')).toBe(true);
+    expect(validateField?.('13800138000')).toBe('common:error.registration_method_not_supported');
+    expect(validateField?.('invalid-account')).toBe('user:password.email_phone_error');
     expect(validateBeforeSend('user@example.com')).toBe(true);
     expect(validateBeforeSend('13800138000')).toBe(
       'common:error.registration_method_not_supported'
@@ -307,5 +319,57 @@ describe('password recovery send-code guard', () => {
     expect(validateBeforeSend('user@example.com')).toBe(true);
     expect(validateBeforeSend('13800138000')).toBe(true);
     expect(validateBeforeSend('invalid-account')).toBe('user:password.email_phone_error');
+  });
+});
+
+describe('LoginForm wrong password query preservation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.routerQuery = {};
+    mocks.lastRequestOptions = undefined;
+    mocks.handleSubmit.mockReturnValue(mocks.submit);
+  });
+
+  it('preserves lastRoute when password error happens without auto-login params', async () => {
+    const { UserErrEnum } = await import('@fastgpt/global/common/error/code/user');
+    mocks.routerQuery = {
+      lastRoute: '/oauth/authorize?client_id=fastgpt-cli&state=s12345678'
+    };
+
+    LoginForm({
+      setPageType: vi.fn(),
+      loginSuccess: vi.fn()
+    });
+    mocks.lastRequestOptions?.onError?.({ statusText: UserErrEnum.account_psw_error });
+
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
+  });
+
+  it('strips u and p while preserving lastRoute and lastTmbId in router.query', async () => {
+    const { UserErrEnum } = await import('@fastgpt/global/common/error/code/user');
+    mocks.routerQuery = {
+      u: 'alice',
+      p: 'wrong',
+      lastRoute: '/oauth/authorize?client_id=fastgpt-cli&state=s12345678',
+      lastTmbId: 'tmb-1'
+    };
+
+    LoginForm({
+      setPageType: vi.fn(),
+      loginSuccess: vi.fn()
+    });
+    mocks.lastRequestOptions?.onError?.({ statusText: UserErrEnum.account_psw_error });
+
+    expect(mocks.routerReplace).toHaveBeenCalledWith(
+      {
+        pathname: '/login',
+        query: {
+          lastRoute: '/oauth/authorize?client_id=fastgpt-cli&state=s12345678',
+          lastTmbId: 'tmb-1'
+        }
+      },
+      undefined,
+      { shallow: true }
+    );
   });
 });

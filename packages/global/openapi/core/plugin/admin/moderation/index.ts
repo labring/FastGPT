@@ -3,7 +3,8 @@ import { DevApiTagsMap } from '../../../../tag';
 import { ModerationResultSchema } from '@fastgpt-plugin/sdk-client';
 import {
   AdminModerationPluginItemSchema,
-  SystemModerationPolicySchema
+  SystemModerationPolicyReadSchema,
+  SystemModerationPolicyUpdateSchema
 } from '../../../../../core/plugin/moderation/type';
 import {
   DeleteModerationPluginBodySchema,
@@ -135,7 +136,7 @@ export const AdminPluginModerationPath: OpenAPIPath = {
           description: '成功获取全局策略',
           content: {
             'application/json': {
-              schema: SystemModerationPolicySchema
+              schema: SystemModerationPolicyReadSchema
             }
           }
         }
@@ -150,7 +151,7 @@ export const AdminPluginModerationPath: OpenAPIPath = {
         required: true,
         content: {
           'application/json': {
-            schema: SystemModerationPolicySchema
+            schema: SystemModerationPolicyUpdateSchema
           }
         }
       },
@@ -159,7 +160,7 @@ export const AdminPluginModerationPath: OpenAPIPath = {
           description: '成功保存全局策略',
           content: {
             'application/json': {
-              schema: SystemModerationPolicySchema
+              schema: SystemModerationPolicyReadSchema
             }
           }
         }

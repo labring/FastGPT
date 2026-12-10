@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getPublishSourceMigrationModel } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source/service';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { backfillChatPublishSource } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source';
 import type { SystemMigrationContext } from '@/migration/registry';
 import {
@@ -137,13 +139,15 @@ describe('backfillChatPublishSource', () => {
   it('回填可靠外链引用，API/MCP 仅保留分类，统计桶使用自身来源且数值不变', async () => {
     const teamId = oid(),
       appId = oid();
-    const channel = await MongoOutLink.create({
-      teamId,
-      appId,
-      tmbId: oid(),
-      type: 'share',
-      shareId: 'public',
-      name: '官网'
+    const channel = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: String(teamId),
+        appId: String(appId),
+        tmbId: String(oid()),
+        type: PublishChannelEnum.share,
+        shareId: 'public',
+        name: '官网'
+      }
     });
     const shared = await seed({ teamId, appId, source: 'share', shareId: 'public' });
     const api = await seed();
@@ -206,7 +210,14 @@ describe('backfillChatPublishSource', () => {
         publishSource: undefined
       });
     }
-    expect((await MongoOutLink.findById(channel._id).lean())?.shareId).toBe('public');
+    expect(
+      (
+        await injectRepo(OutLinkRepoToken).findByIdInTeam({
+          id: channel._id,
+          teamId: String(teamId)
+        })
+      )?.shareId
+    ).toBe('public');
     expect(await getPublishSourceMigrationModel('chatLogs').findOne({ _id: logId })).toMatchObject({
       publishSource: { type: 'share' },
       sourceName: '历史桶',

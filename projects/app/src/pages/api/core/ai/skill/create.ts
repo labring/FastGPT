@@ -18,7 +18,7 @@ import {
   AgentSkillCreationStatusEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import {
   WritePermissionVal,
   PerResourceTypeEnum
@@ -54,7 +54,7 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
   // Authenticate user: if parentId exists, verify parent folder permission
   const { teamId, tmbId } = parentId
-    ? await authSkill({
+    ? await authSkillNode({
         req,
         skillId: parentId,
         per: WritePermissionVal,

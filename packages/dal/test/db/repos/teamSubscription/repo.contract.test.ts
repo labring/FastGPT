@@ -1,0 +1,1508 @@
+import { Schema, Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
+import {
+  TeamSubscriptionCollectionName,
+  teamSubscriptionMongoCollection,
+  type TeamSubscriptionMongoDoc
+} from '../../../../db/repos/teamSubscription/mongo/schema';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import { CreateTeamSubscriptionWriteSchema } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMockOceanBaseKysely,
+  createMongoTestHarness,
+  inspectMongoExplainResult,
+  runPhase1AHybridVerification,
+  type ContractBackendContext,
+  type MongoTestHarness
+} from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  SubTypeEnum
+} from '@fastgpt/global/support/wallet/sub/constants';
+
+const legacyTeamSubscriptionIndexes = [
+  { key: { expiredTime: -1 as const, currentSubLevel: 1 as const } },
+  { key: { startTime: -1 as const, _id: -1 as const } },
+  { key: { teamId: 1 as const, type: 1 as const, expiredTime: -1 as const } },
+  { key: { type: 1 as const, expiredTime: -1 as const, currentSubLevel: 1 as const } },
+  {
+    key: { teamId: 1 as const, type: 1 as const, currentSubLevel: 1 as const },
+    options: {
+      unique: true,
+      partialFilterExpression: { type: SubTypeEnum.standard }
+    }
+  }
+] as const;
+
+describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoCollection] }))(
+  'TeamSubscriptionRepository contract (%s backend)',
+  (backend) => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    let ctx: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    });
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    it('supports CRUD, partial unique index on standard plans, nullable/unset updates, and team reads', async () => {
+      const teamA = createEntityId();
+      const teamB = createEntityId();
+      const now = Date.now();
+      const startPast = new Date(now - 2 * 24 * 3600 * 1000);
+      const expSoon = new Date(now + 5 * 24 * 3600 * 1000);
+      const expLater = new Date(now + 30 * 24 * 3600 * 1000);
+      const expPast = new Date(now - 24 * 3600 * 1000);
+
+      // 1. 创建免费标准套餐 + 付费标准套餐 + 多个额外包（非 standard 不受部分唯一索引限制）
+      const freePlan = await repo.create({
+        data: {
+          teamId: teamA,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          nextSubLevel: StandardSubLevelEnum.free,
+          currentMode: SubModeEnum.month,
+          nextMode: SubModeEnum.month,
+          startTime: startPast,
+          expiredTime: expLater,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      expect(freePlan.teamId).toBe(teamA);
+      expect(freePlan.currentSubLevel).toBe(StandardSubLevelEnum.free);
+      expect(await repo.hasPaidSubscription({ teamId: teamA })).toBe(false);
+      expect(await repo.hasExtraPlan({ teamId: teamA })).toBe(false);
+
+      // 同一团队重复创建同等级标准套餐必须触发 DbUniqueConflictError
+      await expect(
+        repo.create({
+          data: {
+            teamId: teamA,
+            type: SubTypeEnum.standard,
+            currentSubLevel: StandardSubLevelEnum.free,
+            expiredTime: expLater
+          }
+        })
+      ).rejects.toThrow(DbUniqueConflictError);
+
+      const basicPlan = await repo.create({
+        data: {
+          teamId: teamA,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: startPast,
+          expiredTime: expSoon,
+          totalPoints: 2000,
+          surplusPoints: 1500,
+          maxTeamMember: 10,
+          canHideShareBrandOverride: true,
+          enableSandbox: true
+        }
+      });
+      const extraPoints1 = await repo.create({
+        data: {
+          teamId: teamA,
+          type: SubTypeEnum.extraPoints,
+          startTime: startPast,
+          expiredTime: expSoon,
+          totalPoints: 500,
+          surplusPoints: 500
+        }
+      });
+      const extraPoints2 = await repo.create({
+        data: {
+          teamId: teamA,
+          type: SubTypeEnum.extraPoints,
+          startTime: startPast,
+          expiredTime: expLater,
+          totalPoints: 800,
+          surplusPoints: 800
+        }
+      });
+      const extraDataset = await repo.create({
+        data: {
+          teamId: teamA,
+          type: SubTypeEnum.extraDatasetSize,
+          startTime: startPast,
+          expiredTime: expPast,
+          currentExtraDatasetSize: 1000
+        }
+      });
+
+      expect(await repo.hasPaidSubscription({ teamId: teamA })).toBe(true);
+      expect(await repo.hasExtraPlan({ teamId: teamA })).toBe(true);
+      expect(await repo.hasPaidSubscription({ teamId: teamB })).toBe(false);
+      expect(await repo.hasExtraPlan({ teamId: teamB })).toBe(false);
+      expect(await repo.hasPaidSubscription({ teamId: 'invalid-id' })).toBe(false);
+      expect(await repo.hasExtraPlan({ teamId: 'invalid-id' })).toBe(false);
+
+      // 2. findById / findByTeamAndStandardLevel（含 excludeId）/ listByTeam
+      expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
+      expect((await repo.findById({ id: basicPlan._id }))?._id).toBe(basicPlan._id);
+      expect(
+        (
+          await repo.findByTeamAndStandardLevel({
+            teamId: teamA,
+            level: StandardSubLevelEnum.basic
+          })
+        )?._id
+      ).toBe(basicPlan._id);
+      expect(
+        await repo.findByTeamAndStandardLevel({
+          teamId: teamA,
+          level: StandardSubLevelEnum.basic,
+          excludeId: basicPlan._id
+        })
+      ).toBeNull();
+      expect(
+        await repo.findByTeamAndStandardLevel({
+          teamId: 'invalid-id',
+          level: StandardSubLevelEnum.basic
+        })
+      ).toBeNull();
+
+      const ascPlans = await repo.listByTeam({ teamId: teamA, sortByExpiredTime: 'asc' });
+      expect(ascPlans.map((p) => p._id)).toEqual([
+        extraDataset._id,
+        basicPlan._id,
+        extraPoints1._id,
+        freePlan._id,
+        extraPoints2._id
+      ]);
+
+      const activeStandard = await repo.listByTeam({
+        teamId: teamA,
+        type: SubTypeEnum.standard,
+        activeAfter: new Date(now + 10 * 24 * 3600 * 1000),
+        useReadReplica: false
+      });
+      expect(activeStandard.map((p) => p._id)).toEqual([freePlan._id]);
+      expect(await repo.listByTeam({ teamId: 'invalid-id' })).toEqual([]);
+
+      // 3. updateById：数值覆盖显式写 null，布尔覆盖显式 $unset 移除键，未传字段保持原值
+      expect(await repo.updateById({ id: 'invalid-id', data: { surplusPoints: 1 } })).toBe(false);
+      expect(await repo.updateById({ id: basicPlan._id, data: {} })).toBe(false);
+
+      const updated = await repo.updateById({
+        id: basicPlan._id,
+        data: {
+          maxTeamMember: null,
+          canHideShareBrandOverride: null,
+          enableSandbox: false,
+          surplusPoints: 1400.5
+        }
+      });
+      expect(updated).toBe(true);
+
+      const afterUpdate = await repo.findById({ id: basicPlan._id });
+      // 13 个数值配额覆盖字段保留显式 null 与原本缺失的区分
+      expect(afterUpdate?.maxTeamMember).toBeNull();
+      expect(Object.hasOwn(afterUpdate!, 'maxTeamMember')).toBe(true);
+      expect(Object.hasOwn(afterUpdate!, 'maxApp')).toBe(false);
+      expect(afterUpdate).not.toHaveProperty('canHideShareBrandOverride');
+      expect(afterUpdate?.enableSandbox).toBe(false);
+      expect(afterUpdate?.surplusPoints).toBe(1400.5);
+      expect(afterUpdate?.totalPoints).toBe(2000);
+
+      // 将 basic 改为与 free 冲突时抛出 DbUniqueConflictError
+      await expect(
+        repo.updateById({
+          id: basicPlan._id,
+          data: { currentSubLevel: StandardSubLevelEnum.free }
+        })
+      ).rejects.toThrow(DbUniqueConflictError);
+
+      // 4. deleteByTeamAndStandardLevel & deleteByTeam
+      expect(
+        await repo.deleteByTeamAndStandardLevel({
+          teamId: teamA,
+          level: StandardSubLevelEnum.basic
+        })
+      ).toBe(1);
+      expect(
+        await repo.deleteByTeamAndStandardLevel({
+          teamId: 'invalid',
+          level: StandardSubLevelEnum.free
+        })
+      ).toBe(0);
+      expect(await repo.deleteByTeam({ teamId: 'invalid' })).toBe(0);
+      expect(await repo.deleteByTeam({ teamId: teamA })).toBe(4);
+      expect(await repo.listByTeam({ teamId: teamA })).toEqual([]);
+    });
+
+    it('atomically deducts points from earliest-expiring available plan and falls back to standard level', async () => {
+      const teamId = createEntityId();
+      const now = Date.now();
+      const t1 = new Date(now + 2 * 24 * 3600 * 1000);
+      const t2 = new Date(now + 10 * 24 * 3600 * 1000);
+      const t3 = new Date(now + 30 * 24 * 3600 * 1000);
+
+      const extraDataset = await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.extraDatasetSize,
+          expiredTime: new Date(now + 1000),
+          currentExtraDatasetSize: 500
+        }
+      });
+      const earliestExtra = await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.extraPoints,
+          expiredTime: t1,
+          totalPoints: 200,
+          surplusPoints: 100
+        }
+      });
+      const paidStandard = await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          expiredTime: t2,
+          totalPoints: 1000,
+          surplusPoints: 50
+        }
+      });
+      const freeStandard = await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          expiredTime: t3,
+          totalPoints: 100,
+          surplusPoints: -10
+        }
+      });
+
+      // 1. 先扣最早到期的 extraPoints（忽略更早的 extraDatasetSize）
+      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -150 })).toBe(true);
+      expect((await repo.findById({ id: earliestExtra._id }))?.surplusPoints).toBe(-50);
+      expect((await repo.findById({ id: paidStandard._id }))?.surplusPoints).toBe(50);
+      expect((await repo.findById({ id: extraDataset._id }))?.surplusPoints).toBeUndefined();
+
+      // 2. earliestExtra 已为负，自动命中下一个最早到期的 paidStandard（surplusPoints >= 0）
+      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -60 })).toBe(true);
+      expect((await repo.findById({ id: paidStandard._id }))?.surplusPoints).toBe(-10);
+
+      // 3. 所有可用套餐均已为负，返回 false，调用方回退扣免费套餐
+      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -20 })).toBe(false);
+      expect(
+        await repo.incrementStandardPlanPoints({
+          teamId,
+          level: StandardSubLevelEnum.free,
+          delta: -20
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: freeStandard._id }))?.surplusPoints).toBe(-30);
+
+      // 4. 非法 teamId 返回 false
+      expect(await repo.incrementEarliestAvailablePoints({ teamId: 'bad-id', delta: -10 })).toBe(
+        false
+      );
+      expect(
+        await repo.incrementStandardPlanPoints({
+          teamId: 'bad-id',
+          level: StandardSubLevelEnum.free,
+          delta: -10
+        })
+      ).toBe(false);
+    });
+
+    it('supports admin pagination, cron queries/deletes, expire-soon, free-account, multi-active aggregate, and chunked retention queries', async () => {
+      const team1 = createEntityId();
+      const team2 = createEntityId();
+      const team3 = createEntityId();
+      const now = Date.now();
+      const past10d = new Date(now - 10 * 24 * 3600 * 1000);
+      const past2d = new Date(now - 2 * 24 * 3600 * 1000);
+      const future2d = new Date(now + 2 * 24 * 3600 * 1000);
+      const future5d = new Date(now + 5 * 24 * 3600 * 1000);
+      const future20d = new Date(now + 20 * 24 * 3600 * 1000);
+
+      // team1: expired paid standard + expired extraPoints + expired extraDatasetSize + active free
+      const t1ExpiredBasic = await repo.create({
+        data: {
+          teamId: team1,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now - 30 * 24 * 3600 * 1000),
+          expiredTime: past2d,
+          totalPoints: 1000,
+          surplusPoints: 200,
+          auditLogStoreDuration: 180,
+          chatHistoryStoreDuration: 90
+        }
+      });
+      await repo.create({
+        data: {
+          teamId: team1,
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 20 * 24 * 3600 * 1000),
+          expiredTime: past2d,
+          totalPoints: 500,
+          surplusPoints: 100
+        }
+      });
+      await repo.create({
+        data: {
+          teamId: team1,
+          type: SubTypeEnum.extraDatasetSize,
+          startTime: new Date(now - 15 * 24 * 3600 * 1000),
+          expiredTime: past2d,
+          currentExtraDatasetSize: 300
+        }
+      });
+      await repo.create({
+        data: {
+          teamId: team1,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime: past10d,
+          expiredTime: past2d,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+
+      // team2: two active plans (paid standard expiring in 2d + extraPoints expiring in 5d)
+      const t2Advanced = await repo.create({
+        data: {
+          teamId: team2,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime: past2d,
+          expiredTime: future2d,
+          totalPoints: 5000,
+          surplusPoints: 4000,
+          auditLogStoreDuration: 365
+        }
+      });
+      const t2ExtraPoints = await repo.create({
+        data: {
+          teamId: team2,
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 1 * 24 * 3600 * 1000),
+          expiredTime: future5d,
+          totalPoints: 1000,
+          surplusPoints: 600
+        }
+      });
+
+      // team3: only one active free plan expiring in 20d
+      await repo.create({
+        data: {
+          teamId: team3,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime: new Date(now),
+          expiredTime: future20d,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+
+      // 1. findAdminPage（按 startTime desc, _id desc 稳定分页）
+      const page1 = await repo.findAdminPage({ offset: 0, limit: 2 });
+      expect(page1.total).toBe(7);
+      expect(page1.list).toHaveLength(2);
+      expect(page1.list[0].teamId).toBe(team3);
+      expect(page1.list[1]._id).toBe(t2ExtraPoints._id);
+      const team2Page = await repo.findAdminPage({ teamId: team2, offset: 0, limit: 10 });
+      expect(team2Page.total).toBe(2);
+      expect(await repo.findAdminPage({ teamId: 'bad-id' })).toEqual({ total: 0, list: [] });
+
+      // 2. listTeamIdsWithMultipleActivePlans（仅 team2 有 >= 2 个未过期套餐）
+      const multiActiveTeams = await repo.listTeamIdsWithMultipleActivePlans({
+        activeAfter: new Date(now)
+      });
+      expect(multiActiveTeams).toEqual([team2]);
+
+      // 3. listExpiringSoon（未来 0~8 天内的非免费套餐）
+      const expiringSoon = await repo.listExpiringSoon({
+        startTime: new Date(now),
+        endTime: new Date(now + 8 * 24 * 3600 * 1000),
+        useReadReplica: true
+      });
+      expect(expiringSoon.map((item) => item._id).sort()).toEqual(
+        [t2Advanced._id, t2ExtraPoints._id].sort()
+      );
+
+      // 4. listFreePlansExpiringBetween（仅命中 team1 的过期免费套餐）
+      const freeExpiring = await repo.listFreePlansExpiringBetween({
+        minExpiredTime: new Date(now - 5 * 24 * 3600 * 1000),
+        maxExpiredTime: new Date(now),
+        useReadReplica: true
+      });
+      expect(freeExpiring).toHaveLength(1);
+      expect(freeExpiring[0].teamId).toBe(team1);
+
+      // 5. listStartedStandardRetentionByTeams（验证 sort({ _id: -1 }) 与跨分片 CHUNK_SIZE + 1）
+      const fillerTeamIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE }, () =>
+        createEntityId()
+      );
+      const auditRetention = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [team1, ...fillerTeamIds, team2, 'invalid-id'],
+        startedAtOrBefore: new Date(now),
+        durationField: 'auditLogStoreDuration'
+      });
+      const team1RetentionRows = auditRetention.filter((r) => r.teamId === team1);
+      expect(team1RetentionRows).toHaveLength(2);
+      // 同一团队按 _id 降序：后创建的 free 在前，先创建的 basic 在后（Map 构建时后者胜出，1:1 对齐旧逻辑）
+      expect(team1RetentionRows[0].currentSubLevel).toBe(StandardSubLevelEnum.free);
+      expect(team1RetentionRows[1].currentSubLevel).toBe(StandardSubLevelEnum.basic);
+      expect(team1RetentionRows[1].duration).toBe(180);
+
+      const chatRetention = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [team1],
+        startedAtOrBefore: new Date(now),
+        durationField: 'chatHistoryStoreDuration'
+      });
+      expect(chatRetention.find((r) => r._id === t1ExpiredBasic._id)?.duration).toBe(90);
+      expect(
+        await repo.listStartedStandardRetentionByTeams({
+          teamIds: ['bad-id'],
+          startedAtOrBefore: new Date(now),
+          durationField: 'auditLogStoreDuration'
+        })
+      ).toEqual([]);
+
+      // 6. listExpiredNonFreeStandardPlans & updateFirstStandardPlanByTeam
+      const expiredNonFree = await repo.listExpiredNonFreeStandardPlans({ before: new Date(now) });
+      expect(expiredNonFree.map((p) => p._id)).toEqual([t1ExpiredBasic._id]);
+      expect(
+        await repo.updateFirstStandardPlanByTeam({
+          teamId: team2,
+          data: { currentMode: SubModeEnum.year }
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: t2Advanced._id }))?.currentMode).toBe(SubModeEnum.year);
+      expect(
+        await repo.updateFirstStandardPlanByTeam({
+          teamId: 'bad-id',
+          data: { currentMode: SubModeEnum.year }
+        })
+      ).toBe(false);
+      expect(await repo.updateFirstStandardPlanByTeam({ teamId: team2, data: {} })).toBe(false);
+
+      // 7. listExpiredForTrack & deleteExpiredByTypes & deleteExpiredStandardByLevels
+      const paidLevels = [
+        StandardSubLevelEnum.experience,
+        StandardSubLevelEnum.team,
+        StandardSubLevelEnum.enterprise,
+        StandardSubLevelEnum.custom,
+        StandardSubLevelEnum.basic,
+        StandardSubLevelEnum.advanced
+      ] as const;
+      const trackRows = await repo.listExpiredForTrack({
+        before: new Date(now),
+        standardLevels: paidLevels
+      });
+      // 包含 expired extraPoints 与 expired basic，不包含 extraDatasetSize 与 free
+      expect(trackRows).toHaveLength(2);
+      expect(trackRows.map((r) => r.type).sort()).toEqual([
+        SubTypeEnum.extraPoints,
+        SubTypeEnum.standard
+      ]);
+
+      expect(await repo.deleteExpiredByTypes({ types: [], before: new Date(now) })).toBe(0);
+      expect(await repo.deleteExpiredStandardByLevels({ levels: [], before: new Date(now) })).toBe(
+        0
+      );
+      expect(
+        await repo.deleteExpiredByTypes({
+          types: [SubTypeEnum.extraDatasetSize, SubTypeEnum.extraPoints],
+          before: new Date(now)
+        })
+      ).toBe(2);
+      expect(
+        await repo.deleteExpiredStandardByLevels({
+          levels: paidLevels,
+          before: new Date(now)
+        })
+      ).toBe(1);
+
+      // 免费套餐保留未删除
+      expect(
+        await repo.findByTeamAndStandardLevel({
+          teamId: team1,
+          level: StandardSubLevelEnum.free
+        })
+      ).not.toBeNull();
+    });
+
+    it('preserves legacy Infinity/fractional/Decimal128/unknown-mode rows and isolates corrupted rows across wide and narrow views', async () => {
+      const teamId = createEntityId();
+      const now = Date.now();
+      const startTime = new Date(now - 3600 * 1000);
+      const future = new Date(now + 10 * 24 * 3600 * 1000);
+      const past = new Date(now - 3600 * 1000);
+
+      const legacyInfinityId = new Types.ObjectId();
+      const legacyDecimalId = new Types.ObjectId();
+      const corruptedDateId = new Types.ObjectId();
+      const dirtyUnrelatedFieldId = new Types.ObjectId();
+
+      // 1. 历史无限值 + 小数覆盖 + 未知枚举 currentMode/nextSubLevel + null 可选字段
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: legacyInfinityId,
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          currentMode: 'legacy-quarter',
+          nextMode: null,
+          nextSubLevel: 'removed-tier',
+          startTime,
+          expiredTime: future,
+          totalPoints: Infinity,
+          surplusPoints: Infinity,
+          maxDatasetSize: Infinity,
+          maxUploadFileSize: 1.5,
+          maxUploadFileCount: 2.5,
+          maxTeamMember: null,
+          canHideShareBrandOverride: null
+        }
+      });
+
+      // 2. BSON Decimal128 数值字段
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: legacyDecimalId,
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.extraPoints,
+          startTime,
+          expiredTime: future,
+          totalPoints: Types.Decimal128.fromString('1000.25'),
+          surplusPoints: Types.Decimal128.fromString('750.125')
+        }
+      });
+
+      // 3. 损坏文档：expiredTime 为字符串（非 BSON Date）
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: corruptedDateId,
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.extraPoints,
+          startTime,
+          expiredTime: '2099-01-01T00:00:00.000Z',
+          totalPoints: 500,
+          surplusPoints: 500
+        }
+      });
+
+      // 4. 窄投影隔离：无关字段 chatHistoryStoreDuration 损坏为字符串时，
+      //    auditLogStoreDuration 窄查询与过期埋点窄查询、原子积分扣减均不得受阻断。
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: dirtyUnrelatedFieldId,
+          teamId: new Types.ObjectId(teamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime,
+          expiredTime: past,
+          totalPoints: 200,
+          surplusPoints: 100,
+          auditLogStoreDuration: 360,
+          chatHistoryStoreDuration: 'corrupted-string'
+        }
+      });
+
+      const infinityDoc = await repo.findById({ id: legacyInfinityId.toHexString() });
+      expect(infinityDoc).toMatchObject({
+        _id: legacyInfinityId.toHexString(),
+        totalPoints: Infinity,
+        surplusPoints: Infinity,
+        maxDatasetSize: Infinity,
+        maxUploadFileSize: 1.5,
+        maxUploadFileCount: 2.5,
+        maxTeamMember: null
+      });
+      expect(infinityDoc).not.toHaveProperty('currentMode');
+      expect(infinityDoc).not.toHaveProperty('nextMode');
+      expect(infinityDoc).not.toHaveProperty('nextSubLevel');
+      expect(Object.hasOwn(infinityDoc!, 'maxTeamMember')).toBe(true);
+      expect(Object.hasOwn(infinityDoc!, 'maxApp')).toBe(false);
+      expect(infinityDoc).not.toHaveProperty('canHideShareBrandOverride');
+
+      const decimalDoc = await repo.findById({ id: legacyDecimalId.toHexString() });
+      expect(decimalDoc?.totalPoints).toBe(1000.25);
+      expect(decimalDoc?.surplusPoints).toBe(750.125);
+
+      // findById 对损坏日期走 Fail-Fast 抛 DbRecordCorruptedError
+      await expect(repo.findById({ id: corruptedDateId.toHexString() })).rejects.toThrow(
+        DbRecordCorruptedError
+      );
+
+      // listByTeam 走 Warn & Skip，仅保留健康行（legacyInfinity + legacyDecimal）
+      const healthyList = await repo.listByTeam({ teamId });
+      expect(healthyList.map((r) => r._id).sort()).toEqual(
+        [legacyInfinityId.toHexString(), legacyDecimalId.toHexString()].sort()
+      );
+
+      // 5. 存量缺省 currentSubLevel 但携带自定义保留天数的标准订阅，保留期窄投影不得丢行
+      const missingLevelTeamId = createEntityId();
+      const missingLevelSubId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingLevelSubId,
+          teamId: new Types.ObjectId(missingLevelTeamId),
+          type: SubTypeEnum.standard,
+          startTime,
+          expiredTime: future,
+          chatHistoryStoreDuration: 365,
+          auditLogStoreDuration: 180
+        }
+      });
+
+      const missingLevelChatRows = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [missingLevelTeamId],
+        startedAtOrBefore: new Date(now),
+        durationField: 'chatHistoryStoreDuration'
+      });
+      expect(missingLevelChatRows).toEqual([
+        {
+          _id: missingLevelSubId.toHexString(),
+          teamId: missingLevelTeamId,
+          duration: 365
+        }
+      ]);
+      expect(Object.hasOwn(missingLevelChatRows[0]!, 'currentSubLevel')).toBe(false);
+
+      const missingLevelAuditRows = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [missingLevelTeamId],
+        startedAtOrBefore: new Date(now),
+        durationField: 'auditLogStoreDuration'
+      });
+      expect(missingLevelAuditRows).toEqual([
+        {
+          _id: missingLevelSubId.toHexString(),
+          teamId: missingLevelTeamId,
+          duration: 180
+        }
+      ]);
+
+      // 窄投影查询与写后窄视图扣费不受无关损坏字段 chatHistoryStoreDuration 影响
+      const auditRows = await repo.listStartedStandardRetentionByTeams({
+        teamIds: [teamId],
+        startedAtOrBefore: new Date(now),
+        durationField: 'auditLogStoreDuration'
+      });
+      expect(auditRows.find((r) => r._id === dirtyUnrelatedFieldId.toHexString())?.duration).toBe(
+        360
+      );
+
+      const trackRows = await repo.listExpiredForTrack({
+        before: new Date(now),
+        standardLevels: [StandardSubLevelEnum.advanced]
+      });
+      expect(trackRows.map((r) => r._id)).toEqual([dirtyUnrelatedFieldId.toHexString()]);
+
+      // 原子扣减最早到期（dirtyUnrelatedFieldId 的 expiredTime 最早且 surplusPoints = 100 >= 0）成功且不被坏字段阻断
+      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -25 })).toBe(true);
+
+      // 6. 存量可空 startTime（null 与缺失）及积分三态（null / 缺失 undefined / 0）在全量与窄投影中均 1:1 保留且不丢行
+      const nullableCompatTeamId = createEntityId();
+      const nullStartCreated = await repo.create({
+        data: {
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          startTime: null,
+          expiredTime: future,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      expect(nullStartCreated.startTime).toBeNull();
+      expect(Object.hasOwn(nullStartCreated, 'startTime')).toBe(true);
+
+      const defaultStartCreated = await repo.create({
+        data: {
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          expiredTime: future,
+          totalPoints: 20,
+          surplusPoints: 20
+        }
+      });
+      expect(defaultStartCreated.startTime).toBeInstanceOf(Date);
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { startTime: null }
+        })
+      ).toBe(true);
+      const updatedNullStart = await repo.findById({ id: defaultStartCreated._id });
+      expect(updatedNullStart?.startTime).toBeNull();
+      expect(Object.hasOwn(updatedNullStart!, 'startTime')).toBe(true);
+
+      const missingStartExpiredId = new Types.ObjectId();
+      const nullPointsPlanId = new Types.ObjectId();
+      const missingPointsPlanId = new Types.ObjectId();
+      const zeroPointsPlanId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingStartExpiredId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.extraPoints,
+          expiredTime: past,
+          totalPoints: 50,
+          surplusPoints: 10
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: nullPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: null,
+          expiredTime: future,
+          totalPoints: null,
+          surplusPoints: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime,
+          expiredTime: future
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: zeroPointsPlanId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime,
+          expiredTime: future,
+          totalPoints: 0,
+          surplusPoints: 0
+        }
+      });
+
+      const compatList = await repo.listByTeam({ teamId: nullableCompatTeamId });
+      expect(compatList).toHaveLength(6);
+
+      const missingStartRow = compatList.find((r) => r._id === missingStartExpiredId.toHexString());
+      expect(missingStartRow).toBeDefined();
+      expect(Object.hasOwn(missingStartRow!, 'startTime')).toBe(false);
+
+      const nullPointsRow = await repo.findById({ id: nullPointsPlanId.toHexString() });
+      expect(nullPointsRow?.startTime).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'startTime')).toBe(true);
+      expect(nullPointsRow?.totalPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'totalPoints')).toBe(true);
+      expect(nullPointsRow?.surplusPoints).toBeNull();
+      expect(Object.hasOwn(nullPointsRow!, 'surplusPoints')).toBe(true);
+
+      const missingPointsRow = await repo.findById({ id: missingPointsPlanId.toHexString() });
+      expect(Object.hasOwn(missingPointsRow!, 'totalPoints')).toBe(false);
+      expect(Object.hasOwn(missingPointsRow!, 'surplusPoints')).toBe(false);
+
+      const zeroPointsRow = await repo.findById({ id: zeroPointsPlanId.toHexString() });
+      expect(zeroPointsRow?.totalPoints).toBe(0);
+      expect(zeroPointsRow?.surplusPoints).toBe(0);
+
+      // 过期埋点窄投影同样保留无 startTime / startTime: null 的历史积分包
+      const expiredNullStartTracks = await repo.listExpiredForTrack({
+        before: new Date(now),
+        standardLevels: [StandardSubLevelEnum.basic]
+      });
+      const trackedMissingStart = expiredNullStartTracks.find(
+        (r) => r._id === missingStartExpiredId.toHexString()
+      );
+      expect(trackedMissingStart).toBeDefined();
+      expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(false);
+
+      // 7. 存量可空/缺失 expiredTime：create 仍强制要求 expiredTime，updateById 支持写回 null 与后续修正，
+      //    全量读（findById / listByTeam / findAdminPage）保留 null 与缺失不跳过，且日期范围查询/清理不误命中。
+      expect(
+        CreateTeamSubscriptionWriteSchema.safeParse({
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          expiredTime: null,
+          totalPoints: 100,
+          surplusPoints: 100
+        }).success
+      ).toBe(false);
+      expect(
+        CreateTeamSubscriptionWriteSchema.safeParse({
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          totalPoints: 100,
+          surplusPoints: 100
+        }).success
+      ).toBe(false);
+      await expect(
+        repo.create({
+          data: JSON.parse(
+            JSON.stringify({
+              teamId: nullableCompatTeamId,
+              type: SubTypeEnum.extraPoints,
+              expiredTime: null,
+              totalPoints: 100,
+              surplusPoints: 100
+            })
+          )
+        })
+      ).rejects.toThrow();
+
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { expiredTime: null }
+        })
+      ).toBe(true);
+      const nullExpiredRow = await repo.findById({ id: defaultStartCreated._id });
+      expect(nullExpiredRow?.expiredTime).toBeNull();
+      expect(Object.hasOwn(nullExpiredRow!, 'expiredTime')).toBe(true);
+
+      const missingExpiredId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingExpiredId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.extraPoints,
+          startTime,
+          totalPoints: 30,
+          surplusPoints: 30
+        }
+      });
+
+      const listWithNullableExpired = await repo.listByTeam({ teamId: nullableCompatTeamId });
+      expect(listWithNullableExpired).toHaveLength(7);
+      const listedNullExpired = listWithNullableExpired.find(
+        (r) => r._id === defaultStartCreated._id
+      );
+      expect(listedNullExpired?.expiredTime).toBeNull();
+      expect(Object.hasOwn(listedNullExpired!, 'expiredTime')).toBe(true);
+      const listedMissingExpired = listWithNullableExpired.find(
+        (r) => r._id === missingExpiredId.toHexString()
+      );
+      expect(listedMissingExpired).toBeDefined();
+      expect(Object.hasOwn(listedMissingExpired!, 'expiredTime')).toBe(false);
+
+      const adminPageWithNullableExpired = await repo.findAdminPage({
+        teamId: nullableCompatTeamId,
+        offset: 0,
+        limit: 20
+      });
+      expect(adminPageWithNullableExpired.total).toBe(7);
+      expect(adminPageWithNullableExpired.list).toHaveLength(7);
+
+      // 日期范围过滤（过期追踪 / 过期清理 / 到期提醒）遵循 MongoDB BSON 类型比较，绝不误命中 null 或缺失 expiredTime
+      const farFuture = new Date(now + 365 * 24 * 3600 * 1000);
+      const trackedAfterNullExpired = await repo.listExpiredForTrack({
+        before: farFuture,
+        standardLevels: [StandardSubLevelEnum.basic]
+      });
+      expect(trackedAfterNullExpired.some((r) => r._id === defaultStartCreated._id)).toBe(false);
+      expect(trackedAfterNullExpired.some((r) => r._id === missingExpiredId.toHexString())).toBe(
+        false
+      );
+
+      // 管理员后续为同一条 expiredTime: null 记录重新写入合法到期日，读写均恢复正常
+      const repairedExpiredTime = new Date(now + 10 * 24 * 3600 * 1000);
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { expiredTime: repairedExpiredTime }
+        })
+      ).toBe(true);
+      const repairedRow = await repo.findById({ id: defaultStartCreated._id });
+      expect(repairedRow?.expiredTime).toEqual(repairedExpiredTime);
+    });
+
+    it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {
+      const teamId = createEntityId();
+      const now = new Date();
+      const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+
+      const created = await runInTransaction(
+        async (tx) => {
+          return repo.create({
+            data: {
+              teamId,
+              type: SubTypeEnum.standard,
+              currentSubLevel: StandardSubLevelEnum.free,
+              startTime: now,
+              expiredTime: future,
+              totalPoints: 100,
+              surplusPoints: 100
+            },
+            tx
+          });
+        },
+        { repos: [TeamSubscriptionRepoToken] }
+      );
+      expect((await repo.findById({ id: created._id }))?.surplusPoints).toBe(100);
+
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -40, tx })).toBe(
+              true
+            );
+            throw new Error('simulated rollback');
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        )
+      ).rejects.toThrow('simulated rollback');
+      expect((await repo.findById({ id: created._id }))?.surplusPoints).toBe(100);
+
+      const wrongDatasourceManaged = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: undefined
+      });
+      const wrongDialectManaged = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: createMockOceanBaseKysely(() => ({ rows: [] })).db
+      });
+      try {
+        const badTxs = [wrongDatasourceManaged.session, wrongDialectManaged.session];
+        for (const badTx of badTxs) {
+          await expect(repo.findById({ id: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.findByTeamAndStandardLevel({
+              teamId: 'bad',
+              level: StandardSubLevelEnum.free,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.listByTeam({ teamId: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(repo.hasExtraPlan({ teamId: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(repo.findAdminPage({ teamId: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.listExpiredForTrack({ before: now, standardLevels: [], tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listExpiredNonFreeStandardPlans({ before: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listStartedStandardRetentionByTeams({
+              teamIds: [],
+              startedAtOrBefore: now,
+              durationField: 'auditLogStoreDuration',
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listExpiringSoon({ startTime: now, endTime: future, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listFreePlansExpiringBetween({
+              minExpiredTime: now,
+              maxExpiredTime: future,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listTeamIdsWithMultipleActivePlans({ activeAfter: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.create({
+              data: { teamId, type: SubTypeEnum.extraPoints, expiredTime: future },
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.updateById({ id: 'bad', data: {}, tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.updateFirstStandardPlanByTeam({ teamId: 'bad', data: {}, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.incrementEarliestAvailablePoints({ teamId: 'bad', delta: -1, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.incrementStandardPlanPoints({
+              teamId: 'bad',
+              level: StandardSubLevelEnum.free,
+              delta: -1,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.deleteByTeam({ teamId: 'bad', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.deleteByTeamAndStandardLevel({
+              teamId: 'bad',
+              level: StandardSubLevelEnum.free,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteExpiredByTypes({ types: [], before: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteExpiredStandardByLevels({ levels: [], before: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+        }
+      } finally {
+        wrongDatasourceManaged.dispose('aborted');
+        wrongDialectManaged.dispose('aborted');
+      }
+    });
+  }
+);
+
+describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hybrid mode, and fail-closed verification', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+    vi.restoreAllMocks();
+  });
+
+  it('upgrades a legacy 2-arg mongoose "team_subscriptions" collection in place without index drift', async () => {
+    const harness: MongoTestHarness = await createMongoTestHarness({ collections: [] });
+    try {
+      const legacySchema = new Schema(
+        {
+          teamId: { type: Schema.Types.ObjectId, required: true },
+          type: { type: String, required: true },
+          startTime: { type: Date, default: () => new Date() },
+          expiredTime: { type: Date, required: true },
+          currentSubLevel: { type: String }
+        },
+        { versionKey: false }
+      );
+      const legacyModel = harness.client.connection.model(
+        TeamSubscriptionCollectionName,
+        legacySchema
+      );
+      expect(legacyModel.collection.name).toBe(TeamSubscriptionCollectionName);
+
+      const { liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: teamSubscriptionMongoCollection,
+        legacyIndexes: legacyTeamSubscriptionIndexes,
+        expectedCreatedIndexNames: []
+      });
+
+      expect(liveIndexes.map((idx) => idx.name).sort()).toEqual([
+        '_id_',
+        'expiredTime_-1_currentSubLevel_1',
+        'startTime_-1__id_-1',
+        'teamId_1_type_1_currentSubLevel_1',
+        'teamId_1_type_1_expiredTime_-1',
+        'type_1_expiredTime_-1_currentSubLevel_1'
+      ]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses IXSCAN on frozen indexes for core queries without COLLSCAN or in-memory SORT on admin pagination', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        TeamSubscriptionMongoDoc,
+        Model<TeamSubscriptionMongoDoc>
+      >(teamSubscriptionMongoCollection);
+      const teamId = createEntityId();
+      const now = Date.now();
+      const future = new Date(now + 7 * 24 * 3600 * 1000);
+
+      await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now - 3600 * 1000),
+          expiredTime: future,
+          totalPoints: 1000,
+          surplusPoints: 500
+        }
+      });
+
+      const byLevelExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () =>
+          repo.findByTeamAndStandardLevel({
+            teamId,
+            level: StandardSubLevelEnum.basic
+          })
+      });
+      expect(byLevelExplain.explain.usesIndex('teamId_1_type_1_currentSubLevel_1')).toBe(true);
+      expect(byLevelExplain.explain.hasCollscan).toBe(false);
+
+      const listTeamExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listByTeam({
+            teamId,
+            type: SubTypeEnum.standard,
+            activeAfter: new Date(now)
+          })
+      });
+      expect(listTeamExplain.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+      expect(listTeamExplain.explain.hasCollscan).toBe(false);
+
+      const adminPageExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.findAdminPage({ offset: 0, limit: 20 })
+      });
+      expect(adminPageExplain.explain.usesIndex('startTime_-1__id_-1')).toBe(true);
+      expect(adminPageExplain.explain.hasCollscan).toBe(false);
+      expect(adminPageExplain.explain.hasSort).toBe(false);
+
+      const freeExpireExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listFreePlansExpiringBetween({
+            minExpiredTime: new Date(now - 24 * 3600 * 1000),
+            maxExpiredTime: future
+          })
+      });
+      expect(freeExpireExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1')).toBe(
+        true
+      );
+      expect(freeExpireExplain.explain.hasCollscan).toBe(false);
+
+      const deductExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOneAndUpdate',
+        run: () => repo.incrementEarliestAvailablePoints({ teamId, delta: -10 })
+      });
+      expect(deductExplain.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
+      expect(deductExplain.explain.hasCollscan).toBe(false);
+
+      const rawAggregateExplain = await model
+        .aggregate([
+          { $match: { expiredTime: { $gt: new Date(now) } } },
+          { $group: { _id: '$teamId', subscriptionCount: { $sum: 1 } } },
+          { $match: { subscriptionCount: { $gte: 2 } } },
+          { $project: { _id: 1 } }
+        ])
+        .explain('executionStats');
+      const aggregateExplain = inspectMongoExplainResult(rawAggregateExplain);
+      expect(aggregateExplain.usesIndex('expiredTime_-1_currentSubLevel_1')).toBe(true);
+      expect(aggregateExplain.hasCollscan).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves all 5 readPreference modes on listByTeam and local readConcern on replica timer queries', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        TeamSubscriptionMongoDoc,
+        Model<TeamSubscriptionMongoDoc>
+      >(teamSubscriptionMongoCollection);
+      const teamId = createEntityId();
+      const now = new Date();
+      const future = new Date(now.getTime() + 3 * 24 * 3600 * 1000);
+
+      await repo.create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now.getTime() - 3600 * 1000),
+          expiredTime: future,
+          totalPoints: 1000,
+          surplusPoints: 500
+        }
+      });
+
+      const getReadPrefMode = (rp: unknown): unknown =>
+        typeof rp === 'object' && rp !== null && 'mode' in rp ? rp.mode : rp;
+
+      const originalCollectionFind = model.collection.find.bind(model.collection);
+      const findSpy = vi.spyOn(model.collection, 'find');
+      const findOneSpy = vi.spyOn(model.collection, 'findOne');
+      try {
+        // 1. listByTeam：保留五种显式 readPreference（单节点测试副本集下 secondary 仅拦截游标读取以验证驱动入参）
+        for (const mode of [
+          'primary',
+          'primaryPreferred',
+          'secondaryPreferred',
+          'nearest'
+        ] as const) {
+          const rows = await repo.listByTeam({
+            teamId,
+            type: SubTypeEnum.standard,
+            readPreference: mode
+          });
+          expect(rows).toHaveLength(1);
+          const driverOpts = findSpy.mock.lastCall?.[1];
+          expect(getReadPrefMode(driverOpts?.readPreference)).toBe(mode);
+          expect(driverOpts?.readConcern).toBeUndefined();
+        }
+
+        findSpy.mockImplementationOnce((...args: Parameters<typeof model.collection.find>) => {
+          const cursor = originalCollectionFind(...args);
+          cursor.toArray = async () => [];
+          return cursor;
+        });
+        await repo.listByTeam({
+          teamId,
+          type: SubTypeEnum.standard,
+          readPreference: 'secondary'
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe('secondary');
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+
+        // 事务内强制透传 session 并忽略 readPreference
+        await runInTransaction(
+          async (tx) => {
+            await repo.listByTeam({
+              teamId,
+              type: SubTypeEnum.standard,
+              readPreference: 'secondary',
+              tx
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        );
+        expect(findSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findSpy.mock.lastCall?.[1]?.readPreference).toBeUndefined();
+
+        // 2. 定时任务副本查询：显式下发 readPreference=secondaryPreferred 与 readConcern={ level: 'local' }
+        await repo.listExpiringSoon({
+          startTime: now,
+          endTime: new Date(now.getTime() + 8 * 24 * 3600 * 1000),
+          useReadReplica: true
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        await repo.listFreePlansExpiringBetween({
+          minExpiredTime: new Date(now.getTime() - 24 * 3600 * 1000),
+          maxExpiredTime: future,
+          useReadReplica: true
+        });
+        expect(getReadPrefMode(findSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        await repo.hasExtraPlan({ teamId, useReadReplica: true });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
+
+        // 非副本与活跃事务路径不注入 local readConcern
+        await repo.hasExtraPlan({ teamId, useReadReplica: false });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe('primary');
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.hasExtraPlan({ teamId, useReadReplica: true, tx });
+            await repo.listExpiringSoon({
+              startTime: now,
+              endTime: new Date(now.getTime() + 8 * 24 * 3600 * 1000),
+              useReadReplica: true,
+              tx
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        );
+        expect(findOneSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+        expect(findSpy.mock.lastCall?.[1]?.session).toBeDefined();
+        expect(findSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+      } finally {
+        findSpy.mockRestore();
+        findOneSpy.mockRestore();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('supports bridged Mongo ClientSessions (co-transactional rollback) and hybrid OceanBase+Mongo tx isolation', async () => {
+    await runPhase1AHybridVerification({
+      collections: [teamSubscriptionMongoCollection],
+      verify: async ({ harness, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(TeamSubscriptionRepoToken);
+        const teamId = createEntityId();
+        const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                type: SubTypeEnum.standard,
+                currentSubLevel: StandardSubLevelEnum.free,
+                expiredTime: future,
+                totalPoints: 100,
+                surplusPoints: 100
+              },
+              tx
+            });
+          },
+          { repos: [TeamSubscriptionRepoToken] }
+        );
+
+        await assertRejectsOceanBaseTx((obTx) => repo.listByTeam({ teamId, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.incrementEarliestAvailablePoints({ teamId, delta: -10, tx: obTx })
+        );
+
+        // 验证桥接原生 ClientSession 与存量 teams 集合共享事务并原子回滚
+        const teamsCollection = harness.client.connection.db!.collection('teams');
+        const teamOid = new Types.ObjectId(teamId);
+        await teamsCollection.insertOne({ _id: teamOid, balance: 1000 });
+        const activeSession = await harness.client.startSession();
+        try {
+          await expect(
+            activeSession.withTransaction(async () => {
+              const managed = createManagedDbSession({
+                dialect: 'mongo',
+                datasource: 'main',
+                nativeTx: activeSession
+              });
+              try {
+                await teamsCollection.updateOne(
+                  { _id: teamOid },
+                  { $set: { balance: 0 } },
+                  { session: activeSession }
+                );
+                await repo.create({
+                  data: {
+                    teamId,
+                    type: SubTypeEnum.extraPoints,
+                    expiredTime: future,
+                    totalPoints: 500,
+                    surplusPoints: 500
+                  },
+                  tx: managed.session
+                });
+                throw new Error('abort co-transactional balance conversion');
+              } finally {
+                managed.dispose('aborted');
+              }
+            })
+          ).rejects.toThrow('abort co-transactional balance conversion');
+
+          expect((await teamsCollection.findOne({ _id: teamOid }))?.balance).toBe(1000);
+          expect(await repo.hasExtraPlan({ teamId })).toBe(false);
+        } finally {
+          await activeSession.endSession();
+        }
+      }
+    });
+  });
+
+  it('fails closed across all operations in Phase 1A pure OceanBase mode', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const id = createEntityId();
+    const now = new Date();
+    const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.findById({ id }),
+        () =>
+          repo.findByTeamAndStandardLevel({
+            teamId: id,
+            level: StandardSubLevelEnum.free
+          }),
+        () => repo.listByTeam({ teamId: id }),
+        () => repo.hasPaidSubscription({ teamId: id }),
+        () => repo.hasExtraPlan({ teamId: id }),
+        () => repo.findAdminPage({}),
+        () => repo.listExpiredForTrack({ before: now, standardLevels: [] }),
+        () => repo.listExpiredNonFreeStandardPlans({ before: now }),
+        () =>
+          repo.listStartedStandardRetentionByTeams({
+            teamIds: [id],
+            startedAtOrBefore: now,
+            durationField: 'auditLogStoreDuration'
+          }),
+        () => repo.listExpiringSoon({ startTime: now, endTime: future }),
+        () => repo.listFreePlansExpiringBetween({ minExpiredTime: now, maxExpiredTime: future }),
+        () => repo.listTeamIdsWithMultipleActivePlans({ activeAfter: now }),
+        () =>
+          repo.create({
+            data: { teamId: id, type: SubTypeEnum.extraPoints, expiredTime: future }
+          }),
+        () => repo.updateById({ id, data: { surplusPoints: 10 } }),
+        () => repo.updateFirstStandardPlanByTeam({ teamId: id, data: { surplusPoints: 10 } }),
+        () => repo.incrementEarliestAvailablePoints({ teamId: id, delta: -10 }),
+        () =>
+          repo.incrementStandardPlanPoints({
+            teamId: id,
+            level: StandardSubLevelEnum.free,
+            delta: -10
+          }),
+        () => repo.deleteByTeam({ teamId: id }),
+        () => repo.deleteByTeamAndStandardLevel({ teamId: id, level: StandardSubLevelEnum.free }),
+        () => repo.deleteExpiredByTypes({ types: [SubTypeEnum.extraPoints], before: now }),
+        () =>
+          repo.deleteExpiredStandardByLevels({
+            levels: [StandardSubLevelEnum.basic],
+            before: now
+          })
+      ]
+    });
+  });
+});

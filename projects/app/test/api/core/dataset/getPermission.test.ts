@@ -4,7 +4,8 @@ import type {
   GetDatasetPermissionQuery,
   GetDatasetPermissionResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -13,11 +14,13 @@ import { describe, expect, it } from 'vitest';
 describe('get dataset permission api', () => {
   it('returns dataset permission when the caller owns the dataset', async () => {
     const users = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'permission-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'permission-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId)
+      }
     });
 
     const res = await Call<
@@ -39,11 +42,13 @@ describe('get dataset permission api', () => {
   it('returns empty permission when the caller belongs to another team', async () => {
     const users = await getFakeUsers(1);
     const outsider = await getUser('dataset-permission-outsider');
-    const dataset = await MongoDataset.create({
-      name: 'private-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'private-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId)
+      }
     });
 
     const res = await Call<

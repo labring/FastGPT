@@ -1,6 +1,7 @@
 import React, { useState, type ReactNode } from 'react';
 import { Accordion, Box, Flex, SkeletonText, VStack } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
+import type { MarketplacePluginTypeRead } from '@fastgpt/global/core/plugin/marketplace/type';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import MyBox from '../../../../common/MyBox';
 import LightRowTabs from '../../../../common/Tabs/LightRowTabs';
@@ -10,7 +11,7 @@ import type { ToolDetailExtendedType } from './types';
 
 type ToolDetailBodyProps = {
   parentTool?: Partial<ToolDetailExtendedType>;
-  pluginType?: 'tool' | 'moderation';
+  pluginType?: MarketplacePluginTypeRead;
   isToolSet: boolean;
   subTools: ToolDetailExtendedType[];
   readmeContent: string;

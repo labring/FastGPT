@@ -1,4 +1,4 @@
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, runWithContext } from '../context';
 /* Abandoned */
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { type SelectAppItemType } from '@fastgpt/global/core/workflow/template/system/abandoned/runApp/type';
@@ -7,6 +7,7 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { runChildAppWorkflow } from '../child/runApp';
+import { createWorkflowCheckpointContext } from '../../checkpoint/context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.userChatInput]: string;
@@ -23,24 +24,29 @@ export const dispatchAppRequest = async (props: Props): Promise<Response> => {
     query,
     params: { userChatInput, history, app }
   } = props;
-  const { variableContext: variableState } = getWorkflowContext();
+  const parentContext = getWorkflowContext();
+  const { variableContext: variableState } = parentContext;
 
   if (!userChatInput) {
     return Promise.reject('Input is empty');
   }
 
+  // 旧节点只支持独立调用，使用隔离空断点上下文，不接管父流程交互恢复状态。
+  const isolatedContext = parentContext.getChildContext({
+    checkpointContext: createWorkflowCheckpointContext()
+  });
   const { appData, assistantResponses, system_memories, completeMessages, text } =
-    await runChildAppWorkflow({
-      ...props,
-      // 旧节点只支持独立调用，不接管父流程或其他节点的交互恢复状态。
-      lastInteractive: undefined,
-      appId: app.id,
-      resourceType: 'agent',
-      userChatInput,
-      history,
-      userInputFiles: chatValue2RuntimePrompt(query).files,
-      rawVariables: variableState.toStoreRecord()
-    });
+    await runWithContext(isolatedContext, () =>
+      runChildAppWorkflow({
+        ...props,
+        appId: app.id,
+        resourceType: 'agent',
+        userChatInput,
+        history,
+        userInputFiles: chatValue2RuntimePrompt(query).files,
+        rawVariables: variableState.toStoreRecord()
+      })
+    );
 
   return {
     data: {

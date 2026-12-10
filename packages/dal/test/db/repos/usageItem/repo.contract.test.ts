@@ -19,6 +19,8 @@ import {
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import {
+  CreateUsageItemWriteSchema,
+  IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
   UsageItemTrainingKeyReadSchema
 } from '@fastgpt/dal/db/repos/usageItem/repo.type';
@@ -154,6 +156,24 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       itemType: UsageItemTypeEnum.training_qa,
       modelId: '507f1f77bcf86cd799439012'
     });
+
+    expect(
+      CreateUsageItemWriteSchema.safeParse({
+        teamId,
+        usageId,
+        name: 'Unknown Type Write',
+        amount: 1,
+        itemType: 9999
+      }).success
+    ).toBe(false);
+    expect(
+      IncrementUsageItemWriteSchema.safeParse({
+        teamId,
+        usageId,
+        itemType: 9999,
+        amountDelta: 1
+      }).success
+    ).toBe(false);
   });
 
   it('fails closed in pure OceanBase mode across all repository methods and enforces first-line runtime check', async () => {

@@ -492,7 +492,9 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     roundState.finalized = true;
 
     const totalPoints = flowUsages.reduce((sum, item) => sum + (item.totalPoints || 0), 0);
-    addOutLinkUsage({ shareId: outLinkConfig.shareId, totalPoints });
+    void Promise.resolve(addOutLinkUsage({ shareId: outLinkConfig.shareId, totalPoints })).catch(
+      () => undefined
+    );
     return { status: 'handled' };
   } catch (error) {
     const { preparedRound } = roundState;

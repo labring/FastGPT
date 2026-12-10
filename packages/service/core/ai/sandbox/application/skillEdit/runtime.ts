@@ -7,13 +7,13 @@
 import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import type { AgentSkillsVersionDTO } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxCreateSpec } from '../../infrastructure/opensandbox/type';
-import { MongoAgentSkills } from '../../../skill/model/schema';
 import { joinSandboxPath } from '../../utils';
 import { DEFAULT_GITIGNORE_CONTENT } from '../../../skill/package/constants';
 import {
@@ -93,10 +93,9 @@ export async function getSkillEditRuntimeContext(params: {
 
   await assertSandboxAvailable(teamId);
 
-  const skill = await MongoAgentSkills.findOne({
-    _id: skillId,
-    teamId,
-    deleteTime: null
+  const skill = await injectRepo(AgentSkillRepoToken).findActiveById({
+    id: skillId,
+    teamId
   });
 
   if (!skill) {

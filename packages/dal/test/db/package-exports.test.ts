@@ -48,6 +48,11 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/parse',
   '@fastgpt/dal/db/transaction',
   '@fastgpt/dal/db/container',
+  '@fastgpt/dal/db/oceanbase/migrations/types',
+  '@fastgpt/dal/db/oceanbase/migrations/inspect',
+  '@fastgpt/dal/db/oceanbase/migrations/runner',
+  '@fastgpt/dal/db/oceanbase/migrations/registry',
+  '@fastgpt/dal/db/oceanbase/migrations/inspectCli',
   '@fastgpt/dal/redis',
   '@fastgpt/dal/redis/runtime',
   '@fastgpt/dal/redis/bullmq',
@@ -482,6 +487,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';\nexport { OceanBaseRepositoryBase };\n"
       },
       {
+        name: 'app instrumentation directly importing @fastgpt/dal/db/oceanbase/migrations/runner',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
+      },
+      {
         name: 'service importing private DAL _catalog',
         filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
         code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
@@ -535,6 +545,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'service common/db infra importing @fastgpt/dal/db/mongo/runtime',
         filePath: path.join(REPO_ROOT, 'packages/service/common/db/dalRuntime.ts'),
         code: "import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';\nexport { createMongoRuntimeDeps };\n"
+      },
+      {
+        name: 'service common/db infra importing @fastgpt/dal/db/oceanbase/migrations/runner',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/db/oceanbaseMigrations.ts'),
+        code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
+      },
+      {
+        name: 'pro DAL importing @fastgpt/dal/db/oceanbase/migrations/runner',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/migrations/runner.ts'),
+        code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
       },
       {
         name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',

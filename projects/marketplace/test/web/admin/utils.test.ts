@@ -1,3 +1,4 @@
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { describe, expect, it } from 'vitest';
 import type {
   AdminPluginDetailResponse,
@@ -5,12 +6,15 @@ import type {
 } from '../../../src/global/admin/type';
 import { buildAdminApiUrl } from '../../../src/web/admin/api';
 import {
+  buildAdminLatestDeleteTarget,
+  buildAdminPluginDetailTarget,
   extractChildTools,
   extractJsonSchemaFields,
   extractLocalizedText,
   formatNumber,
   getSafeHttpUrl,
   hasMeaningfulSchema,
+  isActionableAdminPluginType,
   isSortOption,
   reconcilePluginDetailAfterDelete,
   reconcilePluginsListAfterDelete
@@ -431,5 +435,40 @@ describe('admin web helpers', () => {
         target: { pluginId: 'other', type: 'tool', version: '1.0.0', source: 'official' }
       })
     ).toBe(detail);
+  });
+
+  it('guards unknown plugin types from action targets and does not miscount them as tools during list reconciliation', () => {
+    expect(isActionableAdminPluginType('tool')).toBe(true);
+    expect(isActionableAdminPluginType('moderation')).toBe(true);
+    expect(isActionableAdminPluginType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    const data = createListFixture();
+    const unknownItem = {
+      ...data.list[1],
+      pluginId: 'future-a',
+      type: UNKNOWN_ENUM_VALUE
+    };
+    expect(buildAdminPluginDetailTarget({ item: unknownItem })).toBeNull();
+    expect(buildAdminLatestDeleteTarget({ item: unknownItem, pluginName: 'Future A' })).toBeNull();
+
+    const withUnknown: AdminPluginsListResponse = {
+      ...data,
+      summary: {
+        ...data.summary,
+        totalPlugins: 3
+      },
+      list: [...data.list, unknownItem]
+    };
+
+    const reconciled = reconcilePluginsListAfterDelete({
+      data: withUnknown,
+      target: { pluginId: 'mod-a', type: 'moderation', version: '1.0.0', source: 'official' }
+    });
+    expect(reconciled.list.map((item) => item.pluginId)).toEqual(['tool-a', 'future-a']);
+    expect(reconciled.summary).toMatchObject({
+      totalPlugins: 2,
+      toolCount: 1,
+      moderationCount: 0
+    });
   });
 });

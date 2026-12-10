@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { systemMigrationLimits, SystemMigrationStatusEnum } from '../../migration/constants';
+import { UNKNOWN_ENUM_VALUE } from '../../common/zod/enum';
 import {
   SystemMigrationFailureInputSchema,
-  SystemMigrationProgressInputSchema
+  SystemMigrationProgressInputSchema,
+  SystemMigrationStatusSchema
 } from '../../migration/schema';
 
 describe('system migration input schemas', () => {
@@ -74,5 +76,15 @@ describe('system migration input schemas', () => {
         params
       })
     ).toThrow(`more than ${systemMigrationLimits.maxDataEntries} entries`);
+  });
+
+  it('falls back unknown persisted migration status while keeping progress write input strict', () => {
+    expect(SystemMigrationStatusSchema.parse('paused_future')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      SystemMigrationProgressInputSchema.safeParse({
+        key: 'system_migration:migrations.example.progress',
+        status: 'paused_future'
+      }).success
+    ).toBe(false);
   });
 });

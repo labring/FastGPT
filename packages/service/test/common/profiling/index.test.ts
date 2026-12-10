@@ -78,6 +78,14 @@ describe('withRequestProfile', () => {
     expect(payload.mongo.ops).toBe(4);
     expect(payload.mongo.ms).toBe(11);
     expect(payload.mongo.top).toEqual({ apps: 2, app_versions: 1 });
+    expect(payload.db).toEqual({
+      ops: 4,
+      ms: 11,
+      top: { apps: 2, app_versions: 1 },
+      dialects: {
+        mongo: { ops: 4, ms: 11 }
+      }
+    });
     expect(payload.meta).toEqual({ appId: 'app-1', nodeCount: 12 });
     expect(typeof payload.inflight).toBe('number');
     expect(typeof payload.totalMs).toBe('number');
@@ -159,7 +167,80 @@ describe('withRequestProfile', () => {
     expect(() => profiling.markProfileError('ignored')).not.toThrow();
     profiling.setProfileMeta({ ignored: true });
     profiling.recordMongoOperation({ durationMs: 1 });
+    profiling.recordDbOperation({ dialect: 'oceanbase', table: 'apps', durationMs: 2 });
     expect(loggerMocks.info).not.toHaveBeenCalled();
+  });
+
+  it('双引擎采集同时支持纯 OceanBase 与混合模式，并保持 mongo 兼容字段口径准确', async () => {
+    // 1. 纯 OceanBase 请求：db 统计准确记录 oceanbase 维度，mongo 兼容字段准确为 0
+    await profiling.withRequestProfile({ kind: 'GET /api/ob' }, async () => {
+      profiling.recordDbOperation({
+        dialect: 'oceanbase',
+        table: 'app_registrations',
+        durationMs: 4.5
+      });
+      profiling.recordDbOperation({
+        dialect: 'oceanbase',
+        table: 'app_registrations',
+        durationMs: 2.5
+      });
+      profiling.recordDbOperation({
+        dialect: 'oceanbase',
+        table: 'datasets',
+        durationMs: 3
+      });
+    });
+
+    const obPayload = getLastPayload();
+    expect(obPayload.mongo).toEqual({ ops: 0, ms: 0, top: {} });
+    expect(obPayload.db).toEqual({
+      ops: 3,
+      ms: 10,
+      top: { app_registrations: 2, datasets: 1 },
+      dialects: {
+        oceanbase: { ops: 3, ms: 10 }
+      }
+    });
+
+    // 2. 混合模式请求（OceanBase + fallbackMongo）：db 汇总双边并按方言拆分，mongo 仅统计实际 Mongo 操作
+    await profiling.withRequestProfile({ kind: 'POST /api/hybrid' }, async () => {
+      profiling.recordDbOperation({
+        dialect: 'oceanbase',
+        table: 'app_registrations',
+        durationMs: 6
+      });
+      profiling.recordDbOperation({
+        dialect: 'mongo',
+        table: 'users',
+        durationMs: 4
+      });
+      profiling.recordMongoOperation({
+        collectionName: 'users',
+        durationMs: 2
+      });
+      // 非法或负耗时安全钳制为 0
+      profiling.recordDbOperation({
+        dialect: 'oceanbase',
+        table: 'apps',
+        durationMs: Number.NaN
+      });
+    });
+
+    const hybridPayload = getLastPayload();
+    expect(hybridPayload.mongo).toEqual({
+      ops: 2,
+      ms: 6,
+      top: { users: 2 }
+    });
+    expect(hybridPayload.db).toEqual({
+      ops: 4,
+      ms: 12,
+      top: { users: 2, app_registrations: 1, apps: 1 },
+      dialects: {
+        mongo: { ops: 2, ms: 6 },
+        oceanbase: { ops: 2, ms: 6 }
+      }
+    });
   });
 
   it('隔离并发请求的阶段、参数和失败状态，退出后清理上下文', async () => {

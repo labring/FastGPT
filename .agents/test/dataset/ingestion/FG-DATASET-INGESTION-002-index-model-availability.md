@@ -18,7 +18,9 @@ sources:
   - "packages/service/core/dataset/apiDataset/service.ts"
   - "packages/service/core/dataset/schema.ts"
   - "packages/service/core/dataset/collection/schema.ts"
-  - "packages/service/core/dataset/training/schema.ts"
+  - "packages/service/core/dataset/data/schema.ts"
+  - "packages/service/core/dataset/training/orchestration.ts"
+  - "packages/service/core/dataset/training/qaService.ts"
   - "packages/service/core/ai/model/catalog/handle.ts"
   - "packages/service/core/ai/utils.ts"
   - "packages/service/common/response/index.ts"
@@ -64,7 +66,7 @@ baseline: "3eca129944291a82acda9471201dccc5cb2525cf; pro=48ee04dd34d4d5b13e77ed4
 - 入口参数矩阵 I：text 的 JSON `{datasetId:K,name:RUN,text:"唯一文本"}`；localFile/backup/template 的 multipart=`file` + `data` JSON；images 为多 file + `data:{datasetId:K,collectionName:RUN}`；fileId 为合法当前团队 dataset 路径对象键；link 为受控 URL；apiCollection 为 name/apiFileId；V2 为合法 apiFiles 列表；reTrainingCollection 为 collectionId=C 并沿用基线分块参数。保留来源各自 schema 的真实字段，不以同一 JSON 强行调用所有入口。
 - I 中各请求只提交一条文本或一张真实图片，备份/模板从产品合法导出或模板下载获得；fileId 源文件先完成正式上传。每个变体重建独立目标副本，保存已有源 C 与源对象键，不能把预先存在文件误判为本次泄漏。
 - 状态矩阵 S：S0=E启用且A获授权；S1=S0且预警true；S2=E停用；S3=K显式引用已删除E的稳定ID；S4=E启用但撤销A使用权。每行只修改该条件，刷新模型目录后读取实际快照；资源本身写权限始终保留。
-- 只读：`db.dataset_collections.find({teamId:T,datasetId:K})`、`db.dataset_trainings.find({teamId:T,datasetId:K})`、`db.dataset_datas.find({teamId:T,datasetId:K})`，比较精确 ID/状态差集。对象存储只读列举已知本例目标前缀或 HEAD 精确键；临时本地文件仅在测试实例可读取时检查，不猜路径。
+- 只读：`db.dataset_collections.find({teamId:T,datasetId:K})`（含 `training` 状态）、`db.dataset_qa_trainings.find({teamId:T,datasetId:K})`、`db.dataset_datas.find({teamId:T,datasetId:K})`（含 `indexStatus`），比较精确 ID/状态差集。对象存储只读列举已知本例目标前缀或 HEAD 精确键；临时本地文件仅在测试实例可读取时检查，不猜路径。
 - 成功请求后每秒最多 120 秒轮询本例集合/训练，直到任务完成且可读数据到位；拒绝在响应后确认无新集合/训练任务，不声称所有额度、审计与上传限流计数绝对不变，图片入口可能先更新上传限流。
 - 清理：通过产品删除本例集合与知识库并核对业务清理结果；恢复模型状态/权限。fileId 既有来源按准备时登记的所有权清理，不能连带删除其他集合共用文件。
 

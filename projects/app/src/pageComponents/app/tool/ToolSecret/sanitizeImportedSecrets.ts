@@ -180,15 +180,13 @@ export const sanitizeImportedWorkflowSecrets = async ({
           pluginId: slot.toolId!,
           source: slot.source,
           version: slot.version
-        })
-          .then(
-            (res) =>
-              new Set([
-                ...(res?.mySecrets ?? []).map((item) => item.id),
-                ...(res?.teamSecrets ?? []).map((item) => item.id)
-              ])
-          )
-          .catch(() => new Set<string>())
+        }).then(
+          (res) =>
+            new Set([
+              ...(res?.mySecrets ?? []).map((item) => item.id),
+              ...(res?.teamSecrets ?? []).map((item) => item.id)
+            ])
+        )
       );
     }
     return accessibleIdsByQuery.get(queryKey)!;

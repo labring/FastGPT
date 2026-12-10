@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
@@ -176,12 +177,14 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
 
   it('rebuilds a missing Mongo vector with tokens and replaces its reference', async () => {
     const { scope, vectorId, dataId, query } = await seed();
-    await MongoDataset.create({
-      _id: scope.datasetId,
-      teamId: scope.teamId,
-      tmbId: new Types.ObjectId(),
-      name: 'Mongo vector repair',
-      vectorModel: 'embedding-test'
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: scope.datasetId,
+        teamId: scope.teamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        name: 'Mongo vector repair',
+        vectorModel: 'embedding-test'
+      }
     });
     await store.delete({ teamId: scope.teamId, id: vectorId });
     mockGetVectors.mockClear();

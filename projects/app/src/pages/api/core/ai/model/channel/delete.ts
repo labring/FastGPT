@@ -19,9 +19,17 @@ async function handler(
     querySchema: DeleteChannelQuerySchema
   }).query;
 
-  const { tmbId, teamId } = await authModelScope({ req, channelType });
+  const { userId, tmbId, teamId } = await authModelScope({ req, channelType });
 
-  return DeleteChannelResponseSchema.parse(await deleteChannel({ id, channelType, tmbId, teamId }));
+  return DeleteChannelResponseSchema.parse(
+    await deleteChannel({
+      id,
+      channelType,
+      tmbId,
+      teamId,
+      audit: { userId, teamId, tmbId }
+    })
+  );
 }
 
 export default NextAPI(handler);

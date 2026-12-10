@@ -15,7 +15,10 @@ import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
 import * as collectionUtils from '@fastgpt/service/core/dataset/collection/utils';
 import * as datasetPermissionSync from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { Types } from '@fastgpt/service/common/mongo';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
@@ -34,13 +37,15 @@ const rawLink = 'https://example.com/collection';
 const fixture = async (type = DatasetCollectionTypeEnum.link) => {
   const { owner, members } = await getFakeUsers(1);
   const defaults = getModelTestDefaults();
-  const dataset = await MongoDataset.create({
-    name: 'Sync audit dataset',
-    teamId: owner.teamId,
-    tmbId: owner.tmbId,
-    agentModelId: defaults.llm!.modelId,
-    vectorModelId: defaults.embedding!.modelId,
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Sync audit dataset',
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      agentModelId: defaults.llm!.modelId,
+      vectorModelId: defaults.embedding!.modelId,
+      collectionPermissionEnabled: true
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: collectionName,
@@ -73,7 +78,7 @@ const expectSyncAudit = async ({
           type: 'collection',
           id: String(collection._id),
           name: collectionName,
-          datasetId: dataset._id
+          datasetId: new Types.ObjectId(dataset._id)
         })
       ]
     });
@@ -127,7 +132,7 @@ describe('sync collection audit', () => {
             type: 'collection',
             id: String(context.collection._id),
             name: collectionName,
-            datasetId: context.dataset._id
+            datasetId: new Types.ObjectId(context.dataset._id)
           })
         ]
       });
@@ -269,16 +274,18 @@ const createDatasetAndCollection = async ({
   apiDatasetServer
 }: {
   apiFileId?: string;
-  apiDatasetServer?: Record<string, unknown>;
+  apiDatasetServer?: CreateDatasetWriteInput['apiDatasetServer'];
 }) => {
   const users = await getFakeUsers(1);
-  const dataset = await MongoDataset.create({
-    name: 'sync-dataset',
-    type: DatasetTypeEnum.dataset,
-    teamId: users.owner.teamId,
-    tmbId: users.owner.tmbId,
-    vectorModelId: 'test-model',
-    apiDatasetServer
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'sync-dataset',
+      type: DatasetTypeEnum.dataset,
+      teamId: String(users.owner.teamId),
+      tmbId: String(users.owner.tmbId),
+      vectorModelId: 'test-model',
+      apiDatasetServer
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'sync-collection',

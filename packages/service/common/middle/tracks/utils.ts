@@ -296,7 +296,7 @@ export const pushTrack = {
     subscriptionType: string;
     totalPoints: number;
     usedPoints: number;
-    startTime: Date;
+    startTime?: Date | null;
     expiredTime: Date;
   }) => {
     return createTrack({
@@ -306,7 +306,7 @@ export const pushTrack = {
         subscriptionType: data.subscriptionType,
         totalPoints: data.totalPoints,
         usedPoints: data.usedPoints,
-        activeDays: differenceInDays(data.expiredTime, data.startTime)
+        activeDays: data.startTime ? differenceInDays(data.expiredTime, data.startTime) : Number.NaN
       }
     });
   },

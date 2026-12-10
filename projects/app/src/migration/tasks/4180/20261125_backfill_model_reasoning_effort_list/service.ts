@@ -1,23 +1,26 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   ReasoningEffortLevelSchema,
   type ReasoningEffortLevel
 } from '@fastgpt/global/core/ai/model/schema';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { invalidateTeamModelCatalog } from '@fastgpt/service/core/ai/model/catalog/cache';
-import {
-  incrementModelCatalogRevision,
-  type ModelCatalogScope
-} from '@fastgpt/service/core/ai/model/catalog/entity';
+import type { ModelCatalogScope } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { updatedReloadSystemModel } from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
 import { getPluginModelDocuments } from '@fastgpt/service/core/ai/model/template';
 import { z } from 'zod';
 import { systemMigrationBatchSize } from '@/migration/constants';
 
 export const ValidReasoningEffortListSchema = z.array(ReasoningEffortLevelSchema).min(1);
+
+const getAIModelCollection = () => connectionMongo.connection.collection(AIModelCollectionName);
 
 export const getMaxFailedRecords = (batchSize: number) => batchSize * 10;
 
@@ -88,7 +91,7 @@ const iterateLlmModelBatches = async ({
           }
         : undefined;
 
-    const records = (await MongoAIModel.collection
+    const records = (await getAIModelCollection()
       .find(
         {
           type: ModelTypeEnum.llm,
@@ -110,7 +113,7 @@ const iterateLlmModelBatches = async ({
 
 /** 查询当前 LLM 模型集合的最大 `_id`，用作本次迁移的扫描上界。 */
 export const findLastLlmModelId = async (): Promise<string | null> => {
-  const lastDoc = await MongoAIModel.collection.findOne(
+  const lastDoc = await getAIModelCollection().findOne(
     { type: ModelTypeEnum.llm },
     { projection: { _id: 1 }, sort: { _id: -1 } }
   );
@@ -124,7 +127,7 @@ export const findLlmModelsByIds = async (ids: readonly string[]): Promise<RawLlm
     .map((id) => new Types.ObjectId(id));
   if (validObjectIds.length === 0) return [];
 
-  return (await MongoAIModel.collection
+  return (await getAIModelCollection()
     .find(
       { _id: { $in: validObjectIds }, type: ModelTypeEnum.llm },
       { projection: LLM_BACKFILL_PROJECTION }
@@ -143,7 +146,7 @@ export const findNextLlmModelBatch = async ({
   lastId: string | null;
   batchSize: number;
 }): Promise<RawLlmModelRecord[]> =>
-  (await MongoAIModel.collection
+  (await getAIModelCollection()
     .find(
       {
         type: ModelTypeEnum.llm,
@@ -354,8 +357,9 @@ export const processBackfillModelBatch = async ({
     signal.throwIfAborted();
     await assertActive();
 
-    const modifiedCount = await mongoSessionRun(
-      async (session) => {
+    const modifiedCount = await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
         const operations = group.candidates.map((candidate) => ({
           updateOne: {
             filter: {
@@ -376,16 +380,20 @@ export const processBackfillModelBatch = async ({
           }
         }));
 
-        const result = await MongoAIModel.collection.bulkWrite(operations, {
+        const result = await getAIModelCollection().bulkWrite(operations, {
           session,
           ordered: true
         });
         if (result.modifiedCount > 0) {
-          await incrementModelCatalogRevision(group.scope, session);
+          await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: group.scope, tx });
         }
         return result.modifiedCount;
       },
-      { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }
+      {
+        repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      }
     );
 
     for (const candidate of group.candidates) {

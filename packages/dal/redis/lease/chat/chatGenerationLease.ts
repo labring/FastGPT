@@ -16,6 +16,13 @@ const AcquireResponseSchema = z.tuple([
   z.union([z.literal(0), z.literal(1)]),
   z.string().nullable()
 ]);
+// 仅当当前值仍精确匹配 oldToken 时原位替换并保留剩余 TTL，防止失租后误覆写新持有者的租约。
+const UPDATE_CHAT_GENERATION_LEASE_TOKEN_SCRIPT = `
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL")
+return 1
+`;
+const UpdateTokenResponseSchema = z.union([z.literal(0), z.literal(1)]);
 
 export const ChatGenerationLeaseParamsSchema = z.object({
   sourceType: z.string().min(1),
@@ -84,6 +91,44 @@ export class ChatGenerationLeaseCache {
       stopSignal: acquired === 1 ? snapshot : null,
       occupiedValue: acquired === 0 ? snapshot : null
     };
+  }
+
+  /** 原子 Lua CAS 替换租约载荷（KEEPTTL），用于持锁后将 recovery 切为 reusePreviousAi: true。 */
+  async updateToken({
+    params,
+    oldToken,
+    newToken
+  }: {
+    params: ChatGenerationLeaseParams;
+    oldToken: string;
+    newToken: string;
+  }): Promise<boolean> {
+    const operation = 'chatGenerationLease.updateToken';
+    if (typeof oldToken !== 'string' || oldToken.length === 0) {
+      throw new RedisInvalidArgumentError({
+        operation,
+        message: 'oldToken must be a non-empty string'
+      });
+    }
+    if (typeof newToken !== 'string' || newToken.length === 0) {
+      throw new RedisInvalidArgumentError({
+        operation,
+        message: 'newToken must be a non-empty string'
+      });
+    }
+    const result = await this.redis.evalScript({
+      script: UPDATE_CHAT_GENERATION_LEASE_TOKEN_SCRIPT,
+      keys: [getChatGenerationLeaseKey(params)],
+      args: [oldToken, newToken]
+    });
+    const parsed = UpdateTokenResponseSchema.safeParse(result);
+    if (!parsed.success) {
+      throw new RedisInvalidResponseError({
+        operation,
+        message: 'Redis chat generation lease updateToken returned an unsupported response'
+      });
+    }
+    return parsed.data === 1;
   }
 
   async renew({

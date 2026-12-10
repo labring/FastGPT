@@ -31,6 +31,8 @@ import {
   runWithTestWorkflowContext as runWithWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { dispatchRunAgent as dispatchRunAgentWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent';
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,6 +45,7 @@ let testFileContext: Awaited<ReturnType<typeof createTestWorkflowFileContext>>;
 const dispatchRunAgent = (
   props: Parameters<typeof dispatchRunAgentWithoutContext>[0] & {
     memoryContext?: WorkflowMemoryContext;
+    checkpointContext?: WorkflowCheckpointContext;
   }
 ) =>
   runTestWorkflowDispatch(
@@ -195,17 +198,18 @@ vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@fastgpt/service/core/dataset/schema')>();
-  return {
-    ...original,
-    MongoDataset: {
-      ...original.MongoDataset,
-      find: vi.fn(() => ({
-        lean: vi.fn(async () => [])
-      }))
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      listSummariesByIds: vi.fn(async () => [])
     }
-  };
+  });
 });
 
 vi.mock('@fastgpt/service/core/dataset/utils', async (importOriginal) => {
@@ -1309,8 +1313,10 @@ describe('dispatchRunAgent user context', () => {
   );
 
   it('suppresses stream output and visible assistantResponses when isResponseAnswerText is false while preserving ask and answerText', async () => {
+    const checkpointContext = createWorkflowCheckpointContext();
     const props = createProps();
     props.params.isResponseAnswerText = false;
+    props.checkpointContext = checkpointContext;
     const runAgent = async () => {
       let promise: Promise<any>;
       runWithContext({ mcpClientMemory: {} }, () => {
@@ -1367,15 +1373,21 @@ describe('dispatchRunAgent user context', () => {
 
     const result = await runAgent();
 
-    expect(result[DispatchNodeResponseKeyEnum.interactive]).toEqual(
-      expect.objectContaining({
-        type: 'agentAsk',
-        params: expect.objectContaining({ toolCallId: 'call_ask_hidden' })
-      })
-    );
+    expect(result[DispatchNodeResponseKeyEnum.interactive]).toEqual({
+      type: 'suspended',
+      pendingInterrupts: [
+        expect.objectContaining({
+          prompt: expect.objectContaining({
+            type: 'agentAsk',
+            params: expect.objectContaining({ toolCallId: 'call_ask_hidden' })
+          })
+        })
+      ]
+    });
     expect(result[DispatchNodeResponseKeyEnum.assistantResponses]).toBeUndefined();
-    expect(result[DispatchNodeResponseKeyEnum.memories]?.['app:app_1:agent_node']).toEqual(
-      expect.arrayContaining([
+    expect(checkpointContext.snapshotScopes().root?.nodeState).toMatchObject({
+      pauseReason: 'agentAsk',
+      transcript: expect.arrayContaining([
         expect.objectContaining({
           obj: ChatRoleEnum.AI,
           value: expect.arrayContaining([
@@ -1389,7 +1401,7 @@ describe('dispatchRunAgent user context', () => {
           ])
         })
       ])
-    );
+    });
     expect(
       props.workflowStreamResponse.mock.calls.some(([event]: [{ event: string }]) =>
         ['answer', 'toolCall', 'toolParams', 'toolResponse', 'planStatus', 'plan'].includes(
@@ -1524,13 +1536,11 @@ describe('dispatchRunAgent user context', () => {
     expect(publishedResponses[0]).not.toHaveProperty('parentId');
   });
 
-  it('routes agent runs through fastAgent and clears leftover non-array node memory on completion', async () => {
+  it('routes agent runs through fastAgent and clears leftover checkpoint scope on completion', async () => {
+    const checkpointContext = createWorkflowCheckpointContext();
+    checkpointContext.writeNodeState({ stale: true });
     const props = createProps();
-    props.histories[props.histories.length - 1].memories = {
-      'agentLoopMemory-agent_node': {
-        stale: true
-      }
-    };
+    props.checkpointContext = checkpointContext;
     runAgentLoopMock.mockResolvedValueOnce({
       status: 'done',
       completeMessages: [],
@@ -1555,9 +1565,7 @@ describe('dispatchRunAgent user context', () => {
     const result = await resultPromise!;
 
     expect(result.data.answerText).toBe('fastAgent answer');
-    expect(result[DispatchNodeResponseKeyEnum.memories]).toEqual({
-      'app:app_1:agent_node': undefined
-    });
+    expect(checkpointContext.snapshotScopes().root).toBeUndefined();
   });
 
   it('restores the latest unfinished plan from full histories without memory', async () => {
@@ -1615,9 +1623,8 @@ describe('dispatchRunAgent user context', () => {
 
   it('resumes a multi-question agentAsk with answers in form order', async () => {
     const props = createProps();
-    props.lastInteractive = {
-      type: 'agentAsk',
-
+    const askPrompt = {
+      type: 'agentAsk' as const,
       params: {
         toolCallId: 'call_ask',
         arguments: JSON.stringify({
@@ -1642,15 +1649,47 @@ describe('dispatchRunAgent user context', () => {
         })
       }
     };
-    props.histories.at(-1).value.push({
-      modelResponseId: 'ask-response',
-      toolCallIds: ['call_ask'],
-      interactive: {
-        ...props.lastInteractive,
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
+    const askInterrupt = {
+      interruptId: 'int_call_ask',
+      scopePath: 'root',
+      rootEntryNodeId: 'agent_node',
+      sourceNodeId: 'agent_node',
+      priority: 1 as const,
+      continuationMode: 'query' as const,
+      prompt: askPrompt
+    };
+    const transcript = [
+      ...props.histories.slice(0, -1),
+      {
+        ...props.histories.at(-1),
+        value: [
+          {
+            modelResponseId: 'ask-response',
+            toolCallIds: ['call_ask'],
+            interactive: {
+              ...askPrompt,
+              interruptId: askInterrupt.interruptId,
+              continuationMode: 'query',
+              status: 'pending'
+            }
+          }
+        ]
       }
+    ];
+    props.checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: {
+            nodeState: {
+              transcript,
+              pauseReason: 'agentAsk',
+              originalUserChatInput: '当前问题'
+            }
+          }
+        },
+        pendingInterrupts: [askInterrupt]
+      },
+      answeringInterrupt: askInterrupt
     });
     props.query = runtimePrompt2ChatsValue({
       text: JSON.stringify({ answers: ['A', ''] })
@@ -1671,9 +1710,8 @@ describe('dispatchRunAgent user context', () => {
         resultPromise = dispatchRunAgent(props);
       }
     );
-    const result = await resultPromise!;
+    await resultPromise!;
 
-    expect(result[DispatchNodeResponseKeyEnum.rewriteHistories]).toEqual([]);
     expect(runAgentLoopMock).toHaveBeenCalledWith(
       expect.objectContaining({
         input: expect.objectContaining({
@@ -1689,10 +1727,7 @@ describe('dispatchRunAgent user context', () => {
     );
   });
 
-  it('saves and restores child fastAgent transcript via scoped memoryContext across ask_user pause and resume', async () => {
-    const { WorkflowMemoryContext } =
-      await import('@fastgpt/service/core/workflow/dispatch/context/memory');
-
+  it('saves and restores child fastAgent transcript via checkpointContext across ask_user pause and resume', async () => {
     const askArguments = JSON.stringify({
       reason: '需要确认侧重点',
       blockerType: 'user_choice',
@@ -1720,11 +1755,11 @@ describe('dispatchRunAgent user context', () => {
     };
 
     // Turn 1: 父 ToolCall 调用子 Agent，子 Agent 触发 ask_user 暂停
+    const turn1Checkpoint = createWorkflowCheckpointContext();
     const turn1Props = createProps();
     turn1Props.histories = [];
     turn1Props.params.userChatInput = '[SUBTASK_PAYLOAD_9527] 请处理子任务：介绍 FastGPT';
-    turn1Props.memoryContext =
-      WorkflowMemoryContext.fromWorkflow(turn1Props).fork('node:parent_toolcall');
+    turn1Props.checkpointContext = turn1Checkpoint;
 
     runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
       runtime.emitEvent({
@@ -1764,16 +1799,33 @@ describe('dispatchRunAgent user context', () => {
     const turn1Result = await runWithContext({ mcpClientMemory: {} }, () =>
       dispatchRunAgent(turn1Props)
     );
-    const scopedMemoryKey = 'node:parent_toolcall/app:app_1:agent_node';
-    expect(turn1Result[DispatchNodeResponseKeyEnum.interactive]).toEqual(askInteractive);
-    expect(turn1Result[DispatchNodeResponseKeyEnum.memories]).toHaveProperty(scopedMemoryKey);
-    const turn1AssistantResponses = turn1Result[DispatchNodeResponseKeyEnum.assistantResponses];
-    if (!turn1AssistantResponses) throw new Error('Expected first-turn assistant responses');
+    const suspendPayload = turn1Result[DispatchNodeResponseKeyEnum.interactive];
+    expect(suspendPayload).toEqual({
+      type: 'suspended',
+      pendingInterrupts: [
+        expect.objectContaining({
+          prompt: askInteractive
+        })
+      ]
+    });
+    const pendingInterrupt = (suspendPayload as any).pendingInterrupts[0];
+    const savedScopes = JSON.parse(JSON.stringify(turn1Checkpoint.snapshotScopes()));
+    expect(savedScopes.root?.nodeState).toMatchObject({
+      pauseReason: 'agentAsk',
+      activePlan: childPlan
+    });
 
-    // Turn 2: 父流程落库后将子 Agent 输出标为 displayOnly，通过 memoryContext 恢复子 Agent 自身 transcript
+    // Turn 2: 通过 checkpointContext 恢复子 Agent 自身 transcript（不受父级 histories 污染）
+    const turn2Checkpoint = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: savedScopes,
+        pendingInterrupts: [pendingInterrupt]
+      },
+      answeringInterrupt: pendingInterrupt
+    });
     const turn2Props = createProps();
     turn2Props.params.userChatInput = '[SUBTASK_PAYLOAD_9527] 请处理子任务：介绍 FastGPT';
-    turn2Props.lastInteractive = askInteractive;
+    turn2Props.checkpointContext = turn2Checkpoint;
     turn2Props.query = runtimePrompt2ChatsValue({
       text: JSON.stringify({ answers: ['技术架构'] })
     });
@@ -1782,41 +1834,8 @@ describe('dispatchRunAgent user context', () => {
         dataId: 'parent_human_1',
         obj: ChatRoleEnum.Human,
         value: runtimePrompt2ChatsValue({ text: '父流程原始问题' })
-      },
-      {
-        dataId: 'parent_ai_1',
-        obj: ChatRoleEnum.AI,
-        value: [
-          {
-            modelResponseId: 'parent_resp_1',
-            toolCallIds: ['call_parent_tool'],
-            tools: [
-              {
-                id: 'call_parent_tool',
-                functionName: 'agent_node',
-                toolName: 'Child Agent',
-                toolAvatar: '',
-                params: '{"system_userChatInput":"[SUBTASK_PAYLOAD_9527]"}',
-                response: 'none'
-              }
-            ]
-          },
-          ...turn1AssistantResponses.map((item: any) => ({
-            ...item,
-            displayOnly: true
-          }))
-        ],
-        memories: turn1Result[DispatchNodeResponseKeyEnum.memories]
       }
     ];
-    turn2Props.memoryContext = WorkflowMemoryContext.fromWorkflow(turn2Props).fork(
-      'node:parent_toolcall',
-      {
-        history: 0,
-        histories: turn2Props.histories,
-        hasInteractiveResume: true
-      }
-    );
 
     runAgentLoopMock.mockResolvedValueOnce({
       status: 'done',
@@ -1866,17 +1885,19 @@ describe('dispatchRunAgent user context', () => {
         }
       }
     ]);
-    expect(turn2Result[DispatchNodeResponseKeyEnum.memories]).toEqual({
-      [scopedMemoryKey]: undefined
-    });
+    expect(turn2Checkpoint.snapshotScopes().root).toBeUndefined();
   });
 
-  it.each([{ staleObject: true }, [{ invalidItem: true }]])(
-    'ignores invalid stored node memory on resume (%j) and overwrites it with a fastAgent array on re-pause',
-    async (invalidMemory) => {
-      const props = createProps();
-      props.lastInteractive = {
-        type: 'agentAsk',
+  it('ignores invalid stored checkpoint nodeState on resume and overwrites it on re-pause', async () => {
+    const askInterrupt = {
+      interruptId: 'int_ask_1',
+      scopePath: 'root',
+      rootEntryNodeId: 'agent_node',
+      sourceNodeId: 'agent_node',
+      priority: 1 as const,
+      continuationMode: 'query' as const,
+      prompt: {
+        type: 'agentAsk' as const,
         params: {
           toolCallId: 'call_ask_1',
           arguments: JSON.stringify({
@@ -1885,92 +1906,68 @@ describe('dispatchRunAgent user context', () => {
             questions: [{ question: 'Need confirmation', options: [] }]
           })
         }
-      };
-      props.histories[props.histories.length - 1].memories = {
-        'agentLoopMemory-agent_node': invalidMemory
-      };
-      runAgentLoopMock.mockResolvedValueOnce({
-        status: 'paused',
-        pause: {
-          toolCallId: 'call_ask_2',
-          interactive: {
-            type: 'agentAsk',
-            params: {
-              toolCallId: 'call_ask_2',
-              arguments: JSON.stringify({
-                reason: 'Need another confirmation',
-                blockerType: 'missing_required_input',
-                questions: [
-                  {
-                    question: 'Confirm again?',
-                    options: [
-                      { summary: 'Yes', value: 'Yes' },
-                      { summary: 'No', value: 'No' }
-                    ]
-                  }
-                ]
-              })
-            }
-          }
-        },
-        completeMessages: [],
-        assistantMessages: [],
-        requestIds: []
-      });
-
-      const result = await runWithContext({ mcpClientMemory: {} }, () => dispatchRunAgent(props));
-
-      const callArg = runAgentLoopMock.mock.calls[0][0];
-      expect(callArg.input.messages.length).toBeGreaterThan(0);
-      expect(
-        Array.isArray(result[DispatchNodeResponseKeyEnum.memories]['app:app_1:agent_node'])
-      ).toBe(true);
-      expect(result[DispatchNodeResponseKeyEnum.interactive]).toEqual(
-        expect.objectContaining({
-          params: expect.objectContaining({ toolCallId: 'call_ask_2' })
-        })
-      );
-    }
-  );
-
-  it('clears nested scoped non-array node memory on completion when history=0', async () => {
-    const { WorkflowMemoryContext } =
-      await import('@fastgpt/service/core/workflow/dispatch/context/memory');
-    const props = createProps();
-    props.params.history = 0;
-    props.histories = [];
-    props.lastInteractive = {
-      type: 'agentAsk',
-      entryNodeIds: [],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        toolCallId: 'nested_ask',
-        arguments: JSON.stringify({
-          reason: '',
-          blockerType: 'user_choice',
-          questions: [{ question: 'Continue?', options: [] }]
-        })
       }
     };
-    props.memoryContext = WorkflowMemoryContext.fromRecord(
-      {
-        'node:outer_agent/app:app_1:agent_node': { staleObject: true }
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: { nodeState: { pauseReason: 'invalid', transcript: 'broken' } as any }
+        },
+        pendingInterrupts: [askInterrupt]
       },
-      { rootSource: { sourceType: ChatSourceTypeEnum.app, sourceId: 'parent-app' } }
-    )
-      .fork('node:outer_agent')
-      .fork('app:app_1');
+      answeringInterrupt: askInterrupt
+    });
+    const props = createProps();
+    props.checkpointContext = checkpointContext;
+    runAgentLoopMock.mockResolvedValueOnce({
+      status: 'paused',
+      pause: {
+        toolCallId: 'call_ask_2',
+        interactive: {
+          type: 'agentAsk',
+          params: {
+            toolCallId: 'call_ask_2',
+            arguments: JSON.stringify({
+              reason: 'Need another confirmation',
+              blockerType: 'missing_required_input',
+              questions: [
+                {
+                  question: 'Confirm again?',
+                  options: [
+                    { summary: 'Yes', value: 'Yes' },
+                    { summary: 'No', value: 'No' }
+                  ]
+                }
+              ]
+            })
+          }
+        }
+      },
+      completeMessages: [],
+      assistantMessages: [],
+      requestIds: []
+    });
 
     const result = await runWithContext({ mcpClientMemory: {} }, () => dispatchRunAgent(props));
 
     const callArg = runAgentLoopMock.mock.calls[0][0];
     expect(callArg.input.messages.length).toBeGreaterThan(0);
-    expect(result.data?.answerText).toBe('ok');
-    expect(result[DispatchNodeResponseKeyEnum.memories]).toEqual({
-      'node:outer_agent/app:app_1:agent_node': undefined
+    expect(checkpointContext.snapshotScopes().root?.nodeState).toMatchObject({
+      pauseReason: 'agentAsk',
+      transcript: expect.any(Array)
+    });
+    expect(result[DispatchNodeResponseKeyEnum.interactive]).toEqual({
+      type: 'suspended',
+      pendingInterrupts: [
+        expect.objectContaining({
+          prompt: expect.objectContaining({
+            params: expect.objectContaining({ toolCallId: 'call_ask_2' })
+          })
+        })
+      ]
     });
   });
+
   it('keeps reasoning with hideReason when reasoning display is disabled', async () => {
     const props = createProps();
     props.params.aiChatReasoning = false;

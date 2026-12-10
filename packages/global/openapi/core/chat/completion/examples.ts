@@ -211,6 +211,18 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
   };
   const userSelectInteractive = userSelect.choices[0].message.content[0].interactive;
   const userInputInteractive = userInput.choices[0].message.content[0].interactive;
+  const userSelectSseInteractive = {
+    ...userSelectInteractive,
+    interruptId: 'interrupt-select-1',
+    continuationMode: 'submit' as const,
+    status: 'pending' as const
+  };
+  const userInputSseInteractive = {
+    ...userInputInteractive,
+    interruptId: 'interrupt-input-1',
+    continuationMode: 'submit' as const,
+    status: 'pending' as const
+  };
   const sandboxPhases = [
     'checkExisting',
     'connecting',
@@ -362,12 +374,12 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
       name: 'interactive',
       label: '交互配置',
       description:
-        '分别展示用户选择、表单、Agent 追问、欠费暂停及子流程包装。包装类型通过 params.childrenResponse 取内层交互；示例省略工作流运行态字段，各分支不会在同一轮依次出现。',
-      data: { interactive: userSelectInteractive },
+        '分别展示用户选择、表单、Agent 追问和欠费暂停四类扁平交互卡片（顶层保持 type / params，不含内部工作流运行态字段；嵌套子流程交互同样展平下发，各分支不会在同一轮依次出现）。',
+      data: { interactive: userSelectSseInteractive },
       // Workflow Builder 的 preview 是专用入口载荷，不作为 completions 的交互分支展示。
       variants: [
-        { label: '用户选择：userSelect', data: { interactive: userSelectInteractive } },
-        { label: '表单输入：userInput', data: { interactive: userInputInteractive } },
+        { label: '用户选择：userSelect', data: { interactive: userSelectSseInteractive } },
+        { label: '表单输入：userInput', data: { interactive: userInputSseInteractive } },
         {
           label: 'Agent 追问：agentAsk',
           data: {
@@ -388,7 +400,10 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
                     }
                   ]
                 })
-              }
+              },
+              interruptId: 'interrupt-ask-1',
+              continuationMode: 'query',
+              status: 'pending'
             }
           }
         },
@@ -397,46 +412,10 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
           data: {
             interactive: {
               type: 'paymentPause',
-              params: { description: '积分不足，请充值后继续。' }
-            }
-          }
-        },
-        {
-          label: '子工作流包装：childrenInteractive',
-          data: {
-            interactive: {
-              type: 'childrenInteractive',
-              params: { childrenResponse: userSelectInteractive }
-            }
-          }
-        },
-        {
-          label: '工具子流程包装：toolChildrenInteractive',
-          data: {
-            interactive: {
-              type: 'toolChildrenInteractive',
-              params: {
-                childrenResponse: userInputInteractive,
-                toolCallId: tool.id
-              }
-            }
-          }
-        },
-        {
-          label: '循环子流程包装：loopInteractive',
-          data: {
-            interactive: {
-              type: 'loopInteractive',
-              params: { childrenResponse: userSelectInteractive, currentIndex: 0, loopResult: [] }
-            }
-          }
-        },
-        {
-          label: '循环运行包装：loopRunInteractive',
-          data: {
-            interactive: {
-              type: 'loopRunInteractive',
-              params: { childrenResponse: userInputInteractive, iteration: 1, loopHistory: [] }
+              params: { description: '积分不足，请充值后继续。' },
+              interruptId: 'interrupt-payment-1',
+              continuationMode: 'submit',
+              status: 'pending'
             }
           }
         }
@@ -601,7 +580,7 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
       description: 'detail=true；收到 interactive 后展示表单，提交表单 JSON 字符串继续执行。',
       value:
         createSseFrame('interactive', {
-          interactive: userInput.choices[0].message.content[0].interactive
+          interactive: userInputSseInteractive
         }) + done
     }
   };

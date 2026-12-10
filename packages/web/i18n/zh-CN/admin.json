@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "放行未审核内容",
   "moderation.exception_block": "拦截未审核内容",
   "moderation.exception_block_desc": "审核服务故障时，应用将不可用，请谨慎选择",
+  "moderation.unknown_action_keep_current": "未知（保留当前配置）",
   "moderation.configure_params_first": "请先完成插件配置",
   "moderation.enable": "启用",
   "moderation.in_use": "使用中",
@@ -1583,5 +1584,7 @@
   "ops_sandbox_archive_instance_failed": "沙盒归档失败：{{reason}}",
   "ops_sandbox_archive_busy": "当前沙盒正在执行其他操作，请稍后再试",
   "ops_sandbox_archive_run_expired": "归档任务状态已过期或中断，已刷新最新实例状态",
-  "ops_sandbox_archive_poll_stopped": "归档进度同步多次失败，已停止自动轮询，请稍后手动刷新"
+  "ops_sandbox_archive_poll_stopped": "归档进度同步多次失败，已停止自动轮询，请稍后手动刷新",
+  "order_detail": "订单详情",
+  "yuan": "{{amount}}元"
 }

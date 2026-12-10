@@ -1678,6 +1678,343 @@ export const workflowTemplateResources: Record<localeType, TranslationDictionary
     'workflow:user_question': 'Kullanıcı sorusu',
     'workflow:variable_update': 'Değişken güncelleme',
     'workflow:workflow_builder_version_name': 'AI üretimi sürüm {{versionNo}}'
+  },
+  ar: {
+    'app:document_quote': 'استشهاد بالمستند',
+    'app:document_quote_tip':
+      'يقبل المحتوى من المستندات التي رفعها المستخدم بعد تحليلها. ويمكنه أيضًا قبول بيانات نصية أخرى كاستشهادات.',
+    'app:toolType_http': 'أدوات HTTP',
+    'app:toolType_mcp': 'أدوات MCP',
+    'app:use_agent_sandbox': 'الحاسوب',
+    'app:use_computer_desc':
+      'عند التفعيل، يحصل الذكاء الاصطناعي على جهاز افتراضي يمكنه تشغيل الأوامر وإدارة الملفات وتنفيذ الأكواد. تشارك كل جلسة جهازًا افتراضيًا واحدًا.',
+    'app:variable.internal_type_desc': 'يُستخدم داخل سير العمل فقط، ولا يظهر في المحادثة',
+    'app:variable.select type_desc':
+      'يظهر حقل الإدخال في المحادثات على الموقع وفي التصحيح، ولا يظهر في روابط المشاركة.',
+    'app:variable.textarea_type_desc':
+      'يتيح للمستخدمين إدخال ما يصل إلى 4000 حرف في مربع المحادثة.',
+    'app:workflow.file_url': 'رابط المستند',
+    'app:workflow.form_input': 'إدخال النموذج',
+    'app:workflow.form_input_description_placeholder': 'مثال: \nأضف معلوماتك',
+    'app:workflow.form_input_tip':
+      'استخدم هذه العقدة لإعداد عدة حقول إدخال توجّه المستخدم لتقديم معلومات محددة.',
+    'app:workflow.input_description_tip': 'يمكنك إضافة وصف يشرح للمستخدم ما يجب إدخاله',
+    'app:workflow.read_files': 'تحليل المستندات',
+    'app:workflow.read_files_result': 'نتيجة تحليل المستندات',
+    'app:workflow.read_files_result_desc':
+      'النص الأصلي للمستند، ويتكون من أسماء الملفات ومحتوى المستندات، ويُفصل بين الملفات المتعددة بشرطات.',
+    'app:workflow.read_files_tip': 'حلّل المستندات المرفوعة في المحادثة الحالية وأعد محتواها',
+    'app:workflow.select_description': 'نص الوصف',
+    'app:workflow.select_description_placeholder': 'مثال: \nهل توجد طماطم في الثلاجة؟',
+    'app:workflow.select_description_tip': 'يمكنك إضافة نص وصفي لشرح معنى كل خيار للمستخدم.',
+    'app:workflow.select_result': 'نتيجة الاختيار',
+    'app:workflow.user_file_input': 'رابط الملف',
+    'app:workflow.user_file_input_desc': 'روابط المستندات والصور التي رفعها المستخدمون.',
+    'app:workflow.user_select': 'اختيار المستخدم',
+    'app:workflow.user_select_tip':
+      'استخدم هذه العقدة لإعداد خيارات يختار منها المستخدم أثناء المحادثة. يمكن لكل خيار أن يقود إلى فرع مختلف من سير العمل.',
+    'common:core.ai.Model': 'النموذج',
+    'common:core.ai.Prompt': 'الموجّه',
+    'common:core.app.edit.Query extension background prompt': 'خلفية المحادثة',
+    'common:core.app.edit.Query extension background tip':
+      'صف نطاق المحادثة الحالية لمساعدة الذكاء الاصطناعي على إعادة صياغة الأسئلة غير المكتملة. عادةً ما يصف هذا الغرضَ من الوكيل.',
+    'common:core.app.tip.chatNodeSystemPromptTip': 'أدخل الموجّه هنا',
+    'common:core.app.tip.systemPromptTip':
+      'موجّهات ثابتة للنموذج. بتعديل هذا المحتوى يمكنك توجيه اتجاه محادثة النموذج. يُثبَّت هذا المحتوى في بداية السياق. يمكنك استخدام / لإدراج المتغيرات.\nإذا كانت مجموعة بيانات مرتبطة، يمكنك أيضًا توجيه النموذج إلى وقت استدعاء البحث في مجموعة البيانات بوصف مناسب. على سبيل المثال:\nأنت مساعد لفيلم «Interstellar». عندما يسأل المستخدمون عن محتوى متعلق بـ«Interstellar»، فابحث في مجموعة البيانات وأجب استنادًا إلى نتائج البحث.',
+    'common:core.chat.History': 'السجل',
+    'common:core.chat.Select dataset': 'اختر مجموعة بيانات',
+    'common:core.dataset.Dataset': 'مجموعة البيانات',
+    'common:core.dataset.search.ReRank': 'إعادة الترتيب',
+    'common:core.module.Dataset quote.label': 'استشهادات مجموعة البيانات',
+    'common:core.module.QueryExtension.placeholder':
+      'مثال:\nأسئلة حول مقدمة Python واستخدامه.\nالمحادثة الحالية تتعلق باللعبة «GTA5».',
+    'common:core.module.http.AppId': 'معرّف التطبيق',
+    'common:core.module.http.ChatId': 'معرّف المحادثة الحالية',
+    'common:core.module.http.Current time': 'الوقت الحالي',
+    'common:core.module.http.Histories': 'سجلات المحادثة',
+    'common:core.module.http.ResponseChatItemId': 'معرّف رد الذكاء الاصطناعي',
+    'common:core.module.input.description.Background':
+      'أضف سياقًا يساعد النموذج على تصنيف أسئلة المستخدم، خاصةً المعلومات التي قد لا يعرفها النموذج مسبقًا.',
+    'common:core.module.input.description.HTTP Dynamic Input':
+      'استخدم مخرجات عقدة سابقة كمتغير في معلمات طلب HTTP.',
+    'common:core.module.input.description.Http Request Header':
+      'ترويسات طلب مخصصة، يرجى ملء سلسلة JSON بدقة.\n1. تأكد من أن الخاصية الأخيرة لا تحتوي على فاصلة\n2. تأكد من أن المفتاح محاط بعلامات اقتباس مزدوجة\nعلى سبيل المثال: {"Authorization":"Bearer xxx"}',
+    'common:core.module.input.description.Http Request Url':
+      'عنوان طلب HTTP الجديد. إذا وُجد عنوانا طلب، يمكنك حذف هذه العقدة وإعادة إضافتها لسحب أحدث إعدادات العقدة.',
+    'common:core.module.input.description.Response content':
+      'استخدم \\n لإدراج أسطر متتالية.\nالمدخل من عقدة سابقة يتجاوز المحتوى المُدخل هنا.\nالقيم غير النصية تُحوَّل إلى نصوص تلقائيًا.',
+    'common:core.module.input.label.Background': 'المعرفة الخلفية',
+    'common:core.module.input.label.Response content': 'محتوى الرد',
+    'common:core.module.input.label.Select dataset': 'اختر مجموعة بيانات',
+    'common:core.module.input.label.aiModel': 'نموذج الذكاء الاصطناعي',
+    'common:core.module.input.label.chat history': 'سجل المحادثة',
+    'common:core.module.input.label.user question': 'سؤال المستخدم',
+    'common:core.module.input.placeholder.Classify background':
+      'مثال:\n1. AIGC (توليد المحتوى بالذكاء الاصطناعي) يشير إلى استخدام تقنيات الذكاء الاصطناعي لتوليد محتوى رقمي تلقائيًا أو شبه تلقائي، مثل النصوص والصور والموسيقى والفيديوهات وغيرها.\n2. تشمل تقنيات AIGC، دون حصر، معالجة اللغة الطبيعية والرؤية الحاسوبية وتعلم الآلة والتعلم العميق. يمكن لهذه التقنيات إنشاء محتوى جديد أو تعديل محتوى موجود لتلبية احتياجات إبداعية أو تعليمية أو ترفيهية أو معلوماتية محددة.',
+    'common:core.module.output.description.Ai response content': 'يُشغَّل بعد انتهاء الرد المتدفق',
+    'common:core.module.output.description.New context':
+      'يدمج الرد الحالي مع سجل المحادثة ويُرجعه كسياق جديد',
+    'common:core.module.output.description.query extension result':
+      'يُرجع مصفوفة نصوص يمكن ربطها مباشرة بـ«سؤال المستخدم» في البحث في مجموعة البيانات. لا تربطها بـ«سؤال المستخدم» في محادثة الذكاء الاصطناعي.',
+    'common:core.module.output.label.Ai response content': 'محتوى رد الذكاء الاصطناعي',
+    'common:core.module.output.label.New context': 'السياق الجديد',
+    'common:core.module.output.label.query extension result': 'نتيجة إعادة صياغة الاستعلام',
+    'common:core.module.template.Query extension': 'إعادة صياغة الاستعلام',
+    'common:core.module.variable.variable options': 'الخيارات',
+    'common:core.workflow.Dataset quote': 'استشهادات مجموعة البيانات',
+    'common:core.workflow.dynamic_input': 'إدخال ديناميكي',
+    'common:core.workflow.inputType.custom': 'متغير خارجي',
+    'common:core.workflow.inputType.file': 'رفع ملف',
+    'common:core.workflow.inputType.internal': 'المتغيرات الداخلية',
+    'common:core.workflow.inputType.modelSelect': 'اختيار نموذج المحادثة',
+    'common:core.workflow.inputType.multipleSelect': 'مربعات اختيار متعددة',
+    'common:core.workflow.inputType.number input': 'مربع إدخال أرقام',
+    'common:core.workflow.inputType.password': 'كلمة المرور',
+    'common:core.workflow.inputType.select': 'مربع اختيار واحد',
+    'common:core.workflow.inputType.switch': 'مفتاح تبديل',
+    'common:core.workflow.inputType.textInput': 'مربع إدخال نصي',
+    'common:core.workflow.inputType.textarea': 'مربع إدخال متعدد الأسطر',
+    'common:core.workflow.inputType.timePointSelect': 'نقطة زمنية',
+    'common:core.workflow.inputType.timeRangeSelect': 'نطاق زمني',
+    'common:navbar.Skill': 'المهارة',
+    'workflow:Array_element_index': 'الفهرس',
+    'workflow:agent.prompt_placeholder':
+      'اكتب "/" لإدراج مرجع متغير، واكتب "@" لإدراج قدرة، بما في ذلك المهارات والتطبيقات والأدوات ومجموعات البيانات.',
+    'workflow:agent.tools': 'الأدوات',
+    'workflow:append_application_reply_to_history_as_new_context':
+      'أضف رد التطبيق إلى السجل كسياق جديد',
+    'workflow:application_call': 'استدعاء التطبيق',
+    'workflow:assigned_reply': 'رد محدد',
+    'workflow:can_not_add_inside_container': 'لا يمكن إضافة هذه العقدة داخل هذه الحاوية',
+    'workflow:can_not_loop': 'لا يمكن وضع هذه العقدة داخل حلقة.',
+    'workflow:can_not_parallel': 'لا يمكن استخدام هذه العقدة داخل عقدة التشغيل المتوازي',
+    'workflow:choose_another_application_to_call': 'اختر تطبيقًا آخر للاستدعاء',
+    'workflow:classification_result': 'نتيجة التصنيف',
+    'workflow:cli.config.auto_execute':
+      'اضبطه عندما يجب أن يعمل التطبيق تلقائيًا بمجرد فتح المحادثة. فعّل المفتاح واضبط الموجّه الافتراضي معًا.',
+    'workflow:cli.config.auto_execute_open':
+      'فعّل هذا فقط عندما يجب أن يشغّل فتح المحادثة سير العمل فورًا دون انتظار إدخال المستخدم.',
+    'workflow:cli.config.auto_execute_prompt':
+      'حدّد سؤال المستخدم الذي يُدرج عند بدء التشغيل التلقائي، واضبطه قبل تفعيل التشغيل التلقائي.',
+    'workflow:cli.config.chat_input_guide':
+      'اضبطه عندما يجب أن يستخدم إدخال المحادثة صفحة دليل مخصصة بدلًا من تجربة الإدخال القياسية.',
+    'workflow:cli.config.file_select':
+      'فعّل هذا قبل بناء سير عمل يستهلك الملفات التي يقدمها المستخدم عند مدخل المحادثة. حدد أنواع الملفات المناسبة؛ وعند التفعيل تُضاف إلى عقدة بداية سير العمل مخرجات userFiles.',
+    'workflow:cli.config.instruction':
+      'اضبطه عندما يحتاج المستخدمون إلى تعليمات استخدام دائمة في صفحة محادثة التطبيق.',
+    'workflow:cli.config.question_guide':
+      'اضبطه عندما يجب أن يقترح التطبيق أسئلة متابعة بعد كل رد. فعّله واربطه بنموذج متاح.',
+    'workflow:cli.config.question_guide_model':
+      'اربط النموذج المتاح الذي سيُولّد اقتراحات أسئلة المتابعة قبل تفعيل دليل الأسئلة.',
+    'workflow:cli.config.question_guide_open':
+      'فعّل هذا عندما يجب أن يتلقى المستخدمون اقتراحات أسئلة متابعة مُولَّدة بعد ردود التطبيق.',
+    'workflow:cli.config.question_guide_prompt':
+      'اضبط تعليمات إضافية فقط عندما تحتاج اقتراحات أسئلة المتابعة المُولَّدة إلى توجيه خاص بالتطبيق.',
+    'workflow:cli.config.scheduled_trigger':
+      'اضبطه عندما يجب أن يعمل سير العمل وفق جدول زمني. وفّر تعبير cron والمنطقة الزمنية والموجّه الافتراضي المُدرج معًا.',
+    'workflow:cli.config.tts':
+      'اضبطه عندما يحتاج المستخدمون إلى قراءة ردود التطبيق بصوت عالٍ عبر المتصفح أو نموذج تحويل النص إلى كلام.',
+    'workflow:cli.config.welcome_config': 'اضبط محتوى الترحيب الذي يظهر عند بدء محادثة جديدة.',
+    'workflow:cli.config.welcome_questions':
+      'حدد أسئلة قصيرة وكاملة يمكن للمستخدمين النقر عليها بعد رسالة الترحيب، واجعلها محددة لسير العمل.',
+    'workflow:cli.config.welcome_text':
+      'اضبطه عندما يجب أن تبدأ المحادثة الجديدة بإرشادات محددة مسبقًا أو أمثلة أو إجراءات سريعة.',
+    'workflow:cli.config.whisper':
+      'اضبطه عندما يجب أن يتمكن المستخدمون من إرسال أسئلتهم عبر التعرف على الكلام.',
+    'workflow:cli.input.ai_model': 'النموذج الذي تستخدمه عقدة الذكاء الاصطناعي هذه',
+    'workflow:cli.input.answer': 'نص إجابة ثابت أو مرجع إلى مخرج من عقدة سابقة',
+    'workflow:cli.input.custom_feedback': 'نص التقييم الذي سيُضاف إلى سجل المحادثة الحالية',
+    'workflow:cli.input.dataset_quotes': 'استشهادات مجموعة البيانات المقدَّمة من عقدة سابقة',
+    'workflow:cli.input.system_prompt': 'التعليمات التي تحدد دور المساعد وقواعد الرد',
+    'workflow:cli.input.text_editor':
+      'نص ثابت أو نص مُجمَّع من متغيرات سابقة. هذا حقل نص حرفي. أدرج المراجع باستخدام {{$nodeId.outputKey$}}، أما المتغيرات العامة فتستخدم {{$VARIABLE_NODE_ID.variableKey$}}. لا تُنشئ عناصر نائبة مجردة مثل {{variableKey}} أو {{nodeId.outputKey}}.',
+    'workflow:cli.input.user_question': 'سؤال المستخدم المقدَّم من عقدة بداية سير العمل',
+    'workflow:code_execution': 'تشغيل الكود',
+    'workflow:code_sandbox_intro':
+      'شغّل سكريبتًا داخل البيئة المعزولة لمعالجة البيانات المعقدة. بناء الجملة والتبعيات المتاحة محدودة.',
+    'workflow:complete_extraction_result': 'نتيجة الاستخراج الكاملة',
+    'workflow:complete_extraction_result_description':
+      'نص JSON، على سبيل المثال: {"name":"YY","Time":"2023/7/2 18:00"}',
+    'workflow:concatenation_result': 'نتيجة الدمج',
+    'workflow:concatenation_text': 'نص الدمج',
+    'workflow:condition_checker': 'الشرط',
+    'workflow:contains': 'يحتوي على',
+    'workflow:content_to_retrieve': 'المحتوى المراد استرجاعه',
+    'workflow:content_to_search': 'مصطلح البحث أو عبارة البحث',
+    'workflow:current_index': 'الفهرس الحالي',
+    'workflow:current_index_desc': 'فهرس العنصر الحالي في وضع المصفوفة، ويبدأ من 0.',
+    'workflow:current_item': 'العنصر الحالي',
+    'workflow:current_item_desc': 'العنصر الذي تتم معالجته في التكرار الحالي (وضع المصفوفة).',
+    'workflow:current_iteration': 'عدد التكرارات الحالي',
+    'workflow:current_iteration_desc': 'عداد التكرار في الوضع الشرطي، ويبدأ من 1.',
+    'workflow:custom_feedback': 'تقييم مخصص',
+    'workflow:end_with': 'ينتهي بـ',
+    'workflow:error_text': 'نص الخطأ',
+    'workflow:execute_different_branches_based_on_conditions':
+      'نفّذ فروعًا مختلفة بناءً على الشروط.',
+    'workflow:extraction_requirements_description': 'وصف متطلبات الاستخراج',
+    'workflow:extraction_requirements_description_detail':
+      'زوّد الذكاء الاصطناعي بمعرفة خلفية أو متطلبات تساعده على إنجاز المهمة بشكل أفضل.\\nيمكن لهذا المربع استخدام المتغيرات العامة.',
+    'workflow:extraction_requirements_placeholder':
+      'أمثلة: 1. الوقت الحالي هو {{cTime}}. أنت مساعد لحجز المعامل. ساعد المستخدمين على حجز معمل عبر استخراج تفاصيل الحجز من النص.\n2. أنت مساعد بحث في Google. استخرج عبارات البحث المناسبة من النص.',
+    'workflow:feedback_text': 'نص التقييم',
+    'workflow:form_input_result': 'نتيجة إدخال المستخدم الكاملة',
+    'workflow:form_input_result_tip': 'كائن يحتوي على النتيجة الكاملة',
+    'workflow:full_field_extraction': 'استخراج جميع الحقول',
+    'workflow:full_field_extraction_description':
+      'يُرجع true عند استخراج جميع الحقول بالكامل (ويشمل النجاح الاستخراج بالنموذج أو استخدام القيم الافتراضية)',
+    'workflow:full_response_data': 'بيانات الاستجابة الكاملة',
+    'workflow:greater_than': 'أكبر من',
+    'workflow:greater_than_or_equal_to': 'أكبر من أو يساوي',
+    'workflow:http_extract_output': 'استخراج حقول المخرجات',
+    'workflow:http_extract_output_description':
+      'يمكن استخراج حقول محددة من قيمة الاستجابة باستخدام بناء جملة JSONPath',
+    'workflow:http_full_error': 'الخطأ الكامل',
+    'workflow:http_full_error_description':
+      'كائن الخطأ الكامل عند فشل طلب HTTP، ويتضمن message وstatus وcode وdata وحقولًا أخرى.',
+    'workflow:http_raw_response_description':
+      'استجابة HTTP الخام. تقبل فقط بيانات الاستجابة من نوع string أو JSON.',
+    'workflow:http_request': 'HTTP',
+    'workflow:input_variable_list': 'اكتب / لاستدعاء قائمة المتغيرات',
+    'workflow:intro_assigned_reply':
+      'يمكن لهذه العقدة الرد مباشرةً بمحتوى محدد، وتُستخدم عادةً للإرشاد أو التنبيه. ويُحوَّل المحتوى غير النصي إلى نص عند الإخراج.',
+    'workflow:intro_custom_feedback':
+      'عند تشغيل هذه العقدة، تُضاف تقييمات إلى سجل المحادثة الحالي. استخدمها لتسجيل جودة المحادثة وإشارات مماثلة تلقائيًا.',
+    'workflow:intro_custom_plugin_output':
+      'إعداد مخصص للمخرجات الخارجية. عند استخدام الملحقات، لا تُعرض إلا المخرجات المُعدّة بشكل مخصص.',
+    'workflow:intro_http_request':
+      'يمكنها إرسال طلب HTTP لتنفيذ عمليات أكثر تعقيدًا (بحث على الشبكة، استعلام قاعدة بيانات، وغير ذلك).',
+    'workflow:intro_knowledge_base_search_merge':
+      'يمكنها دمج نتائج بحث متعددة من مجموعات البيانات وإخراجها. تُستخدم طريقة الدمج RRF للترتيب النهائي للمخرجات.',
+    'workflow:intro_loop': 'وفّر مصفوفة، وكرّر على عناصرها، وشغّل سير العمل مرة واحدة لكل عنصر.',
+    'workflow:intro_loop_run':
+      'شغّل سير عمل فرعيًا متكررًا، وتحدد مخرجات الحلقة ما إذا كانت ستنتقل إلى التكرار التالي.',
+    'workflow:intro_parallel_run':
+      'أدخل مصفوفة وشغّل سير العمل لكل عنصر بالتوازي، ثم اجمع النتائج.',
+    'workflow:intro_plugin_input':
+      'يمكنها ضبط المدخلات التي يحتاجها الملحق، واستخدام هذه المدخلات لتشغيله.',
+    'workflow:intro_question_classification':
+      'تحديد نوع السؤال استنادًا إلى سجل المستخدم والسؤال الحالي.',
+    'workflow:intro_question_optimization':
+      'تساعد إعادة صياغة الاستعلام على تحسين دقة البحث في مجموعات البيانات أثناء المحادثات المتواصلة. بعد استخدام هذه الوظيفة، سينشئ الذكاء الاصطناعي أولًا عبارة بحث واحدة أو أكثر استنادًا إلى السياق، وتكون أنسب للبحث في مجموعة البيانات. هذه العقدة مدمجة أصلًا في عقدة البحث في مجموعة البيانات، وإذا كنت تُجري بحثًا واحدًا فقط في مجموعة البيانات، فيمكنك استخدام خاصية إعادة صياغة الاستعلام المدمجة في مجموعة البيانات مباشرةً.',
+    'workflow:intro_text_concatenation':
+      'يمكنها معالجة نص ثابت أو وارد وإخراجه. ويُحوَّل أي نوع بيانات غير نصي إلى نص.',
+    'workflow:intro_text_content_extraction':
+      'يمكنها استخراج بيانات محددة من النص، مثل عبارات SQL وكلمات البحث المفتاحية والكود وغيرها.',
+    'workflow:intro_tool_call_termination':
+      'استخدم هذه العقدة مع استدعاء الأدوات. عند تشغيلها تنتهي فورًا من استدعاء الأداة الحالي، ولا يرد الذكاء الاصطناعي بناءً على نتيجة ذلك الاستدعاء.',
+    'workflow:intro_tool_params_config':
+      'استخدم هذه العقدة مع استدعاء الأدوات لتخصيص معلمات الاستدعاء وتمريرها إلى العقد اللاحقة.',
+    'workflow:is_empty': 'فارغ',
+    'workflow:is_equal_to': 'يساوي',
+    'workflow:is_not_empty': 'غير فارغ',
+    'workflow:is_not_equal': 'لا يساوي',
+    'workflow:judgment_result': 'نتيجة الحكم',
+    'workflow:knowledge_base_reference': 'استشهادات مجموعة البيانات',
+    'workflow:knowledge_base_search_merge': 'دمج استشهادات البحث في مجموعة البيانات',
+    'workflow:length_equal_to': 'الطول يساوي',
+    'workflow:length_greater_than': 'الطول أكبر من',
+    'workflow:length_greater_than_or_equal_to': 'الطول أكبر من أو يساوي',
+    'workflow:length_less_than': 'الطول أصغر من',
+    'workflow:length_less_than_or_equal_to': 'الطول أصغر من أو يساوي',
+    'workflow:length_not_equal_to': 'الطول لا يساوي',
+    'workflow:less_than': 'أصغر من',
+    'workflow:less_than_or_equal_to': 'أصغر من أو يساوي',
+    'workflow:loop': 'التشغيل الجماعي',
+    'workflow:loop_custom_outputs': 'مخرجات مخصصة',
+    'workflow:loop_custom_outputs_tip':
+      'صرّح بحقول المخرجات التي تعرضها الحلقة. يشير كل حقل إلى مخرج من عقدة داخل سير العمل الفرعي.',
+    'workflow:loop_end': 'النهاية',
+    'workflow:loop_input_array': 'المصفوفة',
+    'workflow:loop_result': 'نتائج تشغيل المصفوفة',
+    'workflow:loop_run': 'عقدة الحلقة',
+    'workflow:loop_run_break': 'إنهاء الحلقة',
+    'workflow:loop_run_break_must_inside_loop_run':
+      'لا يمكن وضع عقدة إنهاء الحلقة إلا داخل عقدة تشغيل الحلقة',
+    'workflow:loop_run_break_tip':
+      'يجب استخدام هذه العقدة داخل عقدة الحلقة. عند تنفيذها تُجبر عقدة الحلقة على التوقف.',
+    'workflow:loop_run_input_array': 'المصفوفة',
+    'workflow:loop_run_mode': 'نوع الحلقة',
+    'workflow:loop_run_mode_array': 'حلقة المصفوفة',
+    'workflow:loop_run_mode_array_desc': 'معالجة كل عنصر في القائمة بالترتيب',
+    'workflow:loop_run_mode_conditional': 'حلقة شرطية',
+    'workflow:loop_run_mode_conditional_desc': 'الاستمرار في التشغيل حتى يتحقق شرط محدد',
+    'workflow:loop_run_mode_tip':
+      'اختر طريقة تشغيل الحلقة: إما التكرار على عناصر المصفوفة، أو التشغيل حتى تُصادف عقدة إنهاء الحلقة.',
+    'workflow:loop_run_start': 'بداية الحلقة',
+    'workflow:loop_start': 'البداية',
+    'workflow:max_dialog_rounds': 'الحد الأقصى لأدوار سجل المحادثة',
+    'workflow:max_tokens': 'الحد الأقصى للرموز',
+    'workflow:new_context': 'سياق جديد',
+    'workflow:not_contains': 'لا يحتوي على',
+    'workflow:parallel_full_results': 'النتائج الكاملة',
+    'workflow:parallel_full_results_desc':
+      'مصفوفة بنفس طول المدخلات، وكل عنصر يحتوي على {success, message, data}: عند النجاح تكون success=true وmessage فارغة وdata هي المخرج، وعند الفشل تكون success=false وmessage تحتوي على الخطأ وdata تساوي null.',
+    'workflow:parallel_run': 'التشغيل المتوازي',
+    'workflow:parallel_run_max_concurrency': 'الحد الأقصى للتزامن',
+    'workflow:parallel_run_max_concurrency_tip':
+      'الحد الأقصى لعدد المهام التي تعمل بالتوازي (النطاق: من 1 إلى الحد الأعلى، والافتراضي 5).',
+    'workflow:parallel_run_max_retry_times': 'عدد مرات إعادة المحاولة عند الخطأ',
+    'workflow:parallel_run_max_retry_times_tip':
+      'الحد الأقصى لعدد مرات إعادة المحاولة للمهمة الفاشلة (النطاق: من 0 إلى 5، والافتراضي 3). اضبطه على 0 لتعطيل إعادة المحاولة.',
+    'workflow:parallel_status': 'حالة الإكمال',
+    'workflow:parallel_status_desc': 'حالة التشغيل العامة: success أو partial_success أو failed.',
+    'workflow:parallel_success_results': 'نتائج النجاح',
+    'workflow:parallel_success_results_desc':
+      'مخرجات جميع المهام التي نُفّذت بنجاح، مرتبة حسب المدخلات. تُحذف المهام الفاشلة.',
+    'workflow:pass_returned_object_as_output_to_next_nodes':
+      'مرّر الكائن المُرجَع في الكود كمخرج إلى العقد التالية. ويجب أن يتطابق اسم المتغير مع مفتاح الإرجاع.',
+    'workflow:plugin_input': 'مدخلات الملحق',
+    'workflow:question_classification': 'تصنيف',
+    'workflow:question_classification_default_1': 'تحية',
+    'workflow:question_classification_default_2': 'سؤال حول xxx',
+    'workflow:question_classification_default_3': 'أسئلة أخرى',
+    'workflow:question_optimization': 'إعادة صياغة الاستعلام',
+    'workflow:quote_num': 'الاستشهاد',
+    'workflow:raw_response': 'الاستجابة الخام',
+    'workflow:reasoning_content': 'نص التفكير',
+    'workflow:regex': 'تعبير نمطي',
+    'workflow:reply_text': 'نص الرد',
+    'workflow:search_query': 'محتوى البحث',
+    'workflow:select_an_application': 'اختر تطبيقًا',
+    'workflow:select_another_application_to_call': 'يمكنك اختيار تطبيق آخر للاستدعاء',
+    'workflow:special_array_format':
+      'تنسيق مصفوفة خاص، يُرجع مصفوفة فارغة عندما تكون نتيجة البحث فارغة.',
+    'workflow:start_with': 'يبدأ بـ',
+    'workflow:tag_filter': 'فلتر الوسوم',
+    'workflow:tag_filter_description':
+      'يدعم الفلترة حاليًا حسب الوسوم ووقت الإنشاء ومعرّفات المجموعات، لتحديد الملفات المطابقة بدقة وتحسين دقة الاسترجاع وكفاءته. على سبيل المثال، إذا سأل المستخدم "ما مدة الصلاحية؟" وكان السؤال معروفًا بأنه يخص المنتج أ في طلب ما، يمكن لفلترة البيانات الوصفية أن تحدد الملفات المتعلقة بالمنتج أ، وتتجنب البحث في ملفات أخرى تذكر "مدة الصلاحية" أيضًا.',
+    'workflow:target_fields_description':
+      'يتكون الحقل المستهدف من "description" و"key". ويمكن استخراج عدة حقول مستهدفة.',
+    'workflow:template.agent': 'استدعاء الأدوات',
+    'workflow:template.agent_intro': 'يدير الذكاء الاصطناعي استدعاء الأدوات بشكل مستقل.',
+    'workflow:template.agent_module': 'الوكيل',
+    'workflow:template.agent_module_intro':
+      'اربط الأدوات والمهارات المطلوبة لتمكين استدعاء الذكاء الاصطناعي والتخطيط بشكل مستقل',
+    'workflow:template.ai_chat': 'محادثة الذكاء الاصطناعي',
+    'workflow:template.ai_chat_intro': 'محادثة مع نموذج ذكاء اصطناعي كبير',
+    'workflow:template.dataset_search': 'البحث في مجموعة البيانات',
+    'workflow:template.dataset_search_intro':
+      'استدعاء البحث الدلالي والبحث النصي الكامل للعثور على المحتوى المحتمل ارتباطه بالسؤال في مجموعة البيانات',
+    'workflow:template.forbid_stream': 'منع وضع البث',
+    'workflow:template.forbid_stream_desc': 'إجبار التطبيقات المتداخلة على العمل في وضع غير البث',
+    'workflow:template.plugin_output': 'مخرجات الملحق',
+    'workflow:template.workflow_start': 'البداية',
+    'workflow:text_concatenation': 'محرر النص',
+    'workflow:text_content_extraction': 'استخراج النص',
+    'workflow:text_to_extract': 'النص المراد استخراجه',
+    'workflow:these_variables_will_be_input_parameters_for_code_execution':
+      'تُستخدم هذه المتغيرات كمعلمات إدخال لتشغيل الكود',
+    'workflow:tool_call_termination': 'إيقاف استدعاء الأداة',
+    'workflow:tool_custom_field': 'متغير أداة مخصص',
+    'workflow:tool_raw_response_description': 'الاستجابة الأصلية للأداة',
+    'workflow:trigger_after_application_completion': 'يُشغَّل بعد اكتمال التطبيق بالكامل',
+    'workflow:update_specified_node_output_or_global_variable':
+      'يمكنه تحديث قيمة مخرج عقدة محددة أو تحديث المتغيرات العامة',
+    'workflow:use_user_id': 'معرّف المستخدم',
+    'workflow:user_question': 'سؤال المستخدم',
+    'workflow:variable_update': 'تحديث المتغير',
+    'workflow:workflow_builder_version_name': 'إصدار الذكاء الاصطناعي {{versionNo}}'
   }
 };
 

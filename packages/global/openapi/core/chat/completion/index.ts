@@ -119,9 +119,9 @@ export const ChatCompletionPath: OpenAPIPath = {
 - \`stream=true\`：可从 \`event=interactive\` 数据中获取交互节点的配置。
 - \`stream=false\`：可从 \`choices[].message.content\` 中获取包含 \`interactive\` 字段的元素。
 
-非流式响应中的 \`interactive\` 只包含 \`type\` 和 \`params\`，会向下提取 children / loop / tool 包装中最深层的交互，并过滤 \`entryNodeIds\` / \`memoryEdges\` / \`nodeOutputs\` 等内部运行态字段。SSE 可能保留子流程包装，可沿 \`params.childrenResponse\` 读取内层交互；event 示例省略内部运行态字段，并分别展示不同载荷分支。
+无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 workflow_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE \`event=interactive\` 返回包含 \`type\`、\`params\`、\`interruptId\`、\`continuationMode\`、\`status\`（以及可选 \`sourceNodeId\` / \`parentToolCallId\` / \`pendingInterruptCount\`）的扁平卡片；非流式响应中的 \`choices[].message.content[].interactive\` 仅保留展示字段 \`{ type, params }\`。
 
-接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流：
+接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 \`interruptId\` 精确指定目标交互，或传 \`interruptAction: "cancel"\` 显式取消并放弃挂起断点）：
 
 - 用户选择：直接将选择结果作为 user message 的 content 传入。
 - 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 \`chatId\` 一致。
@@ -222,9 +222,9 @@ Share 调用沿用相同的逐条事件协议，但会先按分享配置过滤�
 - \`stream=true\`：可从 \`event=interactive\` 数据中获取交互节点的配置。
 - \`stream=false\`：可从 \`choices[].message.content\` 中获取包含 \`interactive\` 字段的元素。
 
-非流式响应中的 \`interactive\` 只包含 \`type\` 和 \`params\`，会向下提取 children / loop / tool 包装中最深层的交互，并过滤 \`entryNodeIds\` / \`memoryEdges\` / \`nodeOutputs\` 等内部运行态字段。SSE 可能保留子流程包装，可沿 \`params.childrenResponse\` 读取内层交互；event 示例省略内部运行态字段，并分别展示不同载荷分支。
+无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 workflow_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE \`event=interactive\` 返回包含 \`type\`、\`params\`、\`interruptId\`、\`continuationMode\`、\`status\`（以及可选 \`sourceNodeId\` / \`parentToolCallId\` / \`pendingInterruptCount\`）的扁平卡片；非流式响应中的 \`choices[].message.content[].interactive\` 仅保留展示字段 \`{ type, params }\`。
 
-接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流：
+接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 \`interruptId\` 精确指定目标交互，或传 \`interruptAction: "cancel"\` 显式取消并放弃挂起断点）：
 
 - 用户选择：直接将选择结果作为 user message 的 content 传入。
 - 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 \`chatId\` 一致。

@@ -5,8 +5,6 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { Types } from 'mongoose';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   DispatchNodeResponseKeyEnum,
@@ -14,6 +12,7 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WorkflowVariableState } from '../../../../../core/workflow/dispatch/context/variables';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { createNodeSummary } from '../../../../../core/workflow/dispatch/utils/summary';
 
 const mocks = vi.hoisted(() => ({
@@ -303,6 +302,24 @@ describe('dispatchRunAppNode', () => {
 
   it('does not return Input is empty error when resuming child interactive', async () => {
     const parentVariableState = await createParentVariableState();
+    const answeringInterrupt = {
+      interruptId: 'int_select_node',
+      scopePath: 'root/child',
+      sourceNodeId: 'select_node',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Choose', userSelectOptions: [] }
+      }
+    };
+    const checkpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {},
+        pendingInterrupts: [answeringInterrupt]
+      },
+      answeringInterrupt
+    });
     const props: any = {
       runningAppInfo: { id: 'app', teamId: 't', tmbId: 'owner', name: 'App' },
       runningUserInfo: { tmbId: 'caller' },
@@ -310,15 +327,7 @@ describe('dispatchRunAppNode', () => {
       query: [{ type: 'text', text: { content: '{"selection":"Confirm"}' } }],
       node: { pluginId: 'child-app-id', version: 'v1' },
       params: { userChatInput: '' },
-      lastInteractive: {
-        type: 'childrenInteractive',
-        params: {
-          childrenResponse: {
-            type: 'userSelect',
-            entryNodeIds: ['select_node']
-          }
-        }
-      },
+      checkpointContext,
       variableContext: parentVariableState,
       usagePush: vi.fn(),
       nodeSummary: createNodeSummary()
@@ -327,14 +336,9 @@ describe('dispatchRunAppNode', () => {
     const result = await dispatchRunAppNode(props);
     expect(result.error).toBeUndefined();
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(1);
-    expect(mocks.runWorkflow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        lastInteractive: {
-          type: 'userSelect',
-          entryNodeIds: ['select_node']
-        }
-      })
-    );
+    const childCtx = getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]);
+    expect(childCtx.checkpointContext?.scopePath).toBe('root/child');
+    expect(childCtx.checkpointContext?.isOnResumePath()).toBe(true);
     expect(result.data?.[NodeOutputKeyEnum.history]).toEqual([
       {
         obj: ChatRoleEnum.AI,
@@ -343,7 +347,7 @@ describe('dispatchRunAppNode', () => {
     ]);
   });
 
-  it('Mongo 暂停恢复保留普通变量与显式清空值，不复用原始子应用入参', async ({ onTestFinished }) => {
+  it('checkpoint 暂停恢复保留普通变量与显式清空值，不复用原始子应用入参', async () => {
     const parent = await createParentVariableState();
     await parent.set('a', 'parent');
     const resource = await mocks.loadChildWorkflowWithResource();
@@ -360,6 +364,17 @@ describe('dispatchRunAppNode', () => {
     mocks.loadChildWorkflowWithResource.mockResolvedValue(resource);
     const completed = await mocks.runWorkflow();
     mocks.runWorkflow.mockClear();
+    const formInterrupt = {
+      interruptId: 'int_form',
+      scopePath: 'root/child',
+      sourceNodeId: 'Form',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: '', inputForm: [] }
+      }
+    };
     mocks.runWorkflow.mockImplementationOnce(async (args: any) => {
       const child = getCapturedTestWorkflowContext(args).variableContext;
       expect(child.get('a')).toBe('original');
@@ -369,15 +384,13 @@ describe('dispatchRunAppNode', () => {
       expect(child.get('clearMe')).toBeUndefined();
       return {
         ...completed,
-        workflowInteractiveResponse: {
-          type: 'userInput',
-          params: { description: '', inputForm: [] },
-          entryNodeIds: ['Form'],
-          memoryEdges: [],
-          nodeOutputs: []
+        workflowSuspendResult: {
+          scopes: {},
+          pendingInterrupts: [formInterrupt]
         }
       };
     });
+    const pauseCheckpointContext = createWorkflowCheckpointContext();
     const props: any = {
       runningAppInfo: {
         sourceType: 'app',
@@ -396,6 +409,7 @@ describe('dispatchRunAppNode', () => {
       query: [{ text: { content: 'original question' } }],
       histories: [],
       variableContext: parent,
+      checkpointContext: pauseCheckpointContext,
       timezone: 'Asia/Shanghai',
       uid: 'caller',
       chatId: 'checkpoint-chat',
@@ -404,24 +418,21 @@ describe('dispatchRunAppNode', () => {
     };
     const paused = await dispatchRunAppNode(props);
     expect(paused.error).toBeUndefined();
-    // 持久化后重新读取；不约束 checkpoint 如何编码“已清空”，只验收恢复结果。
-    const appId = new Types.ObjectId();
-    const saved = await MongoChatItem.create({
-      sourceType: ChatSourceTypeEnum.app,
-      appId,
-      teamId: new Types.ObjectId(),
-      tmbId: new Types.ObjectId(),
-      chatId: props.chatId,
-      obj: ChatRoleEnum.AI,
-      value: [],
-      memories: paused.system_memories
+    expect(paused[DispatchNodeResponseKeyEnum.interactive]).toEqual({
+      type: 'suspended',
+      pendingInterrupts: [formInterrupt]
     });
-    onTestFinished(async () => {
-      await MongoChatItem.deleteOne({ _id: saved._id });
-    });
-    const history = await MongoChatItem.findById(saved._id).lean().orFail();
-    if (history.obj !== ChatRoleEnum.AI) throw new Error('Expected persisted AI checkpoint');
     expect(parent.get('a')).toBe('parent');
+
+    // 经 JSON 序列化反序列化模拟数据库持久化和恢复；不约束编码格式，只验收恢复结果。
+    const persistedScopes = JSON.parse(JSON.stringify(pauseCheckpointContext.snapshotScopes()));
+    const resumeCheckpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: persistedScopes,
+        pendingInterrupts: [formInterrupt]
+      },
+      answeringInterrupt: formInterrupt
+    });
 
     const resumedVariables = vi.fn();
     mocks.runWorkflow.mockImplementationOnce(async (args: any) => {
@@ -432,21 +443,12 @@ describe('dispatchRunAppNode', () => {
     });
     const resumed = await dispatchRunAppNode({
       ...props,
-      histories: [
-        {
-          obj: ChatRoleEnum.AI,
-          value: [],
-          memories: history.memories
-        }
-      ],
+      histories: [],
       query: [{ text: { content: '{"value":"RESUME"}' } }],
-      lastInteractive: paused[DispatchNodeResponseKeyEnum.interactive]
+      checkpointContext: resumeCheckpointContext
     });
     expect(resumed.error).toBeUndefined();
-    expect(resumed.system_memories).toHaveProperty(
-      'workflow-variable-checkpoint/node:child-node/app:child-app-id:',
-      undefined
-    );
+    expect(resumeCheckpointContext.snapshotScopes().root).toBeUndefined();
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(2);
     expect(parent.get('a')).toBe('parent');
     expect(resumedVariables).toHaveBeenCalledExactlyOnceWith('checkpoint', undefined);

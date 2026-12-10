@@ -50,6 +50,8 @@ export const POST_LOGIN_ACTION_EXCLUDED_ROUTES = new Set([
   '/login/provider',
   '/login/fastlogin',
   '/login/sso',
+  '/oauth/authorize',
+  '/oauth/device',
   '/appStore',
   '/account/cancel',
   '/chat',
@@ -74,6 +76,8 @@ export const MANDATORY_ACTION_EXCLUDED_ROUTES = new Set([
   '/login/provider',
   '/login/fastlogin',
   '/login/sso',
+  '/oauth/authorize',
+  '/oauth/device',
   '/account/cancel',
   '/logout'
 ]);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type {
   FullTextStore,
   FullTextSearchProps,
@@ -47,15 +48,15 @@ describe('vectorDB type schemas', () => {
     }
   });
 
-  it('TC-5.3 FullTextStore type exposes search and compatibility write/delete hooks', () => {
+  it('TC-5.3 FullTextStore type exposes search and compatibility write/delete hooks with DbSession', () => {
     // 被测: FullTextStore / FullTextSearchProps / FullTextSearchItem  等级: 3-High
-    // (契约场景) FullTextStore 暴露 search 及兼容期 Mongo 全文写删接口。
+    // (契约场景) FullTextStore 暴露 search 及兼容期 Mongo 全文写删接口（显式透传 DbSession）。
     const store: FullTextStore = {
       search: async () => [],
-      write: async () => {},
-      deleteByDataId: async () => {},
-      deleteByDatasetIds: async () => {},
-      deleteByCollectionIds: async () => {}
+      write: async (_props, _tx?: DbSession) => {},
+      deleteByDataId: async (_dataId, _tx?: DbSession) => {},
+      deleteByDatasetIds: async (_props, _tx?: DbSession) => {},
+      deleteByCollectionIds: async (_props, _tx?: DbSession) => {}
     };
     const keys = Object.keys(store);
     expect(keys).toEqual([

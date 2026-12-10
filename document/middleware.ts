@@ -561,9 +561,9 @@ export default function middleware(request: NextRequest) {
     }
   }
   if (!hasLangPrefix) {
-    const legacyLocaleMatch = pathname.match(/^\/(zh-cn|zh|en)(?=\/|$)(.*)$/i);
+    const legacyLocaleMatch = pathname.match(/^\/(zh-cn|zh-hans|zh-sg|zh|en-us|en)(?=\/|$)(.*)$/i);
     if (legacyLocaleMatch !== null) {
-      lang = legacyLocaleMatch[1].toLowerCase() === 'en' ? 'en' : 'zh-CN';
+      lang = legacyLocaleMatch[1].toLowerCase().startsWith('en') ? 'en' : 'zh-CN';
       pathWithoutLang = legacyLocaleMatch[2];
       hasLegacyLocalePrefix = true;
     }

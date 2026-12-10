@@ -17,7 +17,7 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionSchemaType,
-  DatasetSchemaType
+  DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
 import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -120,7 +120,7 @@ export const prepareDatasetCollectionParse = async ({
   usageId
 }: {
   collection: DatasetCollectionSchemaType;
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   teamId: string;
   tmbId: string;
   usageId: string;

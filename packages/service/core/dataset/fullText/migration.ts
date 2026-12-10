@@ -11,8 +11,9 @@ import {
   FULL_TEXT_WRITE_BATCH_SIZE,
   getVectorType
 } from '../../../common/vectorDB/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { MongoDatasetData } from '../data/schema';
-import { MongoDatasetDataText } from '../data/dataTextSchema';
 import {
   MILVUS_TEXT_MAX_LENGTH,
   truncateFullTextByBytes
@@ -256,9 +257,12 @@ export const runFullTextMigration = async (
   query: InitMilvusFullTextQuery & {
     client?: FullTextMigrationClient;
     migrationService?: FullTextMigrationService;
+    clearLegacyFullText?: () => Promise<unknown>;
   }
 ): Promise<InitMilvusFullTextResult> => {
   const migrationService = query.migrationService ?? fullTextMigrationService;
+  const clearLegacyFullText =
+    query.clearLegacyFullText ?? (() => injectRepo(DatasetDataTextRepoToken).clearAll());
   const startTime = Date.now();
   const batchSize = Math.max(1, Math.min(query.batchSize || 500, MAX_BATCH_SIZE));
   const dryRun = !!query.dryRun;
@@ -571,7 +575,7 @@ export const runFullTextMigration = async (
       // 迁移完成并校验通过后清空 dataset_data_texts(mongo 全文 token 表)。provider=milvus 时
       // 全文检索走 modeldata_v2 不读该表;迁移中途新增的数据也只写 milvus,该表必然不完整,
       // 无法作为回滚数据源,直接清空避免残留。
-      await MongoDatasetDataText.deleteMany({});
+      await clearLegacyFullText();
       logger.info(
         '[initMilvusFullText] dropped old modeldata collection and cleared dataset_data_texts'
       );

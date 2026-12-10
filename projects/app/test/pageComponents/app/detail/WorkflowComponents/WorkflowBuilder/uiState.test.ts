@@ -10,18 +10,21 @@ import {
   isWorkflowBuilderVersionGenerating
 } from '@/pageComponents/app/detail/WorkflowComponents/WorkflowBuilder/uiState';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  InteractiveCardStatus
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatItemObjItemType } from '@fastgpt/global/core/chat/type';
 
-/** 复用完整预览协议，状态场景仅改变预览 ID 和确认结果。 */
+/** 复用完整预览协议，状态场景仅改变预览 ID、interruptId 和状态。 */
 const createPreviewInteractive = (
-  previewId = 'preview-1'
-): Extract<WorkflowInteractiveResponseType, { type: 'workflowBuilderPreview' }> => ({
+  previewId = 'preview-1',
+  status: InteractiveCardStatus = 'pending'
+): Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> => ({
   type: 'workflowBuilderPreview',
-
-  entryNodeIds: [],
-  memoryEdges: [],
-  nodeOutputs: [],
+  interruptId: `int-${previewId}`,
+  continuationMode: 'query',
+  status,
   params: {
     toolCallId: previewId,
     arguments: JSON.stringify({
@@ -258,8 +261,10 @@ describe('getWorkflowBuilderAttentionKeys', () => {
 });
 
 describe('getWorkflowBuilderPendingInteractiveKey', () => {
-  it('uses the pending interactive position as a stable ask attention key', () => {
-    const pendingPreview = {
+  it('uses interruptId as a stable ask attention key and ignores expired/cancelled cards', () => {
+    const pendingPreview: Extract<ChatItemObjItemType, { obj: ChatRoleEnum.AI }> & {
+      dataId: string;
+    } = {
       dataId: 'response-1',
       obj: ChatRoleEnum.AI,
       value: [
@@ -267,14 +272,25 @@ describe('getWorkflowBuilderPendingInteractiveKey', () => {
           interactive: createPreviewInteractive()
         }
       ]
-    } as ChatItemObjItemType & { dataId: string };
+    };
 
     expect(getWorkflowBuilderPendingInteractiveKey([pendingPreview])).toBe(
-      'interactive:response-1:0:workflowBuilderPreview:preview-1'
+      'interactive:response-1:workflowBuilderPreview:int-preview-1'
     );
     expect(
       getWorkflowBuilderPendingInteractiveKey([pendingPreview], { isBuildingWorkflow: true })
     ).toBeUndefined();
+
+    for (const status of ['expired', 'cancelled', 'submitted'] as const) {
+      expect(
+        getWorkflowBuilderPendingInteractiveKey([
+          {
+            ...pendingPreview,
+            value: [{ interactive: createPreviewInteractive('preview-1', status) }]
+          }
+        ])
+      ).toBeUndefined();
+    }
   });
 });
 

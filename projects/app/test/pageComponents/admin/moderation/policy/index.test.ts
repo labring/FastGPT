@@ -2,16 +2,22 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  ModerationExceptionActionEnum,
+  ModerationRiskActionEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import {
   DefaultSystemModerationPolicy,
   type AdminModerationPluginItemType,
+  type SystemModerationPolicyReadType,
   type SystemModerationPolicyType
 } from '@fastgpt/global/core/plugin/moderation/type';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   push: vi.fn(),
-  policyData: undefined as SystemModerationPolicyType | undefined,
+  policyData: undefined as SystemModerationPolicyReadType | undefined,
   pluginsData: [] as AdminModerationPluginItemType[],
   lastHeaderTitle: undefined as string | undefined,
   lastTocItems: [] as Array<{ id: string; label: string }>,
@@ -199,11 +205,41 @@ vi.mock('@fastgpt/web/components/common/Input/NumberInput', () => ({
   }
 }));
 vi.mock('@fastgpt/web/components/common/MySelect', () => ({
-  default: ({ isDisabled }: { isDisabled?: boolean }) =>
-    React.createElement('div', {
-      'data-my-select': 'true',
-      'data-disabled': String(Boolean(isDisabled))
-    })
+  default: ({
+    isDisabled,
+    value,
+    placeholder,
+    list = [],
+    onChange
+  }: {
+    isDisabled?: boolean;
+    value?: string;
+    placeholder?: string;
+    list?: Array<{ label: string; value: string }>;
+    onChange?: (val: string) => void;
+  }) =>
+    React.createElement(
+      'div',
+      {
+        'data-my-select': 'true',
+        'data-disabled': String(Boolean(isDisabled)),
+        'data-value': value ?? '',
+        'data-placeholder': placeholder ?? ''
+      },
+      list.map((item) =>
+        React.createElement(
+          'button',
+          {
+            key: item.value,
+            type: 'button',
+            'data-select-option': item.value,
+            disabled: Boolean(isDisabled),
+            onClick: () => onChange?.(item.value)
+          },
+          item.label
+        )
+      )
+    )
 }));
 vi.mock('@/pageComponents/admin/moderation/policy/PluginItemRow', () => ({
   default: ({
@@ -1334,6 +1370,144 @@ describe('ModerationPolicy page', () => {
       activeServiceLabel.click();
     });
     expect(host.textContent).toContain('admin:moderation.empty_plugins');
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('displays unknown policy actions neutrally, omits untouched unknown actions on save, and sends explicitly selected known actions', async () => {
+    const baiduPlugin: AdminModerationPluginItemType = {
+      pluginId: 'baidu',
+      source: 'system',
+      name: 'Baidu Moderation',
+      provider: 'baidu',
+      enabled: true,
+      hasConfiguredSecrets: true
+    };
+    const unknownPolicy: SystemModerationPolicyReadType = {
+      enabled: true,
+      activePluginId: 'baidu',
+      hooks: { userInput: true, modelInput: false, finalOutput: true },
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: UNKNOWN_ENUM_VALUE,
+        serviceExceptionAction: UNKNOWN_ENUM_VALUE
+      }
+    };
+    mocks.policyData = unknownPolicy;
+    mocks.pluginsData = [baiduPlugin];
+    mocks.updateModerationPolicy.mockResolvedValue({
+      ...unknownPolicy,
+      enabled: false
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(ModerationPolicy));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const riskSelect = host.querySelector(
+      '[data-form-item="admin:moderation.suspected_risk"] [data-my-select="true"]'
+    ) as HTMLElement;
+    const exceptionSelect = host.querySelector(
+      '[data-form-item="admin:moderation.service_exception"] [data-my-select="true"]'
+    ) as HTMLElement;
+    expect(riskSelect.getAttribute('data-value')).toBe('');
+    expect(riskSelect.getAttribute('data-placeholder')).toBe(
+      'admin:moderation.unknown_action_keep_current'
+    );
+    expect(exceptionSelect.getAttribute('data-value')).toBe('');
+    expect(exceptionSelect.getAttribute('data-placeholder')).toBe(
+      'admin:moderation.unknown_action_keep_current'
+    );
+
+    // 1. 仅关闭总开关后保存：两个未修改的未知动作必须从 POST 载荷中省略
+    const disabledUnknownPolicy: SystemModerationPolicyReadType = {
+      ...unknownPolicy,
+      enabled: false
+    };
+    mocks.policyData = disabledUnknownPolicy;
+    mocks.updateModerationPolicy.mockResolvedValueOnce(disabledUnknownPolicy);
+    const totalSwitch = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => {
+      totalSwitch.click();
+    });
+    await act(async () => {
+      await mocks.lastOnSave?.();
+    });
+    expect(mocks.updateModerationPolicy).toHaveBeenLastCalledWith({
+      enabled: false,
+      activePluginId: 'baidu',
+      hooks: { userInput: true, modelInput: false, finalOutput: true },
+      strategy: {
+        streamInterval: 40
+      }
+    });
+
+    // 2. 重新开启并显式选择疑似风险动作，仅发送已显式选择的动作，保留另一个未修改的未知动作省略
+    const partialKnownPolicy: SystemModerationPolicyReadType = {
+      ...unknownPolicy,
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: UNKNOWN_ENUM_VALUE
+      }
+    };
+    mocks.policyData = partialKnownPolicy;
+    mocks.updateModerationPolicy.mockResolvedValueOnce(partialKnownPolicy);
+    await act(async () => {
+      totalSwitch.click();
+    });
+    const passAndLogOption = host.querySelector(
+      `[data-form-item="admin:moderation.suspected_risk"] [data-select-option="${ModerationRiskActionEnum.passAndLog}"]`
+    ) as HTMLButtonElement;
+    await act(async () => {
+      passAndLogOption.click();
+    });
+    await act(async () => {
+      await mocks.lastOnSave?.();
+    });
+    expect(mocks.updateModerationPolicy).toHaveBeenLastCalledWith({
+      enabled: true,
+      activePluginId: 'baidu',
+      hooks: { userInput: true, modelInput: false, finalOutput: true },
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog
+      }
+    });
+    expect(mocks.updateModerationPolicy.mock.calls.at(-1)?.[0]?.strategy).not.toHaveProperty(
+      'serviceExceptionAction'
+    );
+
+    // 3. 继续显式选择服务异常动作，两个已知动作均包含在 POST 载荷中
+    const fullyKnownPolicy: SystemModerationPolicyReadType = {
+      ...partialKnownPolicy,
+      strategy: {
+        streamInterval: 40,
+        suspectedRiskAction: ModerationRiskActionEnum.passAndLog,
+        serviceExceptionAction: ModerationExceptionActionEnum.block
+      }
+    };
+    mocks.policyData = fullyKnownPolicy;
+    mocks.updateModerationPolicy.mockResolvedValueOnce(fullyKnownPolicy);
+    const exceptionBlockOption = host.querySelector(
+      `[data-form-item="admin:moderation.service_exception"] [data-select-option="${ModerationExceptionActionEnum.block}"]`
+    ) as HTMLButtonElement;
+    await act(async () => {
+      exceptionBlockOption.click();
+    });
+    await act(async () => {
+      await mocks.lastOnSave?.();
+    });
+    expect(mocks.updateModerationPolicy).toHaveBeenLastCalledWith(fullyKnownPolicy);
 
     await act(async () => {
       root.unmount();

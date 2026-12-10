@@ -139,7 +139,13 @@ const SkillPreview = () => {
   }, [selectedModel, setSelectedModel]);
 
   const onStartChat = useMemoizedFn(
-    async ({ messages, responseChatItemId, controller, generatingMessage }: StartChatFnProps) => {
+    async ({
+      messages,
+      responseChatItemId,
+      interruptId,
+      controller,
+      generatingMessage
+    }: StartChatFnProps) => {
       const histories = messages.slice(-1);
 
       const { responseText } = await streamSkillDebugChat({
@@ -148,7 +154,8 @@ const SkillPreview = () => {
           chatId,
           messages: histories,
           modelId: selectedModel,
-          responseChatItemId
+          responseChatItemId,
+          ...(interruptId ? { interruptId } : {})
         },
         onMessage: generatingMessage,
         abortCtrl: controller

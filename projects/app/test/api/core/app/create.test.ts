@@ -25,9 +25,9 @@ import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { findOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs,
@@ -202,7 +202,7 @@ describe('create api', () => {
       body: { ...template.workflow, name: template.name, type: AppTypeEnum.workflow }
     });
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne({ appId: result.data }).lean();
+    const version = await findOneAppVersionDoc({ appId: result.data });
     expect(version?.edges).toEqual([validEdge]);
   });
 
@@ -267,7 +267,7 @@ describe('create api', () => {
 
     expect(result.error).toBeUndefined();
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne({ appId: result.data }).lean();
+    const version = await findOneAppVersionDoc({ appId: result.data });
     expect(version?.referenceSnapshots).toEqual(referenceSnapshots);
   });
 
@@ -345,7 +345,7 @@ describe('create api', () => {
       ]
     });
 
-    const version = await MongoAppVersion.findOne({ appId }).lean();
+    const version = await findOneAppVersionDoc({ appId });
     const rawApp = await MongoApp.collection.findOne(
       { _id: new Types.ObjectId(appId) },
       { projection: { modules: 1, edges: 1, chatConfig: 1 } }
@@ -430,21 +430,26 @@ describe('create api', () => {
 
   it('filters out unauthorized and non-existent resources from initial version snapshot without blocking app creation', async () => {
     const [creator, otherMember] = (await getFakeUsers(2)).members;
-    const [authorizedDataset, unauthorizedDataset] = await MongoDataset.create([
-      {
-        name: 'authorized-dataset',
-        teamId: creator.teamId,
-        tmbId: creator.tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      },
-      {
-        name: 'unauthorized-dataset',
-        teamId: otherMember.teamId,
-        tmbId: otherMember.tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      }
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const [authorizedDataset, unauthorizedDataset] = await Promise.all([
+      datasetRepo.create({
+        data: {
+          name: 'authorized-dataset',
+          teamId: String(creator.teamId),
+          tmbId: String(creator.tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          name: 'unauthorized-dataset',
+          teamId: String(otherMember.teamId),
+          tmbId: String(otherMember.tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      })
     ]);
 
     const appId = await createapi.onCreateApp({
@@ -474,7 +479,7 @@ describe('create api', () => {
       ]
     });
 
-    const version = await MongoAppVersion.findOne({ appId }).lean();
+    const version = await findOneAppVersionDoc({ appId });
     expect(version?.nodes).toHaveLength(1);
     expect(version?.resources).toEqual([{ type: 'dataset', id: String(authorizedDataset._id) }]);
   });

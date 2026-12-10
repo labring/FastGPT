@@ -93,7 +93,7 @@ x-vec-config: &x-vec-config
 
 services:
   fastgpt-vector:
-    image:  oceanbase/oceanbase-ce:4.3.5-lts
+    image:  ghcr.io/oceanbase/oceanbase-ce:4.3.5-lts
     container_name: fastgpt-ob
     restart: always
     ulimits:
@@ -219,7 +219,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: rustfs/rustfs:1.0.4
+    image: ghcr.io/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:
@@ -427,7 +427,7 @@ services:
 
   # OpenSandbox Server 和 Volume Manager 仅需在 app 内网中访问。
   fastgpt-opensandbox-server:
-    image: opensandbox/server:release-1.2.0
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server:release-1.2.0
     container_name: fastgpt-opensandbox-server
     restart: always
     networks:
@@ -487,11 +487,11 @@ services:
     profiles:
       - prepull
   opensandbox-execd-image:
-    image: opensandbox/execd:release-1.2.0
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.0
     profiles:
       - prepull
   opensandbox-egress-image:
-    image: opensandbox/egress:release-1.2.0
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.0
     profiles:
       - prepull
 
@@ -594,10 +594,10 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.0"
+      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.0"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.0"
+      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.0"
 
       [docker]
       network_mode = "bridge"

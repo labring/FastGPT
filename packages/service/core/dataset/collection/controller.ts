@@ -9,7 +9,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import type {
   DatasetCollectionSchemaType,
-  DatasetSchemaType
+  DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
 import { datasetDataDocumentTrainingStatusByMode } from '@fastgpt/global/core/dataset/data/utils';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
@@ -400,7 +400,7 @@ export const formatCollectionParamsByDataset = async ({
   createCollectionParams,
   modelAuthContext
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   /** name 不是公共参数（逐文件不同），故此处不要求 */
   createCollectionParams: Omit<CreateOneCollectionParams, 'name' | 'session'>;
   modelAuthContext?: DatasetModelAuthContext;
@@ -498,7 +498,7 @@ export const createCollectionAndInsertData = async ({
   session,
   modelAuthContext
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   rawText?: string;
   importedTable?: DatasetImportTable;
   imageIds?: string[];
@@ -896,7 +896,7 @@ export const createApiFileCollectionsBatch = async ({
   session,
   modelAuthContext
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   files: CreateApiFileCollectionItem[];
   /** 逐文件身份、位置和继承设置由 files 提供，不得被请求公共参数覆盖。 */
   createCollectionParams: Omit<
@@ -1098,7 +1098,10 @@ export async function delCollection({
       collectionIds: collectionIds.map(String),
       tx
     });
-    await getFullTextStore().deleteByCollectionIds({ teamId, datasetIds, collectionIds }, session);
+    await getFullTextStore().deleteByCollectionIds(
+      { teamId: String(teamId), datasetIds, collectionIds },
+      tx
+    );
     await MongoDatasetData.deleteMany(
       { teamId, datasetId: { $in: datasetIds }, collectionId: { $in: collectionIds } },
       { session }

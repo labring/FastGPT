@@ -10,6 +10,8 @@ const unAuthPage: { [key: string]: boolean } = {
   '/login/provider': true,
   '/login/fastlogin': true,
   '/login/sso': true,
+  '/oauth/authorize': true,
+  '/oauth/device': true,
   '/appStore': true,
   '/chat': true,
   '/chat/share': true,

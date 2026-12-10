@@ -2,12 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -24,11 +27,13 @@ const mocks = vi.hoisted(() => ({
   deleteChatSettingByTeam: vi.fn<ChatSettingRepository['deleteByTeam']>(),
   deleteChatFavouriteAppByTeam: vi.fn<ChatFavouriteAppRepository['deleteByTeam']>(),
   deleteOpenApiByTeam: vi.fn<OpenApiRepository['deleteByTeam']>(),
+  deleteOutLinkByTeam: vi.fn<OutLinkRepository['deleteByTeam']>(),
   deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
+  deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn(),
-  countDatasets: vi.fn(),
+  countDatasets: vi.fn<DatasetRepository['count']>(),
   loggerInfo: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn()
@@ -65,14 +70,6 @@ vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: { countDocuments: mocks.countApps }
 }));
 
-vi.mock('@fastgpt/service/core/dataset/schema', () => ({
-  MongoDataset: { countDocuments: mocks.countDatasets }
-}));
-
-vi.mock('@fastgpt/service/support/wallet/sub/schema', () => ({
-  MongoTeamSub: { deleteMany: mocks.deleteMany }
-}));
-
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   return {
@@ -84,8 +81,14 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'ChatFavouriteAppRepository') {
         return { deleteByTeam: mocks.deleteChatFavouriteAppByTeam };
       }
+      if (token.name === 'DatasetRepository') {
+        return { count: mocks.countDatasets };
+      }
       if (token.name === 'OpenApiRepository') {
         return { deleteByTeam: mocks.deleteOpenApiByTeam };
+      }
+      if (token.name === 'OutLinkRepository') {
+        return { deleteByTeam: mocks.deleteOutLinkByTeam };
       }
       if (token.name === 'McpKeyRepository') {
         return { deleteByTeam: mocks.deleteMcpByTeam };
@@ -96,14 +99,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'TeamDiscountCouponRepository') {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
       }
+      if (token.name === 'TeamSubscriptionRepository') {
+        return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
+      }
       return actual.injectRepo(token);
     }
   };
 });
-
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: { deleteMany: mocks.deleteMany }
-}));
 
 vi.mock('@fastgpt/service/common/logger', () => ({
   getLogger: () => ({
@@ -137,9 +139,11 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteChatSettingByTeam.mockResolvedValue(0);
     mocks.deleteChatFavouriteAppByTeam.mockResolvedValue(0);
     mocks.deleteOpenApiByTeam.mockResolvedValue(0);
+    mocks.deleteOutLinkByTeam.mockResolvedValue(0);
     mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
+    mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
   });
@@ -155,9 +159,11 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(mocks.deleteChatSettingByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteChatFavouriteAppByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteOpenApiByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteOutLinkByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamAuditByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamDiscountCouponByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteTeamSubscriptionByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();

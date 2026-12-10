@@ -7,9 +7,10 @@ import { POST, GET } from '@/web/common/api/request';
 import QRCode from 'qrcode';
 import { useMemoizedFn } from 'ahooks';
 import MyLoading from '@fastgpt/web/components/common/MyLoading';
-import type {
-  WechatQrcodeGenerateResponseType,
-  WechatQrcodeStatusResponseType
+import {
+  WechatQrcodeStatusReadSchema,
+  type WechatQrcodeGenerateResponseType,
+  type WechatQrcodeStatusResponseType
 } from '@fastgpt/global/openapi/support/outLink/provider/wechat';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -92,7 +93,8 @@ const QRLoginModal = ({
           }, 1);
           if (session.signal.aborted) return;
 
-          switch (data.status) {
+          const qrStatus = WechatQrcodeStatusReadSchema.parse(data?.status);
+          switch (qrStatus) {
             case 'scaned':
               setStatus('scanned');
               break;

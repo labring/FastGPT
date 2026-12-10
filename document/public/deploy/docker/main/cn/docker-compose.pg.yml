@@ -156,7 +156,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: docker.m.daocloud.io/rustfs/rustfs:1.0.4
+    image: ghcr.dockerproxy.net/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:
@@ -190,7 +190,7 @@ services:
 
   fastgpt-app:
     container_name: fastgpt-app
-    image: ghcr.dockerproxy.net/labring/fastgpt:v4.18.0
+    image: ghcr.dockerproxy.net/labring/fastgpt:v4.18.1
     # 为在途 HTTP 请求和 Redis/数据库连接清理预留停机时间。
     stop_grace_period: 30s
     ports:
@@ -306,7 +306,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.3.0
+    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.3.1
     container_name: fastgpt-plugin
     restart: always
     networks:

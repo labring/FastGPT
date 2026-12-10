@@ -120,7 +120,7 @@ const BillTable = () => {
         />
         <SingleSelectFilter<BillTypeEnum | ''>
           storageKey={'admin.pays.type'}
-          title={'套餐类型'}
+          title={t('admin:plan_type')}
           options={billTypeList}
           value={billType}
           onChange={setBillType}
@@ -128,7 +128,7 @@ const BillTable = () => {
         />
         <SingleSelectFilter<BillStatusEnum | ''>
           storageKey={'admin.pays.status'}
-          title={'状态'}
+          title={t('admin:status')}
           options={billStatusList}
           value={billStatus}
           onChange={setBillStatus}
@@ -169,7 +169,7 @@ const BillTable = () => {
                 </Td>
                 <Td>{item.teamId}</Td>
                 <Td>{billTypeMap[item.type]?.label}</Td>
-                <Td>{formatStorePrice2Read(item.price)}元</Td>
+                <Td>{t('admin:yuan', { amount: formatStorePrice2Read(item.price) })}</Td>
                 <Td>
                   {billStatusTagMap[item.status] ? (
                     <MyTag colorSchema={billStatusTagMap[item.status].colorSchema} type={'fill'}>
@@ -290,7 +290,12 @@ function BillDetailModal({ bill, onClose }: { bill: BillItemType; onClose: () =>
   };
 
   return (
-    <MyModal isOpen={true} onClose={onClose} title={'订单详情'} maxW={['90vw', '700px']}>
+    <MyModal
+      isOpen={true}
+      onClose={onClose}
+      title={t('admin:order_detail')}
+      maxW={['90vw', '700px']}
+    >
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:order_no')}</Box>
         <Box>{bill.orderId}</Box>
@@ -311,7 +316,7 @@ function BillDetailModal({ bill, onClose }: { bill: BillItemType; onClose: () =>
       )}
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:amount_2')}</Box>
-        <Box>{formatStorePrice2Read(bill.price)}元</Box>
+        <Box>{t('admin:yuan', { amount: formatStorePrice2Read(bill.price) })}</Box>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:order_type')}</Box>

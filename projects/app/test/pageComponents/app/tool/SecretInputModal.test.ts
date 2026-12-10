@@ -16,6 +16,7 @@ import { getBoundTeamSecretId } from '@/pageComponents/app/tool/ToolSecret/useIn
 import { sanitizeImportedWorkflowSecrets } from '@/pageComponents/app/tool/ToolSecret/sanitizeImportedSecrets';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -27,8 +28,7 @@ import {
   valueMatchesSchema
 } from '@fastgpt/workflow-core/template/valueSchema';
 import { createWorkflowDocument } from '@fastgpt/workflow-core/domain/document';
-import { validateNodeIO } from '@fastgpt/workflow-core/validation/io';
-import type { WorkflowDiagnostic } from '@fastgpt/workflow-core/domain/diagnostic';
+import { validateWorkflow } from '@fastgpt/workflow-core/validation';
 import commonZh from '@fastgpt/web/i18n/zh-CN/common.json';
 import appZh from '@fastgpt/web/i18n/zh-CN/app.json';
 import workflowZh from '@fastgpt/web/i18n/zh-CN/workflow.json';
@@ -301,9 +301,14 @@ describe('SecretInputForm authorization output', () => {
       inputs: [{ ...input, value }],
       outputs: []
     };
-    const document = createWorkflowDocument({ nodes: [node], edges: [] });
-    const diagnostics: WorkflowDiagnostic[] = [];
-    validateNodeIO({ document, node, diagnostics });
+    const document = createWorkflowDocument({ nodes: [node], executionEdges: [] });
+    const diagnostics = validateWorkflow(document, {
+      invalidReferencePolicy: 'error'
+    }).filter(
+      (diagnostic) =>
+        diagnostic.nodeId === node.nodeId &&
+        diagnostic.code !== WorkflowDiagnosticCodeEnum.nodeNotReachable
+    );
     expect(diagnostics).toEqual([]);
     return value;
   };
@@ -994,5 +999,35 @@ describe('sanitizeImportedWorkflowSecrets', () => {
     const agentTools = sanitized[2].inputs[0].value as Array<{ config: Record<string, unknown> }>;
     expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toBeUndefined();
     expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toBeUndefined();
+  });
+
+  it('rejects import fail-closed when fetchSecretList fails instead of silently clearing user secrets', async () => {
+    const ownedSecretId = '68ad85a7463006c963799a12';
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'n-owned',
+        name: 'Dalle3',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Config',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: ownedSecretId
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const fetchSecretList = vi.fn().mockRejectedValue(new Error('network timeout'));
+
+    await expect(sanitizeImportedWorkflowSecrets({ nodes, fetchSecretList })).rejects.toThrow(
+      'network timeout'
+    );
   });
 });

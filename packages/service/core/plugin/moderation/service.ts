@@ -1,3 +1,5 @@
+import type { ZodType } from 'zod';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
@@ -16,8 +18,10 @@ import { decryptSecret, encryptSecret } from '../../../common/secret/aes256gcm';
 import type { AdminModerationPluginItemType } from '@fastgpt/global/core/plugin/moderation/type';
 import {
   DefaultSystemModerationPolicy,
-  SystemModerationPolicySchema,
-  type SystemModerationPolicyType
+  SystemModerationPolicyReadSchema,
+  SystemModerationPolicyUpdateSchema,
+  type SystemModerationPolicyReadType,
+  type SystemModerationPolicyUpdateType
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { systemInstanceConfig } from '../../../common/system/systemInstanceConfig/service';
@@ -74,7 +78,7 @@ const refreshModerationPolicySnapshot = async () => {
 
 /** 与成功提交的策略变更对应的前态，不包含操作者或外部插件元数据。 */
 export type ModerationPolicyAuditSnapshot = {
-  prevPolicy: SystemModerationPolicyType;
+  prevPolicy: SystemModerationPolicyReadType;
   prevEnabledPluginId?: string;
 };
 
@@ -223,43 +227,75 @@ export const getAdminModerationPluginList = async ({
 };
 
 /**
- * 权威策略记录竞争点：所有启用操作均争用同一条 moderationPolicy 记录，
- * domain 唯一索引保证所有操作竞争同一条记录；同一事务内递增 revision 产生写冲突，
- * 使并发事务重读前态后重试，避免并发双启用。
+ * 解析持久化策略中的单个动作字段：
+ * 写路径显式传入合法动作时覆盖；省略时优先保留数据库原始持久化值（含滚动升级中的未知动作），
+ * 仅数据库本身未配置该字段时回退到默认值。
+ */
+const resolvePersistedPolicyAction = <T extends string>({
+  incoming,
+  existingStrategy,
+  field,
+  fallback
+}: {
+  incoming: T | undefined;
+  existingStrategy: Record<string, unknown>;
+  field: 'suspectedRiskAction' | 'serviceExceptionAction';
+  fallback: T;
+}): unknown => {
+  if (incoming !== undefined) return incoming;
+  if (Object.hasOwn(existingStrategy, field) && existingStrategy[field] !== undefined) {
+    return existingStrategy[field];
+  }
+  return fallback;
+};
+
+/**
+ * 权威策略记录竞争点：完整策略保存时争用 moderationPolicy 记录，
+ * domain 唯一索引与同事务内递增 revision 保证与插件启用/卸载的局部 patch 互斥重试；
+ * 校验后写入策略字段并保留未编辑的持久化原始动作与未知扩展键。
  */
 const syncPolicyContentionRecord = async ({
   tx,
-  activePluginId,
+  rawOverrides,
   policy
 }: {
   tx?: DbSession;
-  activePluginId?: string;
-  policy?: SystemModerationPolicyType;
-}) => {
-  const instanceConfigRepo = getInstanceConfigRepo();
-  const record = policy
-    ? undefined
-    : await instanceConfigRepo.findByDomain({ domain: 'moderationPolicy', tx });
-
-  const rawValue = policy
-    ? policy
-    : {
-        ...DefaultSystemModerationPolicy,
-        ...toPlainRecord(record?.overrides),
-        ...(activePluginId ? { activePluginId } : {})
-      };
+  rawOverrides: Record<string, unknown>;
+  policy: SystemModerationPolicyUpdateType;
+}): Promise<Record<string, unknown>> => {
+  const existingHooks = toPlainRecord(rawOverrides.hooks);
+  const existingStrategy = toPlainRecord(rawOverrides.strategy);
   // BSON 会将对象自有的 undefined 属性序列化为 null，进而导致读取时 z.string().optional() 校验失败；无生效插件时直接省略该键。
-  const { activePluginId: resolvedActivePluginId, ...restValue } = rawValue;
-  const resolvedValue = resolvedActivePluginId
-    ? { ...restValue, activePluginId: resolvedActivePluginId }
-    : restValue;
+  const { activePluginId: _prevActivePluginId, ...restExisting } = rawOverrides;
+  const resolvedValue: Record<string, unknown> = {
+    ...restExisting,
+    enabled: policy.enabled,
+    hooks: { ...existingHooks, ...policy.hooks },
+    strategy: {
+      ...existingStrategy,
+      streamInterval: policy.strategy.streamInterval,
+      suspectedRiskAction: resolvePersistedPolicyAction({
+        incoming: policy.strategy.suspectedRiskAction,
+        existingStrategy,
+        field: 'suspectedRiskAction',
+        fallback: DefaultSystemModerationPolicy.strategy.suspectedRiskAction
+      }),
+      serviceExceptionAction: resolvePersistedPolicyAction({
+        incoming: policy.strategy.serviceExceptionAction,
+        existingStrategy,
+        field: 'serviceExceptionAction',
+        fallback: DefaultSystemModerationPolicy.strategy.serviceExceptionAction
+      })
+    },
+    ...(policy.activePluginId ? { activePluginId: policy.activePluginId } : {})
+  };
 
   validateSystemInstanceConfigOverrides({
     domain: 'moderationPolicy',
     overrides: resolvedValue
   });
 
-  await instanceConfigRepo.upsertDomainOverrides({
+  await getInstanceConfigRepo().upsertDomainOverrides({
     data: {
       domain: 'moderationPolicy',
       mode: 'replace',
@@ -267,6 +303,8 @@ const syncPolicyContentionRecord = async ({
     },
     tx
   });
+
+  return resolvedValue;
 };
 
 /**
@@ -382,7 +420,15 @@ export const saveModerationConfig = async ({
       };
 
       if (resolvedEnabled === true) {
-        await syncPolicyContentionRecord({ tx, activePluginId: pluginId });
+        // 争用权威 moderationPolicy 记录并局部更新 activePluginId；同事务递增 revision 避免并发双启用，不触碰其他策略字段。
+        await getInstanceConfigRepo().upsertDomainOverrides({
+          data: {
+            domain: 'moderationPolicy',
+            mode: 'patch',
+            patchEntries: { activePluginId: pluginId }
+          },
+          tx
+        });
       }
 
       const record = await moderationRepo.upsertConfig({
@@ -482,14 +528,16 @@ export const deleteModerationPlugin = async ({
           policyState.enabledPluginId === pluginId ||
           policyState.policy.activePluginId === pluginId)
       );
-      if (policyChanged && policyState) {
-        await syncPolicyContentionRecord({
-          tx,
-          policy: {
-            ...policyState.policy,
-            enabled: false,
-            activePluginId: undefined
-          }
+      if (policyChanged) {
+        // 争用权威 moderationPolicy 记录并局部关闭总开关、清除生效插件；不触碰未修改的策略与历史字段。
+        await getInstanceConfigRepo().upsertDomainOverrides({
+          data: {
+            domain: 'moderationPolicy',
+            mode: 'patch',
+            patchEntries: { enabled: false },
+            unsetOverrideKeys: ['activePluginId']
+          },
+          tx
         });
         if (isLastModerationPlugin) {
           await moderationRepo.disableAll({ tx });
@@ -623,10 +671,77 @@ export const checkModerationForTest = async ({
   });
 };
 
+const parsePolicyField = <T>(schema: ZodType<T>, value: unknown, fallback: T): T => {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+};
+
 /**
- * 在事务中读取全局策略及实际启用插件，作为更新的审计前态。
+ * 按字段归一化读取全局内容审核策略：
+ * - 单个非枚举字段失效时仅回退该字段，避免解析错误关闭原本开启的审核或丢弃有效 hooks；
+ * - 显式存在的未知动作保持为 `'unknown'`，避免伪装为具体选项并在保存其他字段时覆盖数据库原值。
+ */
+const parseModerationPolicyForRead = (raw: unknown): SystemModerationPolicyReadType => {
+  const rawConfig = toPlainRecord(raw);
+  const rawHooks = toPlainRecord(rawConfig.hooks);
+  const rawStrategy = toPlainRecord(rawConfig.strategy);
+
+  const policyShape = SystemModerationPolicyReadSchema.shape;
+  const hooksShape = policyShape.hooks.shape;
+  const strategyShape = policyShape.strategy.shape;
+
+  return {
+    enabled: parsePolicyField(
+      policyShape.enabled,
+      rawConfig.enabled,
+      DefaultSystemModerationPolicy.enabled
+    ),
+    activePluginId: parsePolicyField(
+      policyShape.activePluginId,
+      rawConfig.activePluginId,
+      DefaultSystemModerationPolicy.activePluginId
+    ),
+    hooks: {
+      userInput: parsePolicyField(
+        hooksShape.userInput,
+        rawHooks.userInput,
+        DefaultSystemModerationPolicy.hooks.userInput
+      ),
+      modelInput: parsePolicyField(
+        hooksShape.modelInput,
+        rawHooks.modelInput,
+        DefaultSystemModerationPolicy.hooks.modelInput
+      ),
+      finalOutput: parsePolicyField(
+        hooksShape.finalOutput,
+        rawHooks.finalOutput,
+        DefaultSystemModerationPolicy.hooks.finalOutput
+      )
+    },
+    strategy: {
+      streamInterval: parsePolicyField(
+        strategyShape.streamInterval,
+        rawStrategy.streamInterval,
+        DefaultSystemModerationPolicy.strategy.streamInterval
+      ),
+      suspectedRiskAction: parsePolicyField(
+        strategyShape.suspectedRiskAction,
+        rawStrategy.suspectedRiskAction,
+        UNKNOWN_ENUM_VALUE
+      ),
+      serviceExceptionAction: parsePolicyField(
+        strategyShape.serviceExceptionAction,
+        rawStrategy.serviceExceptionAction,
+        UNKNOWN_ENUM_VALUE
+      )
+    }
+  };
+};
+
+/**
+ * 在事务中读取全局策略、原始持久化 overrides 及实际启用插件，作为更新的审计前态与未编辑字段保留依据。
  *
- * 从实例配置读取，若不存在或校验失败则回退到默认值，
+ * 从实例配置读取，按字段容错归一化，未知动作保持为 `'unknown'`；
  * 优先使用数据库中实际启用的审查插件作为 activePluginId。
  */
 const readModerationPolicyState = async (tx?: DbSession) => {
@@ -637,28 +752,22 @@ const readModerationPolicyState = async (tx?: DbSession) => {
   });
   const enabledPlugin = await getModerationRepo().findEnabled({ tx });
 
-  const rawConfigValue = toPlainRecord(configRecord?.overrides);
-  const parsed = SystemModerationPolicySchema.safeParse({
-    ...DefaultSystemModerationPolicy,
-    ...rawConfigValue,
-    activePluginId:
-      typeof rawConfigValue.activePluginId === 'string' ? rawConfigValue.activePluginId : undefined
-  });
-
-  const basePolicy = parsed.success ? parsed.data : DefaultSystemModerationPolicy;
+  const rawOverrides = toPlainRecord(configRecord?.overrides);
+  const basePolicy = parseModerationPolicyForRead(rawOverrides);
 
   // 优先以实际已启用的插件作为生效插件；若无启用插件则沿用保存的 activePluginId
   const activePluginId = enabledPlugin?.pluginId ?? basePolicy.activePluginId;
 
   return {
     policy: { ...basePolicy, activePluginId },
+    rawOverrides,
     enabledPluginId: enabledPlugin?.pluginId
   };
 };
 
-/** 获取全局内容审核策略，以实际启用的插件校正生效插件，缺失或无效配置回退到默认值。 */
-export const getModerationPolicy = async (): Promise<SystemModerationPolicyType> => {
-  const policy = getSystemInstanceConfig().moderationPolicy;
+/** 获取全局内容审核策略，以实际启用的插件校正生效插件；按字段容错并保留未知动作哨兵值。 */
+export const getModerationPolicy = async (): Promise<SystemModerationPolicyReadType> => {
+  const policy = parseModerationPolicyForRead(getSystemInstanceConfig().moderationPolicy);
   const enabledPlugin = await getModerationRepo().findEnabled();
   return { ...policy, activePluginId: enabledPlugin?.pluginId ?? policy.activePluginId };
 };
@@ -666,17 +775,17 @@ export const getModerationPolicy = async (): Promise<SystemModerationPolicyType>
 /**
  * 更新全局内容审核策略配置。
  *
- * 保存策略（生效环节、处理策略等）到实例配置，
+ * 保存策略（生效环节、处理策略等）到实例配置，省略的动作字段在事务内保留持久化原值；
  * 并同步更新 system_moderation_plugins 的启用状态（保持全局互斥）。
- * 返回策略和提交事务实际覆盖的前态，审计写入由调用方在提交成功后执行。
+ * 返回归一化策略和提交事务实际覆盖的前态，审计写入由调用方在提交成功后执行。
  */
 export const updateModerationPolicy = async (
-  input: SystemModerationPolicyType
+  input: SystemModerationPolicyUpdateType
 ): Promise<{
-  policy: SystemModerationPolicyType;
+  policy: SystemModerationPolicyReadType;
   auditSnapshot: ModerationPolicyAuditSnapshot;
 }> => {
-  const validated = SystemModerationPolicySchema.parse(input);
+  const validated = SystemModerationPolicyUpdateSchema.parse(input);
 
   // Reject incomplete enabled policies before changing plugin state or persisting configuration.
   if (validated.enabled && !validated.activePluginId) {
@@ -686,8 +795,12 @@ export const updateModerationPolicy = async (
   const moderationRepo = getModerationRepo();
   const result = await runInTransaction(
     async (tx) => {
-      // 1. 在更新事务内读取前态，冲突重试时重新生成，避免并发切换或策略恢复漏记日志。
-      const { policy: prevPolicy, enabledPluginId } = await readModerationPolicyState(tx);
+      // 1. 在更新事务内读取前态与原始 overrides，冲突重试时重新生成，避免并发切换或丢失未编辑的未知动作。
+      const {
+        policy: prevPolicy,
+        rawOverrides,
+        enabledPluginId
+      } = await readModerationPolicyState(tx);
       const auditSnapshot: ModerationPolicyAuditSnapshot = {
         prevPolicy,
         prevEnabledPluginId:
@@ -695,7 +808,11 @@ export const updateModerationPolicy = async (
       };
 
       // 2. 争用权威记录并同步插件启用状态，保证前态与实际覆盖的状态一致。
-      await syncPolicyContentionRecord({ tx, policy: validated });
+      const persistedOverrides = await syncPolicyContentionRecord({
+        tx,
+        rawOverrides,
+        policy: validated
+      });
 
       if (validated.enabled && validated.activePluginId) {
         await moderationRepo.enableSingle({ data: { pluginId: validated.activePluginId }, tx });
@@ -703,7 +820,7 @@ export const updateModerationPolicy = async (
         await moderationRepo.disableAll({ tx });
       }
 
-      return { policy: validated, auditSnapshot };
+      return { policy: parseModerationPolicyForRead(persistedOverrides), auditSnapshot };
     },
     { repos: [SystemModerationPluginRepoToken, SystemInstanceConfigRepoToken] }
   );

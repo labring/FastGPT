@@ -28,7 +28,6 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { jiebaSplit } from '@fastgpt/service/common/string/jieba/index';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -257,7 +256,7 @@ describe.skipIf(!target).each(qualityDatasets)(
               fullTextToken: await jiebaSplit({ text: doc.q })
             }))
           );
-          await MongoDatasetDataText.collection.insertMany(legacyRows);
+          await connectionMongo.connection.collection('dataset_data_texts').insertMany(legacyRows);
           await baselineCollection.insertMany(legacyRows);
         }
 
@@ -304,7 +303,9 @@ describe.skipIf(!target).each(qualityDatasets)(
             validated: corpus.length
           }
         });
-        expect(await MongoDatasetDataText.countDocuments()).toBe(corpus.length);
+        expect(
+          await connectionMongo.connection.collection('dataset_data_texts').countDocuments()
+        ).toBe(corpus.length);
         const after = await snapshot();
         expect(after).toEqual(before);
         expect(

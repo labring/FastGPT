@@ -33,6 +33,7 @@ import {
   type InvokeOpenAIErrorResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken';
@@ -40,6 +41,7 @@ import {
   ApiRequestInputParseError,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
+import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
 import { normalizeLLMCacheUsage } from '@fastgpt/service/core/ai/llm/request/response/normalize';
@@ -294,7 +296,7 @@ export const settleInvokeModelUsage = async (
 const sendOpenAIError = (res: NextApiResponse, payload: OpenAIErrorPayload) => {
   const body: InvokeOpenAIErrorResponseType = {
     error: {
-      message: payload.message,
+      message: translateApiMessage(payload.message, res),
       type: payload.type,
       code: payload.code
     }
@@ -533,9 +535,10 @@ const mapUpstreamErrorToOpenAIError = (error: unknown): OpenAIErrorPayload => {
     };
   }
 
-  const upstreamStatus =
-    typeof error === 'object' && error !== null && 'status' in error
-      ? (error as { status?: unknown }).status
+  const upstreamStatus = isModelRequestError(error)
+    ? error.upstreamStatus
+    : typeof error === 'object' && error !== null && 'status' in error
+      ? error.status
       : undefined;
 
   if (upstreamStatus === 400 || upstreamStatus === 422) {
@@ -1117,7 +1120,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         logger.error('Invoke chat completion stream interrupted', { error: streamError });
         const errPayload: InvokeOpenAIErrorResponseType = {
           error: {
-            message: getErrText(streamError, 'Upstream stream interrupted'),
+            message: translateApiMessage(
+              getErrText(streamError, 'Upstream stream interrupted'),
+              res
+            ),
             type: 'upstream_error',
             code: 'stream_error'
           }

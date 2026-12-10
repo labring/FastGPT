@@ -7,10 +7,11 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getRootUser } from '@test/datas/users';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,12 +26,14 @@ let nextModel: EmbeddingModelDataType;
 
 const createContext = async () => {
   const root = testRoot;
-  const dataset = await MongoDataset.create({
-    name: 'rebuild index status',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: currentModel.modelId,
-    agentModelId: getModelTestDefaults().llm!.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'rebuild index status',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: currentModel.modelId,
+      agentModelId: getModelTestDefaults().llm!.modelId
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'collection',
@@ -122,7 +125,7 @@ describe('rebuild paths skip pending index data', () => {
     expect(pending.map(({ _id }) => String(_id)).sort()).toEqual(
       [String(indexed._id), String(legacy._id)].sort()
     );
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
 
     // 待索引数据不被选中，也没有重建标记残留。
     expect(await MongoDatasetData.findById(indexingPending._id).lean()).toMatchObject({
@@ -149,6 +152,6 @@ describe('rebuild paths skip pending index data', () => {
     expect(await MongoDatasetCollection.findById(collection._id).lean()).toMatchObject({
       training: { status: 'active', usageId: expect.any(String) }
     });
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
   });
 });

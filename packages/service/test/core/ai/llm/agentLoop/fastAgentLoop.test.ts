@@ -444,7 +444,6 @@ describe('runFastAgentMainLoop', () => {
         ...(resume
           ? {
               childrenInteractiveParams: {
-                childrenResponse: { type: 'userSelect' },
                 toolCallId: 'call_child'
               }
             }
@@ -1197,7 +1196,6 @@ describe('runFastAgentMainLoop', () => {
           }
         ],
         childrenInteractiveParams: {
-          childrenResponse: { type: 'userSelect' },
           toolCallId: 'call_resume_stop'
         }
       }

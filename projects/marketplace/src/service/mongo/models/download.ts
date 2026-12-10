@@ -1,12 +1,14 @@
 import { Schema } from 'mongoose';
 import z from 'zod';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  MarketplacePluginTypeStrictSchema
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import { getMongoModel } from '..';
 import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
 
-export const pluginTypeEnum = z.enum(['tool', 'moderation']);
-
 export const PluginZodSchema = z.object({
-  type: pluginTypeEnum,
+  type: MarketplacePluginTypeStrictSchema,
   toolId: z.string(),
   downloadCount: z.number(),
   time: z.coerce.date()
@@ -16,7 +18,7 @@ export type MongoPluginSchemaType = z.infer<typeof PluginZodSchema>;
 
 const downloadCountSchema = new Schema({
   toolId: { type: String, required: true },
-  type: { type: String, required: true, enum: Object.values(pluginTypeEnum.enum) },
+  type: { type: String, required: true, enum: [...MARKETPLACE_PLUGIN_TYPES] },
   downloadCount: { type: Number, required: true, default: 0 },
   time: { type: Date, required: true }
 });

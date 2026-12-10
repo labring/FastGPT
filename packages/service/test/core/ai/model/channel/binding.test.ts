@@ -35,6 +35,8 @@ import {
 } from '@fastgpt/service/core/ai/model/channel/binding';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
 const TMB_ID = '60000000000000000000000a';
 
@@ -277,6 +279,53 @@ describe('channel binding write serialization', () => {
       expect(isServerConfigError(acquireError)).toBe(true);
     } finally {
       acquireSpy.mockRestore();
+    }
+  });
+
+  it('audits succeeded channel bindings even when another channel write fails and rethrows the original error', async () => {
+    setChannel(1, { name: 'Channel A', models: [] });
+    setChannel(2, { name: 'Channel B', models: [] });
+
+    const originalUpdate = mocks.group.update.getMockImplementation()!;
+    mocks.group.update.mockImplementation(async (id, patch) => {
+      if (id === 2) throw new Error('channel 2 unavailable');
+      return originalUpdate(id, patch);
+    });
+
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const settledResults: Array<{ addedChannelIds: number[]; addedChannels: string[] }> = [];
+    try {
+      await expect(
+        updateModelChannelBindings({
+          model: 'partial-model',
+          addChannelIds: [1, 2],
+          channelType: 'team',
+          tmbId: TMB_ID,
+          audit: { userId: 'u1', teamId: 'team-1', tmbId: TMB_ID },
+          auditModel: { modelId: 'm-1', name: 'Partial Model', provider: 'OpenAI' },
+          onSettled: (result) => settledResults.push(result)
+        })
+      ).rejects.toThrow('channel 2 unavailable');
+
+      expect(channels.get(1)?.models).toEqual(['partial-model']);
+      expect(channels.get(2)?.models).toEqual([]);
+      expect(settledResults).toEqual([
+        expect.objectContaining({
+          addedChannelIds: [1],
+          addedChannels: ['Channel A']
+        })
+      ]);
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          teamId: 'team-1',
+          tmbId: TMB_ID,
+          event: AuditEventEnum.UPDATE_MODEL,
+          params: { addedChannels: ['Channel A'] }
+        })
+      );
+    } finally {
+      addAuditSpy.mockRestore();
     }
   });
 });

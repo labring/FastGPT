@@ -136,22 +136,31 @@ describe('chat record pagination contracts', () => {
     }
   );
 
-  it('preserves built-in and custom output keys in persisted interactive records', () => {
+  it('preserves flat ClientInteractiveCard fields and strips internal runtime fields in persisted records', () => {
     const interactive = {
-      type: 'userSelect',
-      entryNodeIds: ['select'],
-      memoryEdges: [],
-      nodeOutputs: [
-        { nodeId: 'chat', key: NodeOutputKeyEnum.answerText, value: 'answer' },
-        { nodeId: 'custom', key: 'count', value: 0 },
-        { nodeId: 'custom', key: 'enabled', value: false },
-        { nodeId: 'custom', key: '备注', value: '' }
-      ],
+      type: 'userSelect' as const,
+      interruptId: 'int-1',
+      continuationMode: 'submit' as const,
+      status: 'pending' as const,
+      sourceNodeId: 'select-node-1',
       params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
     };
     const list = [
       { dataId: 'human', obj: ChatRoleEnum.Human, value: [{ text: { content: 'Hi' } }] },
-      { dataId: 'ai', obj: ChatRoleEnum.AI, value: [{ interactive }] }
+      {
+        dataId: 'ai',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              ...interactive,
+              entryNodeIds: ['select'],
+              memoryEdges: [],
+              nodeOutputs: [{ nodeId: 'chat', key: NodeOutputKeyEnum.answerText, value: 'secret' }]
+            }
+          }
+        ]
+      }
     ];
 
     const response = GetRecordsV2ResponseSchema.parse({
@@ -163,37 +172,43 @@ describe('chat record pagination contracts', () => {
       nextCursor: null
     });
 
-    expect(response.list).toEqual(list);
+    expect(response.list).toEqual([
+      { dataId: 'human', obj: ChatRoleEnum.Human, value: [{ text: { content: 'Hi' } }] },
+      { dataId: 'ai', obj: ChatRoleEnum.AI, value: [{ interactive }] }
+    ]);
   });
 
-  it.each([undefined, null, 42, {}])('rejects non-string interactive output keys: %j', (key) => {
-    const result = GetRecordsV2ResponseSchema.safeParse({
-      list: [
-        {
-          dataId: 'ai',
-          obj: ChatRoleEnum.AI,
-          value: [
-            {
-              interactive: {
-                type: 'userSelect',
-                entryNodeIds: ['select'],
-                memoryEdges: [],
-                nodeOutputs: [{ nodeId: 'custom', key, value: 'answer' }],
-                params: { description: '', userSelectOptions: [] }
+  it.each([undefined, null, 42, ''])(
+    'rejects invalid interactive interruptId: %j',
+    (interruptId) => {
+      const result = GetRecordsV2ResponseSchema.safeParse({
+        list: [
+          {
+            dataId: 'ai',
+            obj: ChatRoleEnum.AI,
+            value: [
+              {
+                interactive: {
+                  type: 'userSelect',
+                  interruptId,
+                  continuationMode: 'submit',
+                  status: 'pending',
+                  params: { description: '', userSelectOptions: [] }
+                }
               }
-            }
-          ]
-        }
-      ],
-      total: 1,
-      hasMorePrev: false,
-      hasMoreNext: false,
-      prevCursor: null,
-      nextCursor: null
-    });
+            ]
+          }
+        ],
+        total: 1,
+        hasMorePrev: false,
+        hasMoreNext: false,
+        prevCursor: null,
+        nextCursor: null
+      });
 
-    expect(result.success).toBe(false);
-  });
+      expect(result.success).toBe(false);
+    }
+  );
 
   it('documents mutually exclusive pagination modes in OpenAPI', () => {
     const document = createDocument(

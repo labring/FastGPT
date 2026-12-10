@@ -4,7 +4,7 @@ import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecre
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
@@ -17,6 +17,10 @@ import {
   parseDebugToolSource
 } from '@fastgpt/global/core/app/tool/utils';
 import type { PluginToolSecretCollaboratorTargetType } from '@fastgpt/global/core/plugin/secret/type';
+import {
+  hasCombineToolPrefix,
+  normalizeToolSecretPluginId
+} from '@fastgpt/global/core/plugin/secret/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
   GetPluginToolSecretDetailResponseType,
@@ -36,6 +40,7 @@ import {
   getSharedToolSecretIds,
   isToolSecretOwner
 } from '../../../support/permission/toolSecret/auth';
+import { isProVersion } from '../../../common/system/constants';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
 import {
   decryptSystemToolSecrets,
@@ -47,10 +52,9 @@ import { SystemToolRepo } from '../../app/tool/systemTool/systemTool.repo';
 import { assertTeamPluginSourceAccess, getRawPluginIdFromSystemToolId } from '../teamPluginPolicy';
 import { PluginToolSecretService } from './service';
 import {
+  createToolSecretUserError,
   dedupeCollaboratorTargets,
   evaluateToolSecretValues,
-  hasCombineToolPrefix,
-  normalizeToolSecretPluginId,
   normalizeToolSecretSource,
   resolveOwnerInfo,
   toSecretListItem
@@ -94,17 +98,23 @@ const assertSecretToolSourceAccess = async ({
   }
 
   if (isDebugToolSource(source) && parseDebugToolSource(source)?.tmbId !== tmbId) {
-    throw new UserError('No permission to access debug tool secrets of another member');
+    throw createToolSecretUserError({
+      message: 'No permission to access debug tool secrets of another member',
+      displayKey: i18nT('app:tool_secret_error_debug_no_permission')
+    });
   }
 };
 
 const loadToolSecretInputList = async ({
   toolId,
+  isRawPluginId = false,
   source,
   version,
   ignoreError = false
 }: {
   toolId: string;
+  /** 为 true 时表示传入的已经是剥离组合前缀后的数据库 pluginId，无条件补全商业版/系统工具前缀。 */
+  isRawPluginId?: boolean;
   source?: string;
   version?: string;
   ignoreError?: boolean;
@@ -112,12 +122,14 @@ const loadToolSecretInputList = async ({
   try {
     const trimmedToolId = toolId.trim();
     const normalizedSource = normalizeToolSecretSource(source);
-    // 补全未带前缀的数据库 pluginId（如 detail/update 传入的 secret.pluginId），避免 parseSystemToolId 将含连字符 ID 误判报错。
-    const lookupPluginId = hasCombineToolPrefix(trimmedToolId)
-      ? trimmedToolId
-      : normalizedSource === AppToolSourceEnum.commercial
+    const prefixedPluginId =
+      normalizedSource === AppToolSourceEnum.commercial
         ? `${AppToolSourceEnum.commercial}-${trimmedToolId}`
         : SystemToolCodec.getDBPluginId(trimmedToolId);
+    const lookupPluginId =
+      !isRawPluginId && hasCombineToolPrefix(trimmedToolId, normalizedSource)
+        ? trimmedToolId
+        : prefixedPluginId;
     const toolDetail = await SystemToolRepo.getInstance().getSystemToolDetail({
       pluginId: lookupPluginId,
       source: normalizedSource,
@@ -207,7 +219,11 @@ const encryptAndValidateSecretValues = ({
     inputList
   });
   if (!available) {
-    throw new UserError(`Missing required secret fields: ${missingRequiredKeys.join(', ')}`);
+    throw createToolSecretUserError({
+      message: `Missing required secret fields: ${missingRequiredKeys.join(', ')}`,
+      displayKey: i18nT('app:tool_secret_error_missing_fields'),
+      params: { fields: missingRequiredKeys.join(', ') }
+    });
   }
 
   return encrypted;
@@ -241,11 +257,12 @@ export const listPluginToolSecrets = async ({
 }): Promise<ListPluginToolSecretsResponseType> => {
   await assertSecretToolSourceAccess({ teamId, tmbId, toolId, source });
 
-  const normalizedPluginId = normalizeToolSecretPluginId(toolId);
   const normalizedSource = normalizeToolSecretSource(source);
+  const normalizedPluginId = normalizeToolSecretPluginId(toolId, normalizedSource);
+  const proVersion = isProVersion();
 
   const [sharedSecretIds, inputList] = await Promise.all([
-    getSharedToolSecretIds({ teamId, tmbId }),
+    proVersion ? getSharedToolSecretIds({ teamId, tmbId }) : Promise.resolve([]),
     loadToolSecretInputList({ toolId, source: normalizedSource, version, ignoreError: true })
   ]);
 
@@ -254,7 +271,7 @@ export const listPluginToolSecrets = async ({
     tmbId,
     sharedSecretIds,
     source: normalizedSource,
-    toolId: normalizedPluginId
+    pluginId: normalizedPluginId
   });
 
   const normalizedSelectedSecretId = selectedSecretId
@@ -293,11 +310,13 @@ export const listPluginToolSecrets = async ({
   );
 
   const [clbRows, ownerMap] = await Promise.all([
-    getResourceOwnedClbsByResourceIds({
-      teamId,
-      resourceType: PerResourceTypeEnum.toolSecret,
-      resourceIds: allResourceIds
-    }),
+    proVersion
+      ? getResourceOwnedClbsByResourceIds({
+          teamId,
+          resourceType: PerResourceTypeEnum.toolSecret,
+          resourceIds: allResourceIds
+        })
+      : Promise.resolve([]),
     getOwnerInfoMap({ teamId, tmbIds: allOwnerTmbIds, loadTeamMemberMap })
   ]);
 
@@ -379,27 +398,37 @@ export const getPluginToolSecretDetail = async ({
 }): Promise<GetPluginToolSecretDetailResponseType> => {
   const secret = await secretService.findById({ id, teamId });
   if (!secret || !isToolSecretOwner({ secret, teamId, tmbId })) {
-    throw new UserError('No permission to access this tool secret');
+    throw createToolSecretUserError({
+      message: 'No permission to access this tool secret',
+      displayKey: i18nT('app:tool_secret_error_no_access_permission')
+    });
   }
 
+  const proVersion = isProVersion();
   const [inputList, rawClbs] = await Promise.all([
     loadToolSecretInputList({
       toolId: secret.pluginId,
+      isRawPluginId: true,
       source: secret.source,
       version,
       ignoreError: true
     }),
-    getResourceOwnedClbs({
-      teamId,
-      resourceType: PerResourceTypeEnum.toolSecret,
-      resourceId: secret._id
-    })
+    proVersion
+      ? getResourceOwnedClbs({
+          teamId,
+          resourceType: PerResourceTypeEnum.toolSecret,
+          resourceId: secret._id
+        })
+      : Promise.resolve([])
   ]);
 
-  const clbDetails = await getClbsInfo({
-    clbs: rawClbs,
-    teamId
-  });
+  const clbDetails =
+    rawClbs.length > 0
+      ? await getClbsInfo({
+          clbs: rawClbs,
+          teamId
+        })
+      : [];
   const collaborators: PluginToolSecretCollaboratorItemType[] = clbDetails.map((item) => ({
     ...(item.tmbId ? { tmbId: String(item.tmbId) } : {}),
     ...(item.groupId ? { groupId: String(item.groupId) } : {}),
@@ -461,6 +490,7 @@ export const createPluginToolSecret = async ({
   await assertSecretToolSourceAccess({ teamId, tmbId, toolId, source });
 
   const normalizedSource = normalizeToolSecretSource(source);
+  const normalizedPluginId = normalizeToolSecretPluginId(toolId, normalizedSource);
   const inputList = await loadToolSecretInputList({
     toolId,
     source: normalizedSource,
@@ -471,10 +501,13 @@ export const createPluginToolSecret = async ({
     inputList
   });
 
-  const dedupedClbs = dedupeCollaboratorTargets({
-    collaborators,
-    ownerTmbId: tmbId
-  });
+  // 开源版不开放团队协作者共享：即使入参传了 collaborators，也强制收口为空列表。
+  const dedupedClbs = isProVersion()
+    ? dedupeCollaboratorTargets({
+        collaborators,
+        ownerTmbId: tmbId
+      })
+    : [];
 
   const created = await (async (): Promise<PluginToolSecretDomainDTO> => {
     try {
@@ -484,7 +517,7 @@ export const createPluginToolSecret = async ({
             data: {
               teamId,
               tmbId,
-              toolId,
+              pluginId: normalizedPluginId,
               source: normalizedSource,
               name,
               description,
@@ -509,7 +542,10 @@ export const createPluginToolSecret = async ({
       );
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
-        throw new UserError('A tool secret with the same name already exists');
+        throw createToolSecretUserError({
+          message: 'A tool secret with the same name already exists',
+          displayKey: i18nT('app:tool_secret_error_duplicate_name')
+        });
       }
       throw error;
     }
@@ -554,27 +590,24 @@ export const updatePluginToolSecret = async ({
 }): Promise<PluginToolSecretListItemType> => {
   const existing = await secretService.findById({ id, teamId });
   if (!existing || !isToolSecretOwner({ secret: existing, teamId, tmbId })) {
-    throw new UserError('No permission to update this tool secret');
+    throw createToolSecretUserError({
+      message: 'No permission to update this tool secret',
+      displayKey: i18nT('app:tool_secret_error_no_update_permission')
+    });
   }
 
   const inputList = await loadToolSecretInputList({
     toolId: existing.pluginId,
+    isRawPluginId: true,
     source: existing.source,
     version,
     ignoreError: secretsVal === undefined
   });
 
-  const nextEncryptedSecretsVal =
-    secretsVal !== undefined
-      ? encryptAndValidateSecretValues({
-          secretsVal,
-          existingSecretsVal: existing.secretsVal,
-          inputList
-        })
-      : undefined;
-
+  const proVersion = isProVersion();
+  // 开源版不开放团队协作者共享：跳过协作者记录读写，仅保留并更新密钥本体。
   const dedupedClbs =
-    collaborators !== undefined
+    proVersion && collaborators !== undefined
       ? dedupeCollaboratorTargets({ collaborators, ownerTmbId: tmbId })
       : undefined;
 
@@ -582,6 +615,21 @@ export const updatePluginToolSecret = async ({
     try {
       return await runInTransaction(
         async (tx) => {
+          // 事务内重读最新密文，避免并发部分更新时按事务前旧快照合并占位符覆盖先提交字段。
+          const current = await secretService.findById({ id, teamId, tx });
+          if (!current || !isToolSecretOwner({ secret: current, teamId, tmbId })) {
+            return null;
+          }
+
+          const nextEncryptedSecretsVal =
+            secretsVal !== undefined
+              ? encryptAndValidateSecretValues({
+                  secretsVal,
+                  existingSecretsVal: current.secretsVal,
+                  inputList
+                })
+              : undefined;
+
           const doc = await secretService.updateByOwner({
             id,
             teamId,
@@ -616,25 +664,33 @@ export const updatePluginToolSecret = async ({
       );
     } catch (error) {
       if (error instanceof DbUniqueConflictError) {
-        throw new UserError('A tool secret with the same name already exists');
+        throw createToolSecretUserError({
+          message: 'A tool secret with the same name already exists',
+          displayKey: i18nT('app:tool_secret_error_duplicate_name')
+        });
       }
       throw error;
     }
   })();
 
   if (!updated) {
-    throw new UserError('No permission to update this tool secret');
+    throw createToolSecretUserError({
+      message: 'No permission to update this tool secret',
+      displayKey: i18nT('app:tool_secret_error_no_update_permission')
+    });
   }
 
   const [ownerMap, currentClbs] = await Promise.all([
     getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap }),
-    dedupedClbs === undefined
-      ? getResourceOwnedClbs({
-          teamId,
-          resourceType: PerResourceTypeEnum.toolSecret,
-          resourceId: id
-        })
-      : Promise.resolve(dedupedClbs)
+    !proVersion
+      ? Promise.resolve([])
+      : dedupedClbs === undefined
+        ? getResourceOwnedClbs({
+            teamId,
+            resourceType: PerResourceTypeEnum.toolSecret,
+            resourceId: id
+          })
+        : Promise.resolve(dedupedClbs)
   ]);
 
   return toSecretListItem({
@@ -663,7 +719,10 @@ export const deletePluginToolSecret = async ({
 }): Promise<void> => {
   const existing = await secretService.findById({ id, teamId });
   if (!existing || !isToolSecretOwner({ secret: existing, teamId, tmbId })) {
-    throw new UserError('No permission to delete this tool secret');
+    throw createToolSecretUserError({
+      message: 'No permission to delete this tool secret',
+      displayKey: i18nT('app:tool_secret_error_no_delete_permission')
+    });
   }
 
   const deleted = await runInTransaction(
@@ -683,6 +742,9 @@ export const deletePluginToolSecret = async ({
   );
 
   if (!deleted) {
-    throw new UserError('No permission to delete this tool secret');
+    throw createToolSecretUserError({
+      message: 'No permission to delete this tool secret',
+      displayKey: i18nT('app:tool_secret_error_no_delete_permission')
+    });
   }
 };

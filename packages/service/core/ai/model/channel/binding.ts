@@ -15,6 +15,7 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
 const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 
@@ -175,24 +176,42 @@ const buildChannelModelRenameRollbackPatch = ({
   return patch;
 };
 
+export type ModelChannelBindingResult = {
+  addedChannelIds: number[];
+  removedChannelIds: number[];
+  addedChannels: string[];
+  removedChannels: string[];
+};
+
 /**
  * 调整一个模型与若干渠道的关联：addChannelIds 追加模型名，removeChannelIds 剔除模型名及映射。
  * 渠道只在当前操作者的 system/成员桶内解析，其他成员的渠道一律按不存在处理；操作幂等。
  * 与创建时的快捷关联不同，这里是用户显式操作，失败必须抛出让前端提示。
  * 每个渠道的读改写都在统一渠道写锁内执行，避免与批量导入或其他写入互相覆盖。
+ * 部分渠道写入成功而其他渠道失败时，先按实际成功的增删落审计并通知调用方，再抛出原错误。
  */
 export const updateModelChannelBindings = async ({
   model,
   addChannelIds = [],
   removeChannelIds = [],
   channelType,
-  tmbId
+  tmbId,
+  audit,
+  auditModel,
+  onSettled
 }: {
   model: string;
   addChannelIds?: number[];
   removeChannelIds?: number[];
   channelType: ChannelType;
   tmbId: string;
+  audit?: ModelAuditActor;
+  auditModel?: {
+    modelId: string;
+    name?: string;
+    provider?: string;
+  };
+  onSettled?: (result: ModelChannelBindingResult) => void;
 }): Promise<void> => {
   const trimmedModel = model.trim();
   if (!trimmedModel) return Promise.reject(ModelErrEnum.invalidModelConfig);
@@ -201,11 +220,23 @@ export const updateModelChannelBindings = async ({
   const addIdSet = new Set(uniqueAddIds);
   const uniqueRemoveIds = Array.from(new Set(removeChannelIds)).filter((id) => !addIdSet.has(id));
   const targetChannelIds = [...uniqueAddIds, ...uniqueRemoveIds];
-  if (targetChannelIds.length === 0) return;
+  if (targetChannelIds.length === 0) {
+    onSettled?.({
+      addedChannelIds: [],
+      removedChannelIds: [],
+      addedChannels: [],
+      removedChannels: []
+    });
+    return;
+  }
 
   // 1. 先校验全部目标渠道在当前作用域存在，避免部分写入后才因无效 ID 失败。
   await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
+  const addedChannelIds: number[] = [];
+  const removedChannelIds: number[] = [];
+  const addedChannels: string[] = [];
+  const removedChannels: string[] = [];
 
   // 2. 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
   const runBindingWrite = (channelId: number, action: 'add' | 'remove') =>
@@ -226,13 +257,53 @@ export const updateModelChannelBindings = async ({
         if (!patch) return;
         assertValid();
         await client.update(channelId, patch);
+        const channelLabel = latestChannel.name?.trim() || String(channelId);
+        if (action === 'add') {
+          addedChannelIds.push(channelId);
+          addedChannels.push(channelLabel);
+        } else {
+          removedChannelIds.push(channelId);
+          removedChannels.push(channelLabel);
+        }
       }
     });
 
-  await Promise.all([
+  const settled = await Promise.allSettled([
     ...uniqueAddIds.map((channelId) => runBindingWrite(channelId, 'add')),
     ...uniqueRemoveIds.map((channelId) => runBindingWrite(channelId, 'remove'))
   ]);
+  const result: ModelChannelBindingResult = {
+    addedChannelIds,
+    removedChannelIds,
+    addedChannels,
+    removedChannels
+  };
+  onSettled?.(result);
+
+  if (audit && auditModel && (addedChannels.length > 0 || removedChannels.length > 0)) {
+    await writeScopedModelAudit({
+      action: 'updateModel',
+      channelType,
+      audit,
+      model: {
+        modelId: auditModel.modelId,
+        name: auditModel.name,
+        model: trimmedModel,
+        provider: auditModel.provider
+      },
+      params: {
+        ...(addedChannels.length > 0 ? { addedChannels } : {}),
+        ...(removedChannels.length > 0 ? { removedChannels } : {})
+      }
+    });
+  }
+
+  const firstFailure = settled.find(
+    (item): item is PromiseRejectedResult => item.status === 'rejected'
+  );
+  if (firstFailure) {
+    throw firstFailure.reason;
+  }
 };
 
 /**

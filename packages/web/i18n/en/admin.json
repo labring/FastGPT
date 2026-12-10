@@ -1188,6 +1188,7 @@
   "moderation.exception_pass": "Pass Unmoderated Content",
   "moderation.exception_block": "Block Unmoderated Content",
   "moderation.exception_block_desc": "Apps will become unavailable if the moderation service fails. Proceed with caution.",
+  "moderation.unknown_action_keep_current": "Unknown (keep current configuration)",
   "moderation.configure_params_first": "Please complete plugin configuration first",
   "moderation.enable": "Enable",
   "moderation.in_use": "In Use",
@@ -1583,5 +1584,7 @@
   "ops_sandbox_archive_instance_failed": "Sandbox archive failed: {{reason}}",
   "ops_sandbox_archive_busy": "Another operation is currently running on this sandbox. Please try again later.",
   "ops_sandbox_archive_run_expired": "Archive task status expired or was interrupted; latest instance status refreshed",
-  "ops_sandbox_archive_poll_stopped": "Failed to sync archive progress repeatedly; auto-refresh stopped. Please refresh manually."
+  "ops_sandbox_archive_poll_stopped": "Failed to sync archive progress repeatedly; auto-refresh stopped. Please refresh manually.",
+  "order_detail": "Order details",
+  "yuan": "¥{{amount}}"
 }

@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -25,7 +26,6 @@ import {
   TeamManageRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import {
   assertHomeChatNodesTeamSecretAccess,
@@ -38,6 +38,7 @@ import { getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setTestProLicense } from '../../../../packages/service/test/utils/instanceConfig';
 
 // 恢复真实 MongoDB session，验证工具密钥 CRUD 与应用保存/复制走真实事务。
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -220,6 +221,7 @@ describe('Team tool secret end-to-end integration', () => {
   let memberE: parseHeaderCertRet;
 
   beforeEach(async () => {
+    setTestProLicense(true);
     const suffix = new Types.ObjectId().toString().slice(-6);
     teamOwner = await getUser(`secret-owner-${suffix}`);
     memberA = await getUser(`secret-a-${suffix}`, teamOwner.teamId);
@@ -255,6 +257,7 @@ describe('Team tool secret end-to-end integration', () => {
   });
 
   afterEach(() => {
+    setTestProLicense(false);
     vi.restoreAllMocks();
   });
 
@@ -615,10 +618,12 @@ describe('Team tool secret end-to-end integration', () => {
       const appId = createAppRes.data;
 
       // 校验数据库落库的 AppVersion：仅保留纯洁的 { type, secretId }，不泄露任何明文或密文 value
-      const initialVersion = await MongoAppVersion.findOne({ appId }).lean();
+      const appVersionRepo = injectRepo(AppVersionRepoToken);
+      const initialVersion = await appVersionRepo.findLatestByAppId({ appId });
       expect(initialVersion).toBeTruthy();
-      const toolNode = initialVersion?.nodes.find((n) => n.nodeId === 'tool-1');
-      const agentNode = initialVersion?.nodes.find((n) => n.nodeId === 'agent-1');
+      const initialNodes = (initialVersion?.nodes ?? []) as StoreNodeItemType[];
+      const toolNode = initialNodes.find((n) => n.nodeId === 'tool-1');
+      const agentNode = initialNodes.find((n) => n.nodeId === 'agent-1');
       const toolSecretInput = toolNode?.inputs.find(
         (i) => i.key === NodeInputKeyEnum.systemInputConfig
       );
@@ -656,7 +661,9 @@ describe('Team tool secret end-to-end integration', () => {
         }
       });
       expect(inspectWithAppRes.code).toBe(200);
-      expect(inspectWithAppRes.data.teamSecrets.map((s) => s.id)).toEqual([sharedSecretId]);
+      expect(inspectWithAppRes.data.teamSecrets.map((s: { id: string }) => s.id)).toEqual([
+        sharedSecretId
+      ]);
       expect(inspectWithAppRes.data.selectedSecretStatus).toMatchObject({
         id: privSecretId1,
         exists: true,
@@ -706,10 +713,10 @@ describe('Team tool secret end-to-end integration', () => {
       });
       expect(preservedPublishRes.code).toBe(200);
 
-      const latestVersion = await MongoAppVersion.findOne({ appId, versionName: 'collab-edit' })
-        .sort({ time: -1 })
-        .lean();
-      const preservedToolInput = latestVersion?.nodes
+      const latestVersion = await appVersionRepo.findLatestByAppId({ appId });
+      expect(latestVersion?.versionName).toBe('collab-edit');
+      const latestNodes = (latestVersion?.nodes ?? []) as StoreNodeItemType[];
+      const preservedToolInput = latestNodes
         .find((n) => n.nodeId === 'tool-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.systemInputConfig);
       expect(preservedToolInput?.value).toEqual({
@@ -884,11 +891,13 @@ describe('Team tool secret end-to-end integration', () => {
       expect(copyRes.code).toBe(200);
       const copiedAppId = copyRes.data.appId;
 
-      const copiedVersion = await MongoAppVersion.findOne({ appId: copiedAppId }).lean();
-      const copiedToolInput = copiedVersion?.nodes
+      const appVersionRepo = injectRepo(AppVersionRepoToken);
+      const copiedVersion = await appVersionRepo.findLatestByAppId({ appId: copiedAppId });
+      const copiedNodes = (copiedVersion?.nodes ?? []) as StoreNodeItemType[];
+      const copiedToolInput = copiedNodes
         .find((n) => n.nodeId === 'tool-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.systemInputConfig);
-      const copiedAgentTools = copiedVersion?.nodes
+      const copiedAgentTools = copiedNodes
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
 
@@ -952,18 +961,19 @@ describe('Team tool secret end-to-end integration', () => {
       });
       expect(transitionRes.code).toBe(200);
       const transitionedAppId = transitionRes.data.id;
-      const transitionedVersion = await MongoAppVersion.findOne({
+      const transitionedVersion = await appVersionRepo.findLatestByAppId({
         appId: transitionedAppId
-      }).lean();
+      });
+      const transitionedNodes = (transitionedVersion?.nodes ?? []) as StoreNodeItemType[];
       expect(
-        transitionedVersion?.nodes
+        transitionedNodes
           .find((n) => n.nodeId === 'tool-1')
           ?.inputs.find((i) => i.key === NodeInputKeyEnum.systemInputConfig)?.value
       ).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
         secretId: sharedSecretId
       });
-      const transitionedAgentTools = transitionedVersion?.nodes
+      const transitionedAgentTools = transitionedNodes
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(
@@ -1046,10 +1056,11 @@ describe('Team tool secret end-to-end integration', () => {
         body: { appId: copiedAppId }
       });
       expect(copyAfterRevokeRes.code).toBe(200);
-      const copiedAfterRevokeVersion = await MongoAppVersion.findOne({
+      const copiedAfterRevokeVersion = await appVersionRepo.findLatestByAppId({
         appId: copyAfterRevokeRes.data.appId
-      }).lean();
-      const copiedAfterRevokeAgentTools = copiedAfterRevokeVersion?.nodes
+      });
+      const copiedAfterRevokeNodes = (copiedAfterRevokeVersion?.nodes ?? []) as StoreNodeItemType[];
+      const copiedAfterRevokeAgentTools = copiedAfterRevokeNodes
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(
@@ -1091,7 +1102,9 @@ describe('Team tool secret end-to-end integration', () => {
         }
       });
       expect(v2ListRes.code).toBe(200);
-      const privItemV2 = v2ListRes.data.mySecrets.find((s) => s.id === privSecretId);
+      const privItemV2 = v2ListRes.data.mySecrets.find(
+        (s: { id: string }) => s.id === privSecretId
+      );
       expect(privItemV2).toMatchObject({
         available: false,
         missingRequiredKeys: ['extraToken']
@@ -1425,7 +1438,7 @@ describe('Team tool secret end-to-end integration', () => {
         query: { pluginId: prefixedId, source: 'system', version: 'v1' }
       });
       expect(listPrefixed.code).toBe(200);
-      expect(listPrefixed.data.mySecrets.map((item) => item.id)).toEqual(
+      expect(listPrefixed.data.mySecrets.map((item: { id: string }) => item.id)).toEqual(
         expect.arrayContaining([secretId1, secretId2])
       );
 
@@ -1434,7 +1447,9 @@ describe('Team tool secret end-to-end integration', () => {
         query: { pluginId: unprefixedId, source: 'system', version: 'v1' }
       });
       expect(listUnprefixed.code).toBe(200);
-      expect(listUnprefixed.data.teamSecrets.map((item) => item.id)).toEqual([secretId1]);
+      expect(listUnprefixed.data.teamSecrets.map((item: { id: string }) => item.id)).toEqual([
+        secretId1
+      ]);
 
       // 3. 绑定私有密钥到应用后，协作者带 appId + selectedSecretId 查询 list（触发 canInspectSelectedSecret -> nodeGuard 二次归一化）正常返回
       const appRes = await Call(appCreateHandler, {
@@ -1526,6 +1541,39 @@ describe('Team tool secret end-to-end integration', () => {
           baseUrl: 'https://bocha-v2.example.com'
         }
       });
+
+      // 5. http- 前缀系统工具（systemTool-http-search）创建/列表/详情/更新与社区版隔离校验
+      setTestProLicense(false);
+      const httpCreateRes = await Call(secretCreateHandler, {
+        auth: memberA,
+        body: {
+          toolId: 'systemTool-http-search/web',
+          source: 'system',
+          version: 'v1',
+          name: 'HTTP Search Key',
+          collaborators: [{ tmbId: memberB.tmbId }],
+          secretsVal: { apiKey: 'sk-http-search-1' }
+        }
+      });
+      expect(httpCreateRes.code).toBe(200);
+      expect(httpCreateRes.data.isShared).toBe(false);
+      const httpSecretId = httpCreateRes.data.id;
+
+      const memberBListCommunity = await Call(secretListHandler, {
+        auth: memberB,
+        query: { pluginId: 'systemTool-http-search/web', source: 'system', version: 'v1' }
+      });
+      expect(memberBListCommunity.code).toBe(200);
+      expect(memberBListCommunity.data.teamSecrets).toEqual([]);
+
+      const httpDetailRes = await Call(secretDetailHandler, {
+        auth: memberA,
+        query: { id: httpSecretId, version: 'v1' }
+      });
+      expect(httpDetailRes.code).toBe(200);
+      expect(httpDetailRes.data.pluginId).toBe('http-search');
+      expect(httpDetailRes.data.isShared).toBe(false);
+      expect(httpDetailRes.data.collaborators).toEqual([]);
     });
   });
 });

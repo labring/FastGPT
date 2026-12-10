@@ -1,4 +1,5 @@
 import { batchRun } from '@fastgpt/global/common/system/utils';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { PluginTextSchema } from '@fastgpt/global/core/plugin/type';
 import {
   MarketplaceCommunitySource,
@@ -10,7 +11,6 @@ import {
   type AdminPluginDetailResponse,
   type AdminPluginListItem,
   type AdminPluginManifestDetail,
-  type AdminPluginType,
   type AdminPluginVersionSummary,
   type AdminPluginsListResponse
 } from '@/global/admin/type';
@@ -231,7 +231,7 @@ export const getAdminPluginDetail = async ({
   version
 }: {
   pluginId: string;
-  type?: AdminPluginType;
+  type?: MarketplacePluginType;
   version?: string;
 }): Promise<AdminPluginDetailResponse | null> => {
   const indexes = await pluginRepo.listAllToolIndexes({ type, pluginId });

@@ -7,7 +7,8 @@
 export { datasetSyncMQService } from '@fastgpt/dal/redis/bullmq';
 export type { DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
 
-import { MongoDataset } from '../schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { JobSchedulerJson } from '@fastgpt/dal/redis/bullmq';
 import { datasetSyncMQService, type DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
@@ -57,14 +58,7 @@ export type DatasetSyncSchedulerReconcileResult = {
  */
 export const reconcileDatasetSyncSchedulers =
   async (): Promise<DatasetSyncSchedulerReconcileResult> => {
-    const autoSyncDatasets = await MongoDataset.find(
-      {
-        autoSync: true,
-        $or: [{ deleteTime: null }, { deleteTime: { $exists: false } }]
-      },
-      '_id'
-    ).lean();
-    const autoSyncDatasetIds = new Set(autoSyncDatasets.map((dataset) => String(dataset._id)));
+    const autoSyncDatasetIds = new Set(await injectRepo(DatasetRepoToken).listActiveAutoSyncIds());
 
     const schedulers = (await datasetSyncMQService
       .getQueue()

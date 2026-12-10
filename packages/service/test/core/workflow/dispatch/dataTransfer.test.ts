@@ -18,6 +18,7 @@ import {
   graphValues,
   runGraph
 } from './testUtils/workflowGraph';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 
 vi.mock('@fastgpt/service/common/string/tiktoken/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/string/tiktoken/index')>()),
@@ -120,7 +121,22 @@ const cases: DataCase[] = [
     expectedData: { selectResult: 'yes' },
     prepare: (props) => {
       props.query = [{ text: { content: 'yes' } }];
-      props.lastInteractive = { type: 'userSelect', params: {} } as any;
+      const interrupt = {
+        interruptId: 'int_source_select',
+        scopePath: 'root/source',
+        rootEntryNodeId: 'source',
+        sourceNodeId: 'source',
+        priority: 1 as const,
+        continuationMode: 'submit' as const,
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: '', userSelectOptions: [{ key: 'yes', value: 'yes' }] }
+        }
+      };
+      props.checkpointContext = createWorkflowCheckpointContext({
+        checkpoint: { scopes: {}, pendingInterrupts: [interrupt] },
+        answeringInterrupt: interrupt
+      });
     }
   },
   {
@@ -133,7 +149,22 @@ const cases: DataCase[] = [
     },
     prepare: (props) => {
       props.query = [{ text: { content: '{"value":0,"flag":false}' } }];
-      props.lastInteractive = { type: 'userInput', params: {} } as any;
+      const interrupt = {
+        interruptId: 'int_source_form',
+        scopePath: 'root/source',
+        rootEntryNodeId: 'source',
+        sourceNodeId: 'source',
+        priority: 1 as const,
+        continuationMode: 'submit' as const,
+        prompt: {
+          type: 'userInput' as const,
+          params: { description: '', inputForm: [] }
+        }
+      };
+      props.checkpointContext = createWorkflowCheckpointContext({
+        checkpoint: { scopes: {}, pendingInterrupts: [interrupt] },
+        answeringInterrupt: interrupt
+      });
     }
   },
   {
@@ -346,7 +377,6 @@ describe('registered node data transfer', () => {
       });
       const overrides: Partial<RunWorkflowProps> = {};
       prepare?.(overrides);
-      if (overrides.lastInteractive) overrides.lastInteractive.entryNodeIds = ['source'];
       const { result: workflow, responses } = await runGraph({
         nodes: [source, target],
         edges: [graphEdge({ source: 'source', target: 'target', handle })],

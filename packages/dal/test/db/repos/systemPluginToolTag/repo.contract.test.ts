@@ -270,8 +270,25 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
         row: {
           _id: new Types.ObjectId(),
           tagId: 'null-optional-locales',
-          tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null, 'tr-TR': null },
+          tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null, 'tr-TR': null, ar: null },
           tagOrder: 3,
+          isSystem: true
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'valid-optional-locales',
+          tagName: {
+            en: 'Tools',
+            'zh-CN': '工具',
+            'zh-Hant': '工具',
+            'ko-KR': '도구',
+            'tr-TR': 'Araçlar',
+            ar: 'أدوات'
+          },
+          tagOrder: 4,
           isSystem: true
         }
       });
@@ -293,6 +310,19 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
       expect(typeof nullOptionals?.tagName === 'object' && 'tr-TR' in nullOptionals.tagName).toBe(
         false
       );
+      expect(typeof nullOptionals?.tagName === 'object' && 'ar' in nullOptionals.tagName).toBe(
+        false
+      );
+
+      const validOptionals = byId.get('valid-optional-locales');
+      expect(validOptionals?.tagName).toEqual({
+        en: 'Tools',
+        'zh-CN': '工具',
+        'zh-Hant': '工具',
+        'ko-KR': '도구',
+        'tr-TR': 'Araçlar',
+        ar: 'أدوات'
+      });
     });
 
     it('handles chunk boundaries (> 500) for upsertMany, updateOrders, and listAll without truncation', async () => {

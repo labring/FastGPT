@@ -1,8 +1,44 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import {
+  fallbackEnum,
+  optionalFallbackEnum,
+  requiredFallbackEnum,
+  strictEnum,
+  type UnknownEnumValue
+} from '../../../common/zod/enum';
 import { AppTypeEnum, ToolTypeList } from '../../../core/app/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '../../../core/dataset/constants';
 import { AgentSkillTypeEnum } from '../../../core/ai/skill/constants';
+import { AdminAuditEventEnum, TeamAuditEventList } from './constants';
+
+export const TeamAuditScopeValues = ['member', 'system'] as const;
+export type TeamAuditScope = (typeof TeamAuditScopeValues)[number];
+
+/** 审计操作来源作用域读契约：未知跨版本作用域回退为 `'unknown'`；可选字段由调用方包 `.optional()` 或 `optionalNullToUndefined` 保留缺失语义。 */
+export const TeamAuditScopeReadSchema = fallbackEnum(TeamAuditScopeValues);
+export type TeamAuditScopeRead = z.infer<typeof TeamAuditScopeReadSchema>;
+
+/** 审计操作来源作用域强校验契约（仅接受当前版本可识别与无损冷归档的 `member` / `system` 作用域）。 */
+export const TeamAuditScopeWriteSchema = strictEnum(TeamAuditScopeValues, {
+  reason:
+    '审计作用域严格边界校验（冷归档在 pro 未于 JSONL 中透传 scope 时拒绝未知作用域，保留 MongoDB 原记录避免误删唯一副本）'
+});
+
+/** 团队审计事件读契约（列表响应与前端读边界共用，未识别的历史/跨版本事件统一回退为 `'unknown'`）。 */
+export const TeamAuditEventReadSchema = fallbackEnum(TeamAuditEventList);
+/** 团队审计事件写契约（拒绝写入非法团队审计事件）。 */
+export const TeamAuditEventWriteSchema = strictEnum(TeamAuditEventList, {
+  reason: '审计日志持久化写入强校验团队事件枚举，拒绝写入非法事件名'
+});
+
+/** 管理员审计事件读契约（DAL 管理员读视图、列表响应与前端读边界共用，未识别的历史/跨版本事件统一回退为 `'unknown'`）。 */
+export const AdminAuditEventReadSchema = fallbackEnum(AdminAuditEventEnum);
+/** 管理员审计事件写/筛选强校验契约（拒绝写入非法管理员事件，且避免 pro 侧将筛选空数组放宽为全量管理员日志）。 */
+export const AdminAuditEventWriteSchema = strictEnum(AdminAuditEventEnum, {
+  reason:
+    '管理员审计日志写入强校验及筛选/导出事件入参强校验（pro 侧将空事件数组归一化为不限事件，禁止静默剔除未知事件导致放宽为全量管理员日志）'
+});
 
 /** 审计日志中所有受管实体类型；按显式枚举判别，便于展示头像/图标与构造跳转链接。 */
 export enum AuditResourceTypeEnum {
@@ -21,7 +57,9 @@ export enum AuditResourceTypeEnum {
   group = 'group',
   team = 'team',
   apiKey = 'apiKey',
-  enterprise = 'enterprise'
+  enterprise = 'enterprise',
+  model = 'model',
+  modelChannel = 'modelChannel'
 }
 
 const ToolAppTypes = new Set<string>([...ToolTypeList, AppTypeEnum.httpPlugin, AppTypeEnum.tool]);
@@ -36,14 +74,12 @@ export const classifyAppAuditResourceType = (
   return AuditResourceTypeEnum.app;
 };
 
-const AuditResourceTypeSchema = z.enum(AuditResourceTypeEnum);
-
-const CollectionAuditResourceTypeSchema = z.enum([
+const CollectionAuditResourceTypeValues = [
   AuditResourceTypeEnum.collection,
   AuditResourceTypeEnum.collectionFolder
-]);
+] as const;
 
-const GeneralAuditResourceTypeSchema = z.enum([
+const GeneralAuditResourceTypeValues = [
   AuditResourceTypeEnum.app,
   AuditResourceTypeEnum.tool,
   AuditResourceTypeEnum.appFolder,
@@ -57,8 +93,26 @@ const GeneralAuditResourceTypeSchema = z.enum([
   AuditResourceTypeEnum.group,
   AuditResourceTypeEnum.team,
   AuditResourceTypeEnum.apiKey,
-  AuditResourceTypeEnum.enterprise
-]);
+  AuditResourceTypeEnum.enterprise,
+  AuditResourceTypeEnum.model,
+  AuditResourceTypeEnum.modelChannel
+] as const;
+
+const CollectionAuditResourceTypeSchema = strictEnum(CollectionAuditResourceTypeValues, {
+  reason: '审计资源持久化写入与集合分支判别强校验，拒绝写入非法集合资源类型'
+});
+
+const GeneralAuditResourceTypeSchema = strictEnum(GeneralAuditResourceTypeValues, {
+  reason: '审计资源持久化写入强校验通用资源类型，拒绝写入非法资源类型'
+});
+
+const AuditCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
+  reason: '审计资源持久化写入强校验集合细类枚举，拒绝写入非法集合类型'
+});
+
+const AuditCollectionTypeReadSchema = optionalFallbackEnum(DatasetCollectionTypeEnum);
+const AuditResourceCurrentTypeReadSchema = optionalFallbackEnum(AuditResourceTypeEnum);
+const GeneralAuditListResourceTypeReadSchema = requiredFallbackEnum(GeneralAuditResourceTypeValues);
 
 const hasAuditResourceIdentity = (item: { id?: string; name?: string }) =>
   Boolean(item.id || item.name?.trim());
@@ -87,7 +141,7 @@ const CollectionAuditResourceBaseSchema = z.strictObject({
     description: '历史父级资源 ID（兼容旧集合记录所属知识库 ID）',
     example: '68ad85a7463006c963799a05'
   }),
-  collectionType: z.enum(DatasetCollectionTypeEnum).optional().meta({
+  collectionType: AuditCollectionTypeWriteSchema.optional().meta({
     description: '操作时的集合类型，用于区分目录跳转和文件图标',
     example: DatasetCollectionTypeEnum.file
   })
@@ -110,7 +164,7 @@ export type CollectionAuditResourceType = Extract<
 export const AuditResourcesSchema = z.array(AuditResourceSchema);
 
 const AuditListCurrentTypeField = {
-  currentType: AuditResourceTypeSchema.optional().catch(undefined).meta({
+  currentType: AuditResourceCurrentTypeReadSchema.meta({
     description: '资源当前实时类型；仅当列表实时补查发现类型已变化时返回，用于构造跳转路由'
   })
 };
@@ -125,17 +179,42 @@ const CollectionAuditListExtraFields = {
   })
 };
 
-/** 列表响应中的资源项：从持久化快照派生并扩展可选实时导航类型，未知导航枚举单独降级省略。 */
+const CollectionAuditListResourceSchema = z.object({
+  type: CollectionAuditResourceTypeSchema.meta({ description: '操作时的集合资源类型快照' }),
+  ...AuditResourceCommonFields,
+  datasetId: ObjectIdSchema.optional().meta({
+    description: '集合所属知识库 ID，用于列表/导出补齐知识库与构造详情页跳转',
+    example: '68ad85a7463006c963799a05'
+  }),
+  parentId: ObjectIdSchema.optional().meta({
+    description: '历史父级资源 ID（兼容旧集合记录所属知识库 ID）',
+    example: '68ad85a7463006c963799a05'
+  }),
+  collectionType: AuditCollectionTypeReadSchema.meta({
+    description: '操作时的集合类型，用于区分目录跳转和文件图标；未知跨版本集合类型降级省略',
+    example: DatasetCollectionTypeEnum.file
+  }),
+  ...CollectionAuditListExtraFields
+});
+
+const GeneralAuditListResourceSchema = z.object({
+  type: GeneralAuditListResourceTypeReadSchema.meta({
+    description: '操作时的关联资源类型快照；未识别的历史或跨版本资源类型回退为 unknown'
+  }),
+  ...AuditResourceCommonFields,
+  ...AuditListCurrentTypeField
+});
+
+/** 列表响应中的资源项：独立读契约（非 strictObject），兼容跨版本新增字段、未知资源类型回退为 unknown，以及未知 currentType/collectionType 单独降级省略。 */
 export const AuditListResourceSchema = z
-  .union([
-    CollectionAuditResourceBaseSchema.extend(CollectionAuditListExtraFields),
-    GeneralAuditResourceBaseSchema.extend(AuditListCurrentTypeField)
-  ])
+  .union([CollectionAuditListResourceSchema, GeneralAuditListResourceSchema])
   .refine(hasAuditResourceIdentity, auditResourceIdentityRefine);
 export type AuditListResourceType = z.infer<typeof AuditListResourceSchema>;
 export const AuditListResourcesSchema = z.array(AuditListResourceSchema);
 
-export const isCollectionAuditResource = <T extends { type: AuditResourceTypeEnum }>(
+export const isCollectionAuditResource = <
+  T extends { type: AuditResourceTypeEnum | UnknownEnumValue }
+>(
   item: T
 ): item is Extract<
   T,
@@ -282,6 +361,8 @@ export const normalizeStoredAuditResource = (raw: unknown): AuditResourceType | 
   const record = raw as Record<string, unknown>;
 
   if (typeof record.type === 'string') {
+    // 读路径单独归一化 collectionType，避免历史或跨版本未知集合细类导致整条集合资源被丢弃。
+    const collectionType = AuditCollectionTypeReadSchema.parse(record.collectionType);
     const candidate = {
       type: record.type,
       ...(toOptionalIdString(record.id) ? { id: toOptionalIdString(record.id) } : {}),
@@ -293,9 +374,7 @@ export const normalizeStoredAuditResource = (raw: unknown): AuditResourceType | 
       ...(toOptionalIdString(record.parentId)
         ? { parentId: toOptionalIdString(record.parentId) }
         : {}),
-      ...(typeof record.collectionType === 'string'
-        ? { collectionType: record.collectionType }
-        : {}),
+      ...(collectionType !== undefined ? { collectionType } : {}),
       ...(typeof record.deleted === 'boolean' ? { deleted: record.deleted } : {})
     };
     const parsed = AuditResourceSchema.safeParse(candidate);
@@ -305,13 +384,7 @@ export const normalizeStoredAuditResource = (raw: unknown): AuditResourceType | 
   // 历史记录：collectionId 优先于 datasetId（集合可能同时携带所属 datasetId）。
   const collectionId = toOptionalIdString(record.collectionId);
   if (collectionId) {
-    const collectionType =
-      typeof record.collectionType === 'string' &&
-      Object.values(DatasetCollectionTypeEnum).includes(
-        record.collectionType as DatasetCollectionTypeEnum
-      )
-        ? (record.collectionType as DatasetCollectionTypeEnum)
-        : undefined;
+    const collectionType = AuditCollectionTypeReadSchema.parse(record.collectionType);
     const datasetId = toOptionalIdString(record.datasetId);
     const parsed = AuditResourceSchema.safeParse({
       type:
@@ -405,7 +478,7 @@ export const normalizeStoredAuditResources = (raw: unknown): AuditResourceType[]
 
 /**
  * 规范化列表展示用的资源数组：先按持久化快照校验，再单独校验可选 `currentType`，
- * 遇到未识别的导航枚举时仅忽略 `currentType` 而保留已验证的快照。
+ * 遇到未识别的导航枚举时仅忽略 `currentType`；遇到未识别的跨版本资源类型时回退为 `unknown` 并保留快照名称与 ID。
  */
 export const normalizeAuditListResources = (raw: unknown): AuditListResourceType[] | undefined => {
   if (!Array.isArray(raw)) return undefined;
@@ -415,12 +488,38 @@ export const normalizeAuditListResources = (raw: unknown): AuditListResourceType
 
   const normalizeItem = (item: unknown): AuditListResourceType | undefined => {
     const stored = normalizeStoredAuditResource(item);
-    if (!stored || !item || typeof item !== 'object') return stored;
+    if (!item || typeof item !== 'object') return stored;
     const record = item as Record<string, unknown>;
-    const parsedCurrentType = AuditResourceTypeSchema.safeParse(record.currentType);
-    const withCurrentType: AuditListResourceType = parsedCurrentType.success
-      ? { ...stored, currentType: parsedCurrentType.data }
-      : stored;
+    const currentType = AuditResourceCurrentTypeReadSchema.parse(record.currentType);
+
+    if (!stored) {
+      if (typeof record.type !== 'string') return undefined;
+      const collectionType = AuditCollectionTypeReadSchema.parse(record.collectionType);
+      const datasetId = toOptionalObjectIdString(record.datasetId);
+      const parentId = toOptionalObjectIdString(record.parentId);
+      const datasetName =
+        typeof record.datasetName === 'string' && record.datasetName.trim()
+          ? record.datasetName.trim()
+          : undefined;
+      const datasetDeleted = record.datasetDeleted === true ? true : undefined;
+      const parsedFallback = AuditListResourceSchema.safeParse({
+        type: record.type,
+        ...(toOptionalIdString(record.id) ? { id: toOptionalIdString(record.id) } : {}),
+        ...(typeof record.name === 'string' && record.name ? { name: record.name } : {}),
+        ...(typeof record.avatar === 'string' && record.avatar ? { avatar: record.avatar } : {}),
+        ...(typeof record.deleted === 'boolean' ? { deleted: record.deleted } : {}),
+        ...(currentType !== undefined ? { currentType } : {}),
+        ...(datasetId ? { datasetId } : {}),
+        ...(parentId ? { parentId } : {}),
+        ...(collectionType !== undefined ? { collectionType } : {}),
+        ...(datasetName ? { datasetName } : {}),
+        ...(datasetDeleted ? { datasetDeleted } : {})
+      });
+      return parsedFallback.success ? parsedFallback.data : undefined;
+    }
+
+    const withCurrentType: AuditListResourceType =
+      currentType !== undefined ? { ...stored, currentType } : stored;
     if (!isCollectionAuditResource(withCurrentType)) return withCurrentType;
     const datasetName =
       typeof record.datasetName === 'string' && record.datasetName.trim()

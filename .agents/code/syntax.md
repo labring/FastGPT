@@ -2,6 +2,8 @@
 
 本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。已由 [eslint.config.mjs](../../eslint.config.mjs)（`pnpm lint:diff`）强制校验的语法与导入边界红线不再在此重复；方案取舍见[工程设计原则与质量把控](./design-principles.md)。
 
+按改动查阅：[模块分层](#模块边界与目录分层) · [契约与兼容](#契约类型与兼容) · [异步、权限与资源清理](#状态闭环与安全边界) · [数据库](#数据库与持久化访问) · [前端](#前端组件规范) · [翻译](#i18n-与翻译规范) · [包导出与类型检查](#typescript-编译性能与-composite-规范)。
+
 ## 模块边界与目录分层
 
 采用 DDD 分层架构与领域仓储边界，跨实例协作遵循依赖倒置：下层不感知上层，同层实例互不引用，所需其他实例能力由上层以函数参数注入。
@@ -253,18 +255,44 @@ export const UpdateConfigSchema = z.object({
 
 ### Zod 枚举变更与历史兼容
 
-- **变更 Zod 枚举默认必须兼容旧数据与旧客户端**：增删改 `z.enum()`、`z.literal()` 或 `z.discriminatedUnion()` 判别结构时，须核对历史库数据、缓存、旧客户端与上下游返回值。
-- **最小范围 `.catch()` 兜底并显式处理**：无法识别的旧值按语义降级为 `undefined`（`.optional().catch(undefined)`）或将 `'unknown'` 纳入枚举用 `.catch('unknown')`（必填非空字符串先校验再 `.pipe()` 兜底）；严禁将未知值映射为有效业务动作，也不得对整个对象/响应兜底掩盖其他错误。业务侧须显式处理兜底分支。
-- **读写分离与有意不兼容注释**：共享 Schema 同时用于读写时，优先在读取边界派生兼容 Schema，不因兼容旧数据放宽新写入约束；仅在 Schema 或校验处明确注释「不兼容旧值」（含原因、影响版本及迁移/拒绝策略）时才允许有意拒绝旧数据。回归验证须同时覆盖合法值、旧/未知值降级及业务兜底分支。
+- **禁止裸写 `z.enum()` 和已废弃的 `z.nativeEnum()`，统一使用 `@fastgpt/global/common/zod/enum` 的语义化原语**（由 ESLint 规则 `fastgpt/no-raw-zod-enum` 门禁校验）：
+  - **`fallbackEnum(Enum, fallback?)`**：读路径 / 持久化 / 响应 / 配置的必有值字符串枚举首选。不传 `fallback` 时默认在 Schema 输出层扩展 `'unknown'` 并 `.catch('unknown')`；仅在无副作用的安全默认值（如 `'auto'`、`'offline'`、`'desc'`）才显式传 `fallback`。禁止用 `.default()` 替代 `.catch()`（`.default()` 仅处理 `undefined`，无法兜底历史非法值）。
+  - **`fallbackNumericEnum(NumEnum, fallback)`**：确需必有数值的数字枚举使用，显式传入安全数字枚举成员；严禁将数字枚举回退为字符串 `'unknown'`。
+  - **`optionalFallbackEnum(Enum)`**：可选/可降级字段（含字符串枚举、数字枚举、查询筛选参数、前端本地缓存），缺失值与无法识别的旧值统一回退为 `undefined`，避免缺失值被虚构为 `'unknown'`；若必有值原语需要可选语义，应在外层再调 `.optional()`（`fallbackEnum(E).optional()`）。
+  - **`requiredFallbackEnum(Enum, fallback?)`**：必填但需兼容未知旧字符串的字段，缺失/`null`/空串/非字符串仍校验失败（保留 OpenAPI `required: true` 与合法 `enum` 列表），仅对非空未知字符串降级。
+  - **`strictEnum(Enum, { reason })`**：仅用于不可静默降级的架构或安全边界——写路径变更/权限/计费入参（配合 `parseApiInput` 返回 400）、`z.discriminatedUnion` 判别键、底层协议强校验、启动期 ENV 强校验，必须填写非空 `reason`。
+- **保持高频核心 TS `enum` 纯净，在读边界派生兜底并在业务入口收窄**：不要为兼容旧值直接向高频核心 TS `enum`（如工作流节点/应用类型等）塞入 `'unknown'` 成员污染内部引擎与字典映射表；通过 `fallbackEnum` 在读边界产出 `E | 'unknown'` 或 `E | undefined`，由 TypeScript 强制业务消费入口先显式处理未知分支，收窄为纯净 `E` 后再传入核心逻辑。
+- **单一可信源、读写分离与业务显式处理**：跨文件复用的业务枚举应在所属域集中定义共享 Read Schema（兜底）与按需 Write Schema（`strictEnum`），不因兼容历史读取放宽写路径约束。业务侧严禁将未知值映射为“确认”“管理员”“放行”等有效业务动作：展示/列表保留同条记录其余可读内容并禁用依赖类型的操作；统计/图表/导出归入未知分组或统一口径过滤；权限/计费/执行引擎一律 fail-closed。
+- **特殊结构兜底位置与回归验证**：`.catch()` 放在最小字段或子结构上，避免单点脏值炸穿整条记录或整页列表；`z.discriminatedUnion` 判别键保持 `strictEnum`，历史不兼容分支在 union 整体或外层数组容错过滤；`z.record(keyEnum, value)` 不直接对键枚举加 `.catch()`（防多未知键覆盖），改用 `z.partialRecord` 并在外层清洗。回归验证须同时覆盖合法值原语义、旧/未知值降级及业务兜底分支。
 
 ```typescript
-// 历史消息中的旧动作允许降级为未识别，不推断用户原本的操作。
-const PersistedActionSchema = z.enum(['confirm', 'revise', 'cancel']).optional().catch(undefined);
+import {
+  fallbackEnum,
+  optionalFallbackEnum,
+  requiredFallbackEnum,
+  strictEnum,
+  UNKNOWN_ENUM_VALUE
+} from '@fastgpt/global/common/zod/enum';
 
-const StoredStatusEnum = z.enum(['active', 'archived', 'unknown']);
-// 历史读取允许缺失或无效状态统一降级；必填输入先校验非空字符串再对枚举兜底。
-const StoredStatusSchema = StoredStatusEnum.catch('unknown');
-const RequiredStoredStatusSchema = z.string().min(1).pipe(StoredStatusSchema);
+// 1. 历史可选动作统一降级为 undefined，保留消息正文但不恢复未知交互动作。
+const PersistedActionSchema = optionalFallbackEnum(['confirm', 'revise', 'cancel']);
+
+// 2. 读路径必有值枚举：保持源 TS enum 纯净，出口派生 `StatusEnum | 'unknown'`，入口显式收窄。
+const StoredStatusReadSchema = fallbackEnum(StatusEnum);
+const status = StoredStatusReadSchema.parse(rawStatus);
+if (status === UNKNOWN_ENUM_VALUE) {
+  renderUnknownStatusBadge();
+} else {
+  handleRecognizedStatus(status);
+}
+
+// 3. 必填但兼容未知旧字符串（OpenAPI 仍保持 required: true 与合法 enum 列表）。
+const RequiredStatusCompatSchema = requiredFallbackEnum(StatusEnum);
+
+// 4. 写路径变更/权限/计费或 discriminatedUnion 判别键：显式声明 strictEnum 拒绝非法值。
+const CreatePlanLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
+  reason: '创建付费套餐写操作入参，拒绝非法等级并由 parseApiInput 返回 400'
+});
 ```
 
 ## 写法惯例
@@ -322,6 +350,7 @@ await cleanupReplacedVectors(oldVectorIds);
 - **出参按调用方权限白名单返回**：子资源、批量结果按各自权限过滤，入口鉴权不覆盖其下全部子资源元数据；匿名分享与公开接口先完成公开裁剪再提取字段，不透出节点内部错误原文、上游响应体或堆栈。
 - **凭据只写不回显，并与目标绑定**：密钥、代理账密保存后，读取接口仅返回是否已配置或掩码；部署方实例级凭据不得注入租户可执行环境（沙箱、插件、用户代码）。已存凭据只对保存时的目标（地址、区域、端点）有效：目标变化时须显式提供新凭据，判断目标是否变化以实际出站地址为准；连通性测试、保存与正式运行共用同一套凭据合并、地址解析与出站策略，测试结果才能代表实际可用。
 - **不可信归档与路径边界**：解析用户上传的压缩包或表格（ZIP、tar、XLSX 等）前校验文件大小、解压后累计字节预算与条目路径归一化；目录边界校验使用规范化相对路径（禁仅用 `startsWith`），读写或删除本地路径前防范符号链接逃逸。
+- **关键操作须考虑审计记录**：新增或修改涉及资源生命周期（创建/删除/覆盖导入）、权限与成员/协作者变更、安全/计费/系统配置变更、关键状态切换或对外发布/下线等关键写操作时，须评估并接入结构化审计日志（按归属作用域分别写入管理员审计或团队审计，同步枚举、展示文案与脱敏边界，严禁写入密钥、Token 等凭据原文）；对非关键操作（如只读查询、诊断探测）或是否需要审计、记录粒度存在不确定性的操作，不得擅自跳过或猜测，须在编码前明确列出并与用户确认。
 
 ### 资源有界与生命周期释放
 

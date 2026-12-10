@@ -10,11 +10,17 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import {
   syncChildrenPermission,
@@ -35,7 +41,7 @@ const logSkillMove = ({
 }: {
   tmbId: string;
   teamId: string;
-  skill: any;
+  skill: Pick<AgentSkillDTO, '_id' | 'name' | 'avatar' | 'type'>;
   targetFolderName: string;
 }) => {
   addAuditLog({
@@ -75,7 +81,7 @@ export const moveSkill = async ({
   }
   let targetFolderName = 'root';
   if (parentId) {
-    const { skill: targetSkill } = await authSkill({
+    const { skill: targetSkill } = await authSkillNode({
       req,
       skillId: parentId,
       per: ManagePermissionVal,
@@ -85,7 +91,7 @@ export const moveSkill = async ({
     targetFolderName = targetSkill.name;
   }
   if (skill.parentId) {
-    await authSkill({
+    await authSkillNode({
       req,
       skillId: String(skill.parentId),
       per: ManagePermissionVal,
@@ -103,25 +109,30 @@ export const moveSkill = async ({
       per: TeamSkillCreatePermissionVal
     });
   }
+  const agentSkillRepo = injectRepo(AgentSkillRepoToken);
   await checkMoveFolderDepth({
     resourceId: skillId,
     targetParentId: parentId,
-    findResource: (id) => MongoAgentSkills.findOne({ _id: id, teamId }, '_id parentId type').lean(),
-    findChildren: (parentId) => MongoAgentSkills.find({ parentId, teamId }, '_id type').lean(),
+    findResource: (id) => agentSkillRepo.findTreeLinkById({ id, teamId, includeDeleted: true }),
+    findChildren: (currentParentId) =>
+      agentSkillRepo.findChildrenLinksByParentIds({
+        teamId,
+        parentIds: [currentParentId],
+        includeDeleted: true
+      }),
     isFolderType: (type) => type === AgentSkillTypeEnum.folder
   });
 
   await mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     // 非继承态，仅改parentId 即可。
     if (!shouldInheritResourcePermission(skill.inheritPermission)) {
-      await MongoAgentSkills.updateOne(
-        { _id: skillId },
-        {
-          parentId,
-          updateTime: new Date()
-        },
-        { session }
-      );
+      await agentSkillRepo.moveById({
+        id: skillId,
+        parentId,
+        updateTime: new Date(),
+        tx
+      });
       return;
     }
 
@@ -155,23 +166,21 @@ export const moveSkill = async ({
       teamId
     });
     await syncChildrenPermission({
-      resource: skill,
+      resource: { ...skill, teamId: skill.teamId! },
       resourceType: PerResourceTypeEnum.agentSkill,
-      resourceModel: MongoAgentSkills,
+      resourceTreeAdapter: agentSkillTreePermissionAdapter,
       folderTypeList: [AgentSkillTypeEnum.folder],
       oldParentCollaborators: oldResourceClbs,
       newParentCollaborators: newResourceClbs,
       session
     });
-    await MongoAgentSkills.updateOne(
-      { _id: skillId },
-      {
-        parentId,
-        inheritPermission: true,
-        updateTime: new Date()
-      },
-      { session }
-    );
+    await agentSkillRepo.moveById({
+      id: skillId,
+      parentId,
+      inheritPermission: true,
+      updateTime: new Date(),
+      tx
+    });
   });
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

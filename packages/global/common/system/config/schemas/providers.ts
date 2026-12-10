@@ -1,5 +1,6 @@
 import z from 'zod';
 import { isValidServiceBaseUrl, stripUrlTrailingSlash } from '../../../string/url';
+import { strictEnum } from '../../../zod/enum';
 import { textWithDefault, urlWithDefault } from './primitives';
 
 export const SOMARK_BASE_URL_GLOBAL = 'https://somark.ai/api/v1';
@@ -42,9 +43,10 @@ const somarkBaseUrlSchema = z
   .default(SOMARK_BASE_URL_GLOBAL);
 
 const DocumentParseProviderConfigSchema = z.strictObject({
-  provider: z
-    .enum(['none', 'customPdf', 'custom', 'somark', 'doc2x', 'textin', 'textln', 'sangfor'])
-    .default('none'),
+  provider: strictEnum(
+    ['none', 'customPdf', 'custom', 'somark', 'doc2x', 'textin', 'textln', 'sangfor'],
+    { reason: '文档解析服务提供商写配置枚举，拒绝管理员保存非法提供商值' }
+  ).default('none'),
   customPdf: z
     .strictObject({
       url: urlWithDefault(),

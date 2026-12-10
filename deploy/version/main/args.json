@@ -1,7 +1,7 @@
 {
   "tags": {
-    "fastgpt": "v4.18.0",
-    "fastgpt-plugin": "v1.3.0",
+    "fastgpt": "v4.18.1",
+    "fastgpt-plugin": "v1.3.1",
     "fastgpt-code-sandbox": "v5.0.2",
     "volume-manager": "v0.5.0",
     "agent-sandbox-image": "v0.5.0",
@@ -35,12 +35,12 @@
       "aiproxy-pg": "docker.m.daocloud.io/library/postgres",
       "mongo": "docker.m.daocloud.io/library/mongo",
       "redis": "registry.cn-hangzhou.aliyuncs.com/fastgpt/redis",
-      "rustfs": "docker.m.daocloud.io/rustfs/rustfs",
+      "rustfs": "ghcr.dockerproxy.net/rustfs/rustfs",
       "pg": "docker.m.daocloud.io/pgvector/pgvector",
       "milvus-etcd": "quay.io/coreos/etcd",
       "milvus-standalone": "milvusdb/milvus",
-      "oceanbase": "oceanbase/oceanbase-ce",
-      "seekdb": "oceanbase/seekdb"
+      "oceanbase": "ghcr.dockerproxy.net/oceanbase/oceanbase-ce",
+      "seekdb": "ghcr.dockerproxy.net/oceanbase/seekdb"
     },
     "global": {
       "fastgpt": "ghcr.io/labring/fastgpt",
@@ -49,19 +49,19 @@
       "volume-manager": "ghcr.io/labring/fastgpt-agent-volume-manager",
       "agent-sandbox-image": "ghcr.io/labring/fastgpt-agent-sandbox",
       "agent-sandbox-proxy": "ghcr.io/labring/fastgpt-agent-sandbox-proxy",
-      "opensandbox-server": "opensandbox/server",
-      "opensandbox-execd": "opensandbox/execd",
-      "opensandbox-egress": "opensandbox/egress",
+      "opensandbox-server": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server",
+      "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
+      "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
       "aiproxy": "ghcr.io/labring/aiproxy",
       "aiproxy-pg": "postgres",
       "mongo": "mongo",
       "redis": "redis",
-      "rustfs": "rustfs/rustfs",
+      "rustfs": "ghcr.io/rustfs/rustfs",
       "pg": "pgvector/pgvector",
       "milvus-etcd": "quay.io/coreos/etcd",
       "milvus-standalone": "milvusdb/milvus",
-      "oceanbase": "oceanbase/oceanbase-ce",
-      "seekdb": "oceanbase/seekdb"
+      "oceanbase": "ghcr.io/oceanbase/oceanbase-ce",
+      "seekdb": "ghcr.io/oceanbase/seekdb"
     }
   },
   "dataDirs": {

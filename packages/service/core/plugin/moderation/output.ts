@@ -9,7 +9,7 @@ import {
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import type {
   CheckContentByPolicyParams,
-  SystemModerationPolicyType
+  SystemModerationPolicyReadType
 } from '@fastgpt/global/core/plugin/moderation/type';
 import type { ChatCompletionMessageToolCall } from '@fastgpt/global/core/ai/llm/type';
 import { checkContentByPolicy, isModerationHookEnabled } from './checker';
@@ -19,7 +19,7 @@ import { getModerationPolicy } from './service';
 export type CheckOutputTextParams = {
   text?: string;
   targetField?: string;
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   context?: CheckContentByPolicyParams['context'];
   signal?: AbortSignal;
 };
@@ -116,7 +116,7 @@ export const checkToolParamsModeration = async ({
   signal
 }: {
   toolCalls?: ChatCompletionMessageToolCall[];
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   context?: CheckContentByPolicyParams['context'];
   signal?: AbortSignal;
 }): Promise<{
@@ -199,7 +199,7 @@ export type StreamModerationBufferOptions = {
   streamInterval?: number;
   isEnabled?: boolean;
   context?: CheckContentByPolicyParams['context'];
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   onApprovedText: (text: string) => void;
   onBlocked?: (reason: string) => void;
   abortController?: AbortController;
@@ -224,7 +224,7 @@ export class StreamModerationBuffer {
   private isBlocked = false;
   private queue: Promise<void> = Promise.resolve();
   private context?: CheckContentByPolicyParams['context'];
-  private policy?: SystemModerationPolicyType;
+  private policy?: SystemModerationPolicyReadType;
   private onApprovedText: (text: string) => void;
   private onBlocked?: (reason: string) => void;
   private abortController?: AbortController;
@@ -406,7 +406,7 @@ export const createStreamModerationBuffer = async ({
   abortController,
   signal
 }: {
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   context?: CheckContentByPolicyParams['context'];
   onApprovedText: (text: string) => void;
   onBlocked?: (reason: string) => void;

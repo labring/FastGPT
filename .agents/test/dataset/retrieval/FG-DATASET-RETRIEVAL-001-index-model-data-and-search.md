@@ -17,7 +17,9 @@ sources:
   - "packages/global/core/dataset/data/constants.ts"
   - "packages/service/core/dataset/model.ts"
   - "packages/service/core/dataset/data/schema.ts"
-  - "packages/service/core/dataset/training/schema.ts"
+  - "packages/service/core/dataset/collection/schema.ts"
+  - "packages/service/core/dataset/training/orchestration.ts"
+  - "packages/service/core/dataset/training/qaService.ts"
   - "packages/service/core/ai/model/catalog/handle.ts"
   - "projects/app/src/pages/api/core/dataset/data/insertData.ts"
   - "projects/app/src/pages/api/core/dataset/data/insertImages.ts"
@@ -52,7 +54,7 @@ baseline: "3eca129944291a82acda9471201dccc5cb2525cf; pro=48ee04dd34d4d5b13e77ed4
 - 复用 INGESTION-001 的隔离 T/A/K/E/E2、状态 S0～S4、响应与清理规范。先在 S0 导入一条含 RUN 的文本 D0 和一张图 P0，完成索引；记录 dataId、collectionId、自定义索引的 `indexes[].dataId`，其中向量 ID 不等于 Mongo 数据 ID。
 - 请求矩阵 Q：insertData=`{collectionId,q:RUN,a:"答案"}`；pushData=`{collectionId,data:[{q:RUN,a:"答案"}]}`；update=`{dataId,q:RUN+"-修改",a:"答案"}`；index/create=`{dataId,type:"custom",text:RUN}`；index/update=`{dataId,indexDataId:原向量ID,type:"custom",text:RUN+"-修改"}`；searchTest=`{datasetId:K,text:RUN,searchMode:"embedding",usingReRank:false}`。insertImages 为真实小图片 multipart，沿用 UI 成功请求的字段结构。
 - 所有请求先在独立副本上验证可成功；图片能力、文件权限、套餐及索引配额保持满足。修改类场景每次恢复相同 D0/P0/索引快照，新增类使用独立集合副本，避免互相改变初态。
-- Mongo 只读查询按 teamId+datasetId+collectionId/dataId 限定，保存 `q/a/indexes/indexStatus/indexErrorMsg` 和 dataset_trainings 中本例任务 ID。真实向量库按原 indexes[].dataId 读取前后记录；若环境没有向量只读能力，相关副作用证据阻塞，不能以 Mongo 不变替代向量未写入。
+- Mongo 只读查询按 teamId+datasetId+collectionId/dataId 限定，保存 `q/a/indexes/indexStatus/indexErrorMsg`，以及 `dataset_collections.training` 与 `dataset_qa_trainings` 中本例训练状态/任务 ID。真实向量库按原 indexes[].dataId 读取前后记录；若环境没有向量只读能力，相关副作用证据阻塞，不能以 Mongo 不变替代向量未写入。
 - 使用可控 embedding 接收端记录请求数；检索成功以结果中包含已知 D0 ID、查询模式和来源归属为准，不逐字比较随机模型输出。写入每秒最多 120 秒等 indexed 或明确 error；搜索与拒绝请求最多 30 秒。
 - 只对模型校验之前完成的审计/限流/鉴权按实际语义记录；不要求所有 usage/pays/日志都完全不变。清理删除本例数据/索引/集合并恢复模型、权限和存储对象。
 - 用户于 2026-11-11 确认：C2 中，编辑弹窗打开后停用索引模型，再点击“更新索引”时，页面顶部错误提示 `Model is disabled: <模型展示名>` 为可接受文案；不限定必须显示“请先配置索引模型”。此处验收的是操作后的错误提示，不是模型选择框的已选状态。

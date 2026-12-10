@@ -1,11 +1,8 @@
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { inputTypeValueTypeMap } from '@fastgpt/global/common/workflow/input';
 import type { PluginToolSecretCollaboratorTargetType } from '@fastgpt/global/core/plugin/secret/type';
-import {
-  hasCombineToolPrefix,
-  normalizeToolSecretPluginId,
-  parseCollaboratorTarget
-} from '@fastgpt/global/core/plugin/secret/utils';
+import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -14,8 +11,28 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { translateApiMessageWithParams } from '../../../common/i18n/request';
 
-export { hasCombineToolPrefix, normalizeToolSecretPluginId };
+/**
+ * 构造面向用户的托管密钥 UserError：
+ * - 无插值参数时将静态 i18n key 传入 displayMessage，由响应出口按请求语言翻译；
+ * - 带插值参数时在请求上下文内预翻译，非 HTTP 上下文下退化为 undefined，保留英文 message。
+ */
+export const createToolSecretUserError = ({
+  message,
+  displayKey,
+  params
+}: {
+  message: string;
+  displayKey: string;
+  params?: Record<string, unknown>;
+}): UserError => {
+  if (!params) {
+    return new UserError(message, displayKey);
+  }
+  const translated = translateApiMessageWithParams({ message: displayKey, params });
+  return new UserError(message, translated !== displayKey ? translated : undefined);
+};
 
 /** 归一化工具来源，默认 system。 */
 export const normalizeToolSecretSource = (source?: string): string => {

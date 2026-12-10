@@ -4,7 +4,11 @@ import {
   EntityIdStringSchema,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
-import { OpenApiTagTypeSchema } from '@fastgpt/global/openapi/support/openapi/tag';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  OPEN_API_TAG_TYPES,
+  OpenApiTagTypeSchema
+} from '@fastgpt/global/openapi/support/openapi/tag';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
@@ -64,7 +68,9 @@ export const CreateOpenApiTagWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   name: NonBlankTagNameWriteSchema,
   normalizedName: NonBlankNormalizedNameWriteSchema,
-  type: OpenApiTagTypeSchema.default('custom'),
+  type: strictEnum(OPEN_API_TAG_TYPES, {
+    reason: '创建 API Key 标签写契约强校验，拒绝写入非法标签类型'
+  }).default('custom'),
   order: z.number().finite().default(DEFAULT_OPEN_API_TAG_ORDER),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional()

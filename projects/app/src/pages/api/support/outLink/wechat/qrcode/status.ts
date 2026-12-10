@@ -23,7 +23,7 @@ async function handler(
     querySchema: WechatQrcodeStatusQuerySchema
   }).query;
 
-  const { tmbId, outLink } = await authOutLinkCrud({
+  const { teamId, tmbId, outLink } = await authOutLinkCrud({
     req,
     authToken: true,
     outLinkId,
@@ -31,7 +31,12 @@ async function handler(
   });
   await assertWechatOutLink(outLink);
 
-  const status = await getWechatQrStatus({ outLink, tmbId, requestedAttemptId: attemptId });
+  const status = await getWechatQrStatus({
+    outLink,
+    teamId,
+    tmbId,
+    requestedAttemptId: attemptId
+  });
   return WechatQrcodeStatusResponseSchema.parse({ status });
 }
 

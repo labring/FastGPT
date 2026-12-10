@@ -10,7 +10,6 @@ import {
   buildTrainingUsageItems,
   type TrainingUsageModelRef
 } from '@fastgpt/service/support/wallet/usage/controller';
-import { UsageCollectionName } from '@fastgpt/service/support/wallet/usage/constants';
 import { trainingMigrationError as errorMessage } from './errors';
 import { getMigrationDb } from './snapshot';
 import { MigrationRecordError, type Scope } from './records';
@@ -38,12 +37,13 @@ type Bill = {
   time: Date;
 };
 
+const USAGE_COLLECTION_NAME = 'usages';
 const USAGE_ITEM_COLLECTION_NAME = 'usage_items';
 
 /** 续跑账单和明细与文档训练状态同事务发布。 */
 export const createMigrationBill = async (bill: Bill, session: ClientSession) => {
   const db = getMigrationDb();
-  const usage = db.collection(UsageCollectionName);
+  const usage = db.collection(USAGE_COLLECTION_NAME);
   if (await usage.findOne({ _id: bill.usageId }, { session })) {
     throw new MigrationRecordError(errorMessage('usageIdConflict'));
   }

@@ -14,7 +14,9 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -99,29 +101,49 @@ describe('getFolderParentPathItems', () => {
 describe('GET /api/core/dataset/paths', () => {
   it('returns a navigable folder breadcrumb and denies an empty inaccessible folder', async () => {
     const { owner, members } = await getFakeUsers(1);
+    const createDatasets = (items: readonly CreateDatasetWriteInput[]) =>
+      Promise.all(items.map((data) => injectRepo(DatasetRepoToken).create({ data })));
     const [rootFolder, childFolder, readableDataset, hiddenFolder, readableFolder] =
-      await MongoDataset.create([
-        { name: 'Root', type: DatasetTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
-        { name: 'Child', type: DatasetTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
+      await createDatasets([
+        {
+          name: 'Root',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
+        {
+          name: 'Child',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
         {
           name: 'Readable Dataset',
           type: DatasetTypeEnum.dataset,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
         },
-        { name: 'Hidden', type: DatasetTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
+        {
+          name: 'Hidden',
+          type: DatasetTypeEnum.folder,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
         {
           name: 'Readable folder',
           type: DatasetTypeEnum.folder,
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
         }
       ]);
-    await MongoDataset.updateOne({ _id: childFolder._id }, { $set: { parentId: rootFolder._id } });
-    await MongoDataset.updateOne(
-      { _id: readableDataset._id },
-      { $set: { parentId: childFolder._id } }
-    );
+    await injectRepo(DatasetRepoToken).moveById({
+      id: childFolder._id,
+      parentId: rootFolder._id
+    });
+    await injectRepo(DatasetRepoToken).moveById({
+      id: readableDataset._id,
+      parentId: childFolder._id
+    });
     await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
@@ -183,18 +205,22 @@ describe('GET /api/core/dataset/paths', () => {
 
   it('returns the containing folder path for a non-folder Dataset source in parent mode', async () => {
     const { owner } = await getFakeUsers(1);
-    const folder = await MongoDataset.create({
-      name: 'Datasets folder',
-      type: DatasetTypeEnum.folder,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId
+    const folder = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Datasets folder',
+        type: DatasetTypeEnum.folder,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
-    const dataset = await MongoDataset.create({
-      name: 'Dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      parentId: folder._id
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        parentId: folder._id
+      }
     });
 
     const response = await Call<

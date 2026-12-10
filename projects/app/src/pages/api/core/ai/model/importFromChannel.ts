@@ -19,8 +19,13 @@ async function handler(
     req,
     bodySchema: ImportFromChannelBodySchema
   });
-  const actor = await authModelScope({ req, channelType: body.channelType });
-  const result = await importFromChannel({ ...body, ...actor });
+  const { userId, teamId, tmbId } = await authModelScope({ req, channelType: body.channelType });
+  const result = await importFromChannel({
+    ...body,
+    teamId,
+    tmbId,
+    audit: { userId, teamId, tmbId }
+  });
 
   return ImportFromChannelResponseSchema.parse(result);
 }

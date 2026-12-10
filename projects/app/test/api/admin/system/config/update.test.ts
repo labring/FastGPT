@@ -420,7 +420,7 @@ describe('instance config update API', () => {
       for (const audit of auditLogs) {
         expect(String(audit.teamId)).toBe(mocks.teamId);
         expect(String(audit.tmbId)).toBe(mocks.tmbId);
-        expect(audit.metadata).toEqual({ name: 'root' });
+        expect(audit.metadata).toEqual({ name: 'root', domains: ['providers'] });
       }
       expect(JSON.stringify(auditLogs)).not.toContain('private-key');
       expect(JSON.stringify(auditLogs)).not.toContain(firstCipher?.secret ?? '');

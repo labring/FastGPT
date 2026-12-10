@@ -2,8 +2,8 @@ import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { type DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import {
   UpdateDatasetBodySchema,
   type UpdateDatasetBody
@@ -16,11 +16,12 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   removeDatasetSyncJobScheduler,
   upsertDatasetSyncJobScheduler
 } from '@fastgpt/service/core/dataset/datasetSync';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import {
   applyApiDatasetSyncAll,
   disableApiDatasetSyncAllInSession
@@ -229,19 +230,19 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     }
   });
 
+  const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (session: ClientSession) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     // 资源范围以 dataset 归属为准：root 可以跨团队，用 header 的 teamId 锁不到目标库。
     const datasetTeamId = String(dataset.teamId);
     // 事务外的 dataset 快照可能已被并发关闭改写：用旧开关决策会跳过物化却提交
     // permissionSync=true。版本自增使并发启停与本事务冲突，driver 重试后在这里读最新状态，
     // 每次重试都重新决策。
-    const lockedDataset = await MongoDataset.findOneAndUpdate(
-      { _id: id, teamId: datasetTeamId },
-      { $inc: { collectionPermissionVersion: 1 } },
-      { session, new: true }
-    )
-      .select('collectionPermissionEnabled type apiDatasetServer')
-      .lean();
+    const lockedDataset = await datasetRepo.lockPermissionUpdateState({
+      datasetId: String(id),
+      teamId: datasetTeamId,
+      tx
+    });
     if (!lockedDataset) throw DatasetErrEnum.unExist;
 
     // 局部 patch 必须在锁后配置上重新合并：事务外快照可能已被并发启停改写，
@@ -322,17 +323,15 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       await delDatasetRelevantData({ datasets: [dataset], session }, { keepSynonyms: true });
     }
 
-    const apiDatasetParams = apiDatasetServerPatch?.updateFields ?? {};
-
-    await MongoDataset.findByIdAndUpdate(
-      id,
-      {
+    await datasetRepo.updateConfigById({
+      id: String(id),
+      data: {
         ...(name && { name }),
         ...(avatar && { avatar }),
         ...(agentModelData && { agentModelId: agentModelData.modelId }),
         ...(vlmModelData && { vlmModelId: vlmModelData.modelId }),
         // 旧名称也必须删除，否则兼容读取或旧版本会重新恢复已清空的视觉配置。
-        ...(clearVlmModel && { $unset: { vlmModelId: '', vlmModel: '' } }),
+        ...(clearVlmModel && { clearVlmModel: true }),
         ...(websiteConfig && { websiteConfig }),
         ...(chunkSettings && { chunkSettings }),
         ...(intro !== undefined && { intro }),
@@ -341,11 +340,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(typeof syncAll === 'boolean' && { syncAll }),
         // 传空对象等价于恢复全部开关默认值(读取层补全),旧文件已固化的解析结果不受影响
         ...(sangforFileParseConfig !== undefined && { sangforFileParseConfig }),
-        ...apiDatasetParams,
+        ...(hasApiDatasetServerUpdate ? { apiDatasetServerPatch: apiDatasetServer } : {}),
         updateTime: new Date()
       },
-      { session }
-    );
+      tx
+    });
 
     // 开启全量同步开关时，与导入路径共用同一状态转换入口，在同一事务内恢复库内全部暂停目录。
     if (syncAll === true) {
@@ -415,7 +414,7 @@ const updateSyncSchedule = async ({
   dataset,
   autoSync
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   autoSync?: boolean;
 }) => {
   if (typeof autoSync !== 'boolean') return;

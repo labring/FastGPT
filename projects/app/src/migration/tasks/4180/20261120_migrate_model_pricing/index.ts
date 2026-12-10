@@ -3,8 +3,8 @@ import { IntSchema } from '@fastgpt/global/common/zod';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
 import { z } from 'zod';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
@@ -41,7 +41,7 @@ type ModelPricingCheckpoint = z.infer<typeof CheckpointSchema>;
  * 4. `validation`：联合校验全库 STT/TTS 计价类型与系统 LLM 阶梯上限。
  */
 export const migrateModelPricing = async (context: SystemMigrationContext) => {
-  const collection = MongoAIModel.collection;
+  const collection = connectionMongo.connection.collection(AIModelCollectionName);
   let checkpoint: ModelPricingCheckpoint = (await context.getCheckpoint(CheckpointSchema)) ?? {};
 
   const initialFailures = await context.getFailedRecords();

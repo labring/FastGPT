@@ -15,6 +15,7 @@ import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isInlineImageDataUri } from '@fastgpt/global/common/file/image/utils';
 import { ChatCompletionToolMessageContentPartSchema } from '@fastgpt/global/core/ai/llm/type';
 import { WorkflowBuilderPreviewInteractiveSchema } from '@fastgpt/global/core/workflow/builder/type';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 
 // 记录用于恢复的工具图片时保留小型内联图片；超过上限的 base64 仍参与当前请求，
 // 但不写入 ChatItem，避免单条 MongoDB 文档超过 16MB。
@@ -201,7 +202,10 @@ export const createAgentLoopCoreAssistantEventCollector = ({
             hideInUI: true
           });
           assistantResponses.push(
-            ...(event.assistantResponses ?? []).map((value) => ({ ...value, displayOnly: true }))
+            ...(event.assistantResponses ?? []).map((value) => {
+              const { interactive: _omitInteractive, ...rest } = value;
+              return { ...rest, displayOnly: true };
+            })
           );
           return;
         }
@@ -223,7 +227,10 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         if (event.assistantResponses?.length)
           childValues.set(
             event.call.id,
-            event.assistantResponses.map((value) => ({ ...value, displayOnly: true }))
+            event.assistantResponses.map((value) => {
+              const { interactive: _omitInteractive, ...rest } = value;
+              return { ...rest, displayOnly: true };
+            })
           );
         for (let index = assistantResponses.length - 1; index >= 0; index--) {
           if (previousChildren.has(assistantResponses[index])) assistantResponses.splice(index, 1);
@@ -245,7 +252,12 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         interactiveCallIds.add(event.call.id);
         group.tools = group.tools?.filter((tool) => tool.id !== event.call.id);
         if (!group.tools?.length) delete group.tools;
-        group.interactive = { ...interactive, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
+        group.interactive = {
+          ...interactive,
+          interruptId: interactive.params.toolCallId,
+          continuationMode: getInteractiveContinuationMode(interactive.type),
+          status: 'pending'
+        };
         group.toolCallIds ??= [event.call.id];
         refreshVisibility(group);
         return;

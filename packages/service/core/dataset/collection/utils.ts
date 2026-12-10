@@ -9,7 +9,7 @@ import { datasetCollectionTagService } from '../tag/service';
 import {
   type CollectionTagLabelType,
   type CollectionTagValueType,
-  type CollectionWithDatasetType,
+  type CollectionWithDatasetEntityType,
   type DatasetCollectionTagType
 } from '@fastgpt/global/core/dataset/type';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -354,7 +354,7 @@ export const collectionTagsToTagLabel = async ({
     .filter((item): item is CollectionTagLabelType => item !== null);
 };
 
-export const syncCollection = async (collection: CollectionWithDatasetType) => {
+export const syncCollection = async (collection: CollectionWithDatasetEntityType) => {
   const dataset = collection.dataset;
 
   if (!collectionCanSync(collection.type)) {

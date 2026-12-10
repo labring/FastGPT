@@ -11,7 +11,7 @@ import type { CollaboratorIdType } from '@fastgpt/global/support/permission/coll
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
-import { transferMemberSkills } from '../../../core/ai/skill/mongo/skillTransfer';
+import { transferMemberSkills } from '../../../core/ai/skill/manage/transfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
 import {
   findCollectionDatasetIds,
@@ -24,7 +24,7 @@ import {
 } from '../../../core/dataset/mongo/datasetTransfer';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
-import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
+import { transferMemberOutLinks } from '../../outLink/service';
 import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';

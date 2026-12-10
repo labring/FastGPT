@@ -1,6 +1,6 @@
 import type { DatasetCiteItemType } from '@fastgpt/global/core/dataset/type';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { pick } from 'lodash-es';
 
 /* ===== 兼容性代码 ===== */
@@ -34,7 +34,7 @@ export const getChatItemValueType = (item: ChatItemValueTypeInput): ChatItemValu
 };
 /* ===== 兼容性代码 ===== */
 
-export type PublicCompletionInteractive = Pick<WorkflowInteractiveResponseType, 'type' | 'params'>;
+export type PublicCompletionInteractive = Pick<ClientInteractiveCard, 'type' | 'params'>;
 
 const publicCompletionValueKeys = [
   'id',
@@ -82,54 +82,13 @@ export const formatCompletionResponseContent = ({
   detail: boolean;
   includeLegacyType: boolean;
 }): CompletionResponseContent => {
-  const MAX_COMPLETION_INTERACTIVE_EXTRACT_DEPTH = 20;
-
-  const getChildInteractiveResponse = (
-    interactive: WorkflowInteractiveResponseType
-  ): WorkflowInteractiveResponseType | undefined => {
-    const childrenResponse = (interactive.params as { childrenResponse?: unknown })
-      .childrenResponse;
-    if (!childrenResponse || typeof childrenResponse !== 'object') return;
-    if (!('type' in childrenResponse) || !('params' in childrenResponse)) return;
-
-    return childrenResponse as WorkflowInteractiveResponseType;
-  };
-
-  /**
-   * workflow 暂停恢复依赖 entryNodeIds、memoryEdges、nodeOutputs 等运行态字段；这些字段会保存到
-   * chat history，外部接口只需要返回当前交互的展示配置。children/loop/tool 包装节点会继续向下取
-   * 真正面向用户的交互节点，并限制最大深度，避免异常循环结构导致死循环。
-   */
+  /** 仅投影公开展示字段 { type, params }，与 OpenAI/v1/v2 非流式响应及已发布 sdk/client 保持线兼容。 */
   const formatPublicCompletionInteractive = (
-    interactive: WorkflowInteractiveResponseType
-  ): PublicCompletionInteractive => {
-    let current = interactive;
-    let depth = 0;
-    const visited = new WeakSet<object>();
-
-    while (depth < MAX_COMPLETION_INTERACTIVE_EXTRACT_DEPTH) {
-      if (visited.has(current)) break;
-      visited.add(current);
-
-      const childrenResponse = getChildInteractiveResponse(current);
-      if (!childrenResponse) break;
-
-      current = childrenResponse;
-      depth++;
-    }
-
-    return {
-      type: current.type,
-      // 未能解开的运行态包装（损坏、循环或超深）不能暴露 toolParams、loopHistory 等内部上下文。
-      params:
-        current.type === 'childrenInteractive' ||
-        current.type === 'toolChildrenInteractive' ||
-        current.type === 'loopInteractive' ||
-        current.type === 'loopRunInteractive'
-          ? ({} as WorkflowInteractiveResponseType['params'])
-          : current.params
-    };
-  };
+    interactive: ClientInteractiveCard
+  ): PublicCompletionInteractive => ({
+    type: interactive.type,
+    params: interactive.params
+  });
 
   /** 只投影公开展示字段；新增恢复元数据默认不出现在非流式 API 响应中。 */
   const publicValues = responseContent.flatMap((item): CompletionDetailValueItem[] => {

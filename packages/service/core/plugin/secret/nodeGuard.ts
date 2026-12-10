@@ -1,13 +1,14 @@
 import type { PluginToolSecretRepository } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
+import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAuthorizedToolSecretMap } from '../../../support/permission/toolSecret/auth';
-import { normalizeToolSecretPluginId, normalizeToolSecretSource } from './utils';
+import { createToolSecretUserError, normalizeToolSecretSource } from './utils';
 
 type TeamSecretBindingTarget = {
   secretId: string;
@@ -62,7 +63,10 @@ const assertNoTeamPluginSystemSecretInNodes = (nodes?: TeamSecretInspectableNode
           node.toolConfig?.systemToolSet?.source ??
           node.source;
         if (isTeamPluginSource(normalizeToolSecretSource(rawSource))) {
-          throw new UserError(TEAM_PLUGIN_SYSTEM_SECRET_ERROR);
+          throw createToolSecretUserError({
+            message: TEAM_PLUGIN_SYSTEM_SECRET_ERROR,
+            displayKey: i18nT('app:tool_secret_error_team_plugin_no_system')
+          });
         }
       }
     }
@@ -96,7 +100,10 @@ const assertNoTeamPluginSystemSecretInNodes = (nodes?: TeamSecretInspectableNode
           (typeof systemToolSet?.source === 'string' ? systemToolSet.source : undefined) ??
           (typeof selectedTool.source === 'string' ? selectedTool.source : undefined);
         if (isTeamPluginSource(normalizeToolSecretSource(rawSource))) {
-          throw new UserError(TEAM_PLUGIN_SYSTEM_SECRET_ERROR);
+          throw createToolSecretUserError({
+            message: TEAM_PLUGIN_SYSTEM_SECRET_ERROR,
+            displayKey: i18nT('app:tool_secret_error_team_plugin_no_system')
+          });
         }
       }
     }
@@ -113,7 +120,10 @@ const assertNoTeamPluginSystemSecretInSelectedTools = (
       isSystemSecretType(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]) &&
       isTeamPluginSource(normalizeToolSecretSource(tool.source))
     ) {
-      throw new UserError(TEAM_PLUGIN_SYSTEM_SECRET_ERROR);
+      throw createToolSecretUserError({
+        message: TEAM_PLUGIN_SYSTEM_SECRET_ERROR,
+        displayKey: i18nT('app:tool_secret_error_team_plugin_no_system')
+      });
     }
   }
 };
@@ -144,11 +154,14 @@ const extractNodeTeamSecretBindings = (
           node.toolConfig?.systemTool?.source ??
           node.toolConfig?.systemToolSet?.source ??
           node.source;
+        const normalizedSource = normalizeToolSecretSource(rawSource);
         bindings.push({
           slotKey: `node:${node.nodeId}`,
           secretId,
-          pluginId: rawToolId ? normalizeToolSecretPluginId(rawToolId) : undefined,
-          source: normalizeToolSecretSource(rawSource),
+          pluginId: rawToolId
+            ? normalizeToolSecretPluginId(rawToolId, normalizedSource)
+            : undefined,
+          source: normalizedSource,
           clear: () => {
             configInput.value = undefined;
           }
@@ -188,7 +201,9 @@ const extractNodeTeamSecretBindings = (
         bindings.push({
           slotKey: `agent:${node.nodeId}:tool:${toolKey}:${normalizedSource}`,
           secretId,
-          pluginId: rawToolId ? normalizeToolSecretPluginId(rawToolId) : undefined,
+          pluginId: rawToolId
+            ? normalizeToolSecretPluginId(rawToolId, normalizedSource)
+            : undefined,
           source: normalizedSource,
           clear: () => {
             delete config[NodeInputKeyEnum.systemInputConfig];
@@ -216,7 +231,10 @@ const assertAuthorizedTeamSecretBindings = async ({
   if (bindings.length === 0) return;
 
   if (bindings.some((binding) => binding.secretId.length === 0)) {
-    throw new UserError('Selected tool secret is missing');
+    throw createToolSecretUserError({
+      message: 'Selected tool secret is missing',
+      displayKey: i18nT('app:tool_secret_error_missing_selected')
+    });
   }
 
   const authorizedMap = await getAuthorizedToolSecretMap({
@@ -229,14 +247,20 @@ const assertAuthorizedTeamSecretBindings = async ({
   for (const binding of bindings) {
     const secret = authorizedMap.get(binding.secretId);
     if (!secret) {
-      throw new UserError('No permission to use the selected tool secret or it does not exist');
+      throw createToolSecretUserError({
+        message: 'No permission to use the selected tool secret or it does not exist',
+        displayKey: i18nT('app:tool_secret_error_no_use_permission')
+      });
     }
     if (
       !binding.pluginId ||
       secret.pluginId !== binding.pluginId ||
       secret.source !== binding.source
     ) {
-      throw new UserError('Selected tool secret does not match this tool');
+      throw createToolSecretUserError({
+        message: 'Selected tool secret does not match this tool',
+        displayKey: i18nT('app:tool_secret_error_tool_mismatch')
+      });
     }
   }
 };
@@ -254,7 +278,8 @@ export const hasTeamSecretBindingInNodes = ({
   source: string;
 }): boolean => {
   const normalizedSecretId = normalizeEntityId(secretId.trim());
-  const normalizedPluginId = normalizeToolSecretPluginId(pluginId);
+  const normalizedPluginId = pluginId.trim();
+  if (!normalizedPluginId) return false;
   const normalizedSource = normalizeToolSecretSource(source);
 
   return extractNodeTeamSecretBindings(nodes).some(
@@ -444,7 +469,7 @@ export const assertSelectedToolsTeamSecretAccess = async ({
       const secretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
       if (secretId === undefined) continue;
       const source = normalizeToolSecretSource(tool.source);
-      const pluginId = normalizeToolSecretPluginId(tool.pluginId);
+      const pluginId = normalizeToolSecretPluginId(tool.pluginId, source);
       map.set(`${source}:${tool.pluginId}`, {
         secretId,
         pluginId,
@@ -488,14 +513,16 @@ export const hasTeamSecretBindingInSelectedTools = ({
   if (!Array.isArray(tools) || tools.length === 0) return false;
 
   const normalizedSecretId = normalizeEntityId(secretId.trim());
-  const normalizedPluginId = normalizeToolSecretPluginId(pluginId);
+  const normalizedPluginId = pluginId.trim();
+  if (!normalizedPluginId) return false;
   const normalizedSource = normalizeToolSecretSource(source);
   return tools.some((tool) => {
     const boundSecretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
     if (boundSecretId !== normalizedSecretId) return false;
+    const toolSource = normalizeToolSecretSource(tool.source);
     return (
-      normalizeToolSecretPluginId(tool.pluginId) === normalizedPluginId &&
-      normalizeToolSecretSource(tool.source) === normalizedSource
+      normalizeToolSecretPluginId(tool.pluginId, toolSource) === normalizedPluginId &&
+      toolSource === normalizedSource
     );
   });
 };

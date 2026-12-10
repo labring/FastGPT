@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   findResourcePermissionDocs,
@@ -15,15 +16,17 @@ import { updateCollectionCollaboratorsWithAuth } from '@fastgpt/service/support/
 const createManagedCollection = async ({ permissionSync }: { permissionSync: boolean }) => {
   const teamId = String(new Types.ObjectId());
   const tmbId = String(new Types.ObjectId());
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'collaborator-guard',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: true,
-    apiDatasetServer: {
-      apiServer: { baseUrl: 'https://example.com' },
-      permissionSync
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'collaborator-guard',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: true,
+      apiDatasetServer: {
+        apiServer: { baseUrl: 'https://example.com' },
+        permissionSync
+      }
     }
   });
   const collection = await MongoDatasetCollection.create({

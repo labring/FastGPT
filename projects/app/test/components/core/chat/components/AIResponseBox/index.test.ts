@@ -2,17 +2,60 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  InteractiveCardStatus
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import AIResponseBox from '@/components/core/chat/components/AIResponseBox';
+import RenderPaymentPauseInteractive from '@/components/core/chat/components/AIResponseBox/RenderPaymentPauseInteractive';
+import RenderUserFormInteractive from '@/components/core/chat/components/AIResponseBox/RenderUserFormInteractive';
+import RenderUserSelectInteractive from '@/components/core/chat/components/AIResponseBox/RenderUserSelectInteractive';
 
-const mockContext = vi.hoisted(() => ({ chatRecords: [] as ChatItemMiniType[] }));
+const mockContext = vi.hoisted(() => ({
+  chatRecords: [] as ChatItemMiniType[],
+  continueInteractive: vi.fn(),
+  lastButtonOnClick: undefined as (() => void) | undefined,
+  lastSelectProps: undefined as
+    | { interactiveParams: any; isDisabled?: boolean; onSelect: (value: string) => void }
+    | undefined,
+  lastFormProps: undefined as
+    | {
+        interactiveParams: any;
+        defaultValues?: Record<string, any>;
+        SubmitButton: (props: {
+          onSubmit: (cb: (data: Record<string, any>) => void) => () => void;
+          isFileUploading: boolean;
+          hasFileError: boolean;
+        }) => React.JSX.Element;
+      }
+    | undefined
+}));
 
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key })
+}));
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children),
-  Flex: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children)
+  Flex: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+  Button: ({
+    children,
+    onClick,
+    isDisabled
+  }: {
+    children?: React.ReactNode;
+    onClick?: () => void;
+    isDisabled?: boolean;
+  }) => {
+    mockContext.lastButtonOnClick = onClick;
+    return React.createElement('button', { onClick, disabled: isDisabled }, children);
+  }
 }));
 vi.mock('use-context-selector', () => ({
+  createContext: (value: unknown) => value,
   useContextSelector: (_context: unknown, selector: (value: object) => unknown) =>
     selector(mockContext)
 }));
@@ -23,10 +66,53 @@ vi.mock('@/components/core/chat/ChatContainer/context/quickReplyContext', () => 
   QuickReplyContext: {}
 }));
 vi.mock('@/components/core/chat/ChatContainer/context/chatInstanceActionsContext', () => ({
-  useChatInstanceActions: () => ({ sendMessage: vi.fn(), fillInput: vi.fn() })
+  useChatInstanceActions: () => ({
+    sendMessage: vi.fn(),
+    fillInput: vi.fn(),
+    continueInteractive: mockContext.continueInteractive
+  })
 }));
-vi.mock('@/components/core/chat/components/AIResponseBox/RenderPaymentPauseInteractive', () => ({
-  default: () => React.createElement('span', null, 'interactive')
+vi.mock('@/components/core/chat/components/AIResponseBox/InteractiveCard', () => ({
+  default: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('section', { 'data-card': 'interactive' }, children)
+}));
+vi.mock('@/components/core/chat/components/Interactive/InteractiveChoiceCollapse', () => ({
+  ChoiceCollapseToggleButton: () => null,
+  SelectedAnswerText: ({ answer }: { answer: string }) =>
+    React.createElement('span', { 'data-selected': answer }, answer),
+  useInteractiveChoiceCollapse: () => ({
+    isOptionsExpanded: true,
+    selectedAnswerPlacement: 'none',
+    shouldShowOptions: true,
+    collapseOptions: vi.fn(),
+    toggleOptionsExpanded: vi.fn()
+  })
+}));
+vi.mock('@/components/core/chat/components/Interactive/InteractiveComponents', () => ({
+  SelectOptionsComponent: (props: any) => {
+    mockContext.lastSelectProps = props;
+    return React.createElement('div', {
+      'data-select-disabled': String(Boolean(props.isDisabled))
+    });
+  },
+  FormInputComponent: (props: any) => {
+    mockContext.lastFormProps = props;
+    return React.createElement(
+      'div',
+      {
+        'data-form-submitted': String(Boolean(props.interactiveParams.submitted)),
+        'data-default-values': JSON.stringify(props.defaultValues)
+      },
+      !props.interactiveParams.submitted
+        ? props.SubmitButton({
+            onSubmit: (cb: (data: Record<string, any>) => void) => () =>
+              cb(props.defaultValues ?? {}),
+            isFileUploading: false,
+            hasFileError: false
+          })
+        : null
+    );
+  }
 }));
 vi.mock('@/components/core/chat/components/AIResponseBox/RenderPlan', () => ({
   default: () => React.createElement('span', null, 'interactive')
@@ -45,12 +131,6 @@ vi.mock('@/components/core/chat/components/AIResponseBox/RenderSkill', () => ({
   default: () => React.createElement('span', null, 'interactive')
 }));
 vi.mock('@/components/core/chat/components/AIResponseBox/RenderTool', () => ({
-  default: () => React.createElement('span', null, 'interactive')
-}));
-vi.mock('@/components/core/chat/components/AIResponseBox/RenderUserFormInteractive', () => ({
-  default: () => React.createElement('span', null, 'interactive')
-}));
-vi.mock('@/components/core/chat/components/AIResponseBox/RenderUserSelectInteractive', () => ({
   default: () => React.createElement('span', null, 'interactive')
 }));
 vi.mock(
@@ -75,7 +155,7 @@ const render = (interactive: unknown) =>
       chatItemDataId: 'ai-1',
       value: {
         text: { content: 'Answer text' },
-        interactive: interactive as WorkflowInteractiveResponseType
+        interactive: interactive as ClientInteractiveCard
       },
       isLastResponseValue: true,
       isLastChild: true,
@@ -85,7 +165,11 @@ const render = (interactive: unknown) =>
 
 describe('AIResponseBox interactive history compatibility', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     mockContext.chatRecords = [];
+    mockContext.lastButtonOnClick = undefined;
+    mockContext.lastSelectProps = undefined;
+    mockContext.lastFormProps = undefined;
   });
 
   it.each([
@@ -96,15 +180,20 @@ describe('AIResponseBox interactive history compatibility', () => {
     { name: 'answered preview', answered: true, expected: false },
     { name: 'superseded preview', superseded: true, expected: false },
     {
-      name: 'tool call ID reused in a newer message',
+      name: 'interruptId reused in a newer message',
       superseded: true,
-      reuseToolCallId: true,
+      reuseInterruptId: true,
       expected: false
     },
+    { name: 'expired preview', status: 'expired' as InteractiveCardStatus, expected: false },
+    { name: 'cancelled preview', status: 'cancelled' as InteractiveCardStatus, expected: false },
     { name: 'streaming preview', isChatting: true, expected: false }
   ])('uses the active interaction for $name', (state) => {
-    const preview: WorkflowInteractiveResponseType = {
+    const preview: Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> = {
       type: 'workflowBuilderPreview',
+      interruptId: 'int-preview-1',
+      continuationMode: 'query',
+      status: state.status ?? 'pending',
       params: {
         toolCallId: 'preview-1',
         arguments: JSON.stringify({
@@ -135,9 +224,10 @@ describe('AIResponseBox interactive history compatibility', () => {
           {
             interactive: {
               ...preview,
+              interruptId: state.reuseInterruptId ? 'int-preview-1' : 'int-preview-2',
               params: {
                 ...preview.params,
-                toolCallId: state.reuseToolCallId ? 'preview-1' : 'preview-2'
+                toolCallId: state.reuseInterruptId ? 'preview-1' : 'preview-2'
               }
             }
           }
@@ -186,43 +276,191 @@ describe('AIResponseBox interactive history compatibility', () => {
         { userSelectOptions: null, inputForm: null }
       ]) {
         if (type === 'paymentPause' && typeof params === 'object' && params !== null) continue;
-        for (const interactive of [
-          { type, params },
-          { type: 'childrenInteractive', params: { childrenResponse: { type, params } } }
-        ]) {
-          const html = render(interactive);
-          expect(html).toContain('Answer text');
-          expect(html).not.toContain('interactive');
-        }
+        const html = render({
+          interruptId: 'int-invalid',
+          continuationMode: 'submit',
+          status: 'pending',
+          type,
+          params
+        });
+        expect(html).toContain('Answer text');
+        expect(html).not.toContain('interactive');
       }
     }
   );
 
-  it.each([undefined, null, 'legacy', {}])(
-    'ignores broken nested leaves: %j',
-    (childrenResponse) => {
+  it('ignores legacy wrapper payloads without breaking answer text', () => {
+    for (const childrenResponse of [undefined, null, 'legacy', {}]) {
       expect(render({ type: 'childrenInteractive', params: { childrenResponse } })).toBe(
         '<span>Answer text</span>'
       );
     }
-  );
+  });
 
-  it.each([
-    { type: 'userSelect', params: { userSelectOptions: [{ key: 'a', value: 'A' }] } },
-    { type: 'userInput', params: { inputForm: [] } },
-    { type: 'paymentPause', params: {} },
+  it.each<{ interactive: ClientInteractiveCard; marker: string }>([
     {
-      type: 'workflowBuilderPreview',
-      params: {
-        toolCallId: 'preview',
-        arguments: JSON.stringify({
-          title: 'Plan',
-          mermaid: 'flowchart LR; A --> B',
-          sections: [{ title: 'Goal', content: 'Build' }]
-        })
-      }
+      interactive: {
+        type: 'userSelect',
+        interruptId: 'int-select-1',
+        continuationMode: 'submit',
+        status: 'pending',
+        params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      },
+      marker: 'data-select-disabled="false"'
+    },
+    {
+      interactive: {
+        type: 'userInput',
+        interruptId: 'int-input-1',
+        continuationMode: 'submit',
+        status: 'pending',
+        params: { description: '', inputForm: [] }
+      },
+      marker: 'data-form-submitted="false"'
+    },
+    {
+      interactive: {
+        type: 'paymentPause',
+        interruptId: 'int-pay-1',
+        continuationMode: 'submit',
+        status: 'pending',
+        params: {}
+      },
+      marker: 'chat:continue_run'
+    },
+    {
+      interactive: {
+        type: 'workflowBuilderPreview',
+        interruptId: 'int-preview-1',
+        continuationMode: 'query',
+        status: 'pending',
+        params: {
+          toolCallId: 'preview',
+          arguments: JSON.stringify({
+            title: 'Plan',
+            mermaid: 'flowchart LR; A --> B',
+            sections: [{ title: 'Goal', content: 'Build' }]
+          })
+        }
+      },
+      marker: 'data-pending='
     }
-  ])('continues rendering valid $type cards', (interactive) => {
-    expect(render(interactive)).toContain('interactive');
+  ])('continues rendering valid $interactive.type cards', ({ interactive, marker }) => {
+    expect(render(interactive)).toContain(marker);
+  });
+
+  it('forwards interruptId, hydrates userInput by sourceNodeId, and locks expired/cancelled renderers', () => {
+    const selectCard: Extract<ClientInteractiveCard, { type: 'userSelect' }> = {
+      type: 'userSelect',
+      interruptId: 'int-select-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      params: { description: 'Pick one', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    };
+    expect(
+      renderToStaticMarkup(
+        React.createElement(RenderUserSelectInteractive, { interactive: selectCard })
+      )
+    ).toContain('data-select-disabled="false"');
+    mockContext.lastSelectProps?.onSelect('A');
+    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
+      text: 'A',
+      interruptId: 'int-select-1'
+    });
+    for (const status of ['expired', 'cancelled'] as const) {
+      mockContext.continueInteractive.mockClear();
+      expect(
+        renderToStaticMarkup(
+          React.createElement(RenderUserSelectInteractive, {
+            interactive: { ...selectCard, status }
+          })
+        )
+      ).toContain('data-select-disabled="true"');
+      mockContext.lastSelectProps?.onSelect('A');
+      expect(mockContext.continueInteractive).not.toHaveBeenCalled();
+    }
+
+    const formCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
+      type: 'userInput',
+      interruptId: 'int-form-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      sourceNodeId: 'form-node-2',
+      params: {
+        description: 'Fill form',
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.input,
+            key: 'name',
+            label: 'Name',
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: false,
+            defaultValue: 'Default'
+          }
+        ]
+      }
+    };
+    mockContext.continueInteractive.mockClear();
+    expect(
+      renderToStaticMarkup(
+        React.createElement(RenderUserFormInteractive, {
+          interactive: formCard,
+          isLastChild: true,
+          responseData: [
+            { nodeId: 'form-node-1', formInputResult: { name: 'Wrong node' } } as any,
+            { nodeId: 'form-node-2', formInputResult: { name: 'Matched node' } } as any
+          ]
+        })
+      )
+    ).toContain('data-form-submitted="false"');
+    expect(mockContext.lastFormProps?.defaultValues).toEqual({ name: 'Matched node' });
+    mockContext.lastFormProps
+      ?.SubmitButton({
+        onSubmit: (cb) => () => cb({ name: 'Alice', extra: 'ignored' }),
+        isFileUploading: false,
+        hasFileError: false
+      })
+      ?.props.onClick();
+    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
+      text: JSON.stringify({ name: 'Alice' }),
+      interruptId: 'int-form-1'
+    });
+    for (const status of ['expired', 'cancelled', 'submitted'] as const) {
+      expect(
+        renderToStaticMarkup(
+          React.createElement(RenderUserFormInteractive, {
+            interactive: { ...formCard, status },
+            isLastChild: true
+          })
+        )
+      ).toContain('data-form-submitted="true"');
+    }
+
+    const payCard: Extract<ClientInteractiveCard, { type: 'paymentPause' }> = {
+      type: 'paymentPause',
+      interruptId: 'int-pay-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      params: { description: 'chat:insufficient_points' }
+    };
+    mockContext.continueInteractive.mockClear();
+    const payHtml = renderToStaticMarkup(
+      React.createElement(RenderPaymentPauseInteractive, { interactive: payCard })
+    );
+    expect(payHtml).toContain('<button');
+    mockContext.lastButtonOnClick?.();
+    expect(mockContext.continueInteractive).toHaveBeenCalledExactlyOnceWith({
+      text: 'Continue',
+      interruptId: 'int-pay-1'
+    });
+    for (const status of ['submitted', 'expired', 'cancelled'] as const) {
+      expect(
+        renderToStaticMarkup(
+          React.createElement(RenderPaymentPauseInteractive, {
+            interactive: { ...payCard, status }
+          })
+        )
+      ).not.toContain('<button');
+    }
   });
 });

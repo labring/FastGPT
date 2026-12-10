@@ -5,8 +5,9 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   insertResourcePermissionDoc,
@@ -23,13 +24,15 @@ describe('collection listV2 permission', () => {
   it('returns owner permission for the team owner on a collection owned by another member', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'team-owner-list-permission',
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'team-owner-list-permission',
+        teamId: String(users.owner.teamId),
+        tmbId: String(member.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'owned-by-member',
@@ -62,16 +65,18 @@ describe('collection listV2 permission', () => {
   it('does not mark the creator as owner under permission sync', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'permission-sync-list',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com' },
-        permissionSync: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'permission-sync-list',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com' },
+          permissionSync: true
+        }
       }
     });
     const collection = await MongoDatasetCollection.create({
@@ -116,13 +121,15 @@ describe('collection listV2 permission', () => {
   it('short-circuits for a root user outside the dataset team', async () => {
     const users = await getFakeUsers(1);
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'root-list-permission',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'root-list-permission',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'no-acl-for-root',
@@ -150,13 +157,15 @@ describe('collection listV2 navigation folders', () => {
   const setup = async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'collection-navigation',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'collection-navigation',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const create = (
       name: string,
@@ -264,12 +273,14 @@ describe('collection listV2 navigation folders', () => {
 describe('collection listV2 sort', () => {
   const createFixture = async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'collection-sort',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'collection-sort',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const createCollection = (name: string, extra: Record<string, unknown> = {}) =>
       MongoDatasetCollection.create({
@@ -514,13 +525,15 @@ describe('collection listV2 sort', () => {
   it('keeps collection permissions consistent with name sorting', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'sort-permission',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'sort-permission',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const create = (name: string) =>
       MongoDatasetCollection.create({
@@ -610,8 +623,8 @@ describe('collection listV2 sort', () => {
 
   it('transparently hides legacy SYSTEM_ROOT sentinel and exposes its children at root in browse and search', async () => {
     const { root, dataset } = await createFixture();
-    await MongoDataset.updateOne(
-      { _id: dataset._id },
+    await connectionMongo.connection.collection('datasets').updateOne(
+      { _id: new Types.ObjectId(dataset._id) },
       {
         $set: {
           type: DatasetTypeEnum.apiDataset,
@@ -678,15 +691,17 @@ describe('collection listV2 sort', () => {
   it('transparently hides legacy SYSTEM_ROOT sentinel under collection-level permissions', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'legacy-root-acl-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      collectionPermissionEnabled: true,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-      },
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'legacy-root-acl-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        collectionPermissionEnabled: true,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
+        },
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId)
+      }
     });
     await insertResourcePermissionDoc({
       teamId: users.owner.teamId,

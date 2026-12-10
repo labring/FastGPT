@@ -35,8 +35,10 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatFileSize } from '@fastgpt/global/common/file/tools';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
+import type { MarketplacePluginTypeRead } from '@fastgpt/global/core/plugin/marketplace/type';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import {
   MarketplaceCommunitySource,
@@ -45,7 +47,6 @@ import {
 import type {
   AdminPluginDetailResponse,
   AdminPluginListItem,
-  AdminPluginType,
   AdminPluginVersionSummary
 } from '@/global/admin/type';
 import { isPlainRecord, parseStringArray } from '@/global/admin/utils';
@@ -57,7 +58,8 @@ import {
   extractChildTools,
   extractLocalizedText,
   formatNumber,
-  getSafeHttpUrl
+  getSafeHttpUrl,
+  isActionableAdminPluginType
 } from './utils';
 
 type PluginDetailDrawerProps = {
@@ -162,7 +164,7 @@ const VersionsTable = ({
 }: {
   pluginId: string;
   pluginName: string;
-  pluginType: AdminPluginType;
+  pluginType: MarketplacePluginTypeRead;
   versions: AdminPluginVersionSummary[];
   selectedVersion: string;
   latestVersion: string;
@@ -266,7 +268,9 @@ const VersionsTable = ({
                       <Button
                         size={'xs'}
                         variant={'whiteDanger'}
-                        onClick={() =>
+                        isDisabled={!isActionableAdminPluginType(pluginType)}
+                        onClick={() => {
+                          if (!isActionableAdminPluginType(pluginType)) return;
                           onRequestDeleteVersion({
                             pluginId,
                             pluginName,
@@ -276,8 +280,8 @@ const VersionsTable = ({
                             etag: ver.etag,
                             totalVersions: versions.length,
                             isLatest
-                          })
-                        }
+                          });
+                        }}
                       >
                         {t('marketplace:admin_delete')}
                       </Button>
@@ -365,7 +369,8 @@ const PluginDetailDrawer = ({
   }, [i18n.language, toolTags]);
 
   const activePluginId = detail?.pluginId ?? summaryItem?.pluginId ?? '';
-  const activeType = detail?.type ?? summaryItem?.type ?? 'tool';
+  const activeType: MarketplacePluginTypeRead =
+    detail?.type ?? summaryItem?.type ?? UNKNOWN_ENUM_VALUE;
   const versions: AdminPluginVersionSummary[] = useMemo(
     () => detail?.versions ?? summaryItem?.versions ?? [],
     [detail?.versions, summaryItem?.versions]
@@ -439,11 +444,21 @@ const PluginDetailDrawer = ({
 
   const safeDownloadUrl = getSafeHttpUrl(manifest?.downloadUrl);
   const canDeleteCurrentVersion = Boolean(
-    activePluginId && activeVersion && activeVersionMeta && !isLoading
+    activePluginId &&
+    activeVersion &&
+    activeVersionMeta &&
+    isActionableAdminPluginType(activeType) &&
+    !isLoading
   );
 
   const handleDeleteCurrentVersion = () => {
-    if (!canDeleteCurrentVersion || !activeVersionMeta) return;
+    if (
+      !canDeleteCurrentVersion ||
+      !activeVersionMeta ||
+      !isActionableAdminPluginType(activeType)
+    ) {
+      return;
+    }
     onRequestDeleteVersion({
       pluginId: activePluginId,
       pluginName: displayName,
@@ -501,12 +516,20 @@ const PluginDetailDrawer = ({
                     </Text>
                   </MyTooltip>
                   <MyTag
-                    colorSchema={activeType === 'moderation' ? 'purple' : 'blue'}
+                    colorSchema={
+                      activeType === 'moderation'
+                        ? 'purple'
+                        : activeType === 'tool'
+                          ? 'blue'
+                          : 'gray'
+                    }
                     type={'borderFill'}
                   >
                     {activeType === 'moderation'
                       ? t('marketplace:tab_moderation')
-                      : t('marketplace:tab_system_tool')}
+                      : activeType === 'tool'
+                        ? t('marketplace:tab_system_tool')
+                        : t('common:UnKnow')}
                   </MyTag>
                   <MyTag
                     colorSchema={activeSource === MarketplaceCommunitySource ? 'green' : 'gray'}

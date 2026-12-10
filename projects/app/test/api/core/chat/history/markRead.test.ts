@@ -6,7 +6,7 @@ import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
   insertResourcePermissionDoc,
@@ -99,7 +99,7 @@ describe('markRead skill permissions', () => {
     owner = await getUser('mark-read-skill-owner');
     member = await getUser('mark-read-skill-member', owner.teamId);
 
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Test Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,

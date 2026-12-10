@@ -1,10 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { MongoChat } from '../../chat/chatSchema';
 import { MongoChatItem } from '../../chat/chatItemSchema';
 import { Types } from '../../../common/mongo';
 import { readFromSecondary } from '../../../common/mongo/utils';
-import { MongoAppVersion } from '../../app/version/schema';
 import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -179,13 +179,12 @@ const queryAppVersionNamesByIds = async (
 ): Promise<Map<string, string | null>> => {
   if (versionIds.length === 0) return new Map();
 
-  const versions = await MongoAppVersion.find(
-    { _id: { $in: versionIds } },
-    { _id: 1, versionName: 1 },
-    readFromSecondary
-  ).lean();
+  const versions = await injectRepo(AppVersionRepoToken).findNamesByIds({
+    ids: versionIds,
+    useReadReplica: true
+  });
 
-  return new Map(versions.map((version) => [String(version._id), version.versionName ?? null]));
+  return new Map(versions.map((version) => [version._id, version.versionName ?? null]));
 };
 
 /** 批量回表查询应用版本名映射。 */

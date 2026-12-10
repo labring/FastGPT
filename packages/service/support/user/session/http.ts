@@ -100,9 +100,8 @@ const parseOptionalOrigin = (value?: string) => {
   }
 };
 
-/** Session Cookie 的 GET / POST 均要求 Web 标记并校验已提供的浏览器来源，独立于旧 GET-only CSRF。 */
-export const assertSessionRequestOrigin = (req: NodeHttpRequest) => {
-  if (isNativeSessionTransport(req)) return;
+/** 严格校验请求来自浏览器同源上下文（不放行原生 Header 通道）。 */
+const assertBrowserOriginHeaders = (req: NodeHttpRequest) => {
   if (
     req.headers[FASTGPT_WEB_REQUEST_HEADER] !== FASTGPT_WEB_REQUEST_VALUE ||
     req.headers['sec-fetch-site'] === 'cross-site'
@@ -121,6 +120,24 @@ export const assertSessionRequestOrigin = (req: NodeHttpRequest) => {
     )
       throw new Error('Origin mismatch');
   } catch {
+    throw new Error(SessionErrEnum.csrfInvalid);
+  }
+};
+
+/** Session Cookie 的 GET / POST 均要求 Web 标记并校验已提供的浏览器来源，独立于旧 GET-only CSRF。 */
+export const assertSessionRequestOrigin = (req: NodeHttpRequest) => {
+  if (isNativeSessionTransport(req)) return;
+  assertBrowserOriginHeaders(req);
+};
+
+/**
+ * 浏览器独占高敏授权接口守卫（如 OAuth 授权确认/设备码批准）：
+ * 拒绝原生 Header 传输并要求凭据仅来自 Cookie 通道，防止 15m Access Token 静默签发新的 30d Refresh Token 会话。
+ */
+export const assertBrowserCookieSessionRequest = (req: NodeHttpRequest) => {
+  assertBrowserOriginHeaders(req);
+  const { channel } = readRequestSessionCredentials(req);
+  if (channel === 'header') {
     throw new Error(SessionErrEnum.csrfInvalid);
   }
 };

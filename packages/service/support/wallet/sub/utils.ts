@@ -1,10 +1,15 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import type {
+  TeamSubscriptionDTO,
+  TeamSubscriptionReadPreference
+} from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import {
   StandardSubLevelEnum,
   SubModeEnum,
   SubTypeEnum,
   standardSubLevelMap
 } from '@fastgpt/global/support/wallet/sub/constants';
-import { MongoTeamSub } from './schema';
 import {
   SubscriptionGrantPointsSchema,
   type TeamStandardSubPlanItemType,
@@ -15,22 +20,49 @@ import {
 } from '@fastgpt/global/support/wallet/sub/type';
 import dayjs from 'dayjs';
 import { type ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { addMonths, addDays } from 'date-fns';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../../common/system/migrationCoverageLog';
-import { serviceEnv } from '../../../env';
 import { getRuntimeStandardPlanConfig } from '@fastgpt/global/support/wallet/sub/utils';
 import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 
 const logger = getLogger(LogCategories.MODULE.WALLET.SUB);
 const teamPointCache = new TeamPointCache({ logger });
+const getTeamSubscriptionRepo = () => injectRepo(TeamSubscriptionRepoToken);
+
+/** 兼容历史 `TeamSubSchemaType` 与 DAL `TeamSubscriptionDTO` 的只读订阅记录形态。 */
+type TeamSubPlanRecord = Omit<
+  TeamSubSchemaType,
+  'startTime' | 'expiredTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
+> & {
+  startTime?: TeamSubSchemaType['startTime'] | null;
+  expiredTime?: TeamSubSchemaType['expiredTime'] | null;
+  currentSubLevel?: TeamSubSchemaType['currentSubLevel'];
+  totalPoints?: TeamSubSchemaType['totalPoints'] | null;
+  surplusPoints?: TeamSubSchemaType['surplusPoints'] | null;
+};
+
+/** 内部标准套餐读模型：如实保留 `startTime` / `expiredTime` 的可空或缺失形态，公开 API 仍由既有响应 Schema 校验。 */
+export type ResolvedTeamPlanStandardType = Omit<
+  TeamPlanStandardType,
+  'startTime' | 'expiredTime'
+> & {
+  startTime?: TeamPlanStandardType['startTime'] | null;
+  expiredTime?: TeamPlanStandardType['expiredTime'] | null;
+};
+
+/** 内部团队套餐状态读模型：与 `TeamPlanStatusType` 字段对齐，仅如实放宽标准套餐日期字段的可空/缺失类型。 */
+export type ResolvedTeamPlanStatusType = Omit<TeamPlanStatusType, `${SubTypeEnum.standard}`> & {
+  [SubTypeEnum.standard]?: ResolvedTeamPlanStandardType;
+};
 
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
-const normalizeUnlimitedValue = (value: number): number | null =>
-  Number.isFinite(value) ? value : null;
+const normalizeUnlimitedValue = (value?: number | null): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 export const getStandardPlansConfig = () => {
   return getSystemInstanceConfig().commercial.subPlans?.standard;
@@ -42,10 +74,13 @@ export const getStandardPlanConfig = (level: `${StandardSubLevelEnum}`) => {
   });
 };
 
-export const sortStandPlans = (plans: TeamSubSchemaType[]) => {
+export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLevel'>>(
+  plans: T[]
+): T[] => {
   return plans.sort(
     (a, b) =>
-      standardSubLevelMap[b.currentSubLevel].weight - standardSubLevelMap[a.currentSubLevel].weight
+      (b.currentSubLevel ? standardSubLevelMap[b.currentSubLevel].weight : 0) -
+      (a.currentSubLevel ? standardSubLevelMap[a.currentSubLevel].weight : 0)
   );
 };
 
@@ -55,9 +90,10 @@ export const sortStandPlans = (plans: TeamSubSchemaType[]) => {
  * 团队级品牌权益由调用方基于全部订阅统一解析，不在单条记录的格式转换中判断。
  */
 export const buildStandardPlan = (
-  standard: TeamSubSchemaType,
+  standard: TeamSubPlanRecord & { currentSubLevel: StandardSubLevelEnum },
   standardConstants: TeamStandardSubPlanItemType
-): Omit<TeamPlanStandardType, 'canHideShareBrand'> => ({
+): Omit<ResolvedTeamPlanStandardType, 'canHideShareBrand'> => ({
+  // 历史标准套餐记录的 startTime / expiredTime 在 Mongo 中可能为 null 或缺失；原样透传不在读路径伪造时间。
   ...standard,
   currentMode: standard.currentMode ?? SubModeEnum.month,
   nextMode: standard.nextMode ?? standard.currentMode ?? SubModeEnum.month,
@@ -98,18 +134,24 @@ export const getPlansCanHideShareBrand = ({
   standardPlans,
   now
 }: {
-  plans: TeamSubSchemaType[];
+  plans: TeamSubPlanRecord[];
   standardPlans?: StandSubPlanLevelMapType;
   now: number;
 }): boolean => {
   const activePlans = plans.filter(
-    (plan) => plan.type === SubTypeEnum.standard && new Date(plan.expiredTime).getTime() > now
+    (plan) =>
+      plan.type === SubTypeEnum.standard &&
+      plan.expiredTime !== null &&
+      plan.expiredTime !== undefined &&
+      new Date(plan.expiredTime).getTime() > now
   );
   const plan = sortStandPlans(activePlans)[0];
   return (
     !!plan &&
-    (plan.canHideShareBrandOverride ?? standardPlans?.[plan.currentSubLevel]?.canHideShareBrand) ===
-      true
+    (plan.canHideShareBrandOverride ??
+      (plan.currentSubLevel
+        ? standardPlans?.[plan.currentSubLevel]?.canHideShareBrand
+        : undefined)) === true
   );
 };
 
@@ -122,6 +164,10 @@ export const initTeamFreePlan = async ({
   isWecomTeam?: boolean;
   session?: ClientSession;
 }) => {
+  const normalizedTeamId = String(teamId);
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const teamSubRepo = getTeamSubscriptionRepo();
+
   const freePoints = SubscriptionGrantPointsSchema.parse(
     isWecomTeam
       ? Math.round(
@@ -131,14 +177,14 @@ export const initTeamFreePlan = async ({
           ?.totalPoints || 100
   );
 
-  const freePlan = await MongoTeamSub.findOne({
-    teamId,
-    type: SubTypeEnum.standard,
-    currentSubLevel: StandardSubLevelEnum.free
+  // 保持与基线一致的非事务预查，仅写入操作复用外部 session。
+  const freePlan = await teamSubRepo.findByTeamAndStandardLevel({
+    teamId: normalizedTeamId,
+    level: StandardSubLevelEnum.free
   });
 
   // Get basic plan config for wecom mode
-  const specialConfig: Record<string, any> | null = (() => {
+  const specialConfig = (() => {
     const config =
       getSystemInstanceConfig().commercial.subPlans?.standard?.[StandardSubLevelEnum.basic];
     if (isWecomTeam && config) {
@@ -154,93 +200,97 @@ export const initTeamFreePlan = async ({
         auditLogStoreDuration: config.auditLogStoreDuration,
         ticketResponseTime: config.ticketResponseTime,
         customDomain: config.customDomain
-      } as TeamSubSchemaType;
+      };
     }
     return null;
   })();
 
   // Reset one month free plan
   if (freePlan) {
-    freePlan.currentMode = SubModeEnum.month;
-    freePlan.nextMode = SubModeEnum.month;
-    freePlan.startTime = new Date();
-    freePlan.expiredTime = addMonths(new Date(), 1);
-
-    freePlan.currentSubLevel = StandardSubLevelEnum.free;
-    freePlan.nextSubLevel = StandardSubLevelEnum.free;
-
-    freePlan.totalPoints = freePoints;
-    freePlan.surplusPoints =
+    const now = new Date();
+    const nextSurplusPoints =
       freePlan.surplusPoints && freePlan.surplusPoints < 0
         ? freePlan.surplusPoints + freePoints
         : freePoints;
+    const resetPatch = {
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      startTime: now,
+      expiredTime: addMonths(now, 1),
 
-    // Apply basic plan config for wecom, but with limited points and dataset size
-    if (specialConfig) {
-      for (const key in specialConfig) {
-        (freePlan as any)[key] = specialConfig[key];
-      }
-    }
+      currentSubLevel: StandardSubLevelEnum.free,
+      nextSubLevel: StandardSubLevelEnum.free,
 
-    return freePlan.save({ session });
+      totalPoints: freePoints,
+      surplusPoints: nextSurplusPoints,
+
+      // Apply basic plan config for wecom, but with limited points and dataset size
+      ...(specialConfig ?? {})
+    };
+
+    await teamSubRepo.updateById({
+      id: freePlan._id,
+      data: resetPatch,
+      tx
+    });
+    return {
+      ...freePlan,
+      ...resetPatch
+    };
   }
 
-  return MongoTeamSub.create(
-    [
-      {
-        teamId,
-        type: SubTypeEnum.standard,
-        currentMode: SubModeEnum.month,
-        nextMode: SubModeEnum.month,
-        startTime: new Date(),
-        expiredTime: isWecomTeam ? addDays(new Date(), 15) : addMonths(new Date(), 1),
+  const now = new Date();
+  const created = await teamSubRepo.create({
+    data: {
+      teamId: normalizedTeamId,
+      type: SubTypeEnum.standard,
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      startTime: now,
+      expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-        currentSubLevel: StandardSubLevelEnum.free,
-        nextSubLevel: StandardSubLevelEnum.free,
+      currentSubLevel: StandardSubLevelEnum.free,
+      nextSubLevel: StandardSubLevelEnum.free,
 
-        totalPoints: freePoints,
-        surplusPoints: freePoints,
-        ...(specialConfig && specialConfig)
-      }
-    ],
-    { session, ordered: true }
-  );
+      totalPoints: freePoints,
+      surplusPoints: freePoints,
+      ...(specialConfig ?? {})
+    },
+    tx
+  });
+  return [created];
 };
 
-type TeamStandPlanReadPreference =
-  | 'primary'
-  | 'primaryPreferred'
-  | 'secondary'
-  | 'secondaryPreferred'
-  | 'nearest';
+type TeamStandPlanReadPreference = TeamSubscriptionReadPreference;
 
 /**
  * 统一解析团队标准套餐记录与生效配置（供 getTeamStandPlan / getTeamPlanStatus / getTeamFileUploadLimits 共用）。
  * 按套餐等级权重取最高优先级记录；仅当标准订阅记录与对应等级配置同时存在时，标准套餐整体生效，
  * 若等级配置已被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
  */
-export const resolveTeamStandardPlan = ({
+export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   plans,
   standardPlans = getStandardPlansConfig(),
   now = Date.now()
 }: {
-  plans: TeamSubSchemaType[];
+  plans: T[];
   standardPlans?: StandSubPlanLevelMapType;
   now?: number;
 }): {
-  teamStandardPlans: TeamSubSchemaType[];
-  standardPlan?: TeamSubSchemaType;
+  teamStandardPlans: T[];
+  standardPlan?: T;
   standardConstants?: TeamStandardSubPlanItemType;
-  resolvedStandard?: TeamPlanStandardType;
+  resolvedStandard?: ResolvedTeamPlanStandardType;
 } => {
   const teamStandardPlans = sortStandPlans(
     plans.filter((plan) => plan.type === SubTypeEnum.standard)
   );
   const standardPlan = teamStandardPlans[0];
-  const standardConstants = standardPlan?.currentSubLevel
+  const standardLevel = standardPlan?.currentSubLevel;
+  const standardConstants = standardLevel
     ? getRuntimeStandardPlanConfig({
         plans: standardPlans,
-        level: standardPlan.currentSubLevel
+        level: standardLevel
       })
     : undefined;
 
@@ -249,9 +299,12 @@ export const resolveTeamStandardPlan = ({
     standardPlan,
     standardConstants,
     resolvedStandard:
-      standardPlan && standardConstants
+      standardPlan && standardLevel && standardConstants
         ? {
-            ...buildStandardPlan(standardPlan, standardConstants),
+            ...buildStandardPlan(
+              { ...standardPlan, currentSubLevel: standardLevel },
+              standardConstants
+            ),
             canHideShareBrand: getPlansCanHideShareBrand({
               plans: teamStandardPlans,
               standardPlans,
@@ -272,16 +325,11 @@ export const getTeamStandPlan = async ({
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
 }) => {
-  const plans = await MongoTeamSub.find(
-    {
-      teamId,
-      type: SubTypeEnum.standard
-    },
-    undefined,
-    {
-      readPreference
-    }
-  ).lean();
+  const plans = await getTeamSubscriptionRepo().listByTeam({
+    teamId: String(teamId),
+    type: SubTypeEnum.standard,
+    readPreference
+  });
   const { resolvedStandard } = resolveTeamStandardPlan({ plans });
 
   return {
@@ -294,14 +342,15 @@ export const getTeamPlanStatus = async ({
   teamId
 }: {
   teamId: string;
-}): Promise<TeamPlanStatusType> => {
+}): Promise<ResolvedTeamPlanStatusType> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
   /* Get all plans and datasetSize */
-  const plans = await MongoTeamSub.find({ teamId }, undefined, {
-    readPreference: 'primary'
-  }).lean();
+  const plans = await getTeamSubscriptionRepo().listByTeam({
+    teamId: String(teamId),
+    useReadReplica: false
+  });
 
   /* Get all standardPlans and active standardPlan */
   const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =

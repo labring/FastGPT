@@ -7,18 +7,19 @@ import type {
   UpdatePluginToolSecretWriteInput
 } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
+import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import { resolveToolInputValues } from '../../app/tool/secretConfig';
 import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
 import {
+  createToolSecretUserError,
   evaluateToolSecretValues,
-  normalizeToolSecretPluginId,
   normalizeToolSecretSource
 } from './utils';
 
@@ -57,7 +58,7 @@ export class PluginToolSecretService {
     tmbId: string;
     sharedSecretIds?: readonly string[];
     source?: string;
-    toolId: string;
+    pluginId: string;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<PluginToolSecretDomainDTO[]> {
@@ -66,7 +67,7 @@ export class PluginToolSecretService {
       tmbId: params.tmbId,
       sharedSecretIds: params.sharedSecretIds,
       source: normalizeToolSecretSource(params.source),
-      pluginId: normalizeToolSecretPluginId(params.toolId),
+      pluginId: params.pluginId.trim(),
       tx: params.tx,
       useReadReplica: params.useReadReplica
     });
@@ -74,16 +75,16 @@ export class PluginToolSecretService {
 
   async create(params: {
     data: Omit<CreatePluginToolSecretWriteInput, 'pluginId' | 'source'> & {
-      toolId: string;
+      pluginId: string;
       source?: string;
     };
     tx?: DbSession;
   }): Promise<PluginToolSecretDomainDTO> {
-    const { toolId, source, ...rest } = params.data;
+    const { pluginId, source, ...rest } = params.data;
     return this.pluginToolSecretRepo.create({
       data: {
         ...rest,
-        pluginId: normalizeToolSecretPluginId(toolId),
+        pluginId: pluginId.trim(),
         source: normalizeToolSecretSource(source)
       },
       tx: params.tx
@@ -115,7 +116,7 @@ export class PluginToolSecretService {
  * - manual：走手工临时密钥与工作流变量引用解析，不收取系统密钥费用；
  * - team：按 (secretId, teamId, source, parentPluginId) 查库并解密，按当前版本 secretSchema 过滤与必填校验，随应用生效；
  * - system：团队自安装插件禁止使用系统密钥；非 debug 来源时校验管理员系统密钥仍有效后返回，并收取系统密钥费用；
- * - 未激活（缺省）：若工具存在必填密钥字段且非 debug 来源则直接报错，防止未激活节点静默回退到系统密钥。
+ * - 历史兼容（缺省 system_input_config）：非 debug、非团队自安装插件若平台系统密钥已配置且满足当前版本必填项，按系统密钥兜底兼容历史节点；否则在存在必填项时直接报错。
  */
 export const resolveSystemToolInputConfig = async ({
   systemInputConfig,
@@ -143,11 +144,17 @@ export const resolveSystemToolInputConfig = async ({
     case SystemToolSecretInputTypeEnum.team: {
       const rawSecretId = systemInputConfig.secretId?.trim();
       if (!rawSecretId) {
-        throw new UserError('Selected tool secret is missing');
+        throw createToolSecretUserError({
+          message: 'Selected tool secret is missing',
+          displayKey: i18nT('app:tool_secret_error_missing_selected')
+        });
       }
       const secretId = normalizeEntityId(rawSecretId);
       if (!isValidEntityId(secretId)) {
-        throw new UserError('Selected tool secret does not exist or has been deleted');
+        throw createToolSecretUserError({
+          message: 'Selected tool secret does not exist or has been deleted',
+          displayKey: i18nT('app:tool_secret_error_not_found')
+        });
       }
 
       const service = secretService ?? new PluginToolSecretService();
@@ -156,10 +163,13 @@ export const resolveSystemToolInputConfig = async ({
         teamId
       });
 
-      const expectedPluginId = normalizeToolSecretPluginId(toolId);
       const expectedSource = normalizeToolSecretSource(runtimeToolSource);
+      const expectedPluginId = normalizeToolSecretPluginId(toolId, expectedSource);
       if (!secret || secret.pluginId !== expectedPluginId || secret.source !== expectedSource) {
-        throw new UserError('Selected tool secret does not exist or has been deleted');
+        throw createToolSecretUserError({
+          message: 'Selected tool secret does not exist or has been deleted',
+          displayKey: i18nT('app:tool_secret_error_not_found')
+        });
       }
 
       const decrypted = decryptSystemToolSecrets(secret.secretsVal);
@@ -169,9 +179,11 @@ export const resolveSystemToolInputConfig = async ({
       });
 
       if (!available) {
-        throw new UserError(
-          `Selected tool secret is missing required fields for this tool version: ${missingRequiredKeys.join(', ')}`
-        );
+        throw createToolSecretUserError({
+          message: `Selected tool secret is missing required fields for this tool version: ${missingRequiredKeys.join(', ')}`,
+          displayKey: i18nT('app:tool_secret_error_selected_missing_fields'),
+          params: { fields: missingRequiredKeys.join(', ') }
+        });
       }
 
       return {
@@ -195,7 +207,10 @@ export const resolveSystemToolInputConfig = async ({
 
     case SystemToolSecretInputTypeEnum.system: {
       if (isTeamPluginSource(runtimeToolSource)) {
-        throw new UserError('Team plugins do not support system secrets');
+        throw createToolSecretUserError({
+          message: 'Team plugins do not support system secrets',
+          displayKey: i18nT('app:tool_secret_error_team_plugin_no_system')
+        });
       }
       if (isDebugToolSource(runtimeToolSource)) {
         return {
@@ -205,16 +220,21 @@ export const resolveSystemToolInputConfig = async ({
       }
       if (inputList && inputList.length > 0) {
         if (!toolSecretsVal) {
-          throw new UserError('System tool secret is not configured or has been reset');
+          throw createToolSecretUserError({
+            message: 'System tool secret is not configured or has been reset',
+            displayKey: i18nT('app:tool_secret_error_system_not_configured')
+          });
         }
         const { available, missingRequiredKeys } = evaluateToolSecretValues({
           decryptedValues: toolSecretsVal,
           inputList
         });
         if (!available) {
-          throw new UserError(
-            `System tool secret is missing required fields: ${missingRequiredKeys.join(', ')}`
-          );
+          throw createToolSecretUserError({
+            message: `System tool secret is missing required fields: ${missingRequiredKeys.join(', ')}`,
+            displayKey: i18nT('app:tool_secret_error_system_missing_fields'),
+            params: { fields: missingRequiredKeys.join(', ') }
+          });
         }
       }
       return {
@@ -230,13 +250,31 @@ export const resolveSystemToolInputConfig = async ({
           useSystemKey: true
         };
       }
-      // 未激活（未配置 system_input_config）且工具存在必填密钥字段时，直接报错而不静默回退到平台系统密钥。
+
+      const teamPlugin = isTeamPluginSource(runtimeToolSource);
+      // 兼容 v4.18.0 升级存量：未显式写入 system_input_config 的已发布节点，若系统密钥已配置且满足当前版本必填项则沿用系统密钥。
+      if (
+        !teamPlugin &&
+        toolSecretsVal &&
+        (!inputList ||
+          inputList.length === 0 ||
+          evaluateToolSecretValues({ decryptedValues: toolSecretsVal, inputList }).available)
+      ) {
+        return {
+          inputConfigParams: toolSecretsVal,
+          useSystemKey: true
+        };
+      }
+
       if (inputList?.some((item) => item.required)) {
-        throw new UserError('Tool secret is not configured');
+        throw createToolSecretUserError({
+          message: 'Tool secret is not configured',
+          displayKey: i18nT('app:tool_secret_error_not_configured')
+        });
       }
       return {
-        inputConfigParams: isTeamPluginSource(runtimeToolSource) ? {} : (toolSecretsVal ?? {}),
-        useSystemKey: !isTeamPluginSource(runtimeToolSource)
+        inputConfigParams: teamPlugin ? {} : (toolSecretsVal ?? {}),
+        useSystemKey: !teamPlugin
       };
     }
   }

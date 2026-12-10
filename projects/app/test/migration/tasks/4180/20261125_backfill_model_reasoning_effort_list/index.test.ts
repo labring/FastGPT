@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import type { AIModelCatalogScope } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelScopeEnum,
@@ -10,14 +13,17 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 import { Types } from '@fastgpt/service/common/mongo';
-import { readModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import {
   flatModelToDocumentData,
   formatDbModelToDocumentData
 } from '@fastgpt/service/core/ai/model/transform';
+import {
+  clearAIModelCollections,
+  findAIModelDocById,
+  getAIModelCollection,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import {
   findSystemMigrationState,
   getSystemMigrationFailedRecordCollection,
@@ -36,6 +42,9 @@ import {
 } from '@/migration/tasks/4180/20261125_backfill_model_reasoning_effort_list';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+
+const readCatalogRevision = (scope: AIModelCatalogScope) =>
+  injectRepo(AIModelCatalogRepoToken).readRevision({ scope });
 
 const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
@@ -170,7 +179,7 @@ const seedModel = async (overrides: Record<string, unknown> = {}) => {
     },
     ...overrides
   };
-  await MongoAIModel.collection.insertOne(raw as any);
+  await insertAIModelRawDoc(raw);
   return raw;
 };
 
@@ -180,8 +189,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     mocks.listModels.mockResolvedValue(pluginPresets);
     mocks.updatedReloadSystemModel.mockResolvedValue(undefined);
     await Promise.all([
-      MongoAIModel.deleteMany({}),
-      MongoAIModelCatalog.deleteMany({}),
+      clearAIModelCollections(),
       getSystemMigrationStateCollection().deleteMany({}),
       getSystemMigrationFailedRecordCollection().deleteMany({})
     ]);
@@ -272,30 +280,30 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       status: SystemMigrationStatusEnum.succeeded
     });
 
-    expect((await MongoAIModel.findById(systemLegacy._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(systemLegacy._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect((await MongoAIModel.findById(teamLegacy._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(teamLegacy._id))?.config).toMatchObject({
       reasoningEffortList: ['low', 'high']
     });
-    expect((await MongoAIModel.findById(manualSubset._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(manualSubset._id))?.config).toMatchObject({
       reasoningEffortList: ['high']
     });
     // 空数组视作未配置，同样由插件预设回填
-    expect((await MongoAIModel.findById(emptyListModel._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(emptyListModel._id))?.config).toMatchObject({
       reasoningEffortList: ['low', 'high']
     });
     expect(
-      ((await MongoAIModel.findById(disabledEffort._id).lean())?.config as any)?.reasoningEffortList
+      (await findAIModelDocById(disabledEffort._id))?.config?.reasoningEffortList
     ).toBeUndefined();
     expect(
-      ((await MongoAIModel.findById(customModel._id).lean())?.config as any)?.reasoningEffortList
+      (await findAIModelDocById(customModel._id))?.config?.reasoningEffortList
     ).toBeUndefined();
 
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })).toBe(
+      1
+    );
     expect(mocks.updatedReloadSystemModel).toHaveBeenCalledTimes(2);
     expect(mocks.invalidateTeamModelCatalog).toHaveBeenCalledWith(String(teamId));
 
@@ -308,10 +316,10 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       presetCount: 2,
       verifiedCount: 4
     });
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })).toBe(
+      1
+    );
     expect(mocks.updatedReloadSystemModel).not.toHaveBeenCalled();
     expect(mocks.invalidateTeamModelCatalog).not.toHaveBeenCalled();
   });
@@ -336,10 +344,8 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     await expect(backfillModelReasoningEffortListMigration(context)).rejects.toThrow(
       'upgrade fastgpt-plugin'
     );
-    expect(
-      ((await MongoAIModel.findById(legacy._id).lean())?.config as any)?.reasoningEffortList
-    ).toBeUndefined();
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect((await findAIModelDocById(legacy._id))?.config?.reasoningEffortList).toBeUndefined();
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
   });
 
   it('aborts in batched precheck before any write or revision bump when valid records coexist with invalid existing arrays or scopes', async () => {
@@ -384,9 +390,9 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
 
     // 预检拦截后不得留下任何局部写入或目录修订号递增
     expect(
-      ((await MongoAIModel.findById(validSystem._id).lean())?.config as any)?.reasoningEffortList
+      (await findAIModelDocById(validSystem._id))?.config?.reasoningEffortList
     ).toBeUndefined();
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
     expect(mocks.updatedReloadSystemModel).not.toHaveBeenCalled();
 
     const reported = first.failures();
@@ -400,15 +406,15 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     // 管理员修复坏数据后重试，预检通过并完成全部回填
     const repairedTeamId = new Types.ObjectId();
     await Promise.all([
-      MongoAIModel.collection.updateOne(
+      getAIModelCollection().updateOne(
         { _id: invalidArrayValue._id },
         { $set: { 'config.reasoningEffortList': ['high'] } }
       ),
-      MongoAIModel.collection.updateOne(
+      getAIModelCollection().updateOne(
         { _id: invalidNonArray._id },
         { $unset: { 'config.reasoningEffortList': '' } }
       ),
-      MongoAIModel.collection.updateOne(
+      getAIModelCollection().updateOne(
         { _id: invalidScope._id },
         { $set: { teamId: repairedTeamId } }
       )
@@ -420,13 +426,13 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       presetCount: 2,
       verifiedCount: 4
     });
-    expect((await MongoAIModel.findById(validSystem._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(validSystem._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect((await MongoAIModel.findById(invalidArrayValue._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(invalidArrayValue._id))?.config).toMatchObject({
       reasoningEffortList: ['high']
     });
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
   });
 
   it('produces identical verifiedCount after crash-before-checkpoint and failed-snapshot replay without double counting', async () => {
@@ -471,12 +477,12 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     await expect(runWithSmallBatch(crashAfterCommit.context)).rejects.toThrow(
       'Crash before saveCheckpoint'
     );
-    expect((await MongoAIModel.findById(m1._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(m1._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
 
     // 接管重放同一批次：CAS 不重复递增修订号；遇到第二批坏记录 m4 时先持久化错误快照再保存断点
     const resumedRun = createContext({
@@ -489,12 +495,12 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       }
     });
     await expect(runWithSmallBatch(resumedRun.context)).rejects.toThrow('could not be backfilled');
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })).toBe(
+      1
+    );
     expect(resumedRun.callOrder).toEqual([
       'saveCheckpoint',
       'reportFailedRecords',
@@ -512,7 +518,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     ]);
 
     // 场景 2：模拟 reportFailedRecords 已写入但游标尚未越过 m4，修复 m4 后重试不会重复计数
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: m4._id },
       { $unset: { 'config.reasoningEffortList': '' } }
     );
@@ -532,18 +538,18 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       verifiedCount: 4
     });
     expect(replayAfterFailureSnapshot.failures()).toEqual([]);
-    expect((await MongoAIModel.findById(m3._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(m3._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect((await MongoAIModel.findById(m4._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(m4._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })
-    ).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })).toBe(
+      2
+    );
   });
 
   it('stops without starting further batches or wiping reported failures when lease is lost', async () => {
@@ -577,9 +583,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     const runWithSmallBatch = createBackfillModelReasoningEffortListMigration(1);
     await expect(runWithSmallBatch(context)).rejects.toThrow('Lease lost');
     expect(failures()).toEqual([existingFailure]);
-    expect(
-      ((await MongoAIModel.findById(m2._id).lean())?.config as any)?.reasoningEffortList
-    ).toBeUndefined();
+    expect((await findAIModelDocById(m2._id))?.config?.reasoningEffortList).toBeUndefined();
     expect(context.saveCheckpoint).not.toHaveBeenCalled();
   });
 
@@ -588,7 +592,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     const lateInserted = await seedModel({ model: 'gemini-2.5-pro' });
 
     const runWithSmallBatch = createBackfillModelReasoningEffortListMigration(1);
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: initialModel._id },
       { $set: { 'config.reasoningEffortList': ['none', 'high'] } }
     );
@@ -623,7 +627,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       presetCount: 2,
       verifiedCount: 2
     });
-    expect((await MongoAIModel.findById(lateInserted._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(lateInserted._id))?.config).toMatchObject({
       reasoningEffortList: ['low', 'high']
     });
   });
@@ -649,9 +653,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       expect((await findSystemMigrationState(registered.id))?.status).toBe(
         SystemMigrationStatusEnum.waiting
       );
-      expect(
-        ((await MongoAIModel.findById(legacy._id).lean())?.config as any)?.reasoningEffortList
-      ).toBeUndefined();
+      expect((await findAIModelDocById(legacy._id))?.config?.reasoningEffortList).toBeUndefined();
 
       // 管理员手动入队后执行成功并持久化确定性结果参数
       await startManualSystemMigration(registered.id, registry);
@@ -670,7 +672,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
           }
         }
       });
-      expect((await MongoAIModel.findById(legacy._id).lean())?.config).toMatchObject({
+      expect((await findAIModelDocById(legacy._id))?.config).toMatchObject({
         reasoningEffortList: ['none', 'high']
       });
     } finally {
@@ -681,12 +683,12 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
   it('still backfills upgraded plugin presets after JSON export/resave or legacy plugin template installation', async () => {
     // 1) 管理员导出 JSON 并原样保存存量模型，不得固化运行期六档默认值
     const legacy = await seedModel({ model: 'glm-5' });
-    const rawFromDb = await MongoAIModel.findById(legacy._id).lean();
-    const exportedDoc = formatDbModelToDocumentData(rawFromDb as Record<string, unknown>);
+    const rawFromDb = await findAIModelDocById(legacy._id);
+    const exportedDoc = formatDbModelToDocumentData(rawFromDb!);
     expect(exportedDoc.type).toBe(ModelTypeEnum.llm);
     if (exportedDoc.type === ModelTypeEnum.llm) {
       expect(exportedDoc.config.reasoningEffortList).toBeUndefined();
-      await MongoAIModel.collection.updateOne(
+      await getAIModelCollection().updateOne(
         { _id: legacy._id },
         { $set: { config: exportedDoc.config } }
       );
@@ -704,10 +706,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
         reasoningEffortList: null
       }
     });
-    const rawNullFromDb = (await MongoAIModel.findById(nullListLegacy._id).lean()) as Record<
-      string,
-      unknown
-    >;
+    const rawNullFromDb = (await findAIModelDocById(nullListLegacy._id))!;
     const exportedNullDoc = formatDbModelToDocumentData(rawNullFromDb);
     expect(exportedNullDoc.type).toBe(ModelTypeEnum.llm);
     if (exportedNullDoc.type === ModelTypeEnum.llm) {
@@ -735,7 +734,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     if (installedFromLegacyPlugin.type === ModelTypeEnum.llm) {
       expect(installedFromLegacyPlugin.config.reasoningEffortList).toBeUndefined();
     }
-    const inserted = await MongoAIModel.collection.insertOne(installedFromLegacyPlugin as any);
+    const inserted = await insertAIModelRawDoc(installedFromLegacyPlugin);
 
     // 4) 升级插件后执行手动回填，三条记录均可准确回填插件预设（而非停留在含 none 的六档）
     mocks.listModels.mockResolvedValue([
@@ -760,13 +759,13 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       presetCount: 3,
       verifiedCount: 3
     });
-    expect((await MongoAIModel.findById(legacy._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(legacy._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect((await MongoAIModel.findById(nullListLegacy._id).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(nullListLegacy._id))?.config).toMatchObject({
       reasoningEffortList: ['low', 'high']
     });
-    expect((await MongoAIModel.findById(inserted.insertedId).lean())?.config).toMatchObject({
+    expect((await findAIModelDocById(inserted._id))?.config).toMatchObject({
       reasoningEffortList: ['low', 'high', 'xhigh']
     });
   });

@@ -40,9 +40,9 @@
       "pg": "registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector",
       "milvus-etcd": "quay.io/coreos/etcd",
       "milvus-standalone": "milvusdb/milvus",
-      "oceanbase": "oceanbase/oceanbase-ce",
-      "seekdb": "oceanbase/seekdb",
-      "rustfs": "docker.m.daocloud.io/rustfs/rustfs"
+      "oceanbase": "ghcr.dockerproxy.net/oceanbase/oceanbase-ce",
+      "seekdb": "ghcr.dockerproxy.net/oceanbase/seekdb",
+      "rustfs": "ghcr.dockerproxy.net/rustfs/rustfs"
     },
     "global": {
       "fastgpt": "ghcr.io/labring/fastgpt",
@@ -52,9 +52,9 @@
       "volume-manager": "ghcr.io/labring/fastgpt-agent-volume-manager",
       "agent-sandbox-image": "ghcr.io/labring/fastgpt-agent-sandbox",
       "agent-sandbox-proxy": "ghcr.io/labring/fastgpt-agent-sandbox-proxy",
-      "opensandbox-server": "opensandbox/server",
-      "opensandbox-execd": "opensandbox/execd",
-      "opensandbox-egress": "opensandbox/egress",
+      "opensandbox-server": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server",
+      "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
+      "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
       "aiproxy": "ghcr.io/labring/aiproxy",
       "aiproxy-pg": "pgvector/pgvector",
       "mongo": "mongo",
@@ -62,9 +62,9 @@
       "pg": "pgvector/pgvector",
       "milvus-etcd": "quay.io/coreos/etcd",
       "milvus-standalone": "milvusdb/milvus",
-      "oceanbase": "oceanbase/oceanbase-ce",
-      "seekdb": "oceanbase/seekdb",
-      "rustfs": "rustfs/rustfs"
+      "oceanbase": "ghcr.io/oceanbase/oceanbase-ce",
+      "seekdb": "ghcr.io/oceanbase/seekdb",
+      "rustfs": "ghcr.io/rustfs/rustfs"
     }
   },
   "dataDirs": {

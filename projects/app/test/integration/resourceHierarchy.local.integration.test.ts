@@ -5,12 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import type {} from '../../../../test/globalSetup';
-import {
-  connectionMongo,
-  connectionLogMongo,
-  type Model,
-  Types
-} from '@fastgpt/service/common/mongo';
+import { connectionMongo, connectionLogMongo, Types } from '@fastgpt/service/common/mongo';
 import { connectMongo } from '@fastgpt/service/common/mongo/init';
 import { configureRedisRuntime, closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -38,9 +33,11 @@ import skillFolderCreate from '@/pages/api/core/ai/skill/folder/create';
 import skillUpdate from '@/pages/api/core/ai/skill/update';
 import skillPath from '@/pages/api/core/ai/skill/folder/path';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { AGENT_SKILL_COLLECTION_NAME, updateOneAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import {
   countResourcePermissionDocs,
   findResourcePermissionDocs
@@ -237,7 +234,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       });
       expect(created.code, created.message).toBe(200);
       datasetId = created.data;
-      await MongoDataset.updateOne({ _id: datasetId }, { collectionPermissionEnabled: true });
+      await injectRepo(DatasetRepoToken).setCollectionPermissionEnabled({
+        datasetId,
+        enabled: true
+      });
     });
 
     afterAll(async () => {
@@ -269,7 +269,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
 
     type Family = {
       label: string;
-      model: Model<any>;
+      collectionName: string;
       resourceType: PerResourceTypeEnum;
       folderType: string;
       leafType: string;
@@ -281,10 +281,12 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       proKey: string;
       path?: string;
     };
+    const getFamilyCollection = (family: Family) =>
+      connectionMongo.connection.collection(family.collectionName);
     const families: Family[] = [
       {
         label: 'app',
-        model: MongoApp,
+        collectionName: MongoApp.collection.name,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'folder',
         leafType: 'simple',
@@ -298,7 +300,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'tool',
-        model: MongoApp,
+        collectionName: MongoApp.collection.name,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'toolFolder',
         leafType: 'plugin',
@@ -312,7 +314,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'dataset',
-        model: MongoDataset,
+        collectionName: 'datasets',
         resourceType: PerResourceTypeEnum.dataset,
         folderType: 'folder',
         leafType: 'dataset',
@@ -325,7 +327,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'collection',
-        model: MongoDatasetCollection,
+        collectionName: MongoDatasetCollection.collection.name,
         resourceType: PerResourceTypeEnum.collection,
         folderType: 'folder',
         leafType: 'virtual',
@@ -339,7 +341,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'skill',
-        model: MongoAgentSkills,
+        collectionName: AGENT_SKILL_COLLECTION_NAME,
         resourceType: PerResourceTypeEnum.agentSkill,
         folderType: 'folder',
         leafType: 'skill',
@@ -386,18 +388,23 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       });
       // App/Dataset 专用目录接口成功不返回 ID，按本次唯一名称检查持久化结果。
       if (response.code === 200 && response.data === null) {
-        response.data = String((await family.model.collection.findOne({ name: createdName }))?._id);
+        response.data = String(
+          (await getFamilyCollection(family).findOne({ name: createdName }))?._id
+        );
       }
       // Skill 创建只负责入队；层级移动夹具显式设为 ready，不验证异步生成 worker。
       if (response.code === 200 && family.label === 'skill' && !folder) {
-        await MongoAgentSkills.updateOne({ _id: response.data }, { creationStatus: 'ready' });
+        await updateOneAgentSkillDoc({
+          filter: { _id: response.data },
+          update: { creationStatus: 'ready' }
+        });
       }
       return response;
     };
 
     /** 从底层集合读取已提交结果，不复用被测 API 的返回值作为持久化证明。 */
     const readDoc = (family: Family, id: string) =>
-      family.model.collection.findOne({ _id: new Types.ObjectId(id) });
+      getFamilyCollection(family).findOne({ _id: new Types.ObjectId(id) });
 
     const idOf = (response: Envelope) => {
       expect(response.code, response.message).toBe(200);
@@ -438,10 +445,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       parentId: string | null;
       extra?: Record<string, unknown>;
     }) => {
-      const doc = await family.model.collection.findOne({ _id: new Types.ObjectId(sourceId) });
+      const doc = await getFamilyCollection(family).findOne({ _id: new Types.ObjectId(sourceId) });
       if (!doc) throw new Error('Missing fixture');
       const _id = new Types.ObjectId();
-      await family.model.collection.insertOne({
+      await getFamilyCollection(family).insertOne({
         ...doc,
         _id,
         name: name(),
@@ -517,7 +524,9 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
         it('allows four folder levels and a leaf at level four; rejects dedicated and generic level five', async () => {
           const ids = await chain({ family, depth: 4 });
           idOf(await create({ family, parentId: ids[3] }));
-          const count = await family.model.countDocuments({ teamId: owner.teamId });
+          const count = await getFamilyCollection(family).countDocuments({
+            teamId: new Types.ObjectId(owner.teamId)
+          });
           rejected(
             await create({ family, folder: true, parentId: ids[3] }),
             CommonErrEnum.folderDepthLimit
@@ -527,7 +536,11 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
               await create({ family, folder: true, parentId: ids[3], generic: true }),
               CommonErrEnum.folderDepthLimit
             );
-          expect(await family.model.countDocuments({ teamId: owner.teamId })).toBe(count);
+          expect(
+            await getFamilyCollection(family).countDocuments({
+              teamId: new Types.ObjectId(owner.teamId)
+            })
+          ).toBe(count);
         });
 
         it('validates whole moved subtree depth and persists accepted moves', async () => {
@@ -586,7 +599,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           });
           const cycleA = await clone({ family, sourceId: folder, parentId: null });
           const cycleB = await clone({ family, sourceId: folder, parentId: cycleA });
-          await family.model.updateOne({ _id: cycleA }, { parentId: cycleB });
+          await getFamilyCollection(family).updateOne(
+            { _id: new Types.ObjectId(cycleA) },
+            { $set: { parentId: new Types.ObjectId(cycleB) } }
+          );
           const foreignAncestor = await clone({
             family,
             sourceId: folder,
@@ -598,10 +614,16 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           });
           const escaped = await clone({ family, sourceId: folder, parentId: foreignAncestor });
           for (const parentId of [wrong, missing, cycleA, escaped]) {
-            const count = await family.model.countDocuments({ teamId: owner.teamId });
+            const count = await getFamilyCollection(family).countDocuments({
+              teamId: new Types.ObjectId(owner.teamId)
+            });
             rejected(await create({ family, parentId }));
             rejected(await move({ family, id: folder, parentId }));
-            expect(await family.model.countDocuments({ teamId: owner.teamId })).toBe(count);
+            expect(
+              await getFamilyCollection(family).countDocuments({
+                teamId: new Types.ObjectId(owner.teamId)
+              })
+            ).toBe(count);
           }
           expect((await readDoc(family, folder))?.parentId).toBeFalsy();
         });
@@ -617,7 +639,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           rejected(await create({ family, parentId: root, actor: reader }));
           expect((await share({ family, id: independent, includeReader: false })).code).toBe(200);
           // 独立态边界通过真实 Mongo 修改构造；协作者更新仍走生产 Pro HTTP。
-          await family.model.updateOne({ _id: independent }, { inheritPermission: false });
+          await getFamilyCollection(family).updateOne(
+            { _id: new Types.ObjectId(independent) },
+            { $set: { inheritPermission: false } }
+          );
           if (family.label === 'collection') {
             const datasetRead = await share({ family: families[2], id: datasetId });
             expect(datasetRead.code, datasetRead.message).toBe(200);
@@ -656,7 +681,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           const child = idOf(await create({ family, folder: true, parentId: source }));
           const leaf = idOf(await create({ family, parentId: child }));
           const independent = idOf(await create({ family, folder: true, parentId: child }));
-          await family.model.updateOne({ _id: independent }, { inheritPermission: false });
+          await getFamilyCollection(family).updateOne(
+            { _id: new Types.ObjectId(independent) },
+            { $set: { inheritPermission: false } }
+          );
           const ownAclBefore = await findResourcePermissionDocs(
             {
               resourceType: family.resourceType,
@@ -723,7 +751,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
 
         it('bounds cyclic reads and prevents foreign-team direct access', async () => {
           const ids = await chain({ family, depth: 2 });
-          await family.model.updateOne({ _id: ids[0] }, { parentId: ids[1] });
+          await getFamilyCollection(family).updateOne(
+            { _id: new Types.ObjectId(ids[0]) },
+            { $set: { parentId: new Types.ObjectId(ids[1]) } }
+          );
           const result = await read({ family, id: ids[1] });
           expect(result.code, result.message).toBe(200);
           if (family.path) {
@@ -800,9 +831,9 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           ).toEqual({ successApiFileIds: [apiFileId], failedApiFileIds: [] });
           parentId = _id;
         }
-        const dataset = await MongoDataset.findById(datasetId).lean();
+        const dataset = await injectRepo(DatasetRepoToken).findById({ id: datasetId });
         const result = await createApiFileCollectionsBatch({
-          dataset: dataset!,
+          dataset: DatasetSchema.parse(dataset),
           files: [
             { name: name(), apiFileId: 'external-file-at-twenty', parentId: String(parentId) }
           ],

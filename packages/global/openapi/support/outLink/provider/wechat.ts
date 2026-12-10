@@ -2,6 +2,7 @@ import z from 'zod';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
+import { requiredFallbackEnum } from '../../../../common/zod/enum';
 
 const WechatOutLinkIdSchema = ObjectIdSchema.meta({
   description: '微信发布渠道 ID'
@@ -46,22 +47,23 @@ export const WechatQrcodeStatusQuerySchema = z.object({
 });
 export type WechatQrcodeStatusQueryType = z.infer<typeof WechatQrcodeStatusQuerySchema>;
 
+/** 微信登录二维码状态读契约：要求显式非空状态字符串，兼容上游 iLink 新增未来状态回退为 `'unknown'`，拒绝缺失/空串静默伪造成 `'unknown'`。 */
+export const WechatQrcodeStatusReadSchema = requiredFallbackEnum([
+  'wait',
+  'scaned',
+  'confirmed',
+  'expired',
+  'scaned_but_redirect',
+  'need_verifycode',
+  'verify_code_blocked',
+  'binded_redirect'
+]);
+
 export const WechatQrcodeStatusResponseSchema = z.object({
-  status: z
-    .enum([
-      'wait',
-      'scaned',
-      'confirmed',
-      'expired',
-      'scaned_but_redirect',
-      'need_verifycode',
-      'verify_code_blocked',
-      'binded_redirect'
-    ])
-    .meta({
-      example: 'wait',
-      description: '二维码登录状态'
-    })
+  status: WechatQrcodeStatusReadSchema.meta({
+    example: 'wait',
+    description: '二维码登录状态'
+  })
 });
 export type WechatQrcodeStatusResponseType = z.infer<typeof WechatQrcodeStatusResponseSchema>;
 

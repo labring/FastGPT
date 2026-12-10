@@ -483,7 +483,7 @@ describe('getSystemToolSecretToolId and getAgentToolSource', () => {
       getSystemToolSecretToolId({
         id: 'fallback-id',
         toolConfig: {
-          systemToolSet: { toolId: 'systemTool-github', source: 'system', toolList: [] }
+          systemToolSet: { toolId: 'systemTool-github', source: 'system' }
         }
       })
     ).toBe('systemTool-github');
@@ -511,7 +511,7 @@ describe('getSystemToolSecretToolId and getAgentToolSource', () => {
     expect(
       getAgentToolSource({
         toolConfig: {
-          systemToolSet: { toolId: 'systemTool-set', source: 'teamId:set', toolList: [] }
+          systemToolSet: { toolId: 'systemTool-set', source: 'teamId:set' }
         }
       })
     ).toBe('teamId:set');

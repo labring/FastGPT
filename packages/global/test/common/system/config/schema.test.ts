@@ -1016,6 +1016,23 @@ describe('unvalidated instance config reads and strict saves', () => {
     });
   });
 
+  it('rejects invalid enum overrides on strict save while retaining them on lenient reads', () => {
+    const cases = [
+      { domain: 'auth' as const, overrides: { teamMode: 'legacy_mode' } },
+      { domain: 'storage' as const, overrides: { downloadMode: 'legacy_mode' } },
+      {
+        domain: 'providers' as const,
+        overrides: { documentParse: { provider: 'legacy_provider' } }
+      }
+    ];
+    for (const { domain, overrides } of cases) {
+      expect(() => parseDomainOverrides({ domain, overrides })).toThrow(ZodError);
+      expect(
+        resolveDomainEffectiveConfig({ domain, overrides, options: { strict: false } })
+      ).toMatchObject(overrides);
+    }
+  });
+
   it('constrains performance.tracking.retentionHours strictly to 1..1000', () => {
     expect(
       resolveDomainEffectiveConfig({

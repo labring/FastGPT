@@ -197,7 +197,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: docker.m.daocloud.io/rustfs/rustfs:1.0.4
+    image: ghcr.dockerproxy.net/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:

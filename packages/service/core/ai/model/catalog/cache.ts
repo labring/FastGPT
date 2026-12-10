@@ -1,10 +1,12 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { delay, withTimeout } from '@fastgpt/global/common/system/utils';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { SimpleLRUCache } from '../../../../common/cache/simpleLru';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { formatDbModelToRuntimeModel } from '../runtime';
-import { readModelCatalogRevision, readModelCatalogSnapshot } from './entity';
+import { readModelCatalogSnapshot } from './entity';
 import { createModelHandle, type ModelHandle } from './handle';
 
 const teamHandles = new SimpleLRUCache<
@@ -39,7 +41,9 @@ export const getScopedTeamModelHandle = async ({
 
   const load = async () => {
     const context = { scope: ModelScopeEnum.team, teamId } as const;
-    const requiredRevision = await readModelCatalogRevision(context);
+    const requiredRevision = await injectRepo(AIModelCatalogRepoToken).readRevision({
+      scope: context
+    });
     const cached = teamHandles.get(teamId);
     if (
       cached &&

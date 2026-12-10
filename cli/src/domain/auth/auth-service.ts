@@ -13,7 +13,7 @@ import type { SecretStore } from '../../infra/secrets/types';
 import type { CaptchaPreviewer } from '../../infra/ui/captcha-preview';
 import type { Prompter } from '../../infra/ui/prompter';
 import { assertValidProfileName } from '../../shared/crypto';
-import { CliArgumentError } from '../../shared/errors';
+import { CliArgumentError, CliError } from '../../shared/errors';
 import { maskSecret } from '../../shared/redact';
 import type { CliResult, GlobalCliOptions } from '../../shared/types';
 import {
@@ -23,9 +23,32 @@ import {
   resolveServerAssetUrl
 } from '../../shared/url';
 import { resolveEffectiveAuth, type ResolvedAuthContext } from './auth-resolver';
-import { buildProfileFromProbe, upsertProfileInConfig } from './profile-mapper';
+import { buildProfileFromProbe, buildProfilePatchFromProbe } from './profile-mapper';
 import { runWhoamiProbeChain, type WhoamiProbeHandler } from './probe/probe-chain';
-import type { LoginInputOptions, LoginMethod, LoginStrategy } from './strategies/login-strategy';
+import type {
+  LoginInputOptions,
+  LoginMethod,
+  LoginStrategy,
+  OpenExternalUrlFn
+} from './strategies/login-strategy';
+
+const NON_OAUTH_LOGIN_METHOD_OPTIONS = [
+  {
+    value: 'password' as const,
+    label: 'Username & Password',
+    hint: 'Full management access (supports 2FA)'
+  },
+  {
+    value: 'apiKey' as const,
+    label: 'API Key',
+    hint: 'Recommended for CI / Agent automation'
+  },
+  {
+    value: 'token' as const,
+    label: 'Session Token',
+    hint: 'Paste browser token (SSO fallback)'
+  }
+];
 
 export type AuthService = {
   login: (params: {
@@ -36,6 +59,7 @@ export type AuthService = {
     global: GlobalCliOptions;
     local?: boolean;
     purge?: boolean;
+    all?: boolean;
   }) => Promise<CliResult>;
   whoami: (params: {
     global: GlobalCliOptions;
@@ -62,7 +86,9 @@ export function createAuthService({
   env,
   prompter,
   readStdin,
-  captchaPreviewer
+  captchaPreviewer,
+  openExternalUrl,
+  stderr
 }: {
   configRepo: ConfigRepository;
   secretStore: SecretStore;
@@ -73,6 +99,8 @@ export function createAuthService({
   prompter: Prompter;
   readStdin: () => Promise<string>;
   captchaPreviewer?: CaptchaPreviewer;
+  openExternalUrl?: OpenExternalUrlFn;
+  stderr?: (value: string) => void;
 }): AuthService {
   const strategyMap = new Map<LoginMethod, LoginStrategy>(
     loginStrategies.map((strategy) => [strategy.method, strategy])
@@ -116,6 +144,7 @@ export function createAuthService({
   };
 
   async function resolveLoginMethod(input: LoginInputOptions, selectedCount: number) {
+    if (Boolean(input.oauth) || Boolean(input.device)) return 'oauth' as const;
     if (Boolean(input.apiKeyFlag) || input.apiKeyStdin) return 'apiKey' as const;
     if (Boolean(input.tokenFlag) || input.tokenStdin) return 'token' as const;
     if (Boolean(input.username) || input.passwordStdin) return 'password' as const;
@@ -124,35 +153,40 @@ export function createAuthService({
       throw new CliArgumentError(
         'Non-interactive login requires explicit credentials.',
         undefined,
-        'Use --api-key-stdin, --token-stdin, or --username <user> --password-stdin.'
+        'Use --device, --api-key-stdin, --token-stdin, or --username <user> --password-stdin.'
       );
     }
 
+    const hasOAuth = strategyMap.has('oauth');
     return prompter.select<LoginMethod>({
       message: 'Select authentication method',
-      initialValue: 'password',
+      initialValue: hasOAuth ? 'oauth' : 'password',
       options: [
-        {
-          value: 'password',
-          label: 'Username & Password',
-          hint: 'Full management access (supports 2FA)'
-        },
-        { value: 'apiKey', label: 'API Key', hint: 'Recommended for CI / Agent automation' },
-        { value: 'token', label: 'Session Token', hint: 'Paste browser token (SSO fallback)' }
+        ...(hasOAuth
+          ? [
+              {
+                value: 'oauth' as const,
+                label: 'Browser OAuth (Recommended)',
+                hint: 'Supports SSO, 2FA, WeChat/WeCom & Password; auto Device Code on SSH'
+              }
+            ]
+          : []),
+        ...NON_OAUTH_LOGIN_METHOD_OPTIONS
       ]
     });
   }
 
   return {
     login: async ({ global, input }) => {
+      const hasOAuth = Boolean(input.oauth) || Boolean(input.device);
       const hasApiKey = Boolean(input.apiKeyFlag) || Boolean(input.apiKeyStdin);
       const hasToken = Boolean(input.tokenFlag) || Boolean(input.tokenStdin);
       const hasPassword = Boolean(input.username) || Boolean(input.passwordStdin);
-      const selectedModeCount = [hasApiKey, hasToken, hasPassword].filter(Boolean).length;
+      const selectedModeCount = [hasOAuth, hasApiKey, hasToken, hasPassword].filter(Boolean).length;
 
       if (selectedModeCount > 1) {
         throw new CliArgumentError(
-          'Cannot combine API Key, Session Token, and Password login flags in one call.'
+          'Cannot combine OAuth, API Key, Session Token, and Password login flags in one call.'
         );
       }
       if (input.apiKeyFlag && input.apiKeyStdin) {
@@ -232,13 +266,49 @@ export function createAuthService({
         throw new CliArgumentError(`No login strategy registered for method "${method}".`);
       }
 
-      const auth = await strategy.authenticate({
+      const authCtx = {
         input,
         client,
         prompter,
         readStdin,
-        captchaPreviewer
-      });
+        captchaPreviewer,
+        allowInsecureHttp,
+        env,
+        openExternalUrl,
+        stderr
+      };
+
+      const auth = await (async () => {
+        try {
+          return await strategy.authenticate(authCtx);
+        } catch (error) {
+          // 交互模式探测到老版本 FastGPT 服务端不支持 OAuth 时，平滑引导切换其他登录方式。
+          if (
+            method === 'oauth' &&
+            !hasOAuth &&
+            prompter.isInteractive &&
+            error instanceof CliError &&
+            error.code === 'SERVER_CLI_UNSUPPORTED' &&
+            error.details?.reason === 'oauth_unsupported'
+          ) {
+            prompter.note(
+              'This FastGPT server does not support OAuth login yet. Choose another sign-in method below.',
+              'OAuth Not Supported'
+            );
+            const fallbackMethod = await prompter.select<Exclude<LoginMethod, 'oauth'>>({
+              message: 'Select fallback authentication method',
+              initialValue: 'password',
+              options: [...NON_OAUTH_LOGIN_METHOD_OPTIONS]
+            });
+            const fallbackStrategy = strategyMap.get(fallbackMethod);
+            if (!fallbackStrategy) {
+              throw error;
+            }
+            return fallbackStrategy.authenticate(authCtx);
+          }
+          throw error;
+        }
+      })();
 
       const probe = await runWhoamiProbeChain({
         handlers: probeHandlers,
@@ -246,7 +316,7 @@ export function createAuthService({
         auth
       });
 
-      const { backend, nextProfile, nextConfig } = await withCredentialLock({
+      const { backend, nextProfile, currentProfile } = await withCredentialLock({
         configDir: configRepo.getConfigDir(),
         fn: async (assertValid) => {
           const latest = (await configRepo.read()).config;
@@ -263,15 +333,18 @@ export function createAuthService({
             probe,
             storageMode: backend
           });
-          const nextConfig = upsertProfileInConfig({
-            config: latest,
+          const setAsCurrent = input.noSwitch !== true;
+          assertValid();
+          await configRepo.replaceProfile({
             profileName,
             profile: nextProfile,
-            setAsCurrent: input.noSwitch !== true
+            setAsCurrent
           });
-          assertValid();
-          await configRepo.write(nextConfig);
-          return { backend, nextProfile, nextConfig };
+          return {
+            backend,
+            nextProfile,
+            currentProfile: setAsCurrent ? profileName : latest.currentProfile
+          };
         }
       });
 
@@ -280,7 +353,7 @@ export function createAuthService({
         message: `Authenticated profile "${profileName}" (${auth.authType}${nextProfile.apiKeyType ? `:${nextProfile.apiKeyType}` : ''}).`,
         data: {
           profile: profileName,
-          currentProfile: nextConfig.currentProfile,
+          currentProfile,
           baseUrl: nextProfile.baseUrl,
           authType: nextProfile.authType,
           ...(nextProfile.apiKeyType ? { apiKeyType: nextProfile.apiKeyType } : {}),
@@ -299,8 +372,12 @@ export function createAuthService({
       };
     },
 
-    logout: async ({ global, local, purge }) =>
-      withCredentialLock({
+    logout: async ({ global, local, purge, all }) => {
+      if (all && local) {
+        throw new CliArgumentError('Cannot combine --all and --local.');
+      }
+      const scope = all ? ('all' as const) : ('current' as const);
+      return withCredentialLock({
         configDir: configRepo.getConfigDir(),
         fn: async (assertValid) => {
           const { config, warnings } = await configRepo.read();
@@ -324,6 +401,7 @@ export function createAuthService({
                 await client.request({
                   method: 'POST',
                   path: '/support/user/account/session/logout',
+                  body: { scope },
                   ...(auth.refreshToken
                     ? { headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken } }
                     : {}),
@@ -346,34 +424,19 @@ export function createAuthService({
           await secretStore.deleteSecret(profileName);
 
           if (profile) {
-            const nextConfig = (() => {
-              if (purge) {
-                const remaining = { ...config.profiles };
-                delete remaining[profileName];
-                const fallbackCurrent =
-                  config.currentProfile === profileName
-                    ? (Object.keys(remaining)[0] ?? DEFAULT_PROFILE_NAME)
-                    : config.currentProfile;
-                return {
-                  ...config,
-                  currentProfile: fallbackCurrent,
-                  profiles: remaining
-                };
-              }
-              return {
-                ...config,
-                profiles: {
-                  ...config.profiles,
-                  [profileName]: {
-                    baseUrl: profile.baseUrl,
-                    ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
-                    updatedAt: Date.now()
-                  }
-                }
-              };
-            })();
             assertValid();
-            await configRepo.write(nextConfig);
+            if (purge) {
+              await configRepo.deleteProfile({ profileName });
+            } else {
+              await configRepo.replaceProfile({
+                profileName,
+                profile: {
+                  baseUrl: profile.baseUrl,
+                  ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
+                  updatedAt: Date.now()
+                }
+              });
+            }
           }
 
           return {
@@ -383,13 +446,15 @@ export function createAuthService({
               : `Profile "${profileName}" has no stored credentials.`,
             data: {
               profile: profileName,
+              scope,
               purged: Boolean(purge && profile),
               serverRevoked
             },
             warnings: nextWarnings
           };
         }
-      }),
+      });
+    },
 
     whoami: async ({ global, resolved, noCacheUpdate }) => {
       const credential = resolved.credential!;
@@ -430,28 +495,15 @@ export function createAuthService({
             // 普通刷新可更新 Token 摘要；切团队 / 新登录后的旧探测结果不能覆盖缓存。
             if (!isSameSessionContext(credential.secret, current.secret)) return;
             const lifecycle = 'session' in current ? current.session : undefined;
-            const storageMode = profile.storageMode ?? (await secretStore.getBackendName());
-            const refreshed = buildProfileFromProbe({
-              existing: profile,
-              baseUrl: profile.baseUrl,
-              allowInsecureHttp: resolved.allowInsecureHttp,
-              secret: current.secret,
-              probe,
-              storageMode
-            });
             assertValid();
-            await configRepo.write(
-              upsertProfileInConfig({
-                config,
-                profileName: resolved.profileName,
-                profile: {
-                  ...refreshed,
-                  ...(lifecycle ? { sessionExpiresAt: lifecycle.refreshExpiresAt } : {}),
-                  refreshRetryAt: profile.refreshRetryAt
-                },
-                setAsCurrent: false
+            await configRepo.patchProfile({
+              profileName: resolved.profileName,
+              patch: buildProfilePatchFromProbe({
+                secret: current.secret,
+                probe,
+                sessionExpiresAt: lifecycle?.refreshExpiresAt
               })
-            );
+            });
           }
         });
       }
@@ -628,32 +680,26 @@ export function createAuthService({
           session: pair.session
         };
 
-        let clearedConfig: Awaited<ReturnType<ConfigRepository['read']>>['config'] | undefined;
         let storageMode = resolved.profile?.storageMode;
         if (initialAuth.source === 'profile') {
-          const { config } = await configRepo.read();
-          const profile = config.profiles[resolved.profileName];
           assertValid();
           const saved = await secretStore.setSecret(
             resolved.profileName,
             encodeSessionCredential(nextAuth)
           );
           storageMode = saved.backend;
-          clearedConfig = upsertProfileInConfig({
-            config,
+          assertValid();
+          await configRepo.patchProfile({
             profileName: resolved.profileName,
-            profile: {
-              ...profile,
+            patch: {
               team: undefined,
               maskedSecret: maskSecret(nextAuth.secret),
               sessionExpiresAt: nextAuth.session.refreshExpiresAt,
               refreshRetryAt: undefined,
+              storageMode,
               updatedAt: Date.now()
-            },
-            setAsCurrent: false
+            }
           });
-          assertValid();
-          await configRepo.write(clearedConfig);
         }
 
         const probe = await runWhoamiProbeChain({
@@ -662,24 +708,16 @@ export function createAuthService({
           auth: nextAuth
         });
 
-        if (initialAuth.source === 'profile' && clearedConfig && storageMode) {
-          const profile = clearedConfig.profiles[resolved.profileName];
+        if (initialAuth.source === 'profile') {
           assertValid();
-          await configRepo.write(
-            upsertProfileInConfig({
-              config: clearedConfig,
-              profileName: resolved.profileName,
-              profile: buildProfileFromProbe({
-                existing: profile,
-                baseUrl: profile.baseUrl,
-                allowInsecureHttp: resolved.allowInsecureHttp,
-                secret: nextAuth.secret,
-                probe,
-                storageMode
-              }),
-              setAsCurrent: false
+          await configRepo.patchProfile({
+            profileName: resolved.profileName,
+            patch: buildProfilePatchFromProbe({
+              secret: nextAuth.secret,
+              probe,
+              sessionExpiresAt: nextAuth.session.refreshExpiresAt
             })
-          );
+          });
         }
 
         return {

@@ -47,11 +47,19 @@ vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mockGetCollectionWithDataset
 }));
 
-vi.mock('@fastgpt/service/core/dataset/schema', () => ({
-  MongoDataset: {
-    findOne: mockFindDataset
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      findById: mockFindDataset
+    }
+  });
+});
 
 vi.mock('@fastgpt/service/support/user/team/controller', () => ({
   getTmbInfoByTmbId: mockGetTmbInfoByTmbId
@@ -95,9 +103,7 @@ const datasetId = '507f1f77bcf86cd799439011';
 const collectionId = '507f1f77bcf86cd799439012';
 
 const mockDatasetQuery = (dataset: Record<string, unknown>) => {
-  mockFindDataset.mockReturnValue({
-    lean: vi.fn().mockResolvedValue(dataset)
-  });
+  mockFindDataset.mockResolvedValue(dataset);
 };
 
 afterEach(() => {
@@ -160,9 +166,7 @@ describe('authDatasetCollection', () => {
   });
 
   it('rejects with unExist when dataset does not exist or is soft deleted', async () => {
-    mockFindDataset.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    });
+    mockFindDataset.mockResolvedValue(null);
 
     await expect(
       authDatasetByTmbId({
@@ -171,7 +175,7 @@ describe('authDatasetCollection', () => {
         per: ReadPermissionVal
       })
     ).rejects.toBe(DatasetErrEnum.unExist);
-    expect(mockFindDataset).toHaveBeenCalledWith({ _id: datasetId, deleteTime: null });
+    expect(mockFindDataset).toHaveBeenCalledWith({ id: datasetId, activeOnly: true });
   });
 
   it('falls back to the parent ACL for an inherited dataset', async () => {
@@ -279,7 +283,7 @@ describe('authDatasetCollection', () => {
       per: ReadPermissionVal,
       tmbInfo: pending
     });
-    expect(mockFindDataset).toHaveBeenCalledExactlyOnceWith({ _id: datasetId, deleteTime: null });
+    expect(mockFindDataset).toHaveBeenCalledExactlyOnceWith({ id: datasetId, activeOnly: true });
     expect(mockGetTmbInfoByTmbId).not.toHaveBeenCalled();
     expect(mockGetTmbPermission).not.toHaveBeenCalled();
 

@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { WecomAppSchema, WecomWebSocketAppSchema } from '@fastgpt/global/support/outLink/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
+import { PushOutLinkBrandTrackBodySchema } from '@fastgpt/global/openapi/common/other/api';
+import {
+  OutLinkCreateBodySchema,
+  OutLinkListQuerySchema,
+  OutLinkListResponseSchema
+} from '@fastgpt/global/openapi/support/outLink/api';
+import { WechatQrcodeStatusResponseSchema } from '@fastgpt/global/openapi/support/outLink/provider/wechat';
+import { OutLinkBrandTrackEventSchema } from '@fastgpt/global/support/outLink/branding';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import {
+  PublishChannelQuerySchema,
+  PublishChannelReadSchema,
+  PublishChannelWriteSchema,
+  WechatAppSchema,
+  WechatConnectionErrorReadSchema,
+  WechatConnectionErrorSchema,
+  WecomAppSchema,
+  WecomWebSocketAppSchema
+} from '@fastgpt/global/support/outLink/type';
 
 const config = { botId: 'bot-1', secret: 'bot-secret', revision: 1 };
 
@@ -66,5 +86,142 @@ describe('WecomAppSchema compatibility', () => {
     expect(WecomAppSchema.parse(webhook)).toEqual(webhook);
     expect(WecomAppSchema.safeParse(config).success).toBe(false);
     expect(WecomWebSocketAppSchema.safeParse(webhook).success).toBe(false);
+  });
+});
+
+describe('WechatAppSchema and connection error read/write separation', () => {
+  it('defaults missing status to offline while degrading explicit unknown status to unknown', () => {
+    expect(WechatAppSchema.parse({}).status).toBe('offline');
+    expect(WechatAppSchema.parse({ status: undefined }).status).toBe('offline');
+    expect(WechatAppSchema.parse({ status: 'online', token: 'tok' }).status).toBe('online');
+    expect(WechatAppSchema.parse({ status: 'error', token: 'tok' }).status).toBe('error');
+    expect(WechatAppSchema.parse({ status: 'reconnecting', token: 'tok' })).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      token: 'tok'
+    });
+    expect(WechatAppSchema.parse({ status: null, token: 'tok' }).status).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('keeps strict write validation for WechatConnectionErrorSchema and optional fallback on read', () => {
+    expect(WechatConnectionErrorSchema.parse('private_address')).toBe('private_address');
+    expect(WechatConnectionErrorSchema.safeParse('future_error').success).toBe(false);
+
+    expect(WechatConnectionErrorReadSchema.parse('request_failed')).toBe('request_failed');
+    expect(WechatConnectionErrorReadSchema.parse(undefined)).toBeUndefined();
+    expect(WechatConnectionErrorReadSchema.parse('future_error')).toBeUndefined();
+  });
+
+  it('degrades explicit unknown upstream WeChat QR login statuses to unknown while rejecting missing or empty status', () => {
+    expect(WechatQrcodeStatusResponseSchema.parse({ status: 'scaned' })).toEqual({
+      status: 'scaned'
+    });
+    expect(WechatQrcodeStatusResponseSchema.parse({ status: 'future_wechat_status' })).toEqual({
+      status: UNKNOWN_ENUM_VALUE
+    });
+    for (const invalid of [{}, { status: undefined }, { status: '' }, { status: null }]) {
+      expect(WechatQrcodeStatusResponseSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+});
+
+describe('OutLink PublishChannel and branding enum boundaries', () => {
+  const objectId = '68ad85a7463006c963799a05';
+  const baseListItem = {
+    _id: objectId,
+    shareId: 'share-id',
+    teamId: objectId,
+    tmbId: objectId,
+    appId: objectId,
+    name: 'channel'
+  };
+
+  it('enforces strict write channels and fallback query/read channels', () => {
+    expect(PublishChannelWriteSchema.safeParse(PublishChannelEnum.share).success).toBe(true);
+    expect(PublishChannelWriteSchema.safeParse('future_channel').success).toBe(false);
+
+    expect(PublishChannelReadSchema.parse(PublishChannelEnum.feishu)).toBe(
+      PublishChannelEnum.feishu
+    );
+    expect(PublishChannelReadSchema.parse('future_channel')).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(PublishChannelQuerySchema.safeParse(undefined).success).toBe(false);
+    expect(PublishChannelQuerySchema.safeParse('').success).toBe(false);
+    expect(PublishChannelQuerySchema.parse(PublishChannelEnum.wechat)).toBe(
+      PublishChannelEnum.wechat
+    );
+    expect(PublishChannelQuerySchema.parse('future_channel')).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(
+      OutLinkListQuerySchema.safeParse({ appId: objectId, type: 'future_channel' })
+    ).toMatchObject({
+      success: true,
+      data: { appId: objectId, type: UNKNOWN_ENUM_VALUE }
+    });
+    expect(OutLinkListQuerySchema.safeParse({ appId: objectId }).success).toBe(false);
+  });
+
+  it('handles unknown channel types and unknown WeChat fields in OutLinkListResponseSchema', () => {
+    const parsed = OutLinkListResponseSchema.parse([
+      {
+        ...baseListItem,
+        type: PublishChannelEnum.wechat,
+        app: {
+          status: 'reconnecting',
+          isBound: true,
+          errorReason: 'future_error'
+        }
+      },
+      {
+        ...baseListItem,
+        type: 'future_channel',
+        app: { customFlag: true }
+      }
+    ]);
+
+    expect(parsed[0]).toMatchObject({
+      type: PublishChannelEnum.wechat,
+      app: { status: UNKNOWN_ENUM_VALUE, isBound: true, errorReason: undefined }
+    });
+    expect(parsed[1]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      name: 'channel',
+      app: { customFlag: true }
+    });
+  });
+
+  it('keeps strict channel and branding track write discriminators', () => {
+    expect(
+      OutLinkCreateBodySchema.safeParse({
+        appId: objectId,
+        name: 'bad channel',
+        type: 'future_channel'
+      }).success
+    ).toBe(false);
+    expect(
+      OutLinkCreateBodySchema.safeParse({
+        appId: objectId,
+        name: 'wecom ws',
+        type: PublishChannelEnum.wecomWebsocket
+      }).success
+    ).toBe(false);
+
+    expect(OutLinkBrandTrackEventSchema.parse(TrackEnum.shareBrandExposure)).toBe(
+      TrackEnum.shareBrandExposure
+    );
+    expect(OutLinkBrandTrackEventSchema.safeParse('unknown_track').success).toBe(false);
+    expect(
+      PushOutLinkBrandTrackBodySchema.safeParse({
+        authType: 'outLink',
+        event: TrackEnum.shareBrandClick,
+        outLinkAuthData: { shareId: 'share-id', outLinkUid: 'uid-1' }
+      }).success
+    ).toBe(true);
+    expect(
+      PushOutLinkBrandTrackBodySchema.safeParse({
+        authType: 'outLink',
+        event: 'unknown_track',
+        outLinkAuthData: { shareId: 'share-id', outLinkUid: 'uid-1' }
+      }).success
+    ).toBe(false);
   });
 });

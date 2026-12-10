@@ -7,6 +7,7 @@ import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
 import { AuditEventEnum, type TeamAuditEvent } from '@fastgpt/global/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import {
   AuditResourceTypeEnum,
   isCollectionAuditResource,
@@ -16,13 +17,14 @@ import {
 } from '@fastgpt/global/support/user/audit/type';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { auditLogMap } from './constants';
+import { formatSharedModelAuditSummary } from './modelAuditPresenter';
 import { processAuditMetadata } from './processors';
 
 export type AuditTranslator = (key: any, options?: Record<string, any>) => string;
 
 export type PresentedAuditResource = {
   key: string;
-  type?: AuditResourceTypeEnum;
+  type?: AuditResourceTypeEnum | UnknownEnumValue;
   name: string;
   avatar?: string;
   href?: string;
@@ -37,7 +39,9 @@ const DELETE_TARGET_EVENTS = new Set<string>([
   AuditEventEnum.DELETE_COLLECTION,
   AuditEventEnum.DELETE_SKILL,
   AuditEventEnum.DELETE_DEPARTMENT,
-  AuditEventEnum.DELETE_GROUP
+  AuditEventEnum.DELETE_GROUP,
+  AuditEventEnum.DELETE_MODEL,
+  AuditEventEnum.DELETE_MODEL_CHANNEL
 ]);
 
 const APP_EVENTS = new Set<string>([
@@ -136,9 +140,24 @@ const asNonEmptyString = (value: unknown): string | undefined => {
   return trimmed ? trimmed : undefined;
 };
 
-/** 解析资源头像或内置图标；优先按当前实时类型选取默认图标，无头像概念的实体返回 undefined。 */
+/**
+ * 解析资源图标与站内路由所依据的有效实体类型：
+ * 未知快照类型（`'unknown'`）禁止借由 `currentType` 复用已知实体图标或生成跳转链接；
+ * 已知快照类型优先按实时 `currentType` 展示与导航，缺失时回退快照类型。
+ */
+const resolveDisplayResourceType = (
+  resource: AuditListResourceType
+): AuditResourceTypeEnum | undefined => {
+  if (resource.type === UNKNOWN_ENUM_VALUE) return undefined;
+  return resource.currentType ?? resource.type;
+};
+
+/** 解析资源头像或内置图标；未知快照类型不借用 currentType 图标，已知类型优先按当前实时类型选取默认图标，无头像概念的实体返回 undefined。 */
 export const resolveAuditResourceAvatar = (resource: AuditListResourceType): string | undefined => {
-  switch (resource.currentType ?? resource.type) {
+  const effectiveType = resolveDisplayResourceType(resource);
+  if (!effectiveType) return undefined;
+
+  switch (effectiveType) {
     case AuditResourceTypeEnum.apiKey:
     case AuditResourceTypeEnum.enterprise:
       return undefined;
@@ -170,16 +189,23 @@ export const resolveAuditResourceAvatar = (resource: AuditListResourceType): str
       return resource.avatar || 'support/team/group';
     case AuditResourceTypeEnum.team:
       return resource.avatar || DEFAULT_TEAM_AVATAR;
+    case AuditResourceTypeEnum.model:
+      return resource.avatar || 'common/model';
+    case AuditResourceTypeEnum.modelChannel:
+      return resource.avatar || 'common/link';
     default:
       return undefined;
   }
 };
 
-/** 解析站内相对跳转地址（不含部署前缀）；优先按当前实时类型路由，不可跳转、缺少 ID/父级上下文或已删除时返回 undefined。 */
+/** 解析站内相对跳转地址（不含部署前缀）；未知快照类型不生成链接，已知类型优先按当前实时类型路由，不可跳转、缺少 ID/父级上下文或已删除时返回 undefined。 */
 export const resolveAuditResourceHref = (resource: AuditListResourceType): string | undefined => {
   if (!resource.id || resource.deleted) return undefined;
 
-  switch (resource.currentType ?? resource.type) {
+  const effectiveType = resolveDisplayResourceType(resource);
+  if (!effectiveType) return undefined;
+
+  switch (effectiveType) {
     case AuditResourceTypeEnum.app:
     case AuditResourceTypeEnum.tool:
       return `/app/detail?appId=${encodeURIComponent(resource.id)}`;
@@ -470,6 +496,28 @@ const extractCollaboratorNames = (value: unknown): string[] => {
   return [];
 };
 
+const formatCollaboratorTargetLines = (
+  data: Record<string, unknown> | undefined,
+  t: AuditTranslator
+): string[] => {
+  const orgNames = extractCollaboratorNames(data?.orgList);
+  const groupNames = extractCollaboratorNames(data?.groupList);
+  const tmbNames = extractCollaboratorNames(data?.tmbList);
+  const lines: string[] = [];
+  if (orgNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_org', { value: orgNames.join(' / ') }));
+  }
+  if (groupNames.length > 0) {
+    lines.push(
+      t('account_team:audit_detail_collaborator_group', { value: groupNames.join(' / ') })
+    );
+  }
+  if (tmbNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_member', { value: tmbNames.join(' / ') }));
+  }
+  return lines;
+};
+
 /** 将多字段资料修改按「每行一项」输出，空值统一展示为 `-`，兼容数组与历史逗号串。 */
 const formatUpdatedFieldsLines = ({
   metadata,
@@ -529,7 +577,7 @@ const formatDeletedResourceLines = ({
   t
 }: {
   event: string;
-  resources?: AuditResourceType[];
+  resources?: AuditListResourceType[];
   metadata?: Record<string, unknown>;
   t: AuditTranslator;
 }): string[] => {
@@ -556,7 +604,7 @@ const formatDeletedResourceLines = ({
 };
 
 const resolveResourceTypeLabel = (
-  resourceType: AuditResourceTypeEnum,
+  resourceType: AuditResourceTypeEnum | UnknownEnumValue,
   t: AuditTranslator
 ): string | undefined => {
   switch (resourceType) {
@@ -586,6 +634,10 @@ const resolveResourceTypeLabel = (
       return t('account_team:audit_resource_type_department');
     case AuditResourceTypeEnum.group:
       return t('account_team:audit_resource_type_group');
+    case AuditResourceTypeEnum.model:
+      return t('account_team:audit_resource_type_model');
+    case AuditResourceTypeEnum.modelChannel:
+      return t('account_team:audit_resource_type_modelChannel');
     default:
       return undefined;
   }
@@ -650,7 +702,9 @@ export const formatAuditSummary = ({
   t: AuditTranslator;
   formatTime?: (time: Date) => string;
 }): string => {
-  const config = auditLogMap[event as TeamAuditEvent];
+  const config = Object.hasOwn(auditLogMap, event)
+    ? auditLogMap[event as TeamAuditEvent]
+    : undefined;
   if (!config) {
     return metadata && Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : '-';
   }
@@ -806,51 +860,22 @@ export const formatAuditSummary = ({
     case AuditEventEnum.UPDATE_APP_COLLABORATOR:
     case AuditEventEnum.UPDATE_DATASET_COLLABORATOR:
     case AuditEventEnum.UPDATE_SKILL_COLLABORATOR: {
-      const orgNames = extractCollaboratorNames(processed.orgList);
-      const groupNames = extractCollaboratorNames(processed.groupList);
-      const tmbNames = extractCollaboratorNames(processed.tmbList);
+      const targetLines = formatCollaboratorTargetLines(processed, t);
       const hasPermission =
         processed.readPermission !== undefined ||
         processed.writePermission !== undefined ||
         processed.managePermission !== undefined;
-      if (
-        orgNames.length === 0 &&
-        groupNames.length === 0 &&
-        tmbNames.length === 0 &&
-        !hasPermission
-      ) {
+      if (targetLines.length === 0 && !hasPermission) {
         return '-';
       }
-      const lines: string[] = [];
-      if (orgNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_org', {
-            value: orgNames.join(' / ')
-          })
-        );
-      }
-      if (groupNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_group', {
-            value: groupNames.join(' / ')
-          })
-        );
-      }
-      if (tmbNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_member', {
-            value: tmbNames.join(' / ')
-          })
-        );
-      }
-      lines.push(
+      return [
+        ...targetLines,
         t('account_team:audit_detail_collaborator_permissions', {
           readPermission: processed.readPermission ?? '-',
           writePermission: processed.writePermission ?? '-',
           managePermission: processed.managePermission ?? '-'
         })
-      );
-      return lines.join('\n');
+      ].join('\n');
     }
 
     case AuditEventEnum.DELETE_APP_COLLABORATOR:
@@ -1014,7 +1039,24 @@ export const formatAuditSummary = ({
       return collectionDatasetLine ?? '-';
     }
 
+    case AuditEventEnum.UPDATE_MODEL_COLLABORATOR: {
+      const targetLines = formatCollaboratorTargetLines(metadata, t);
+      if (targetLines.length === 0) {
+        return metadata?.empty === true || metadata?.empty === 'true'
+          ? t('account_team:audit_detail_model_collaborator_cleared')
+          : '-';
+      }
+      return targetLines.join('\n');
+    }
+
     default:
-      return '-';
+      return (
+        formatSharedModelAuditSummary({
+          event,
+          data: metadata ?? {},
+          resources: normalizedResources,
+          t
+        }) ?? '-'
+      );
   }
 };

@@ -120,9 +120,6 @@ describe('createAgentLoopCoreToolRuntime', () => {
     await expect(
       runtime.executeInteractiveTool?.({
         call: createCall(),
-        childrenResponse: {
-          entryNodeIds: ['search']
-        },
         toolCallId: 'call_search'
       } as any)
     ).resolves.toEqual({
@@ -173,8 +170,7 @@ describe('createAgentLoopCoreToolRuntime', () => {
           ? await runtime.executeTool({ call: createCall(), messages: [] })
           : await runtime.executeInteractiveTool?.({
               call: createCall(),
-              toolCallId: 'call_search',
-              childrenResponse: {}
+              toolCallId: 'call_search'
             } as any);
       expect(result?.response).toBe(MODERATION_BLOCKED_REPLACE_TEXT);
       expect(result?.content).toBeUndefined();

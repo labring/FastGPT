@@ -1,13 +1,13 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { NEW_MODEL_SORT_ORDER } from '@fastgpt/global/core/ai/model/order';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { type ParsedSystemModelsWithJsonBody } from '@fastgpt/global/openapi/core/ai/model/api';
-import { Types } from '../../../common/mongo';
 import { runModelTransaction } from './catalog/transaction';
 import { deleteModelRecords } from './cleanup';
-import { MongoAIModel } from './schema';
 import { updatedReloadSystemModel } from './catalog/service';
 import { getModelConfigUpdate } from './utils';
 
@@ -27,23 +27,19 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
   };
   assertNoDuplicateIds(latestRecords);
 
-  const changes = await runModelTransaction({ scope: ModelScopeEnum.system }, async (session) => {
-    const existingModels = await MongoAIModel.find(
-      { scope: ModelScopeEnum.system },
-      '_id model type'
-    )
-      .session(session)
-      .lean();
+  const changes = await runModelTransaction({ scope: ModelScopeEnum.system }, async (tx) => {
+    const aiModelRepo = injectRepo(AIModelRepoToken);
+    const existingModels = await aiModelRepo.listSystemModelIdentities({ tx });
     const existingModelMap = new Map(
       existingModels.map((model) => [
-        String(model._id),
-        { modelId: String(model._id), model: model.model, type: model.type }
+        model._id,
+        { modelId: model._id, model: model.model, type: model.type }
       ])
     );
     const existingModelNameMap = new Map(
       existingModels.map((model) => [
         model.model,
-        { modelId: String(model._id), model: model.model, type: model.type }
+        { modelId: model._id, model: model.model, type: model.type }
       ])
     );
     const resolvedLocalModelIds = new Set<string>();
@@ -108,30 +104,36 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
       resolvedModels.filter((model) => model.isExistingModel).map((model) => model.modelId)
     );
     const removedModelIds = existingModels
-      .filter(({ _id }) => !retainedModelIds.has(String(_id)))
+      .filter(({ _id }) => !retainedModelIds.has(_id))
       .map(({ _id }) => _id);
-    await deleteModelRecords(removedModelIds.map(String), session);
+    await deleteModelRecords(removedModelIds, tx);
 
-    if (resolvedModels.length > 0)
-      await MongoAIModel.bulkWrite(
-        resolvedModels.map(({ modelId, model, modelData, isExistingModel }) => ({
-          updateOne: {
-            filter: isExistingModel
-              ? { _id: modelId, scope: ModelScopeEnum.system }
-              : { scope: ModelScopeEnum.system, model },
-            update: isExistingModel
-              ? getModelConfigUpdate(modelData)
-              : {
-                  $set: { ...modelData, sortOrder: NEW_MODEL_SORT_ORDER },
-                  // 与 create/insertMany 共用本进程 ObjectId 序列，避免同一秒内与 mongod 进程随机前缀混排导致 _id DESC 次序反转。
-                  $setOnInsert: { _id: String(new Types.ObjectId()) }
-                },
-            upsert: !isExistingModel
-          }
-        })),
-        { session }
-      );
+    if (resolvedModels.length > 0) {
+      await aiModelRepo.bulkSyncSystemModels({
+        operations: resolvedModels.map(({ modelId, modelData, isExistingModel }) =>
+          isExistingModel
+            ? {
+                kind: 'updateExisting' as const,
+                modelId,
+                patch: getModelConfigUpdate(modelData)
+              }
+            : {
+                kind: 'upsertNew' as const,
+                data: {
+                  ...modelData,
+                  scope: ModelScopeEnum.system,
+                  sortOrder: NEW_MODEL_SORT_ORDER
+                }
+              }
+        ),
+        tx
+      });
+    }
+    const updatedCount = resolvedModels.filter((model) => model.isExistingModel).length;
     return {
+      totalCount: resolvedModels.length,
+      createdCount: resolvedModels.length - updatedCount,
+      updatedCount,
       renamedModels: resolvedModels.flatMap((model) => {
         const oldModel = existingModelMap.get(model.modelId)?.model;
         return oldModel && oldModel !== model.model
@@ -139,7 +141,7 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
           : [];
       }),
       removedModels: existingModels
-        .filter(({ _id }) => !retainedModelIds.has(String(_id)))
+        .filter(({ _id }) => !retainedModelIds.has(_id))
         .map(({ model }) => model)
     };
   });

@@ -51,16 +51,13 @@ export class MongoPluginToolSecretRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<PluginToolSecretDomainDTO | null> {
+    const opts = this.readOpts({ tx, useReadReplica });
     if (!isValidEntityId(id) || !isValidEntityId(teamId)) {
       return null;
     }
 
     const doc = await this.model
-      .findOne(
-        { _id: this.oid(id), teamId: this.oid(teamId) },
-        PLUGIN_TOOL_SECRET_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
+      .findOne({ _id: this.oid(id), teamId: this.oid(teamId) }, PLUGIN_TOOL_SECRET_PROJECTION, opts)
       .lean();
 
     return this.parseNullable(doc);
@@ -77,6 +74,7 @@ export class MongoPluginToolSecretRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<PluginToolSecretDomainDTO[]> {
+    const opts = this.readOpts({ tx, useReadReplica });
     if (!isValidEntityId(teamId) || ids.length === 0) {
       return [];
     }
@@ -93,7 +91,7 @@ export class MongoPluginToolSecretRepository
           teamId: this.oid(teamId)
         },
         PLUGIN_TOOL_SECRET_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
+        opts
       )
       .lean();
 
@@ -117,6 +115,7 @@ export class MongoPluginToolSecretRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<PluginToolSecretDomainDTO[]> {
+    const opts = this.readOpts({ tx, useReadReplica });
     if (
       !isValidEntityId(teamId) ||
       !isValidEntityId(tmbId) ||
@@ -149,7 +148,7 @@ export class MongoPluginToolSecretRepository
           };
 
     const docs = await this.model
-      .find(filter, PLUGIN_TOOL_SECRET_PROJECTION, this.readOpts({ tx, useReadReplica }))
+      .find(filter, PLUGIN_TOOL_SECRET_PROJECTION, opts)
       .sort({ createTime: -1, _id: -1 })
       .lean();
 
@@ -163,6 +162,7 @@ export class MongoPluginToolSecretRepository
     data: CreatePluginToolSecretWriteInput;
     tx?: DbSession;
   }): Promise<PluginToolSecretDomainDTO> {
+    const opts = this.txOpts(tx);
     const parsed = CreatePluginToolSecretWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = parsed.now ?? new Date();
@@ -183,7 +183,7 @@ export class MongoPluginToolSecretRepository
     }
 
     try {
-      const [created] = await this.model.create([docToInsert], this.txOpts(tx));
+      const [created] = await this.model.create([docToInsert], opts);
       return this.parseRow(created.toObject());
     } catch (error) {
       if (isDbUniqueConflictError(error)) {
@@ -206,6 +206,7 @@ export class MongoPluginToolSecretRepository
     data: UpdatePluginToolSecretWriteInput;
     tx?: DbSession;
   }): Promise<PluginToolSecretDomainDTO | null> {
+    const opts = this.txOpts(tx);
     if (!isValidEntityId(id) || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
       return null;
     }
@@ -247,7 +248,7 @@ export class MongoPluginToolSecretRepository
           },
           updateDoc,
           {
-            ...this.txOpts(tx),
+            ...opts,
             returnDocument: 'after',
             projection: PLUGIN_TOOL_SECRET_PROJECTION
           }
@@ -274,6 +275,7 @@ export class MongoPluginToolSecretRepository
     tmbId: string;
     tx?: DbSession;
   }): Promise<boolean> {
+    const opts = this.txOpts(tx);
     if (!isValidEntityId(id) || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
       return false;
     }
@@ -284,7 +286,7 @@ export class MongoPluginToolSecretRepository
         teamId: this.oid(teamId),
         tmbId: this.oid(tmbId)
       },
-      this.txOpts(tx)
+      opts
     );
 
     return res.deletedCount > 0;

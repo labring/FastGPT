@@ -2,27 +2,51 @@ import type { CollaboratorIdType } from '../../../support/permission/collaborato
 import { AppToolSourceEnum } from '../../app/tool/constants';
 import { parseToolsetToolId, splitToolsetToolPluginId } from '../../app/tool/utils';
 
-const KNOWN_COMBINE_TOOL_PREFIXES = [
+const SYSTEM_COMBINE_TOOL_PREFIXES = [
   `${AppToolSourceEnum.systemTool}-`,
   `${AppToolSourceEnum.commercial}-`,
-  `${AppToolSourceEnum.mcp}-`,
-  `${AppToolSourceEnum.http}-`,
-  `${AppToolSourceEnum.personal}-`,
   'community-'
 ] as const;
 
-/** 判断工具 ID 是否已携带已知组合前缀，避免对无前缀的含连字符 ID 误拆分。 */
-export const hasCombineToolPrefix = (id: string): boolean =>
-  KNOWN_COMBINE_TOOL_PREFIXES.some((prefix) => id.startsWith(prefix));
+const KNOWN_COMBINE_TOOL_PREFIXES = [
+  ...SYSTEM_COMBINE_TOOL_PREFIXES,
+  `${AppToolSourceEnum.mcp}-`,
+  `${AppToolSourceEnum.http}-`,
+  `${AppToolSourceEnum.personal}-`
+] as const;
+
+const NON_SYSTEM_COMBINE_SOURCES: ReadonlySet<string> = new Set([
+  AppToolSourceEnum.mcp,
+  AppToolSourceEnum.http,
+  AppToolSourceEnum.personal
+]);
+
+const getCombineToolPrefixesForSource = (source?: string): readonly string[] => {
+  const trimmedSource = source?.trim();
+  if (!trimmedSource) {
+    return KNOWN_COMBINE_TOOL_PREFIXES;
+  }
+  if (NON_SYSTEM_COMBINE_SOURCES.has(trimmedSource)) {
+    return [`${trimmedSource}-`];
+  }
+  return SYSTEM_COMBINE_TOOL_PREFIXES;
+};
+
+/**
+ * 判断工具 ID 是否已携带组合前缀。
+ * 传入 source 时仅匹配该来源允许的前缀，避免将本身带 `http-` / `mcp-` / `personal-` 的系统插件（如 `http-search`）误判为组合前缀。
+ */
+export const hasCombineToolPrefix = (id: string, source?: string): boolean =>
+  getCombineToolPrefixesForSource(source).some((prefix) => id.startsWith(prefix));
 
 /**
  * 幂等地将工具 ID 归一化到父级 pluginId（ToolSet 子工具共享父级密钥）。
- * 既支持带前缀的组合 ID（如 `systemTool-bocha-search/web`），也支持已剥离前缀或原始无前缀 ID（如 `bocha-search`）。
+ * 既支持带前缀的组合 ID（如 `systemTool-bocha-search/web`），也支持已剥离前缀或原始无前缀 ID（如 `http-search`）。
  */
-export const normalizeToolSecretPluginId = (toolId: string): string => {
+export const normalizeToolSecretPluginId = (toolId: string, source?: string): string => {
   const trimmed = toolId.trim();
   if (!trimmed) return '';
-  return hasCombineToolPrefix(trimmed)
+  return hasCombineToolPrefix(trimmed, source)
     ? parseToolsetToolId(trimmed).parentId
     : splitToolsetToolPluginId(trimmed).parentId;
 };

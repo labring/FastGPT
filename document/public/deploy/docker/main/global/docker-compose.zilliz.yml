@@ -139,7 +139,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: rustfs/rustfs:1.0.4
+    image: ghcr.io/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:
@@ -173,7 +173,7 @@ services:
 
   fastgpt-app:
     container_name: fastgpt-app
-    image: ghcr.io/labring/fastgpt:v4.18.0
+    image: ghcr.io/labring/fastgpt:v4.18.1
     # 为在途 HTTP 请求和 Redis/数据库连接清理预留停机时间。
     stop_grace_period: 30s
     ports:
@@ -287,7 +287,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.io/labring/fastgpt-plugin:v1.3.0
+    image: ghcr.io/labring/fastgpt-plugin:v1.3.1
     container_name: fastgpt-plugin
     restart: always
     networks:
@@ -319,7 +319,7 @@ services:
 
   # OpenSandbox Server 和 Volume Manager 仅需在 app 内网中访问。
   fastgpt-opensandbox-server:
-    image: opensandbox/server:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server:release-1.2.1
     container_name: fastgpt-opensandbox-server
     restart: always
     networks:
@@ -379,11 +379,11 @@ services:
     profiles:
       - prepull
   opensandbox-execd-image:
-    image: opensandbox/execd:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.1
     profiles:
       - prepull
   opensandbox-egress-image:
-    image: opensandbox/egress:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.1
     profiles:
       - prepull
 
@@ -520,10 +520,10 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.1"
+      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.1"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.1"
+      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.1"
 
       [docker]
       network_mode = "bridge"

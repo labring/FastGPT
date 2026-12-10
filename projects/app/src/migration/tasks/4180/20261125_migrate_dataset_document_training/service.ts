@@ -13,8 +13,9 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
-import { DatasetCollectionName } from '@fastgpt/service/core/dataset/schema';
 import { trainingMigrationError as errorMessage } from './errors';
+
+const DatasetCollectionName = 'datasets';
 import { createMigrationBill, getCurrentBalance, getMigrationUsageId } from './billing';
 import {
   getTaskError,

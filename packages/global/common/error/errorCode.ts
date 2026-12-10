@@ -14,6 +14,7 @@ import sandboxErr from './code/sandbox';
 import couponErr from './code/coupon';
 import modelErr from './code/model';
 import sessionErr from './code/session';
+import oauthErr from './code/oauth';
 import { i18nT } from '../i18n/utils';
 
 export const ERROR_CODE: { [key: number]: string } = {
@@ -165,5 +166,6 @@ export const ERROR_RESPONSE: Record<
   ...sandboxErr,
   ...couponErr,
   ...modelErr,
-  ...sessionErr
+  ...sessionErr,
+  ...oauthErr
 };

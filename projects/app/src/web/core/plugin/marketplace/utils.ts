@@ -1,12 +1,20 @@
 import { getErrText, getErrorMessage } from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
-import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
+import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
+import {
+  PluginStatusEnum,
+  type PluginStatusType,
+  type SystemPluginToolTagType
+} from '@fastgpt/global/core/plugin/type';
 import { formatPluginInstallFailureReasons } from '@fastgpt/global/core/plugin/utils';
+import type { MarketplaceToolListItemType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import type {
   PluginInstallFailureType,
   PluginInstallResultType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { ToolCardItemType } from '@fastgpt/web/components/core/plugin/tool/ToolCard';
 
 export type BatchUpdateFailure = {
   toolId: string;
@@ -297,6 +305,81 @@ export type BatchUpdateSummary = {
   successCount: number;
   failedCount: number;
   firstReason?: string;
+};
+
+export type MarketplaceDisplayInstalledPlugin = {
+  id: string;
+  type: MarketplacePluginType;
+  systemToolId: string;
+  status: PluginStatusType;
+  version?: string;
+  etag?: string;
+};
+
+/**
+ * 将已按 HTTP 读取边界归一化后的市场列表项转换为可操作卡片数据：
+ * - 跳过当前版本无法识别的未知插件类型（`'unknown'`），避免生成可触发详情或安装/卸载流程的卡片；
+ * - 汇总已安装状态、可更新标记与多语言文案。
+ */
+export const buildMarketplaceDisplayTools = ({
+  tools,
+  allTags,
+  language,
+  installedFilter = false,
+  systemInstalledPlugins
+}: {
+  tools?: readonly MarketplaceToolListItemType[];
+  allTags: readonly SystemPluginToolTagType[];
+  language: string;
+  installedFilter?: boolean;
+  systemInstalledPlugins?: MarketplaceInstalledPlugins<MarketplaceDisplayInstalledPlugin>;
+}): ToolCardItemType[] => {
+  if (!tools) return [];
+
+  return tools
+    .flatMap((tool): ToolCardItemType[] => {
+      if (tool.type === UNKNOWN_ENUM_VALUE) {
+        return [];
+      }
+
+      const toolId = tool.toolId || tool.pluginId;
+      const installedTool =
+        systemInstalledPlugins?.list.find(
+          (item) => item.id === toolId && item.type === tool.type
+        ) ?? systemInstalledPlugins?.map.get(toolId);
+      const isInstalled = !!installedTool;
+      const update = installedTool
+        ? hasMarketplaceToolUpdate({
+            installedVersion: installedTool.version,
+            installedEtag: installedTool.etag,
+            marketplaceVersion: tool.version,
+            marketplaceEtag: tool.etag
+          })
+        : false;
+
+      return [
+        {
+          id: toolId,
+          name: selectPluginText(tool.name, language),
+          description: selectPluginText(tool.description, language),
+          icon: tool.icon,
+          author: tool.author || '',
+          tags: tool.tags?.map((tag: string) => {
+            const currentTag = allTags.find((t) => t.tagId === tag);
+            return parseI18nString(currentTag?.tagName || '', language) || '';
+          }),
+          installed: isInstalled,
+          update,
+          version: tool.version,
+          etag: tool.etag,
+          source: tool.source,
+          associatedPluginId: installedTool?.systemToolId,
+          downloadCount: tool.downloadCount,
+          type: tool.type
+        }
+      ];
+    })
+    .filter((tool) => (!installedFilter ? true : !tool.installed));
 };
 
 /** 汇总批量更新结果，区分全成功、部分成功和全部失败以决定后续 Toast 与抽屉状态。 */

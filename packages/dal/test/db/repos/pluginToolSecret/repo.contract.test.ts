@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -11,7 +11,7 @@ import {
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { PluginToolSecretRepoToken } from '@fastgpt/dal/db/repos/pluginToolSecret/repo';
 import { PluginToolSecretDomainReadSchema } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import {
@@ -357,6 +357,60 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findById({ id: rolledBackId, teamId })).toBeNull();
       });
 
+      it('rejects wrong-dialect sessions fail-fast even on invalid IDs or empty inputs', async () => {
+        const fakeObTx = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: {}
+        }).session;
+        const validId = createEntityId();
+
+        await expect(
+          repo.findById({ id: 'invalid-id', teamId: validId, tx: fakeObTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.findByIds({ ids: [], teamId: validId, tx: fakeObTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.listAccessibleByTool({
+            teamId: 'invalid-id',
+            tmbId: validId,
+            source: '',
+            pluginId: '',
+            tx: fakeObTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.create({
+            data: {
+              teamId: validId,
+              tmbId: validId,
+              pluginId: 'systemTool-dalle3',
+              source: 'system',
+              name: 'wrong-dialect'
+            },
+            tx: fakeObTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.updateByOwner({
+            id: 'invalid-id',
+            teamId: validId,
+            tmbId: validId,
+            data: { name: 'noop' },
+            tx: fakeObTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.deleteByOwner({
+            id: 'invalid-id',
+            teamId: validId,
+            tmbId: validId,
+            tx: fakeObTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      });
+
       it('uses managed fg_ indexes for listAccessibleByTool index scans', async () => {
         if (getDbRuntime().dialect !== 'mongo') return;
 
@@ -372,9 +426,10 @@ describe('PluginToolSecretRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const model = getDbRuntime().bindMongoModel<PluginToolSecretMongoDoc>(
-          pluginToolSecretMongoCollection
-        );
+        const model = getDbRuntime().bindMongoModel<
+          PluginToolSecretMongoDoc,
+          Model<PluginToolSecretMongoDoc>
+        >(pluginToolSecretMongoCollection);
         // 1. 单分支查询（无 sharedSecretIds）应精确命中 fg_tool_secret_owner_tool 且无全表扫描
         const ownOnlyExplainRaw = await model
           .find({

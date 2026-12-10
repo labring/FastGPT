@@ -19,15 +19,16 @@ import {
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { getRootUser } from '@test/datas/users';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -50,12 +51,14 @@ const sourceLink = 'https://example.com/document';
 const createParseContext = async () => {
   const root = await getRootUser();
   const models = getModelTestDefaults();
-  const dataset = await MongoDataset.create({
-    name: 'Document training',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: models.embedding?.modelId,
-    agentModelId: models.llm?.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Document training',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding?.modelId,
+      agentModelId: models.llm?.modelId
+    }
   });
   const settings = {
     datasetId: String(dataset._id),
@@ -88,7 +91,7 @@ it('reports a pending link parse without inserting a legacy parse task', async (
     }
   });
   expect(await MongoDatasetData.countDocuments({ collectionId })).toBe(0);
-  expect(await MongoDatasetTraining.countDocuments({ collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -154,8 +157,12 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
           sourceId: source === 'file' ? fileId : sourceLink
         })
       );
-      expect(await MongoUsage.countDocuments({ teamId: root.teamId })).toBe(1);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(root.teamId) })
+      ).toBe(1);
+      expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
     } finally {
       read.mockRestore();
       await closeRedisRuntime();

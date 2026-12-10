@@ -10,6 +10,7 @@ import type {
   SessionDeviceInfo,
   SessionLifecycle
 } from '@fastgpt/global/support/user/session/type';
+import type { OAuthSessionMetadata } from '@fastgpt/global/support/user/oauth/type';
 
 const logger = getLogger(LogCategories.MODULE.USER.ACCOUNT);
 type SessionType = SessionData;
@@ -71,7 +72,8 @@ export const createUserSession = async ({
   tmbId,
   isRoot,
   ip,
-  device
+  device,
+  oauth
 }: {
   userId: string;
   teamId: string;
@@ -79,6 +81,7 @@ export const createUserSession = async ({
   isRoot: boolean;
   ip?: string | null;
   device?: SessionDeviceInfo;
+  oauth?: OAuthSessionMetadata;
 }): Promise<SessionCredentials> => {
   const credentials = await userSessionTokenService.create({
     userId: String(userId),
@@ -86,7 +89,8 @@ export const createUserSession = async ({
     tmbId: String(tmbId),
     isRoot,
     ip,
-    ...(device ? { device } : {})
+    ...(device ? { device } : {}),
+    ...(oauth ? { oauth } : {})
   });
   void delRedundantSession(userId);
   return credentials;

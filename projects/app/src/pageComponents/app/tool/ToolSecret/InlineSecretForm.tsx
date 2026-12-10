@@ -60,8 +60,8 @@ const getCreateSecretDraftKey = ({
   toolId: string;
   source?: string;
 }) => {
-  const parentId = normalizeToolSecretPluginId(toolId) || toolId;
   const normalizedSource = source?.trim() || 'system';
+  const parentId = normalizeToolSecretPluginId(toolId, normalizedSource) || toolId;
   return `${teamId ?? ''}:${tmbId ?? ''}:${parentId}:${normalizedSource}`;
 };
 

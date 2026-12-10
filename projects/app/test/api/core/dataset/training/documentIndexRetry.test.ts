@@ -4,6 +4,8 @@ import getTrainingDataDetailHandler from '@/pages/api/core/dataset/training/getT
 import getTrainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingError';
 import retryTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import {
@@ -12,8 +14,8 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -41,11 +43,21 @@ it.skipIf(!redisUrl)(
     });
 
     try {
-      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { root, scope } = await createDatasetCollectionFixture();
       const models = getModelTestDefaults();
-      await dataset.updateOne({
-        $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-      });
+      if (models.embedding?.modelId) {
+        await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId,
+          vectorModelId: models.embedding.modelId
+        });
+      }
+      if (models.llm?.modelId) {
+        await injectRepo(DatasetRepoToken).updateConfigById({
+          id: scope.datasetId,
+          data: { agentModelId: models.llm.modelId }
+        });
+      }
       const draft = { type: DatasetDataIndexTypeEnum.custom, text: 'Original custom index' };
       const pushed = await Call(pushHandler, {
         auth: root,
@@ -130,7 +142,11 @@ it.skipIf(!redisUrl)(
         ])
       });
       expect(indexed).not.toHaveProperty('draftIndexes');
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
     } finally {
       if (originalEmbedding) mockGetVectors.mockImplementation(originalEmbedding);
       await closeRedisRuntime();

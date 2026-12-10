@@ -1,7 +1,7 @@
 import { ServerResponse } from 'node:http';
 import { defaultQAModels } from '@fastgpt/global/core/ai/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { SkillDebugChatBody } from '@fastgpt/global/core/ai/skill/api';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import type { AgentSandboxPrepareAction } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/sandbox/prepare';
@@ -328,9 +328,28 @@ describe('handleSkillDebugChat', () => {
     };
   };
 
-  it('preserves Node rate limiting, SSE initialization and sandbox preparation actions', async () => {
+  it('preserves Node rate limiting, SSE initialization, expired card reconciliation and sandbox preparation actions', async () => {
     const { res } = createMockApiResponse();
     const { agentSandboxPrepareActions } = createTransport();
+    mocks.getChatItems.mockResolvedValueOnce({
+      histories: [
+        {
+          dataId: 'ai-stale',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'int-skill-expired',
+                continuationMode: 'submit',
+                status: 'pending',
+                params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+              }
+            }
+          ]
+        }
+      ]
+    });
 
     await expect(
       handleSkillDebugChat({ req, res, body, options: { agentSandboxPrepareActions } })
@@ -354,6 +373,9 @@ describe('handleSkillDebugChat', () => {
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
       expect.objectContaining({ res, agentSandboxPrepareActions })
     );
+    expect(
+      mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories?.[0]?.value?.[0]?.interactive?.status
+    ).toBe('expired');
     expect(res.end).toHaveBeenCalledOnce();
   });
 

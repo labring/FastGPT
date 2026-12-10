@@ -95,7 +95,7 @@ export const checkWebSyncLimit = async ({
  * If member is not found, fallback unknown member info with leave status is used to preserve list length for pagination.
  * @returns The list with the sourceMember property added.
  */
-export async function addSourceMember<T extends { tmbId: string }>({
+export async function addSourceMember<T extends { tmbId?: string }>({
   list,
   session
 }: {

@@ -3,12 +3,6 @@ import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  extractDeepestInteractive,
-  getLastInteractiveValue,
-  isValidInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
 import React from 'react';
 import { useContextSelector } from 'use-context-selector';
 import {
@@ -32,6 +26,10 @@ import { useChatInstanceActions } from '../../ChatContainer/context/chatInstance
 import { QuickReplyContext } from '../../ChatContainer/context/quickReplyContext';
 import { useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
+import {
+  findActivePendingInteractive,
+  parseClientInteractiveCard
+} from '../../ChatContainer/ChatBox/utils/interactiveCard';
 
 /** 在聊天边界绑定所属实例的操作，再以文本回调传入通用 Markdown 渲染器。 */
 const AIResponseBox = ({
@@ -75,11 +73,9 @@ const AIResponseBox = ({
   const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
   // 展示专用内容可能跟在交互后面，待确认状态应与底部确认区使用同一份会话记录。
   const pendingPreviewKey = useContextSelector(ChatRecordContext, (v) => {
-    const current = getLastInteractiveValue(v.chatRecords);
-    const interactive = current ? extractDeepestInteractive(current) : undefined;
-    const chatItemId = v.chatRecords.findLast((item) => item.obj === ChatRoleEnum.AI)?.dataId;
-    return interactive?.type === 'workflowBuilderPreview'
-      ? `${chatItemId}:${interactive.params.toolCallId}`
+    const active = findActivePendingInteractive(v.chatRecords);
+    return active?.card.type === 'workflowBuilderPreview'
+      ? `${active.chatItemDataId ?? ''}:${active.card.interruptId}`
       : undefined;
   });
   const { sendMessage, fillInput } = useChatInstanceActions();
@@ -195,8 +191,7 @@ const AIResponseBox = ({
   }
 
   if (showInteractive && 'interactive' in value && value.interactive) {
-    const rawInteractive = extractDeepestInteractive(value.interactive);
-    const interactive = isValidInteractive(rawInteractive) ? rawInteractive : undefined;
+    const interactive = parseClientInteractiveCard(value.interactive);
     if (interactive?.type === 'userSelect') {
       responseBlocks.push(
         <RenderUserSelectInteractive key="interactive" interactive={interactive} />
@@ -224,7 +219,8 @@ const AIResponseBox = ({
           interactive={interactive}
           isPending={
             !isChatting &&
-            `${chatItemDataId}:${interactive.params.toolCallId}` === pendingPreviewKey
+            interactive.status === 'pending' &&
+            `${chatItemDataId}:${interactive.interruptId}` === pendingPreviewKey
           }
         />
       );
