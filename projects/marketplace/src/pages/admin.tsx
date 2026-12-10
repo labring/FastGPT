@@ -61,6 +61,7 @@ import {
   buildAdminPluginDetailTarget,
   extractLocalizedText,
   formatNumber,
+  getAdminPluginTypeTagMeta,
   getSearchableText,
   isActionableAdminPluginType,
   isSortOption,
@@ -1332,22 +1333,14 @@ const MarketplaceAdminPage = () => {
                           </Td>
 
                           <Td py={3} whiteSpace={'nowrap'}>
-                            <MyTag
-                              colorSchema={
-                                item.type === 'moderation'
-                                  ? 'purple'
-                                  : item.type === 'tool'
-                                    ? 'blue'
-                                    : 'gray'
-                              }
-                              type={'borderFill'}
-                            >
-                              {item.type === 'moderation'
-                                ? t('marketplace:tab_moderation')
-                                : item.type === 'tool'
-                                  ? t('marketplace:tab_system_tool')
-                                  : t('common:UnKnow')}
-                            </MyTag>
+                            {(() => {
+                              const typeTag = getAdminPluginTypeTagMeta(item.type);
+                              return (
+                                <MyTag colorSchema={typeTag.colorSchema} type={'borderFill'}>
+                                  {t(typeTag.labelKey)}
+                                </MyTag>
+                              );
+                            })()}
                           </Td>
 
                           <Td py={3} whiteSpace={'nowrap'}>

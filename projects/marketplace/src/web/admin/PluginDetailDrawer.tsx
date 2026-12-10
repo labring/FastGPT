@@ -58,6 +58,7 @@ import {
   extractChildTools,
   extractLocalizedText,
   formatNumber,
+  getAdminPluginTypeTagMeta,
   getSafeHttpUrl,
   isActionableAdminPluginType
 } from './utils';
@@ -515,22 +516,14 @@ const PluginDetailDrawer = ({
                       {displayName}
                     </Text>
                   </MyTooltip>
-                  <MyTag
-                    colorSchema={
-                      activeType === 'moderation'
-                        ? 'purple'
-                        : activeType === 'tool'
-                          ? 'blue'
-                          : 'gray'
-                    }
-                    type={'borderFill'}
-                  >
-                    {activeType === 'moderation'
-                      ? t('marketplace:tab_moderation')
-                      : activeType === 'tool'
-                        ? t('marketplace:tab_system_tool')
-                        : t('common:UnKnow')}
-                  </MyTag>
+                  {(() => {
+                    const typeTag = getAdminPluginTypeTagMeta(activeType);
+                    return (
+                      <MyTag colorSchema={typeTag.colorSchema} type={'borderFill'}>
+                        {t(typeTag.labelKey)}
+                      </MyTag>
+                    );
+                  })()}
                   <MyTag
                     colorSchema={activeSource === MarketplaceCommunitySource ? 'green' : 'gray'}
                     type={'borderFill'}

@@ -1,4 +1,5 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
+import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import {
   ModelStatusProbeStatusReadSchema,
   summarizeModelStatuses
@@ -17,7 +18,7 @@ const adminModelPath = '/admin/system/model';
 /** 获取模型状态快照，并在 HTTP 读边界归一化跨版本探测状态并按归一化明细重算汇总计数。 */
 export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
   const response = await GET<GetModelStatusResponse>({ url: adminModelPath + '/status' });
-  const models = response.models.map((model) => ({
+  const models = normalizeArrayResponse(response?.models, (model) => ({
     ...model,
     status: ModelStatusProbeStatusReadSchema.parse(model.status),
     latest: model.latest
@@ -26,7 +27,7 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
           status: ModelStatusProbeStatusReadSchema.parse(model.latest.status)
         }
       : null,
-    points: model.points.map((point) => ({
+    points: normalizeArrayResponse(model.points, (point) => ({
       ...point,
       status: ModelStatusProbeStatusReadSchema.parse(point.status)
     }))
@@ -47,7 +48,7 @@ export const postModelStatusProbe = async (): Promise<RunModelStatusProbeRespons
   });
   return {
     ...response,
-    records: response.records.map((record) => ({
+    records: normalizeArrayResponse(response?.records, (record) => ({
       ...record,
       status: ModelStatusProbeStatusReadSchema.parse(record.status)
     }))

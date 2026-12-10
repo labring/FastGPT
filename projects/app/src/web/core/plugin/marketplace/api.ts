@@ -1,4 +1,5 @@
 import { GET, POST } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
 import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import {
   MarketplaceToolBaseSchema,
@@ -26,15 +27,10 @@ export const getMarketplaceTools = async (
 
   // 通用 HTTP 客户端直接返回 data.data，在读取边界运行共享读 Schema 归一化插件类型：
   // 省略 type 的旧版响应默认归入 'tool'，显式未知类型（如 'future'）降级为 'unknown'。
-  return {
-    ...response,
-    list: Array.isArray(response?.list)
-      ? response.list.map((item) => ({
-          ...item,
-          type: normalizeMarketplacePluginType(item.type)
-        }))
-      : []
-  };
+  return normalizeListResponse(response, (item) => ({
+    ...item,
+    type: normalizeMarketplacePluginType(item.type)
+  }));
 };
 
 export const getMarketplaceToolDetail = async (
@@ -47,12 +43,10 @@ export const getMarketplaceToolDetail = async (
 
   return {
     ...response,
-    tools: Array.isArray(response?.tools)
-      ? response.tools.map((item) => ({
-          ...item,
-          type: normalizeMarketplacePluginType(item.type)
-        }))
-      : []
+    tools: normalizeArrayResponse(response?.tools, (item) => ({
+      ...item,
+      type: normalizeMarketplacePluginType(item.type)
+    }))
   };
 };
 
@@ -97,10 +91,8 @@ export const getMarketplaceToolVersions = async (
     }
   });
 
-  return Array.isArray(response)
-    ? response.map((item) => ({
-        ...item,
-        type: MarketplaceToolVersionSchema.shape.type.parse(item.type)
-      }))
-    : [];
+  return normalizeArrayResponse(response, (item) => ({
+    ...item,
+    type: MarketplaceToolVersionSchema.shape.type.parse(item.type)
+  }));
 };

@@ -20,6 +20,22 @@ export const isActionableAdminPluginType = (
   type: MarketplacePluginTypeRead
 ): type is MarketplacePluginType => type !== UNKNOWN_ENUM_VALUE;
 
+/** 获取管理台插件类型标签的颜色与文案键，列表与详情抽屉共用同一映射。 */
+export const getAdminPluginTypeTagMeta = (
+  type: MarketplacePluginTypeRead
+): {
+  colorSchema: 'purple' | 'blue' | 'gray';
+  labelKey: 'marketplace:tab_moderation' | 'marketplace:tab_system_tool' | 'common:UnKnow';
+} => {
+  if (type === 'moderation') {
+    return { colorSchema: 'purple', labelKey: 'marketplace:tab_moderation' };
+  }
+  if (type === 'tool') {
+    return { colorSchema: 'blue', labelKey: 'marketplace:tab_system_tool' };
+  }
+  return { colorSchema: 'gray', labelKey: 'common:UnKnow' };
+};
+
 /** 从列表条目构造详情选中目标；未知类型返回 null，阻断以错误类型查询详情。 */
 export const buildAdminPluginDetailTarget = ({
   item,

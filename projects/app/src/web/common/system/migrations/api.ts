@@ -7,6 +7,7 @@ import {
   type SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
+import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 
 const systemMigrationPath = '/admin/migrations';
 
@@ -16,10 +17,10 @@ export const getSystemMigrationList = async (): Promise<SystemMigrationListRespo
   // 保留 JSON 时间字段原样，仅在读边界把任务与阶段跨版本状态归一化为合法枚举或 unknown。
   return {
     ...response,
-    migrations: response.migrations.map((migration) => ({
+    migrations: normalizeArrayResponse(response?.migrations, (migration) => ({
       ...migration,
       status: SystemMigrationStatusSchema.parse(migration.status),
-      progress: migration.progress.map((progress) => ({
+      progress: normalizeArrayResponse(migration.progress, (progress) => ({
         ...progress,
         status: SystemMigrationStatusSchema.parse(progress.status)
       }))

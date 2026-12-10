@@ -1,4 +1,5 @@
 import { DELETE, POST } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import type {
   listEvalItemsBody,
   listEvaluationsBody,
@@ -58,13 +59,10 @@ export const getEvalItemsList = async (
     url: '/proApi/core/app/evaluation/listItems',
     data
   });
-  return {
-    ...response,
-    list: response.list.map((item) => ({
-      ...item,
-      status: EvaluationStatusReadSchema.parse(item.status)
-    }))
-  };
+  return normalizeListResponse(response, (item) => ({
+    ...item,
+    status: EvaluationStatusReadSchema.parse(item.status)
+  }));
 };
 
 export const deleteEvalItem = (data: DeleteEvaluationItemQueryType) =>

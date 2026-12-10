@@ -1,4 +1,5 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
 import {
   ChannelStatusReadSchema,
   ChatUpstreamProtocolSchema,
@@ -56,24 +57,21 @@ export const getChannelPageList = async (
   params: ListChannelsQuery & { channelType: ChannelType }
 ): Promise<ListChannelsResponse> => {
   const response = await GET<ListChannelsResponse>({ url: `${channelBasePath}/list`, params });
-  return {
-    ...response,
-    list: response.list.map((item) => ({
-      ...item,
-      status: ChannelStatusReadSchema.parse(item.status),
-      // 仅在服务端已返回协议配置时归一化，未配置时保持原样避免局部编辑回写默认值。
-      ...(item.configs?.chat_upstream_protocol !== undefined
-        ? {
-            configs: {
-              ...item.configs,
-              chat_upstream_protocol: ChatUpstreamProtocolSchema.parse(
-                item.configs.chat_upstream_protocol
-              )
-            }
+  return normalizeListResponse(response, (item) => ({
+    ...item,
+    status: ChannelStatusReadSchema.parse(item.status),
+    // 仅在服务端已返回协议配置时归一化，未配置时保持原样避免局部编辑回写默认值。
+    ...(item.configs?.chat_upstream_protocol !== undefined
+      ? {
+          configs: {
+            ...item.configs,
+            chat_upstream_protocol: ChatUpstreamProtocolSchema.parse(
+              item.configs.chat_upstream_protocol
+            )
           }
-        : {})
-    }))
-  };
+        }
+      : {})
+  }));
 };
 
 /**

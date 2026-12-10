@@ -1,22 +1,16 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { SourceMemberSchema } from '../../../../../support/user/type';
-import {
-  AuditEventEnum,
-  TeamAuditEventList,
-  type TeamAuditEvent
-} from '../../../../../support/user/audit/constants';
+import { AuditEventEnum } from '../../../../../support/user/audit/constants';
 import { createPaginationSchema } from '../../../../api';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import { DateSchema } from '../../../../../common/zod';
-import { optionalFallbackEnum } from '../../../../../common/zod/enum';
 import {
   AuditListResourcesSchema,
   TeamAuditEventReadSchema,
+  TeamAuditEventWriteSchema,
   TeamAuditScopeReadSchema
 } from '../../../../../support/user/audit/type';
-
-const TeamAuditFilterEventSchema = optionalFallbackEnum(TeamAuditEventList);
 
 /* ============================================================================
  * API: 获取团队操作日志
@@ -44,12 +38,11 @@ export const AuditFilterSchema = z
         description: '按团队成员 ID 筛选'
       }),
     events: z
-      .array(TeamAuditFilterEventSchema)
-      .transform((items) => items.filter((event): event is TeamAuditEvent => event !== undefined))
+      .array(TeamAuditEventWriteSchema)
       .optional()
       .meta({
         example: [AuditEventEnum.UPDATE_APP_INFO],
-        description: '按操作事件类型筛选；忽略无法识别的跨版本事件名'
+        description: '按操作事件类型筛选'
       })
   })
   .meta({

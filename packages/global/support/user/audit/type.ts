@@ -353,6 +353,30 @@ export const buildEntityAuditResource = ({
   };
 };
 
+/** 提取审计资源公共快照字段（ID、名称、头像、已删除标记），供持久化读与列表兜底读共用。 */
+const extractAuditResourceCommonFields = (record: Record<string, unknown>) => {
+  const id = toOptionalIdString(record.id);
+  return {
+    ...(id ? { id } : {}),
+    ...(typeof record.name === 'string' && record.name ? { name: record.name } : {}),
+    ...(typeof record.avatar === 'string' && record.avatar ? { avatar: record.avatar } : {}),
+    ...(typeof record.deleted === 'boolean' ? { deleted: record.deleted } : {})
+  };
+};
+
+/** 提取列表展示态集合资源附加字段（所属知识库名称与删除标记）。 */
+const extractAuditCollectionListExtras = (record: Record<string, unknown>) => {
+  const datasetName =
+    typeof record.datasetName === 'string' && record.datasetName.trim()
+      ? record.datasetName.trim()
+      : undefined;
+  const datasetDeleted = record.datasetDeleted === true ? true : undefined;
+  return {
+    ...(datasetName ? { datasetName } : {}),
+    ...(datasetDeleted ? { datasetDeleted } : {})
+  };
+};
+
 /**
  * 兼容读取新结构化资源与历史仅存 `{ appId | datasetId | skillId | collectionId }` 的旧记录。
  */
@@ -363,19 +387,14 @@ export const normalizeStoredAuditResource = (raw: unknown): AuditResourceType | 
   if (typeof record.type === 'string') {
     // 读路径单独归一化 collectionType，避免历史或跨版本未知集合细类导致整条集合资源被丢弃。
     const collectionType = AuditCollectionTypeReadSchema.parse(record.collectionType);
+    const datasetId = toOptionalIdString(record.datasetId);
+    const parentId = toOptionalIdString(record.parentId);
     const candidate = {
       type: record.type,
-      ...(toOptionalIdString(record.id) ? { id: toOptionalIdString(record.id) } : {}),
-      ...(typeof record.name === 'string' && record.name ? { name: record.name } : {}),
-      ...(typeof record.avatar === 'string' && record.avatar ? { avatar: record.avatar } : {}),
-      ...(toOptionalIdString(record.datasetId)
-        ? { datasetId: toOptionalIdString(record.datasetId) }
-        : {}),
-      ...(toOptionalIdString(record.parentId)
-        ? { parentId: toOptionalIdString(record.parentId) }
-        : {}),
-      ...(collectionType !== undefined ? { collectionType } : {}),
-      ...(typeof record.deleted === 'boolean' ? { deleted: record.deleted } : {})
+      ...extractAuditResourceCommonFields(record),
+      ...(datasetId ? { datasetId } : {}),
+      ...(parentId ? { parentId } : {}),
+      ...(collectionType !== undefined ? { collectionType } : {})
     };
     const parsed = AuditResourceSchema.safeParse(candidate);
     return parsed.success ? parsed.data : undefined;
@@ -497,23 +516,14 @@ export const normalizeAuditListResources = (raw: unknown): AuditListResourceType
       const collectionType = AuditCollectionTypeReadSchema.parse(record.collectionType);
       const datasetId = toOptionalObjectIdString(record.datasetId);
       const parentId = toOptionalObjectIdString(record.parentId);
-      const datasetName =
-        typeof record.datasetName === 'string' && record.datasetName.trim()
-          ? record.datasetName.trim()
-          : undefined;
-      const datasetDeleted = record.datasetDeleted === true ? true : undefined;
       const parsedFallback = AuditListResourceSchema.safeParse({
         type: record.type,
-        ...(toOptionalIdString(record.id) ? { id: toOptionalIdString(record.id) } : {}),
-        ...(typeof record.name === 'string' && record.name ? { name: record.name } : {}),
-        ...(typeof record.avatar === 'string' && record.avatar ? { avatar: record.avatar } : {}),
-        ...(typeof record.deleted === 'boolean' ? { deleted: record.deleted } : {}),
+        ...extractAuditResourceCommonFields(record),
         ...(currentType !== undefined ? { currentType } : {}),
         ...(datasetId ? { datasetId } : {}),
         ...(parentId ? { parentId } : {}),
         ...(collectionType !== undefined ? { collectionType } : {}),
-        ...(datasetName ? { datasetName } : {}),
-        ...(datasetDeleted ? { datasetDeleted } : {})
+        ...extractAuditCollectionListExtras(record)
       });
       return parsedFallback.success ? parsedFallback.data : undefined;
     }
@@ -521,15 +531,9 @@ export const normalizeAuditListResources = (raw: unknown): AuditListResourceType
     const withCurrentType: AuditListResourceType =
       currentType !== undefined ? { ...stored, currentType } : stored;
     if (!isCollectionAuditResource(withCurrentType)) return withCurrentType;
-    const datasetName =
-      typeof record.datasetName === 'string' && record.datasetName.trim()
-        ? record.datasetName.trim()
-        : undefined;
-    const datasetDeleted = record.datasetDeleted === true ? true : undefined;
     return {
       ...withCurrentType,
-      ...(datasetName ? { datasetName } : {}),
-      ...(datasetDeleted ? { datasetDeleted } : {})
+      ...extractAuditCollectionListExtras(record)
     };
   };
 
