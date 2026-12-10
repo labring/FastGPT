@@ -18,6 +18,7 @@ import {
 import { createSystemToolResourceKeyCache } from '@fastgpt/service/core/app/resource/service';
 import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { isEqual } from 'lodash-es';
 import { modelMigrationError as errorMessage } from './errors';
 import {
@@ -65,7 +66,15 @@ const deletedEmbeddingModelId = '0000000000000000000000e1';
 type OwnedRow = { _id: string; teamId?: string };
 type DatasetRow = Pick<
   DatasetMongoSchemaType,
-  '_id' | 'teamId' | 'agentModelId' | 'vlmModelId' | 'vectorModelId' | 'vectorModel' | 'modelIssues'
+  | '_id'
+  | 'teamId'
+  | 'agentModelId'
+  | 'agentModel'
+  | 'vlmModelId'
+  | 'vlmModel'
+  | 'vectorModelId'
+  | 'vectorModel'
+  | 'modelIssues'
 >;
 type DatasetMongoRow = Omit<DatasetRow, '_id' | 'teamId'> & {
   _id: Types.ObjectId;
@@ -260,12 +269,8 @@ const readBatchCatalog = async (rows: readonly OwnedRow[], session: ClientSessio
     return merged;
   };
 
-  const legacyEmbeddingIds = new Map(
-    systemRows.flatMap(({ type, model, _id }) =>
-      type === ModelTypeEnum.embedding ? [[model, _id] as const] : []
-    )
-  );
-  return { defaults, legacyEmbeddingIds, lookup, teamIds, revisions: getRevisions(catalogs) };
+  const systemModelIdsByName = new Map(systemRows.map(({ model, _id }) => [model, _id]));
+  return { defaults, systemModelIdsByName, lookup, teamIds, revisions: getRevisions(catalogs) };
 };
 
 const ensureDeletedEmbeddingModel = async () => {
@@ -332,8 +337,8 @@ export const createBatchWriter =
         readRows: readDatasetRows,
         assertActive,
         signal,
-        propose: (row, { lookup, defaults, legacyEmbeddingIds }) =>
-          getDatasetUpdate(row, lookup(row.teamId), defaults, legacyEmbeddingIds)
+        propose: (row, { lookup, defaults, systemModelIdsByName }) =>
+          getDatasetUpdate(row, lookup(row.teamId), defaults, systemModelIdsByName)
       });
     }
     return writeBatch({
@@ -367,7 +372,7 @@ export const validateBatch = async (
           id: row._id,
           appId: undefined,
           teamId: row.teamId,
-          hasLegacyEmbedding: !!getLegacyDatasetEmbeddingName(row),
+          hasLegacyEmbedding: !!getLegacyDatasetModelName(row, 'embedding'),
           modelIds: Object.values(datasetModelSlots).flatMap((field) => {
             const modelId = getDatasetSlotModelId(row[field]);
             return modelId ? [modelId] : [];
@@ -494,7 +499,9 @@ const readDatasetRows: ReadRows<DatasetRow> = async (ids, session) => {
           _id: 1,
           teamId: 1,
           agentModelId: 1,
+          agentModel: 1,
           vlmModelId: 1,
+          vlmModel: 1,
           vectorModelId: 1,
           vectorModel: 1,
           modelIssues: 1
@@ -536,10 +543,16 @@ const datasetDefaults = {
   vlm: 'datasetImageLLM'
 } as const satisfies Record<Exclude<DatasetModelSlot, 'embedding'>, keyof MigrationDefaults>;
 
-const getLegacyDatasetEmbeddingName = ({ vectorModelId, vectorModel }: DatasetRow) =>
-  !getDatasetSlotModelId(vectorModelId) && typeof vectorModel === 'string' && vectorModel.trim()
-    ? vectorModel
-    : undefined;
+const getLegacyDatasetModelName = (row: DatasetRow, slot: DatasetModelSlot) => {
+  if (getDatasetSlotModelId(row[datasetModelSlots[slot]])) return;
+  const { model } = getDatasetModelReference(row, slot);
+  return typeof model === 'string' && model.trim() ? model : undefined;
+};
+
+const matchesDatasetModelSlot = (model: CatalogModel | undefined, slot: DatasetModelSlot) =>
+  slot === 'vlm'
+    ? isUsableVlm(model)
+    : model?.type === (slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm);
 
 const needsDatasetReplacement = (
   row: DatasetRow,
@@ -548,40 +561,42 @@ const needsDatasetReplacement = (
 ) => {
   const modelId = getDatasetSlotModelId(row[datasetModelSlots[slot]]);
   if (!modelId) return false;
-  const model = lookup.find({ modelId });
-  if (slot === 'vlm') return !isUsableVlm(model);
-  if (slot === 'agent') return model?.type !== ModelTypeEnum.llm;
-  return (
-    normalizeEntityId(modelId) !== deletedEmbeddingModelId &&
-    model?.type !== ModelTypeEnum.embedding
-  );
+  if (slot === 'embedding' && normalizeEntityId(modelId) === deletedEmbeddingModelId) return false;
+  return !matchesDatasetModelSlot(lookup.find({ modelId }), slot);
 };
 
 const getDatasetUpdate = (
   row: DatasetRow,
   lookup: MigrationLookup,
   defaults: MigrationDefaults,
-  legacyEmbeddingIds: ReadonlyMap<string, string>
+  systemModelIdsByName: ReadonlyMap<string, string>
 ): ModelUpdate | undefined => {
   const next = { ...row };
   const changedSlots: Partial<DatasetRow> = {};
   for (const slot of datasetModelSlotValues) {
-    if (!needsDatasetReplacement(row, slot, lookup)) continue;
-    const target = slot === 'embedding' ? deletedEmbeddingModelId : defaults[datasetDefaults[slot]];
-    if (!target) {
-      // 前置扫描后并发写入了新的失效视觉引用。保留原值，管理员配置默认模型后可重试。
-      throw new MigrationRecordError(errorMessage('missingDefaultModel', 'datasetImageLLM'));
-    }
     const field = datasetModelSlots[slot];
+    const target = (() => {
+      const legacyName = getLegacyDatasetModelName(row, slot);
+      if (legacyName) {
+        // 沿用旧名称指向的系统模型，让引用扫描和个人替换使用同一个稳定 ID。
+        const modelId = systemModelIdsByName.get(legacyName);
+        if (modelId && matchesDatasetModelSlot(lookup.find({ modelId }), slot)) return modelId;
+        return slot === 'embedding' ? deletedEmbeddingModelId : undefined;
+      }
+
+      if (!needsDatasetReplacement(row, slot, lookup)) return;
+      const modelId =
+        slot === 'embedding' ? deletedEmbeddingModelId : defaults[datasetDefaults[slot]];
+      if (!modelId) {
+        // 前置扫描后并发写入了新的失效视觉引用。保留原值，管理员配置默认模型后可重试。
+        throw new MigrationRecordError(errorMessage('missingDefaultModel', 'datasetImageLLM'));
+      }
+      return modelId;
+    })();
+    if (!target) continue;
+
     next[field] = target;
     changedSlots[field] = target;
-  }
-  const legacyName = getLegacyDatasetEmbeddingName(row);
-  if (legacyName) {
-    // 旧名称只解析系统模型。原模型仍存在时沿用其向量，失效名称统一留待用户重建。
-    const target = legacyEmbeddingIds.get(legacyName) ?? deletedEmbeddingModelId;
-    next.vectorModelId = target;
-    changedSlots.vectorModelId = target;
   }
   const update = getModelIssuesUpdate(row.modelIssues, computeDatasetModelIssues(next, lookup));
   if (Object.keys(changedSlots).length === 0) return update;
