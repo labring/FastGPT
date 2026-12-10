@@ -760,17 +760,20 @@ const MarketplaceAdminPage = () => {
           <title>{t('marketplace:admin_auth_page_title')}</title>
         </Head>
         <Flex
-          minH={'100vh'}
+          h={'100vh'}
+          overflowY={'auto'}
+          direction={'column'}
           alignItems={'center'}
-          justifyContent={'center'}
           bg={'#F7F8FA'}
           px={4}
+          py={16}
           position={'relative'}
         >
           <Box position={'absolute'} top={5} right={6}>
             <I18nLngSelector />
           </Box>
           <Box
+            my={'auto'}
             w={'full'}
             maxW={'440px'}
             bg={'white'}
@@ -899,7 +902,7 @@ const MarketplaceAdminPage = () => {
         <title>{t('marketplace:admin_page_title')}</title>
       </Head>
 
-      <Box minH={'100vh'} bg={'#F7F8FA'} pb={12}>
+      <Box h={'100vh'} overflowY={'auto'} bg={'#F7F8FA'}>
         {/* 顶部栏 */}
         <Box
           position={'sticky'}
@@ -983,7 +986,15 @@ const MarketplaceAdminPage = () => {
         </Box>
 
         {/* 主内容区 */}
-        <VStack maxW={'1440px'} mx={'auto'} px={[4, 6]} pt={6} align={'stretch'} spacing={5}>
+        <VStack
+          maxW={'1440px'}
+          mx={'auto'}
+          px={[4, 6]}
+          pt={6}
+          pb={12}
+          align={'stretch'}
+          spacing={5}
+        >
           {/* KPI 与近 30 天全局下载趋势 */}
           <Grid templateColumns={['1fr', '1fr', '1.15fr 1fr']} gap={4} alignItems={'stretch'}>
             <Grid templateColumns={['repeat(2, 1fr)', 'repeat(2, 1fr)']} gap={3.5}>
