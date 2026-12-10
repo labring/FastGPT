@@ -65,17 +65,22 @@ const PopoverConfirm = ({
   const { runAsync: onclickConfirm, loading } = useRequest(async () => onConfirm(), {
     onSuccess: onClose
   });
+  // 加载期间禁用确认按钮会触发失焦；阻止失焦、Esc 与取消操作提前关闭弹窗，等待异步确认完成。
+  const handleClose = () => {
+    if (!loading) onClose();
+  };
 
   return (
     <Popover
       isOpen={isOpen}
       initialFocusRef={firstFieldRef}
       onOpen={onOpen}
-      onClose={onClose}
+      onClose={handleClose}
       placement={placement}
       offset={offset}
       modifiers={modifiers}
-      closeOnBlur={closeOnBlur}
+      closeOnBlur={loading ? false : closeOnBlur}
+      closeOnEsc={!loading}
       trigger={'click'}
       openDelay={100}
       closeDelay={100}
@@ -129,9 +134,10 @@ const PopoverConfirm = ({
             <Button
               variant={'whiteBase'}
               size="sm"
+              isDisabled={loading}
               onClick={(e) => {
                 e.stopPropagation();
-                onClose();
+                handleClose();
               }}
             >
               {cancelText || t('common:Cancel')}
