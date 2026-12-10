@@ -144,20 +144,27 @@ export class MongoAIModelCatalogRepository
     batch,
     tx
   }: Parameters<AIModelCatalogRepository['appendPendingIssueScan']>[0]): Promise<void> {
+    const txOpts = this.txOpts(tx);
     const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
     await this.model.updateOne(
       filter,
       { $push: { pendingIssueScans: PendingModelIssueScanSchema.parse(batch) } },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
   async listPendingIssueScans(scope: AIModelCatalogScope): Promise<PendingModelIssueScan[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
     const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
     const catalog = await this.model
-      .findOne(filter, { pendingIssueScans: 1 })
-      .read('primary')
-      .readConcern('majority')
+      .findOne(
+        filter,
+        { pendingIssueScans: 1 },
+        {
+          ...readOpts,
+          readConcern: { level: 'majority' }
+        }
+      )
       .lean();
     return (catalog?.pendingIssueScans ?? []).map((batch) =>
       PendingModelIssueScanSchema.parse(batch)
@@ -168,6 +175,7 @@ export class MongoAIModelCatalogRepository
     scope,
     revision
   }: Parameters<AIModelCatalogRepository['acknowledgeIssueScans']>[0]): Promise<void> {
+    const txOpts = this.txOpts();
     const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
     await this.model.updateOne(
       { ...filter, 'pendingIssueScans.revision': { $lte: revision } },
@@ -191,21 +199,21 @@ export class MongoAIModelCatalogRepository
           }
         }
       ],
-      { writeConcern: { w: 'majority' } }
+      { ...txOpts, writeConcern: { w: 'majority' } }
     );
   }
 
   async *iterateScopesWithPendingIssueScans(): AsyncGenerator<AIModelCatalogScope> {
+    const readOpts = this.readOpts({ forcePrimary: true });
     const cursor = this.model
       .find(
         {
           scope: { $in: [ModelScopeEnum.system, ModelScopeEnum.team] },
           pendingIssueScans: { $exists: true }
         },
-        { scope: 1, teamId: 1 }
+        { scope: 1, teamId: 1 },
+        { ...readOpts, readConcern: { level: 'majority' } }
       )
-      .read('primary')
-      .readConcern('majority')
       .lean()
       .cursor();
     try {
