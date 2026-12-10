@@ -10,11 +10,9 @@ import {
   type SandboxOrphanReconcileSnapshotDTO
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { dedupeNonEmptyStrings } from '@fastgpt/dal/db/parse';
-import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
-import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { connectionMongo } from '../../../../../common/mongo';
 
-/** 4.17.x 旧版 sandbox 实例集合名称（仅用于只读迁移、运行期门禁/对账保护及历史遗留资源清理的只读扫描，不删除旧集合及记录）。 */
+/** 4.17.x 旧版 sandbox 实例集合名称（仅用于孤儿资源只读对账与清理只读扫描，不删除旧集合及记录）。 */
 export const LEGACY_SANDBOX_INSTANCE_COLLECTION_NAME = 'agent_sandbox_instances_v2' as const;
 
 const LEGACY_IN_CHUNK_SIZE = 500;
@@ -78,24 +76,6 @@ export async function queryLegacySandboxReconcileSnapshotBySandboxId(params: {
     { projection: LEGACY_ORPHAN_RECONCILE_PROJECTION }
   );
   return row ? parseLegacyReconcileSnapshot(row) : null;
-}
-
-/** 判断 v2 集合中是否存在指定 source 的非 `deleting` 遗留记录（调用方须先经 `hasLegacyMongoSource()` 门控）。 */
-export async function existsNonDeletingLegacySandboxInstance(params: {
-  sourceType: ChatSourceTypeEnum;
-  sourceId: string;
-  userId?: string;
-}): Promise<boolean> {
-  const doc = await getLegacySandboxInstanceCollection().findOne(
-    {
-      sourceType: params.sourceType,
-      sourceId: params.sourceId,
-      ...(params.userId !== undefined ? { userId: params.userId } : {}),
-      status: { $ne: SandboxInstanceStatusEnum.deleting }
-    },
-    { projection: { _id: 1 } }
-  );
-  return Boolean(doc);
 }
 
 /** 分片只读查询 v2 集合中仍被引用的持久卷 `claimName`（调用方须先经 `hasLegacyMongoSource()` 门控）。 */

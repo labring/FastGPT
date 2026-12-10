@@ -151,9 +151,5 @@ export const legacyZodEnumFiles = [
   'packages/service/core/workflow/dispatch/ai/agent/index.ts',
   'packages/service/core/workflow/dispatch/ai/agent/type.ts',
   'packages/workflow-core/src/domain/diagnostic.ts',
-  'projects/app/src/migration/tasks/4180/20261110_migrate_sql_fulltext/index.ts',
-  'projects/app/src/migration/tasks/4180/20261120_migrate_model_pricing/service.ts',
-  'projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/records.ts',
-  'projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts',
   'projects/app/src/pages/api/core/ai/sandbox/verifyTicket.ts'
 ];

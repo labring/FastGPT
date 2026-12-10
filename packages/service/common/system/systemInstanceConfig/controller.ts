@@ -45,7 +45,6 @@ import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
 import { ZodError } from 'zod';
 import { ApiRequestInputParseError } from '../../zod/requestParseError';
 import { serviceEnv } from '../../../env';
-import { logInstanceConfigRead } from '../migrationCoverageLog';
 import { ApiHttpError } from '../../http/apiError';
 import type { ClientSession } from '../../mongo';
 import { decryptDomainSecrets, encryptDomainSecrets } from './secrets';
@@ -277,12 +276,6 @@ export const getDomainConfig = async <T extends SystemInstanceConfigDomainKey>(
     domain,
     overrides,
     options: { strict: false }
-  });
-
-  logInstanceConfigRead({
-    callsite: 'runtime.systemInstanceConfig.controller.getDomainConfig',
-    source: 'admin-db',
-    fields: [{ path: domain, value: effectiveConfig }]
   });
 
   return {
@@ -849,22 +842,6 @@ export const getSystemInstanceConfigSnapshot = async ({
   }
 
   const snapshot = resolveSystemInstanceConfig(domainOverridesMap, { strict: false });
-  logInstanceConfigRead({
-    callsite: 'startup.systemInstanceConfig.getSystemInstanceConfigSnapshot',
-    fields: [
-      { path: 'site', value: snapshot.site },
-      { path: 'auth', value: snapshot.auth },
-      { path: 'security', value: snapshot.security },
-      { path: 'feature', value: snapshot.feature },
-      { path: 'commercial', value: snapshot.commercial },
-      { path: 'resource', value: snapshot.resource },
-      { path: 'performance', value: snapshot.performance },
-      { path: 'storage', value: snapshot.storage },
-      { path: 'vector', value: snapshot.vector },
-      { path: 'providers', value: snapshot.providers },
-      { path: 'subservice', value: snapshot.subservice }
-    ]
-  });
   return { snapshot, versionTag };
 };
 

@@ -30,10 +30,7 @@ import {
   SYSTEM_INSTANCE_ID_DOC_ID,
   SYSTEM_LICENSE_DOC_ID,
   SystemInstanceConfigDomainReadSchema,
-  SystemInstanceConfigRawDocReadSchema,
-  UpdateRawSystemInstanceConfigCasWriteSchema,
-  UpsertRawDomainIfMissingWriteSchema,
-  type UpdateRawSystemInstanceConfigCasWriteInput
+  SystemInstanceConfigRawDocReadSchema
 } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo.type';
 import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
 import { systemModerationPluginMongoCollection } from '../../../../db/repos/systemModerationPlugin/mongo/schema';
@@ -130,35 +127,6 @@ describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase gua
     expect(parsedRaw.domain).toBeUndefined();
     expect(parsedRaw.revision).toBeUndefined();
 
-    // WriteSchema 保持 string 入参类型并归一化 24-hex 主键大小写、兼容字符串主键、拒绝 ObjectId 实例
-    const rawCasInput: UpdateRawSystemInstanceConfigCasWriteInput = {
-      id: oid.toHexString().toUpperCase()
-    };
-    const rawCasId: string = rawCasInput.id;
-    expect(UpdateRawSystemInstanceConfigCasWriteSchema.parse(rawCasInput).id).toBe(
-      rawCasId.toLowerCase()
-    );
-    expect(UpdateRawSystemInstanceConfigCasWriteSchema.parse({ id: 'security' }).id).toBe(
-      'security'
-    );
-    expect(() => UpdateRawSystemInstanceConfigCasWriteSchema.parse({ id: oid })).toThrow();
-
-    // 迁移专用 raw WriteSchema 保留非 record 历史根值，且复用 global updatedBy 约束
-    expect(
-      UpsertRawDomainIfMissingWriteSchema.parse({
-        domain: 'moderationPolicy',
-        overrides: 'legacy-non-record-root',
-        updatedBy: { actor: 'migration' }
-      }).overrides
-    ).toBe('legacy-non-record-root');
-    expect(() =>
-      UpsertRawDomainIfMissingWriteSchema.parse({
-        domain: 'site',
-        overrides: {},
-        updatedBy: { actor: 'admin', userId: '' }
-      })
-    ).toThrow();
-
     // 读路径容忍未来版本写入的未知 actor（降级为 unknown），写契约与 Mongo 枚举仍强校验合法来源。
     expect(
       SystemInstanceConfigDomainReadSchema.parse({
@@ -228,9 +196,7 @@ describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase gua
           repo.compareAndSetOverridesByRevision({
             data: { domain: 'license', expectedRevision: 1, setEntries: {} }
           }),
-        () => repo.listRawDocuments(),
-        () => repo.findRawByDomain({ domain: 'site' }),
-        () => repo.hasDomainUniqueIndex()
+        () => repo.findRawByDomain({ domain: 'site' })
       ],
       expectedMessagePattern:
         /OceanBase SystemInstanceConfigRepository is not yet implemented|does not support dialect "oceanbase"|requires MongoDB runtime/i
@@ -361,16 +327,6 @@ describe('SystemInstanceConfigRepository contract suite', () => {
           expect(rawSecurity?.domain).toBeUndefined();
           expect(rawSecurity?.revision).toBeUndefined();
 
-          const casRes = await repo.updateRawByCas({
-            data: {
-              id: 'security',
-              matchMissingRevision: true,
-              setPatchEntries: { checkExternalFile: true },
-              updatedBy: { actor: 'migration' }
-            }
-          });
-          expect(casRes.modifiedCount).toBe(1);
-
           // 缺失 revision 的 license 文档精确 CAS 校验
           const rawLic = await repo.findRawByDomain({ domain: 'license' });
           expect(rawLic?.revision).toBeUndefined();
@@ -432,31 +388,6 @@ describe('SystemInstanceConfigRepository contract suite', () => {
             explicitDefaultPaths: []
           });
 
-          // 迁移专用 raw 写入可承接非 record 历史根值且 updateRawByCas 强制递增 revision
-          expect(
-            await repo.upsertRawDomainIfMissing({
-              data: {
-                domain: 'moderationPolicy',
-                overrides: 'legacy-string-root',
-                updatedBy: { actor: 'migration' }
-              }
-            })
-          ).toEqual({ upserted: true });
-          const rawModeration = await repo.findRawByDomain({ domain: 'moderationPolicy' });
-          expect(rawModeration?.overrides).toBe('legacy-string-root');
-          expect(
-            await repo.updateRawByCas({
-              data: {
-                id: rawModeration!._id,
-                domain: 'moderationPolicy',
-                expectedRevision: rawModeration!.revision,
-                setOverrides: 'updated-legacy-root',
-                updatedBy: { actor: 'migration' }
-              }
-            })
-          ).toEqual({ matchedCount: 1, modifiedCount: 1 });
-          expect((await repo.findRawById({ id: rawModeration!._id }))?.revision).toBe(2);
-
           await ctx.insertRawRow({
             table: SystemInstanceConfigCollectionName,
             row: {
@@ -464,8 +395,8 @@ describe('SystemInstanceConfigRepository contract suite', () => {
               domain: 'badScope'
             }
           });
-          // 查询条件过滤掉未知 scope，仅返回合法 scope（license, site, moderationPolicy）
-          await expect(repo.findAllScopes()).resolves.toHaveLength(3);
+          // 查询条件过滤掉未知 scope，仅返回合法 scope（license, site）
+          await expect(repo.findAllScopes()).resolves.toHaveLength(2);
 
           await ctx.insertRawRow({
             table: SystemInstanceConfigCollectionName,
@@ -832,8 +763,15 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
       expect(inspect.missingIndexes).toEqual([]);
       expect(inspect.optionMismatches).toEqual([]);
 
+      // 验证冷启动 ensureDomainUniqueIndex 对已存在遗留唯一索引幂等且不破坏配置读取
       const repo = injectRepo(SystemInstanceConfigRepoToken);
-      expect(await repo.hasDomainUniqueIndex()).toBe(true);
+      await expect(repo.ensureDomainUniqueIndex()).resolves.toBeUndefined();
+      const inspectAfterEnsure = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [systemInstanceConfigMongoCollection]
+      });
+      expect(inspectAfterEnsure.missingIndexes).toEqual([]);
+      expect(inspectAfterEnsure.optionMismatches).toEqual([]);
 
       await repo.initializeAllDomainsIfEmpty({
         documents: SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => ({

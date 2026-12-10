@@ -766,16 +766,6 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       })
     ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-    // 迁移分批扫描保留缺失 teamId
-    const latestId = await repo.findLatestActiveNonFolderId();
-    expect(latestId).not.toBeNull();
-    const migrationRows = await repo.listActiveNonFolderMigrationBatch({
-      endId: latestId!,
-      limit: 20
-    });
-    const missingTeamRow = migrationRows.find((row) => row._id === missingTeamIdDocId);
-    expect(missingTeamRow).toEqual({ _id: missingTeamIdDocId, teamId: undefined });
-
     await expect(repo.findById({ id: corruptedApiDocId, teamId })).rejects.toBeInstanceOf(
       DbRecordCorruptedError
     );

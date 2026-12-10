@@ -34,7 +34,6 @@ import {
   type SiteAvatarFields
 } from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { logInstanceConfigWrite } from '@fastgpt/service/common/system/migrationCoverageLog';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -284,13 +283,6 @@ async function handler(
 
   // 6. 只投影本次提交结果，不再读库：后续刷新异常或并发保存不能改变这次保存的响应。
   const results = savedConfigs.map((result) => formatDomainConfigForAdmin(result, edition));
-  logInstanceConfigWrite({
-    callsite: 'runtime.app.admin.system.config.update',
-    fields: results.map((result) => ({
-      path: result.domain,
-      value: result.effectiveConfig
-    }))
-  });
 
   return UpdateDomainConfigResponseSchema.parse({ results });
 }

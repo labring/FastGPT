@@ -4,7 +4,6 @@ import { resolveAllowedOrigins } from '@fastgpt/global/common/system/config/secu
 import type { NextApiRequest, NextApiResponse } from '@fastgpt/next/type';
 import { createApiEntry, type ApiHandler } from '@fastgpt/service/common/http/entry';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '@fastgpt/service/common/system/migrationCoverageLog';
 import { apiI18n } from '@/service/middleware/i18n';
 
 type NextAPIOptions = {
@@ -36,14 +35,6 @@ export const NextAPI = (
    */
   const beforeRequest = async (req: NextApiRequest, res: NextApiResponse) => {
     const security = getSystemInstanceConfig().security;
-    logInstanceConfigRead({
-      callsite: 'runtime.app.middleware.nextApi.beforeRequest',
-      fields: [
-        { path: 'security.allowedOriginsEnabled', value: security?.allowedOriginsEnabled },
-        { path: 'security.allowedOrigins', value: security?.allowedOrigins },
-        { path: 'security.csrfEnabled', value: security?.csrfEnabled }
-      ]
-    });
     // 未设置开关的旧 scope 继续沿用非空名单；显式关闭则保留名单但不限制跨域来源。
     const allowedOrigins = resolveAllowedOrigins({
       enabled: security?.allowedOriginsEnabled,

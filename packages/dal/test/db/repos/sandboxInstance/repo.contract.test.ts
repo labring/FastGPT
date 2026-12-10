@@ -10,7 +10,6 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   SANDBOX_PROVIDER,
   SandboxInstanceStatusEnum,
@@ -329,38 +328,16 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(await repo.existsBySandboxId({ sandboxId: running.sandboxId })).toBe(false);
   });
 
-  it('supports insertArchivedIfAbsent idempotently and enforces transaction rollback & conflict safety', async () => {
-    const id = createEntityId();
-    const identity = nextIdentity('mig');
-    const archive = {
-      objectKey: 'sandbox/archive-v2/mig/gen1.tar.zst',
-      generation: 'gen1',
-      format: 'tar.zst' as const,
-      sizeBytes: 512,
-      archivedAt: new Date('2026-06-02T00:00:00.000Z')
-    };
-
-    const inserted = await repo.insertArchivedIfAbsent({
+  it('enforces transaction rollback & conflict safety for createProvisioning and advanceOperation', async () => {
+    const identity = nextIdentity('tx-rb');
+    const prov = await repo.createProvisioning({
       data: {
-        _id: id,
         ...identity,
         sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-mig',
-        archive
+        teamId: 'team-tx'
       }
     });
-    expect(inserted).toBe(true);
-
-    const found = await repo.findBySandboxIdOrSource({
-      sandboxId: identity.sandboxId,
-      source: {
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: identity.sourceId,
-        userId: identity.userId
-      }
-    });
-    expect(found?._id).toBe(id);
-    expect(found?.status).toBe(SandboxInstanceStatusEnum.archived);
+    expect(prov.created).toBe(true);
     expect(
       await repo.existsBySandboxIdOrSource({
         sandboxId: identity.sandboxId,
@@ -372,36 +349,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       })
     ).toBe(true);
 
-    // 重复按同 source 或同 sandboxId 幂等返回 false
-    expect(
-      await repo.insertArchivedIfAbsent({
-        data: {
-          ...identity,
-          sourceType: ChatSourceTypeEnum.app,
-          archive
-        }
-      })
-    ).toBe(false);
-    expect(
-      await repo.insertArchivedIfAbsent({
-        data: {
-          sandboxId: identity.sandboxId,
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: 'different-src',
-          userId: 'different-usr',
-          archive
-        }
-      })
-    ).toBe(false);
-
-    // 事务内回滚生效（advanceOperation + deleteClaimed）
-    const prov = await repo.createProvisioning({
-      data: {
-        ...nextIdentity('tx-rb'),
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-tx'
-      }
-    });
+    // 事务内回滚生效（advanceOperation）
     await expect(
       runInTransaction(
         async (tx) => {
@@ -430,24 +378,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             data: {
               ...identity,
               sourceType: ChatSourceTypeEnum.app,
-              teamId: 'team-mig'
-            },
-            tx
-          }),
-        { repos: [SandboxInstanceRepoToken], maxConflictRetries: 0 }
-      )
-    ).rejects.toBeInstanceOf(DbTransactionConflictError);
-
-    await expect(
-      runInTransaction(
-        async (tx) =>
-          repo.insertArchivedIfAbsent({
-            data: {
-              sandboxId: identity.sandboxId,
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId: 'tx-conflict-src',
-              userId: 'tx-conflict-usr',
-              archive
+              teamId: 'team-tx'
             },
             tx
           }),

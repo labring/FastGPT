@@ -117,14 +117,11 @@ vi.mock('@fastgpt/service/common/metrics', () => ({
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalRuntime from '@fastgpt/service/common/db/dalRuntime';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { findAIModelDocById, insertAIModelRawDoc } from '@test/utils/aiModelFixture';
-import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
+import { SYSTEM_INSTANCE_CONFIG_DOMAINS } from '@fastgpt/global/common/system/config/schema';
 import {
   connectionLogMongo,
   connectionMongo,
-  hasSeparateMongoLogUri,
-  Types
+  hasSeparateMongoLogUri
 } from '@fastgpt/service/common/mongo';
 import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
@@ -147,11 +144,12 @@ afterEach(async () => {
 });
 
 describe('registerNodeInstrumentation', () => {
-  it('ignores retired migration failures and starts business while current background work runs', async () => {
+  it('ignores retired migration failures, initializes empty instance config domains, loads models, and starts business', async () => {
     vi.clearAllMocks();
+    mocks.getInitConfig.mockResolvedValue(undefined);
     mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
     setTestLicenseActive(true);
-    const migrationId = '20261104_backfill_chat_publish_source';
+    const retiredMigrationId = '20261116_migrate_system_configs';
     const legacyMigrationId = '20260903_migrate_legacy_system_models';
     await getMigrationStateCollection().insertMany([
       {
@@ -160,245 +158,72 @@ describe('registerNodeInstrumentation', () => {
         checkpoint: { retired: true }
       },
       {
-        _id: '20261022_initialize_dataset_vector_indexes',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261120_migrate_model_pricing',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261110_migrate_sql_fulltext',
-        status: SystemMigrationStatusEnum.succeeded
+        _id: retiredMigrationId,
+        status: SystemMigrationStatusEnum.failed,
+        checkpoint: { retired: true }
       }
     ]);
-    // 开发期已有部分实例域；统一配置迁移必须在业务启动前清理残留并补齐全部域。
-    await getSystemInstanceConfigCollection().insertOne({
-      domain: 'subservice',
-      schemaVersion: 1,
-      revision: 1,
-      overrides: { plugin: { remoteDebug: true }, aiProxy: { enabled: true } },
-      explicitDefaultPaths: []
-    });
     const legacyState = await getMigrationStateCollection().findOne({ _id: legacyMigrationId });
-    const { insertedId } = await MongoChat.collection.insertOne({
-      teamId: new Types.ObjectId(),
-      appId: new Types.ObjectId(),
-      source: 'api'
-    } as any);
+    const retiredState = await getMigrationStateCollection().findOne({ _id: retiredMigrationId });
 
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    // 仅替代 Redis Lua 边界，并暂停真实回填写入；Runner、启动编排和 Mongo 事务均真实执行。
-    const redisScripts = vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
-    const bulkWrite = MongoChat.collection.bulkWrite.bind(MongoChat.collection);
-    const write = vi
-      .spyOn(MongoChat.collection, 'bulkWrite')
-      .mockImplementation(async (operations, options) => {
-        await gate;
-        return bulkWrite(operations, options);
-      });
+    vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
     const registration = registerNodeInstrumentation();
     try {
       await registration;
-      // 当前注册表仍声明实例配置启动迁移；该标记表示注册表存在阻塞任务，不表示迁移尚未完成。
-      expect(global.systemMigrationRunner!.hasBlockingMigrations).toBe(true);
+      expect(global.systemMigrationRunner!.hasBlockingMigrations).toBe(false);
+      expect(mocks.loadModels).toHaveBeenCalledTimes(1);
+      expect(mocks.reloadModels).toHaveBeenCalledTimes(1);
+      expect(mocks.loadModels.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.workers.mock.invocationCallOrder[0]
+      );
+      expect(mocks.reloadModels.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.postHealth.mock.invocationCallOrder[0]
+      );
+
+      const initializedDocs = await getSystemInstanceConfigCollection()
+        .find({}, { projection: { domain: 1 } })
+        .toArray();
+      expect(initializedDocs.map((doc) => doc.domain).sort()).toEqual(
+        [...SYSTEM_INSTANCE_CONFIG_DOMAINS].sort()
+      );
+
       for (const consumer of [
         mocks.configPolling,
         mocks.workers,
         mocks.cron,
         mocks.reconcileTraining,
         mocks.tracks
-      ])
+      ]) {
         expect(consumer).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1), { timeout: 10000 });
-      expect(redisScripts).toHaveBeenCalled();
-      expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
-        SystemMigrationStatusEnum.running
-      );
-      expect(await MongoChat.collection.findOne({ _id: insertedId })).not.toHaveProperty(
-        'publishSource'
-      );
+      }
 
-      release();
-      await global.systemMigrationRunner!.tick();
-      expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
-        SystemMigrationStatusEnum.succeeded
-      );
-      expect(await MongoChat.collection.findOne({ _id: insertedId })).toMatchObject({
-        publishSource: { type: 'api' }
-      });
       expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
         legacyState
+      );
+      expect(await getMigrationStateCollection().findOne({ _id: retiredMigrationId })).toEqual(
+        retiredState
       );
       expect(mocks.postHealth).toHaveBeenCalledTimes(1);
       expect(mocks.exit).not.toHaveBeenCalled();
     } finally {
-      release();
       global.systemMigrationRunner?.stop();
       await registration.catch(() => undefined);
     }
   });
 
-  it.each([
-    { pricing: { unitPrice: 0.2 }, expected: { type: 'duration', unitPrice: 0.2 } },
-    { pricing: {}, expected: { type: 'duration' } },
-    { pricing: null, expected: undefined },
-    { pricing: { type: 'unknown', unitPrice: 0.2 }, expected: undefined },
-    { pricing: { unitPrice: -1 }, expected: undefined }
-  ])(
-    'starts business with failed STT backfill and legacy pricing $pricing',
-    async ({ pricing, expected }) => {
-      vi.clearAllMocks();
-      const { _id: modelId } = await insertAIModelRawDoc({
-        model: 'legacy-stt',
-        name: 'STT',
-        provider: 'openai',
-        scope: 'system',
-        type: 'stt',
-        config: {},
-        pricing
-      });
-      mocks.loadModels.mockImplementation(async () => {
-        const model = await findAIModelDocById(modelId);
-        expect(formatDbModelToRuntimeModel(model!, { fallbackProvider: true }).pricing).toEqual(
-          expected
-        );
-      });
-      mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
-      setTestLicenseActive(true);
-      const migrationId = '20261104_backfill_chat_publish_source';
-      const legacyMigrationId = '20260903_migrate_legacy_system_models';
-      await getMigrationStateCollection().insertMany([
-        {
-          _id: legacyMigrationId,
-          status: SystemMigrationStatusEnum.failed,
-          checkpoint: { retired: true }
-        },
-        {
-          _id: '20261022_initialize_dataset_vector_indexes',
-          status: SystemMigrationStatusEnum.succeeded
-        },
-        {
-          _id: '20261116_migrate_system_configs',
-          status: SystemMigrationStatusEnum.succeeded
-        },
-        {
-          _id: '20261120_migrate_model_pricing',
-          status: SystemMigrationStatusEnum.failed
-        }
-      ]);
-      const legacyState = await getMigrationStateCollection().findOne({ _id: legacyMigrationId });
-      const { insertedId } = await MongoChat.collection.insertOne({
-        teamId: new Types.ObjectId(),
-        appId: new Types.ObjectId(),
-        source: 'api'
-      } as any);
-
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      // 仅替代 Redis Lua 边界，并暂停真实回填写入；Runner、启动编排和 Mongo 事务均真实执行。
-      const redisScripts = vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
-      const bulkWrite = MongoChat.collection.bulkWrite.bind(MongoChat.collection);
-      const write = vi
-        .spyOn(MongoChat.collection, 'bulkWrite')
-        .mockImplementation(async (operations, options) => {
-          await gate;
-          return bulkWrite(operations, options);
-        });
-      const registration = registerNodeInstrumentation();
-      try {
-        await registration;
-        expect(global.systemMigrationRunner!.hasBlockingMigrations).toBe(true);
-        expect(mocks.loadModels).toHaveBeenCalledTimes(1);
-        expect(mocks.reloadModels).toHaveBeenCalledTimes(1);
-        expect(
-          (await getMigrationStateCollection().findOne({ _id: '20261120_migrate_model_pricing' }))
-            ?.status
-        ).toBe(SystemMigrationStatusEnum.failed);
-        expect((await findAIModelDocById(modelId))?.pricing).toEqual(pricing);
-        for (const consumer of [
-          mocks.configPolling,
-          mocks.workers,
-          mocks.cron,
-          mocks.reconcileTraining,
-          mocks.tracks
-        ])
-          expect(consumer).toHaveBeenCalledTimes(1);
-        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1), { timeout: 10000 });
-        expect(redisScripts).toHaveBeenCalled();
-        expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
-          SystemMigrationStatusEnum.running
-        );
-        expect(await MongoChat.collection.findOne({ _id: insertedId })).not.toHaveProperty(
-          'publishSource'
-        );
-
-        release();
-        await global.systemMigrationRunner!.tick();
-        expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
-          SystemMigrationStatusEnum.succeeded
-        );
-        expect(await MongoChat.collection.findOne({ _id: insertedId })).toMatchObject({
-          publishSource: { type: 'api' }
-        });
-        expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
-          legacyState
-        );
-        expect(mocks.postHealth).toHaveBeenCalledTimes(1);
-        expect(mocks.exit).not.toHaveBeenCalled();
-      } finally {
-        release();
-        global.systemMigrationRunner?.stop();
-        await registration.catch(() => undefined);
-      }
-    }
-  );
-
-  it('loads configuration before migration and refreshes it after backfill without blocking on missing proxy', async () => {
+  it('uses a single Mongo pool when log URI is unset and loads persisted instance config on startup', async () => {
     vi.clearAllMocks();
     mocks.loadModels.mockReset();
     mocks.reloadModels.mockReset();
     const previousSnapshot = global.systemInstanceConfig;
     mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
     setTestLicenseActive(true);
-    vi.stubEnv('AGENT_SANDBOX_PROXY_URL', 'wss://proxy.example.test');
-    vi.stubEnv('AGENT_SANDBOX_PREVIEW_PROXY_URL', 'https://preview.example.test');
-    vi.stubEnv('AGENT_SANDBOX_PROXY_SECRET', 'synthetic-proxy-secret-32-characters');
     vi.spyOn(FastGPTPluginClient.prototype, 'getPluginServiceFeatures').mockResolvedValue({
       remoteDebug: false
     } as any);
-    // 只有 Redis 分布式锁脚本使用假实现；配置加载与 Mongo 迁移全程真实执行。
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
-    mocks.getInitConfig.mockImplementation(async (options) => {
-      // 首次读取允许旧配置缺少 proxy，迁移完成后再刷新快照。
-      const state = await getMigrationStateCollection().findOne({
-        _id: '20261116_migrate_system_configs'
-      });
-      if (mocks.getInitConfig.mock.calls.length > 1) {
-        expect(state?.status).toBe(SystemMigrationStatusEnum.succeeded);
-      }
-      return mocks.actualGetInitConfig!(options);
-    });
+    mocks.getInitConfig.mockImplementation(async (options) => mocks.actualGetInitConfig!(options));
 
-    await getMigrationStateCollection().insertMany([
-      {
-        _id: '20261022_initialize_dataset_vector_indexes',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261104_backfill_chat_publish_source',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261120_migrate_model_pricing',
-        status: SystemMigrationStatusEnum.succeeded
-      }
-    ]);
     await getSystemInstanceConfigCollection().insertOne({
       domain: 'subservice',
       schemaVersion: 1,
@@ -407,7 +232,12 @@ describe('registerNodeInstrumentation', () => {
         plugin: { remoteDebug: true },
         agentSandbox: {
           enabled: true,
-          opensandbox: { baseUrl: 'https://sandbox.example.test' }
+          opensandbox: { baseUrl: 'https://sandbox.example.test' },
+          proxy: {
+            wsUrl: 'wss://proxy.example.test',
+            previewUrl: 'https://preview.example.test',
+            secret: 'synthetic-proxy-secret-32-characters'
+          }
         }
       },
       explicitDefaultPaths: []
@@ -421,6 +251,8 @@ describe('registerNodeInstrumentation', () => {
       // 默认 shared 模式下跳过冗余 connect-log-mongo 步骤，仅连接单一物理连接池。
       expect(connectMongoSpy).toHaveBeenCalledTimes(1);
       expect(mocks.getInitConfig).toHaveBeenCalledTimes(2);
+      expect(mocks.loadModels).toHaveBeenCalledTimes(1);
+      expect(mocks.reloadModels).toHaveBeenCalledTimes(1);
       expect(mocks.exit).not.toHaveBeenCalled();
       expect(mocks.runCoreOceanBaseDdlMigrations).not.toHaveBeenCalled();
       expect(getSystemInstanceConfig().subservice.agentSandbox).toMatchObject({
@@ -478,24 +310,6 @@ describe('registerNodeInstrumentation', () => {
       ]
     });
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
-    await getMigrationStateCollection().insertMany([
-      {
-        _id: '20261116_migrate_system_configs',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261022_initialize_dataset_vector_indexes',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261104_backfill_chat_publish_source',
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      {
-        _id: '20261120_migrate_model_pricing',
-        status: SystemMigrationStatusEnum.succeeded
-      }
-    ]);
 
     vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
     vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');

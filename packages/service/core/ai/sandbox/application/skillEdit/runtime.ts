@@ -42,7 +42,6 @@ import {
 } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxClient } from '../runtime/client';
 import { getSandboxClient } from '../runtime/client';
-import { hasPendingLegacySandboxInstance } from '../../infrastructure/instance/legacy';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getSkillPackageMaxBytes } from '../../config';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
@@ -58,7 +57,6 @@ import { deploySkillPackage } from '../runtime/skill/prepare';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { createAgentSandboxMigrationInProgressError } from '../../error';
 
 const addLog = getLogger(LogCategories.MODULE.AI.AGENT);
 const EDIT_DEBUG_SANDBOX_SCENARIO = 'edit-debug';
@@ -80,10 +78,9 @@ export type InitSkillEditRuntimeSandboxParams = {
 };
 
 /**
- * 构建 Skill Edit runtime 的后端上下文并执行存量迁移门禁检查。
+ * 构建 Skill Edit runtime 的后端上下文。
  *
- * 目标镜像只从后端 runtime profile / createConfig 派生，不从客户端入参透传；
- * 若 `v3` 无记录且 `v2` 仍有未迁移完成的关联实例，抛出 409 阻断，防止割裂建新卷。
+ * 目标镜像只从后端 runtime profile / createConfig 派生，不从客户端入参透传。
  */
 export async function getSkillEditRuntimeContext(params: {
   skillId: string;
@@ -135,16 +132,6 @@ export async function getSkillEditRuntimeContext(params: {
     sourceId: skillId,
     userId: ChatSourceTypeEnum.skillEdit
   });
-
-  if (
-    !existingInstance &&
-    (await hasPendingLegacySandboxInstance({
-      sourceType: ChatSourceTypeEnum.skillEdit,
-      sourceId: skillId
-    }))
-  ) {
-    throw createAgentSandboxMigrationInProgressError();
-  }
 
   return {
     skillId,
@@ -555,14 +542,6 @@ export async function getRunningSkillEditSandbox(params: { skillId: string; team
   });
 
   if (!sandboxInfo) {
-    if (
-      await hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: params.skillId
-      })
-    ) {
-      throw createAgentSandboxMigrationInProgressError();
-    }
     return;
   }
 

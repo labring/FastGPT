@@ -3,7 +3,6 @@ import createKey from '@/pages/api/support/openapi/create';
 import listKeys from '@/pages/api/support/openapi/list';
 import copyKey from '@/pages/api/support/openapi/copy';
 import updateKey from '@/pages/api/support/openapi/update';
-import { backfillOpenApiKeyTypeRecord } from '@/migration/tasks/4180/20261104_backfill_openapi_key_type/service';
 import deleteKey from '@/pages/api/support/openapi/delete';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
@@ -61,46 +60,42 @@ beforeEach(async () => {
 });
 
 describe('application administrators share key management', () => {
-  it.each([undefined, 'personal'])(
-    'keeps migrated historical default-app keys private to their member (%s)',
-    async (type) => {
-      const [member, otherAdmin] = admins;
-      const openApiRepo = injectRepo(OpenApiRepoToken);
-      const key = await insertRawOpenApiDoc({
-        teamId: member.teamId,
-        tmbId: member.tmbId,
-        apiKey: 'legacy-default-app-secret',
-        name: 'historical personal key',
-        appId: appId.toUpperCase(),
-        ...(type ? { type } : {})
-      });
-      await deleteResourcePermissionDocs({ resourceId: appId, tmbId: member.tmbId });
-      const id = String(key._id);
-      await backfillOpenApiKeyTypeRecord(id);
-      const ownList = await Call(listKeys, { auth: member });
-      expect(ownList.error).toBeUndefined();
-      expect(ownList.data).toEqual([
-        expect.objectContaining({
-          _id: id,
-          type: 'personal',
-          defaultAppId: appId,
-          authProxy: false
-        })
-      ]);
-      expect(ownList.data[0].appId).toBeUndefined();
-      const appList = await Call(listKeys, { auth: otherAdmin, query: { type: 'app', appId } });
-      expect(appList.data).toEqual([]);
-      expect((await Call(copyKey, { auth: member, body: { id } })).data).toBe(
-        'legacy-default-app-secret'
-      );
-      expect((await Call(copyKey, { auth: otherAdmin, body: { id } })).error).toBeDefined();
-      const updated = await Call(updateKey, { auth: member, body: { _id: id, name: 'updated' } });
-      expect(updated.error).toBeUndefined();
-      expect((await openApiRepo.findById({ id }))?.appId).toBe(appId);
-      expect((await Call(deleteKey, { auth: otherAdmin, query: { id } })).error).toBeDefined();
-      expect((await Call(deleteKey, { auth: member, query: { id } })).error).toBeUndefined();
-    }
-  );
+  it('keeps historical default-app personal keys private to their member', async () => {
+    const [member, otherAdmin] = admins;
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const key = await insertRawOpenApiDoc({
+      teamId: member.teamId,
+      tmbId: member.tmbId,
+      apiKey: 'legacy-default-app-secret',
+      name: 'historical personal key',
+      type: ApiKeyTypeEnum.personal,
+      appId: appId.toUpperCase()
+    });
+    await deleteResourcePermissionDocs({ resourceId: appId, tmbId: member.tmbId });
+    const id = String(key._id);
+    const ownList = await Call(listKeys, { auth: member });
+    expect(ownList.error).toBeUndefined();
+    expect(ownList.data).toEqual([
+      expect.objectContaining({
+        _id: id,
+        type: 'personal',
+        defaultAppId: appId,
+        authProxy: false
+      })
+    ]);
+    expect(ownList.data[0].appId).toBeUndefined();
+    const appList = await Call(listKeys, { auth: otherAdmin, query: { type: 'app', appId } });
+    expect(appList.data).toEqual([]);
+    expect((await Call(copyKey, { auth: member, body: { id } })).data).toBe(
+      'legacy-default-app-secret'
+    );
+    expect((await Call(copyKey, { auth: otherAdmin, body: { id } })).error).toBeDefined();
+    const updated = await Call(updateKey, { auth: member, body: { _id: id, name: 'updated' } });
+    expect(updated.error).toBeUndefined();
+    expect((await openApiRepo.findById({ id }))?.appId).toBe(appId);
+    expect((await Call(deleteKey, { auth: otherAdmin, query: { id } })).error).toBeDefined();
+    expect((await Call(deleteKey, { auth: member, query: { id } })).error).toBeUndefined();
+  });
 
   it('lets each administrator view, copy, edit and delete the other administrator’s application key', async () => {
     for (const [index, admin] of admins.entries()) {
