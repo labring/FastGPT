@@ -9,13 +9,7 @@ import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
-import {
-  clampQueryLimit,
-  clampQueryOffset,
-  dedupeNonEmptyStrings,
-  omitUndefinedFields,
-  PersistedDateSchema
-} from '../../../parse';
+import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
@@ -937,30 +931,17 @@ export class MongoUserRepository
       ...(statusMatches !== undefined ? { $or: statusMatches } : {})
     };
 
-    const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, {
+    return this.findOffsetPage({
+      filter,
+      projection: USER_ADMIN_LIST_PROJECTION,
+      sort: { _id: -1 },
+      offset,
+      limit,
       defaultLimit: DEFAULT_USER_PAGE_LIMIT,
-      maxLimit: Math.min(MAX_USER_PAGE_LIMIT, PaginationPageSizeLimit)
+      maxLimit: Math.min(MAX_USER_PAGE_LIMIT, PaginationPageSizeLimit),
+      readSchema: UserAdminListItemReadSchema,
+      readOpts
     });
-
-    const [total, docs] = await this.runMongoReadPair({
-      readOpts,
-      runFirst: () => this.model.countDocuments(filter, readOpts),
-      runSecond: () =>
-        this.model
-          .find(filter, USER_ADMIN_LIST_PROJECTION, {
-            ...readOpts,
-            sort: { _id: -1 },
-            skip: safeOffset,
-            limit: safeLimit
-          })
-          .lean()
-    });
-
-    return {
-      total,
-      list: this.parseList(docs, UserAdminListItemReadSchema)
-    };
   }
 
   async aggregateRegistrationBuckets({
