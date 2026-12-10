@@ -1,4 +1,10 @@
-import { UsageListItemSchema } from '../../../../openapi/support/wallet/usage/api';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
+import {
+  GetUsageBodySchema,
+  GetUsageDashboardBodySchema,
+  UsageFilterOptionsBodySchema,
+  UsageListItemSchema
+} from '../../../../openapi/support/wallet/usage/api';
 import { describe, expect, it } from 'vitest';
 import { openAPIDocument } from '../../../../openapi/provider/devapi';
 import { openAPIPaths, openAPITagGroups } from '../../../../openapi/path';
@@ -61,6 +67,34 @@ describe('wallet OpenAPI contracts', () => {
       expect(item.parse(record)).toEqual(record);
     }
   );
+
+  it('degrades unknown usage source in response while keeping request enum filters strict', () => {
+    const parsedItem = UsageListItemSchema.parse({
+      id: '68ee0bd23d17260b7829b139',
+      time: '2026-01-01T08:00:00.000Z',
+      appName: 'Legacy App',
+      source: 'legacy_custom_source',
+      totalPoints: 3,
+      list: [],
+      sourceMember: { name: 'Member', status: 'active' }
+    });
+    expect(parsedItem.source).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(GetUsageBodySchema.safeParse({ expectedScope: 'invalid' }).success).toBe(false);
+    expect(
+      GetUsageDashboardBodySchema.safeParse({
+        dateStart: '2026-01-01T00:00:00+08:00',
+        dateEnd: '2026-01-02T00:00:00+08:00',
+        unit: 'year'
+      }).success
+    ).toBe(false);
+    expect(
+      UsageFilterOptionsBodySchema.safeParse({
+        intent: 'unknown_intent',
+        subjectFilter: { type: 'member', ids: [] }
+      }).success
+    ).toBe(false);
+  });
 
   it('registers all wallet routes with their real proApi paths and methods', () => {
     for (const [path, method] of Object.entries(routes)) {

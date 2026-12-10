@@ -5,7 +5,7 @@ import {
   normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
@@ -25,8 +25,7 @@ export type UsageSource = `${UsageSourceEnum}`;
 export const UsageSourceSchema = strictEnum(
   Object.values(UsageSourceEnum) as [UsageSource, ...UsageSource[]],
   {
-    reason:
-      '用量账单写入与查询过滤强校验，并保持 UsageDomainDTO 与既有用量来源枚举契约 1:1 等价（历史未知来源已在导出窄视图 UsageExportRowReadSchema 独立放宽）'
+    reason: '用量账单写入与查询过滤强校验，拒绝写入或筛选非法来源'
   }
 );
 export const UsageDashboardGranularitySchema = strictEnum(['day', 'month', 'quarter'], {
@@ -179,7 +178,8 @@ const UsageDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  source: UsageSourceSchema,
+  // 兼容存量或滚动升级期间出现的未知来源，读路径回退为 'unknown' 避免列表页静默丢行并与 total 口径漂移。
+  source: fallbackEnum(UsageSourceEnum),
   appName: nullishToDefault(z.string(), ''),
   totalPoints: nullishToDefault(FiniteNumericReadSchema, 0),
   time: PersistedDateSchema,
