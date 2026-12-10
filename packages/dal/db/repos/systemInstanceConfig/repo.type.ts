@@ -3,6 +3,7 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import {
   SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
   SystemInstanceConfigScopeKeySchema,
+  SystemInstanceConfigUpdatedByReadSchema,
   SystemInstanceConfigUpdatedBySchema,
   type SystemInstanceConfigDomainKey,
   type SystemInstanceConfigScopeKey
@@ -17,12 +18,7 @@ export const SYSTEM_INSTANCE_ID_DOC_ID = '000000000000000000000001';
 /** 并发首建 `license` 作用域的固定 24-hex 竞争主键。 */
 export const SYSTEM_LICENSE_DOC_ID = '000000000000000000000002';
 
-/** 持久化读路径仅适配历史可空/宽松长度字段，复用公共 `actor` 枚举单一事实源。 */
-export const SystemInstanceConfigUpdatedByReadSchema = z.object({
-  userId: optionalNullToUndefined(z.string()),
-  actor: SystemInstanceConfigUpdatedBySchema.shape.actor,
-  username: optionalNullToUndefined(z.string())
-});
+/** 持久化读路径复用共享 `SystemInstanceConfigUpdatedByReadSchema`（容忍未知来源与历史可空字段）。 */
 export type SystemInstanceConfigUpdatedByDTO = z.infer<
   typeof SystemInstanceConfigUpdatedByReadSchema
 >;

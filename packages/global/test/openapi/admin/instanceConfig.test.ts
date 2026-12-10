@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SystemInstanceConfigUpdatedBySchema } from '../../../common/system/config/schema';
 import {
   GetDomainConfigQuerySchema,
   GetDomainConfigResponseSchema,
@@ -103,6 +104,28 @@ describe('Instance config OpenAPI schemas', () => {
     expect(response.revision).toBe(2);
     expect(response).not.toHaveProperty('configuredSecretKeys');
     expect(response.updatedBy?.username).toBe('root');
+
+    // 管理端 GET 响应容纳未来版本新增修改来源并降级为 unknown，写契约仍拒绝未知来源。
+    const futureActorResponse = GetDomainConfigResponseSchema.parse({
+      domain: 'site',
+      revision: 3,
+      effectiveConfig: { name: 'Future Site' },
+      overrides: { name: 'Future Site' },
+      updatedBy: {
+        actor: 'future_actor',
+        userId: 'u-future',
+        username: 'future-bot'
+      }
+    });
+    expect(futureActorResponse.updatedBy).toEqual({
+      actor: 'unknown',
+      userId: 'u-future',
+      username: 'future-bot'
+    });
+    expect(SystemInstanceConfigUpdatedBySchema.safeParse({ actor: 'future_actor' }).success).toBe(
+      false
+    );
+    expect(SystemInstanceConfigUpdatedBySchema.safeParse({ actor: 'unknown' }).success).toBe(false);
   });
 
   it('validates ProbeConnection schemas', () => {

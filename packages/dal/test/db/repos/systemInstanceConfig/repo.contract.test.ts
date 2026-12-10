@@ -26,6 +26,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import {
+  CreateSystemInstanceConfigWriteSchema,
   SYSTEM_INSTANCE_ID_DOC_ID,
   SYSTEM_LICENSE_DOC_ID,
   SystemInstanceConfigDomainReadSchema,
@@ -157,6 +158,35 @@ describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase gua
         updatedBy: { actor: 'admin', userId: '' }
       })
     ).toThrow();
+
+    // 读路径容忍未来版本写入的未知 actor（降级为 unknown），写契约与 Mongo 枚举仍强校验合法来源。
+    expect(
+      SystemInstanceConfigDomainReadSchema.parse({
+        _id: oid,
+        domain: 'site',
+        overrides: { name: 'Future Site' },
+        updatedBy: {
+          actor: 'future_actor',
+          userId: 'u-future',
+          username: 'future-bot',
+          extraMeta: 'ignored'
+        }
+      })
+    ).toMatchObject({
+      domain: 'site',
+      overrides: { name: 'Future Site' },
+      updatedBy: { actor: 'unknown', userId: 'u-future', username: 'future-bot' }
+    });
+    for (const badActor of ['future_actor', 'unknown']) {
+      expect(
+        CreateSystemInstanceConfigWriteSchema.safeParse({
+          domain: 'site',
+          overrides: {},
+          updatedBy: { actor: badActor }
+        }).success
+      ).toBe(false);
+    }
+    expect(schema.path('updatedBy.actor')?.options.enum).toEqual(['admin', 'migration', 'system']);
   });
 
   it('fails closed in pure OceanBase mode without fallbackMongo across repo operations', async () => {
@@ -458,6 +488,61 @@ describe('SystemInstanceConfigRepository contract suite', () => {
         }
       });
 
+      it('degrades unknown persisted updatedBy.actor to unknown on findByDomain while keeping writes strict', async () => {
+        await setupBackend();
+        try {
+          const repo = injectRepo(SystemInstanceConfigRepoToken);
+
+          await ctx.insertRawRow({
+            table: SystemInstanceConfigCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              domain: 'site',
+              schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
+              revision: 5,
+              overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
+              explicitDefaultPaths: [],
+              updatedBy: {
+                actor: 'future_actor',
+                userId: 'u-future',
+                username: 'future-bot'
+              }
+            }
+          });
+
+          const doc = await repo.findByDomain({ domain: 'site' });
+          expect(doc).toMatchObject({
+            domain: 'site',
+            revision: 5,
+            overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
+            explicitDefaultPaths: [],
+            updatedBy: {
+              actor: 'unknown',
+              userId: 'u-future',
+              username: 'future-bot'
+            }
+          });
+
+          for (const badActor of ['future_actor', 'unknown']) {
+            await expect(
+              Reflect.apply(repo.updateDomainByRevisionCas, repo, [
+                {
+                  data: {
+                    domain: 'site',
+                    expectedRevision: 5,
+                    overrides: { name: 'Should Reject' },
+                    explicitDefaultPaths: [],
+                    updatedBy: { actor: badActor }
+                  }
+                }
+              ])
+            ).rejects.toThrow();
+          }
+        } finally {
+          await cleanupBackend();
+        }
+      });
+
       it('commits cross-repo runInTransaction with SystemModerationPluginRepoToken and rolls back atomically', async () => {
         await setupBackend();
         try {
@@ -588,7 +673,14 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
       const instanceDoc = await repo.findByDomain({ domain: 'instanceId' });
       expect(instanceDoc?._id).toBe(SYSTEM_INSTANCE_ID_DOC_ID);
       expect(instanceDoc?.revision).toBe(1);
-      expect(['id-race-1', 'id-race-2']).toContain(instanceDoc?.overrides.instanceId);
+      const instanceOverrides = instanceDoc?.overrides;
+      const resolvedInstanceId =
+        typeof instanceOverrides === 'object' &&
+        instanceOverrides !== null &&
+        'instanceId' in instanceOverrides
+          ? instanceOverrides.instanceId
+          : undefined;
+      expect(['id-race-1', 'id-race-2']).toContain(resolvedInstanceId);
 
       // 校验 dot-path 边界拒绝非法路径段与原型污染保留字，不产生静默脏写
       await expect(
@@ -821,7 +913,15 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
             tx: bridgedTx
           });
         });
-        expect(txFindOneSpy.mock.calls[0]?.[2]?.session).toBe(nativeSession);
+        const firstCallArgs: readonly unknown[] = txFindOneSpy.mock.calls[0] ?? [];
+        const firstCallOptions = firstCallArgs[2];
+        expect(
+          typeof firstCallOptions === 'object' &&
+            firstCallOptions !== null &&
+            'session' in firstCallOptions
+            ? firstCallOptions.session
+            : undefined
+        ).toBe(nativeSession);
         expect((await repo.findByDomain({ domain: 'site' }))?.revision).toBe(2);
 
         await expect(
@@ -856,12 +956,9 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const obTxRunner = vi.fn<
-      ({ execute }: { execute: (tx: unknown) => Promise<unknown> }) => Promise<unknown>
-    >(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
     const harness = await createHybridOceanBaseMongoTestHarness({
       collections: [systemInstanceConfigMongoCollection, systemModerationPluginMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
+      oceanBaseTransactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-mock' })
     });
 
     try {

@@ -1,5 +1,6 @@
 import z from 'zod';
-import { strictEnum } from '../../zod/enum';
+import { optionalNullToUndefined } from '../../zod';
+import { fallbackEnum, strictEnum } from '../../zod/enum';
 import { AuthConfigSchema } from './schemas/auth';
 import { CommercialConfigSchema } from './schemas/commercial';
 import { FeatureConfigSchema } from './schemas/feature';
@@ -488,12 +489,25 @@ export const resolveSystemInstanceConfig = (
   };
 };
 
+export const SYSTEM_INSTANCE_CONFIG_ACTORS = ['admin', 'migration', 'system'] as const;
+
 export const SystemInstanceConfigUpdatedBySchema = z.strictObject({
   userId: z.string().min(1).max(128).optional(),
-  actor: strictEnum(['admin', 'migration', 'system'], {
+  actor: strictEnum(SYSTEM_INSTANCE_CONFIG_ACTORS, {
     reason: '实例配置修改来源枚举，供写契约与 Mongo 集合枚举单一事实源强校验'
   }),
   username: z.string().min(1).max(128).optional()
+});
+
+/**
+ * 持久化与管理端读取共享的修改来源 Schema：
+ * 兼容历史或未来版本新增来源（降级为 `'unknown'`）、可空/宽松长度字段及未知扩展键，
+ * 避免元信息差异阻断管理端读取配置域；写契约与 Mongo 集合枚举仍复用严格 `SystemInstanceConfigUpdatedBySchema`。
+ */
+export const SystemInstanceConfigUpdatedByReadSchema = z.object({
+  userId: optionalNullToUndefined(z.string()),
+  actor: fallbackEnum(SYSTEM_INSTANCE_CONFIG_ACTORS),
+  username: optionalNullToUndefined(z.string())
 });
 
 /**

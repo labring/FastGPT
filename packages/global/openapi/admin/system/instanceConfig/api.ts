@@ -3,7 +3,7 @@ import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
   SystemInstanceConfigDomainKeySchema,
-  SystemInstanceConfigUpdatedBySchema
+  SystemInstanceConfigUpdatedByReadSchema
 } from '../../../../common/system/config/schema';
 import { StorageVendorCapabilitiesSchema } from '../../../../common/system/config/schemas/storage';
 
@@ -44,7 +44,7 @@ export const GetDomainConfigResponseSchema = z.object({
     description: '最后更新时间',
     example: '2026-01-01T00:00:00.000Z'
   }),
-  updatedBy: SystemInstanceConfigUpdatedBySchema.optional().meta({
+  updatedBy: SystemInstanceConfigUpdatedByReadSchema.optional().meta({
     description: '最后修改人信息',
     example: { actor: 'admin', userId: 'user_123', username: 'admin' }
   }),

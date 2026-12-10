@@ -31,6 +31,7 @@ import {
 import type { SystemInstanceConfigEdition } from '@fastgpt/global/common/system/config/registry';
 import type {
   DeepPartial,
+  SystemInstanceConfigUpdatedByReadType,
   SystemInstanceConfigUpdatedByType
 } from '@fastgpt/global/common/system/config/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -56,7 +57,7 @@ export type GetDomainConfigResult<T extends SystemInstanceConfigDomainKey> = {
   overrides: DeepPartial<SystemInstanceConfigDomainMap[T]>;
   effectiveConfig: SystemInstanceConfigDomainMap[T];
   updatedAt?: Date;
-  updatedBy?: SystemInstanceConfigUpdatedByType;
+  updatedBy?: SystemInstanceConfigUpdatedByReadType;
 };
 
 /** Admin API 读取结果：按部署版本过滤，密钥叶子只返回已配置标记。 */
@@ -66,7 +67,7 @@ export type AdminDomainConfigResult<T extends SystemInstanceConfigDomainKey> = {
   overrides: Record<string, unknown>;
   effectiveConfig: Record<string, unknown>;
   updatedAt?: Date;
-  updatedBy?: SystemInstanceConfigUpdatedByType;
+  updatedBy?: SystemInstanceConfigUpdatedByReadType;
 };
 
 /**
