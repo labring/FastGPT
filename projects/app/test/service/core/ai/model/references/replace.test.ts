@@ -18,7 +18,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { ReplaceModelReferencesBody } from '@fastgpt/global/openapi/core/ai/model/references';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -37,8 +37,25 @@ import * as modelService from '@fastgpt/service/core/ai/model/service';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import * as appResourceService from '@fastgpt/service/core/app/resource/service';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
+import {
+  createWorkflowResourceContext,
+  filterWorkflowToolList,
+  hasWorkflowResource
+} from '@fastgpt/service/core/workflow/dispatch/context/resource';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  countAppVersionDocs,
+  createAppVersionDoc,
+  findAppVersionDocs,
+  findOneAppVersionDoc,
+  getAppVersionCollection,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
@@ -49,6 +66,19 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const appVersionRepoOverrides = vi.hoisted((): Partial<AppVersionRepository> => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionRepoOverrides
+  });
+});
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 vi.unmock('@fastgpt/service/support/user/audit/util');
@@ -67,7 +97,10 @@ beforeEach(async () => {
   const { teamId, tmbId, isRoot } = await getRootUser();
   actor = { teamId, tmbId, isRoot };
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  resetDalRepoOverrides(appVersionRepoOverrides);
+  vi.restoreAllMocks();
+});
 
 const modelFields = (name: string) => ({
   modelId: String(new Types.ObjectId()),
@@ -159,7 +192,7 @@ const createAppVersion = (
   modelIds: string[],
   options?: { isPublish?: boolean; chatConfig?: AppChatConfigType; name?: string }
 ) =>
-  MongoAppVersion.create({
+  createAppVersionDoc({
     appId,
     tmbId: actor.tmbId,
     versionName: options?.name ?? '原有版本',
@@ -193,7 +226,7 @@ const createPublishedApp = async (
 const readPublished = async (appId: string) => {
   const app = await MongoApp.findById(appId).lean();
   if (!app?.publishedVersionId) throw new Error('Expected a published version');
-  const version = await MongoAppVersion.findById(app.publishedVersionId).lean();
+  const version = await findOneAppVersionDoc({ _id: app.publishedVersionId });
   if (!version) throw new Error('Expected the published version document');
   return { app, version };
 };
@@ -222,7 +255,13 @@ describe('replace team model references', () => {
       nodes: [chatNode('keep', activeLlm.modelId)],
       modelIds: [activeLlm.modelId]
     });
-    const findVersion = vi.spyOn(MongoAppVersion, 'findOne');
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindWorkflow = appVersionRepo.findWorkflowByIdAndAppId.bind(appVersionRepo);
+    const findWorkflowSpy = vi.fn(
+      (...args: Parameters<AppVersionRepository['findWorkflowByIdAndAppId']>) =>
+        realFindWorkflow(...args)
+    );
+    appVersionRepoOverrides.findWorkflowByIdAndAppId = findWorkflowSpy;
 
     await expect(
       replaceTeamModelReferences(actor, {
@@ -259,16 +298,12 @@ describe('replace team model references', () => {
         )
       )
     );
-    const readWorkflows = findVersion.mock.calls.filter(
-      ([, projection]) =>
-        typeof projection === 'object' && projection !== null && 'nodes' in projection
-    );
-    expect(readWorkflows).toHaveLength(1);
-    expect(String(readWorkflows[0][0]?._id)).toBe(String(published._id));
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
-    const originals = await MongoAppVersion.find({
+    expect(findWorkflowSpy).toHaveBeenCalledTimes(1);
+    expect(findWorkflowSpy.mock.calls[0][0].id).toBe(String(published._id));
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(3);
+    const originals = await findAppVersionDocs({
       _id: { $in: [published._id, draft._id] }
-    }).lean();
+    });
     expect(originals.map((row) => row.nodes[0].inputs[0].value)).toEqual([
       disabledLlm.modelId,
       disabledLlm.modelId
@@ -284,7 +319,7 @@ describe('replace team model references', () => {
       mode: 'invalid',
       replacements: invalidTargets
     });
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(3);
   });
 
   it('publishes once when multiple source models share a target and leaves a repeat unchanged', async () => {
@@ -306,7 +341,7 @@ describe('replace team model references', () => {
       upcomingLlm.modelId
     ]);
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(2);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(2);
   });
 
   it('rejects a deprecated target only in upcoming mode', async () => {
@@ -405,7 +440,7 @@ describe('replace team model references', () => {
       async (input) => {
         await MongoApp.collection.updateOne(
           { _id: new Types.ObjectId(appId) },
-          { $set: { publishedVersionId: concurrent._id } }
+          { $set: { publishedVersionId: new Types.ObjectId(concurrent._id) } }
         );
         return originalResolver(input);
       }
@@ -426,7 +461,7 @@ describe('replace team model references', () => {
       { nodeId: 'concurrent', inputs: [{ value: activeLlm.modelId }] }
     ]);
     // 原版本、并发发布版本及成功提交的替换版本。失败的 CAS 插入已回滚。
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(3);
   });
 
   it('reports an exhausted app CAS conflict and leaves sources enabled', async () => {
@@ -460,7 +495,7 @@ describe('replace team model references', () => {
     });
     expect(conflict).toHaveBeenCalledTimes(4);
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(1);
   });
 
   it('updates dataset language slots before rebuild and skips a dataset that is still training', async () => {
@@ -831,7 +866,7 @@ describe('replace team model references', () => {
         isActive: false
       });
       expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
-      await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+      await expect(countAppVersionDocs({ appId })).resolves.toBe(1);
     }
   );
 
@@ -868,7 +903,7 @@ describe('replace team model references', () => {
       agentModelId: activeLlm.modelId
     });
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(1);
   });
 
   it('stops before embedding rebuild when the owner loses access after the language write', async () => {
@@ -1116,7 +1151,7 @@ describe('replace team model references', () => {
       modelIds: ['expired-object-llm', 'expired-dup-llm']
     });
     // 模拟历史落库中第一个同名输入的 renderTypeList 畸形为数字，验证同名位置映射不偏移。
-    await MongoAppVersion.collection.updateOne(
+    await updateOneAppVersionDoc(
       { _id: objectPublished._id },
       { $set: { 'nodes.1.inputs.0.renderTypeList': 1 } }
     );
@@ -1281,7 +1316,7 @@ describe('replace team model references', () => {
           String(filter.publishedVersionId) === String(archivedV1._id)
         ) {
           injected = true;
-          const v2 = await MongoAppVersion.create({
+          const v2 = await createAppVersionDoc({
             appId,
             tmbId: actor.tmbId,
             versionName: '并发发布版本',
@@ -1309,7 +1344,7 @@ describe('replace team model references', () => {
 
     expect(injected).toBe(true);
     // 已归档的 v1 未被误改写，当前发布版本已基于 v2 完成失效模型替换。
-    const archivedAfter = await MongoAppVersion.findById(archivedV1._id).lean();
+    const archivedAfter = await findOneAppVersionDoc({ _id: archivedV1._id });
     expect(archivedAfter?.resources).toEqual([
       { type: 'model', id: activeLlm.modelId },
       { type: 'model', id: 'stale-v1-llm' }
@@ -1331,7 +1366,7 @@ describe('replace team model references', () => {
       name: '脏快照应用'
     });
     const appId = String(app._id);
-    const published = await MongoAppVersion.create({
+    const published = await createAppVersionDoc({
       appId,
       tmbId: actor.tmbId,
       versionName: '历史版本',
@@ -1372,7 +1407,7 @@ describe('replace team model references', () => {
     const saved = await readPublished(appId);
     // 脏快照原地收敛，不新增发布版本也不提权写入基线外的模型/知识库。
     expect(String(saved.version._id)).toBe(String(published._id));
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    await expect(countAppVersionDocs({ appId })).resolves.toBe(1);
     expect(saved.version.resources).toEqual([
       { type: 'dataset', id: 'authorized-dataset' },
       { type: 'model', id: activeLlm.modelId }
@@ -1427,29 +1462,22 @@ describe('replace team model references', () => {
     });
 
     // 拦截两次并发请求在事务外读取到同一份旧快照，再依次提交原地清理，验证后提交者不会复活先删项。
-    const originalFindOne = MongoAppVersion.collection.findOne.bind(MongoAppVersion.collection);
+    const appVersionRepo = injectRepo(AppVersionRepoToken);
+    const realFindWorkflow = appVersionRepo.findWorkflowByIdAndAppId.bind(appVersionRepo);
     let initialWorkflowReads = 0;
     let releaseBarrier!: () => void;
     const bothReadBarrier = new Promise<void>((resolve) => {
       releaseBarrier = resolve;
     });
-    const findOneSpy = vi
-      .spyOn(MongoAppVersion.collection, 'findOne')
-      .mockImplementation(async (filter, options) => {
-        const doc = await originalFindOne(filter, options);
-        const projection = options?.projection as Record<string, unknown> | undefined;
-        if (
-          filter &&
-          String(filter._id) === String(published._id) &&
-          projection?.nodes === 1 &&
-          initialWorkflowReads < 2
-        ) {
-          initialWorkflowReads++;
-          if (initialWorkflowReads === 2) releaseBarrier();
-          await bothReadBarrier;
-        }
-        return doc;
-      });
+    appVersionRepoOverrides.findWorkflowByIdAndAppId = vi.fn(async (params) => {
+      const doc = await realFindWorkflow(params);
+      if (params.id === String(published._id) && initialWorkflowReads < 2) {
+        initialWorkflowReads++;
+        if (initialWorkflowReads === 2) releaseBarrier();
+        await bothReadBarrier;
+      }
+      return doc;
+    });
 
     try {
       const [firstResult, secondResult] = await Promise.all([
@@ -1465,7 +1493,7 @@ describe('replace team model references', () => {
       expect(firstResult).toEqual({ completed: true });
       expect(secondResult).toEqual({ completed: true });
     } finally {
-      findOneSpy.mockRestore();
+      resetDalRepoOverrides(appVersionRepoOverrides);
     }
 
     expect(initialWorkflowReads).toBe(2);
@@ -1552,5 +1580,363 @@ describe('replace team model references', () => {
     const disabledFeature = await readPublished(disabledFeatureAppId);
     expect(disabledFeature.version.chatConfig?.questionGuide?.modelId).toBe(activeLlm.modelId);
     expect(disabledFeature.version.resources).toEqual([{ type: 'model', id: textLlm.modelId }]);
+  });
+
+  it('replaces models in published versions carrying legacy null fields, lafModule, and legacy HTTP toolset metadata', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('legacy-chat', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+
+    await updateOneAppVersionDoc(
+      { _id: published._id },
+      {
+        $set: {
+          nodes: [
+            {
+              ...chatNode('legacy-chat', 'expired-llm'),
+              position: null,
+              toolConfig: null
+            },
+            {
+              nodeId: 'legacy-laf-node',
+              name: 'Legacy Laf',
+              flowNodeType: 'lafModule',
+              position: null,
+              toolConfig: null,
+              inputs: [],
+              outputs: []
+            },
+            {
+              nodeId: 'legacy-http-toolset',
+              name: 'Legacy HTTP ToolSet',
+              flowNodeType: FlowNodeTypeEnum.toolSet,
+              inputs: [],
+              outputs: [],
+              toolConfig: {
+                httpToolSet: {
+                  toolList: [{ name: 'search', description: 'Search tool' }],
+                  customHeaders: false,
+                  headerSecret: { Authorization: { value: '', secret: 'enc-token' } }
+                }
+              }
+            }
+          ]
+        }
+      }
+    );
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).not.toBe(String(published._id));
+    expect(saved.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(saved.version.nodes).toMatchObject([
+      {
+        nodeId: 'legacy-chat',
+        position: null,
+        toolConfig: null
+      },
+      {
+        nodeId: 'legacy-laf-node',
+        flowNodeType: 'lafModule',
+        position: null,
+        toolConfig: null
+      },
+      {
+        nodeId: 'legacy-http-toolset',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        toolConfig: {
+          httpToolSet: {
+            toolList: [{ name: 'search', description: 'Search tool' }],
+            customHeaders: false,
+            headerSecret: { Authorization: { value: '', secret: 'enc-token' } }
+          }
+        }
+      }
+    ]);
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('replaces models in historical versions without stripping nameless nodes, extra edge fields, handle-less edges, or reference snapshots', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('v2-chat', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+
+    const { name: _omittedName, ...namelessV2Chat } = chatNode('v2-chat', 'expired-llm');
+    const rawLegacyNodes = [
+      {
+        ...namelessV2Chat,
+        // V2 存量聊天节点缺少 name，并携带历史附加字段
+        legacyExtra: { preserved: true, level: 2 }
+      },
+      {
+        nodeId: 'legacy-end',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        inputs: [],
+        outputs: []
+      }
+    ];
+    const rawLegacyEdges = [
+      {
+        id: 'legacy-edge-1',
+        source: 'legacy-end',
+        sourceHandle: 'legacy-end-source-right',
+        target: 'v2-chat',
+        targetHandle: 'v2-chat-target-left',
+        customEdgeMeta: 'keep-me'
+      },
+      {
+        // 历史缺 handle 旧边
+        source: 'legacy-end',
+        target: 'v2-chat'
+      }
+    ];
+    const rawReferenceSnapshots = [
+      {
+        reference: ['removed-node', 'result'],
+        sourceLabel: 'Historical Node',
+        outputLabel: 'Result'
+      }
+    ];
+
+    const legacyUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(published._id)) },
+      {
+        $set: {
+          nodes: rawLegacyNodes,
+          edges: rawLegacyEdges,
+          referenceSnapshots: rawReferenceSnapshots
+        }
+      }
+    );
+    expect(legacyUpdateRes.modifiedCount).toBe(1);
+
+    // 对照基线：该历史版本可被 getAppVersionById 正常读取
+    const readableBefore = await getAppVersionById({ appId, versionId: String(published._id) });
+    expect(readableBefore.nodes).toHaveLength(2);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).not.toBe(String(published._id));
+
+    const rawAfter = await getAppVersionCollection().findOne({
+      _id: new Types.ObjectId(String(saved.version._id))
+    });
+    expect(rawAfter).not.toBeNull();
+    // 仅目标模型被替换，其余节点、连线（含附加 id 与缺 handle 旧边）与 referenceSnapshots 在 BSON 层面保持完全一致
+    expect(rawAfter?.nodes).toEqual([
+      {
+        ...rawLegacyNodes[0],
+        inputs: [
+          {
+            ...rawLegacyNodes[0].inputs[0],
+            value: activeLlm.modelId
+          }
+        ]
+      },
+      rawLegacyNodes[1]
+    ]);
+    const rawFirstNode: unknown = Array.isArray(rawAfter?.nodes) ? rawAfter.nodes[0] : undefined;
+    expect(
+      typeof rawFirstNode === 'object' &&
+        rawFirstNode !== null &&
+        !Object.hasOwn(rawFirstNode, 'name')
+    ).toBe(true);
+    expect(rawAfter?.edges).toEqual(rawLegacyEdges);
+    expect(rawAfter?.referenceSnapshots).toEqual(rawReferenceSnapshots);
+    expect(rawAfter?.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('preserves recoverable tool resources with nullable toolNames across both derived publish and in-place heal', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const toolId = String(new Types.ObjectId());
+    const datasetId = String(new Types.ObjectId());
+
+    const { appId: publishAppId, published: publishVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-rewrite', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+    const { appId: inPlaceAppId, published: inPlaceVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-inplace', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+
+    const publishUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(publishVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: 'expired-llm' },
+            { type: 'tool', id: toolId, data: { toolNames: ['search', null] } },
+            { type: 'dataset', id: datasetId }
+          ]
+        }
+      }
+    );
+    expect(publishUpdateRes.modifiedCount).toBe(1);
+    const inPlaceUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(inPlaceVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: activeLlm.modelId },
+            { type: 'model', id: 'expired-llm' },
+            { type: 'tool', id: toolId, data: { toolNames: ['search', null] } }
+          ]
+        }
+      }
+    );
+    expect(inPlaceUpdateRes.modifiedCount).toBe(1);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const publishSaved = await readPublished(publishAppId);
+    expect(String(publishSaved.version._id)).not.toBe(String(publishVersion._id));
+    expect(publishSaved.version.resources).toEqual([
+      { type: 'dataset', id: datasetId },
+      { type: 'model', id: activeLlm.modelId },
+      { type: 'tool', id: toolId, data: { toolNames: ['search'] } }
+    ]);
+
+    const inPlaceSaved = await readPublished(inPlaceAppId);
+    expect(String(inPlaceSaved.version._id)).toBe(String(inPlaceVersion._id));
+    expect(inPlaceSaved.version.resources).toEqual([
+      { type: 'model', id: activeLlm.modelId },
+      { type: 'tool', id: toolId, data: { toolNames: ['search'] } }
+    ]);
+  });
+
+  it('does not widen unrecoverable explicit tool scopes to whole-toolset authorization across derived publish and in-place heal', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const wholeToolId = String(new Types.ObjectId());
+    const emptyScopeToolId = String(new Types.ObjectId());
+    const recoverableToolId = String(new Types.ObjectId());
+    const objectScopeToolId = String(new Types.ObjectId());
+    const stringScopeToolId = String(new Types.ObjectId());
+    const nullItemsToolId = String(new Types.ObjectId());
+    const invalidDataToolId = String(new Types.ObjectId());
+
+    const storedToolResources = [
+      { type: 'tool', id: wholeToolId },
+      { type: 'tool', id: emptyScopeToolId, data: { toolNames: [] } },
+      { type: 'tool', id: recoverableToolId, data: { toolNames: ['search', null] } },
+      {
+        type: 'tool',
+        id: objectScopeToolId,
+        data: { toolNames: { allow: 'search' } }
+      },
+      { type: 'tool', id: stringScopeToolId, data: { toolNames: 'search' } },
+      { type: 'tool', id: nullItemsToolId, data: { toolNames: [null, ''] } },
+      { type: 'tool', id: invalidDataToolId, data: 'search' }
+    ];
+
+    const { appId: publishAppId, published: publishVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-rewrite-scope', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+    const { appId: inPlaceAppId, published: inPlaceVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-inplace-scope', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+
+    const publishUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(publishVersion._id)) },
+      {
+        $set: {
+          resources: [{ type: 'model', id: 'expired-llm' }, ...storedToolResources]
+        }
+      }
+    );
+    expect(publishUpdateRes.modifiedCount).toBe(1);
+    const inPlaceUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(inPlaceVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: activeLlm.modelId },
+            { type: 'model', id: 'expired-llm' },
+            ...storedToolResources
+          ]
+        }
+      }
+    );
+    expect(inPlaceUpdateRes.modifiedCount).toBe(1);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const expectedResources: AppResourcesType = (
+      [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'tool', id: wholeToolId },
+        { type: 'tool', id: emptyScopeToolId },
+        { type: 'tool', id: recoverableToolId, data: { toolNames: ['search'] } }
+      ] satisfies AppResourcesType
+    ).sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+
+    const assertPermissionBoundary = (resources: AppResourcesType) => {
+      expect(resources).toEqual(expectedResources);
+
+      const context = createWorkflowResourceContext({ resources });
+      const allSubTools = [{ name: 'search' }, { name: 'delete' }];
+
+      // 合法整组授权与空数组整组授权保持整组权限
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: wholeToolId, toolName: 'delete' })
+      ).toBe(true);
+      expect(filterWorkflowToolList({ context, appId: wholeToolId, tools: allSubTools })).toEqual(
+        allSubTools
+      );
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: emptyScopeToolId, toolName: 'delete' })
+      ).toBe(true);
+
+      // 可恢复子工具数组仅授权恢复出的子集
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: recoverableToolId, toolName: 'search' })
+      ).toBe(true);
+      expect(
+        hasWorkflowResource({ context, type: 'tool', id: recoverableToolId, toolName: 'delete' })
+      ).toBe(false);
+      expect(
+        filterWorkflowToolList({ context, appId: recoverableToolId, tools: allSubTools })
+      ).toEqual([{ name: 'search' }]);
+
+      // 所有显式不可恢复范围均不得扩大为整组授权
+      for (const blockedToolId of [
+        objectScopeToolId,
+        stringScopeToolId,
+        nullItemsToolId,
+        invalidDataToolId
+      ]) {
+        expect(
+          hasWorkflowResource({ context, type: 'tool', id: blockedToolId, toolName: 'search' })
+        ).toBe(false);
+        expect(
+          hasWorkflowResource({ context, type: 'tool', id: blockedToolId, toolName: 'delete' })
+        ).toBe(false);
+      }
+    };
+
+    const publishSaved = await readPublished(publishAppId);
+    expect(String(publishSaved.version._id)).not.toBe(String(publishVersion._id));
+    assertPermissionBoundary(publishSaved.version.resources ?? []);
+
+    const inPlaceSaved = await readPublished(inPlaceAppId);
+    expect(String(inPlaceSaved.version._id)).toBe(String(inPlaceVersion._id));
+    assertPermissionBoundary(inPlaceSaved.version.resources ?? []);
   });
 });

@@ -8,7 +8,6 @@ import {
   TeamMemberCollectionName
 } from '@fastgpt/global/support/user/team/constant';
 import { chatCollectionName } from './constants';
-import { AppVersionCollectionName } from '../app/version/schema';
 
 const ChatSchema = new Schema({
   chatId: {
@@ -37,7 +36,7 @@ const ChatSchema = new Schema({
   },
   appVersionId: {
     type: Schema.Types.ObjectId,
-    ref: AppVersionCollectionName
+    ref: 'app_versions'
   },
   createTime: {
     type: Date,

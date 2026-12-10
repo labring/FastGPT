@@ -68,6 +68,8 @@
     "./db/repos/appTemplate/repo.type": "./db/repos/appTemplate/repo.type.ts",
     "./db/repos/appTemplateType/repo": "./db/repos/appTemplateType/repo.ts",
     "./db/repos/appTemplateType/repo.type": "./db/repos/appTemplateType/repo.type.ts",
+    "./db/repos/appVersion/repo": "./db/repos/appVersion/repo.ts",
+    "./db/repos/appVersion/repo.type": "./db/repos/appVersion/repo.type.ts",
     "./db/repos/chatFavouriteApp/repo": "./db/repos/chatFavouriteApp/repo.ts",
     "./db/repos/chatFavouriteApp/repo.type": "./db/repos/chatFavouriteApp/repo.type.ts",
     "./db/repos/chatInputGuide/repo": "./db/repos/chatInputGuide/repo.ts",

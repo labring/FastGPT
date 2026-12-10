@@ -1,5 +1,5 @@
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -17,12 +17,14 @@ describe('app version list test', () => {
       tmbId: root.tmbId,
       teamId: root.teamId
     });
-    await MongoAppVersion.create(
-      [...Array(10).keys()].map((i) => ({
-        tmbId: root.tmbId,
-        appId: app._id,
-        versionName: `v${i}`
-      }))
+    await Promise.all(
+      [...Array(10).keys()].map((i) =>
+        createAppVersionDoc({
+          tmbId: root.tmbId,
+          appId: app._id,
+          versionName: `v${i}`
+        })
+      )
     );
     const res = await Call<
       AppVersionListBodyType,

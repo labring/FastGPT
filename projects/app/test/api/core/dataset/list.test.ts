@@ -8,7 +8,7 @@ import * as collectionEntity from '@fastgpt/service/core/dataset/collection/enti
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { getAppVersionCollection } from '@test/utils/appVersionFixture';
 import type {
   GetDatasetListBody,
   GetDatasetListResponse,
@@ -262,7 +262,7 @@ describe('POST /api/core/dataset/list', () => {
       publishedVersionId,
       deleteTime: null
     });
-    await MongoAppVersion.collection.insertOne({
+    await getAppVersionCollection().insertOne({
       _id: publishedVersionId,
       appId,
       tmbId: new Types.ObjectId(user.tmbId),

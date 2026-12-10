@@ -1,12 +1,31 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
-const { mockMongoAppFind, mockMongoAppVersionAggregate, mockMongoAppVersionFind } = vi.hoisted(
-  () => ({
+const { mockMongoAppFind, mockFindWorkflowsByIds, mockFindLatestPublishedWorkflowsByAppIds } =
+  vi.hoisted(() => ({
     mockMongoAppFind: vi.fn(),
-    mockMongoAppVersionAggregate: vi.fn(),
-    mockMongoAppVersionFind: vi.fn()
-  })
+    mockFindWorkflowsByIds: vi.fn<AppVersionRepository['findWorkflowsByIds']>(),
+    mockFindLatestPublishedWorkflowsByAppIds:
+      vi.fn<AppVersionRepository['findLatestPublishedWorkflowsByAppIds']>()
+  }));
+
+const { appVersionOverrides } = vi.hoisted(
+  (): { appVersionOverrides: Partial<AppVersionRepository> } => ({ appVersionOverrides: {} })
 );
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: {
@@ -14,19 +33,19 @@ vi.mock('@fastgpt/service/core/app/schema', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/core/app/version/schema', () => ({
-  MongoAppVersion: {
-    find: mockMongoAppVersionFind,
-    aggregate: mockMongoAppVersionAggregate
-  }
-}));
-
 import { getMcpToolsets } from '@fastgpt/service/core/app/tool/mcpTool/entity';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockMongoAppVersionAggregate.mockResolvedValue([]);
-  mockMongoAppVersionFind.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
+  mockFindWorkflowsByIds.mockResolvedValue([]);
+  mockFindLatestPublishedWorkflowsByAppIds.mockResolvedValue([]);
+  appVersionOverrides.findWorkflowsByIds = mockFindWorkflowsByIds;
+  appVersionOverrides.findLatestPublishedWorkflowsByAppIds =
+    mockFindLatestPublishedWorkflowsByAppIds;
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(appVersionOverrides);
 });
 
 describe('getMcpToolsets', () => {
@@ -45,6 +64,7 @@ describe('getMcpToolsets', () => {
       { _id: true, publishedVersionId: true }
     );
     expect(res).toEqual([{ _id: 'id1', publishedVersionId: 'version-id' }]);
-    expect(mockMongoAppVersionFind).not.toHaveBeenCalled();
+    expect(mockFindWorkflowsByIds).not.toHaveBeenCalled();
+    expect(mockFindLatestPublishedWorkflowsByAppIds).not.toHaveBeenCalled();
   });
 });

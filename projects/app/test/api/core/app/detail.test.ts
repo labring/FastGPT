@@ -18,7 +18,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { findOneAppVersionDoc, updateManyAppVersionDocs } from '@test/utils/appVersionFixture';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -134,7 +134,7 @@ describe('get app detail api', () => {
       });
       expect(saved.code, JSON.stringify(saved)).toBe(200);
 
-      const version = await MongoAppVersion.findOne({ appId }).sort({ time: -1, _id: -1 }).lean();
+      const version = await findOneAppVersionDoc({ appId }, { sort: { time: -1, _id: -1 } });
       expect(version?.nodes[0].inputs.find((input) => input.key === inputKey)?.value).toEqual(
         isDatasetParams ? { datasets: [{ datasetId }], similarity: 0.5, limit: 5 } : [{ datasetId }]
       );
@@ -264,7 +264,7 @@ describe('get app detail api', () => {
       ],
       edges: []
     });
-    const updated = await MongoAppVersion.updateMany(
+    const updated = await updateManyAppVersionDocs(
       { appId },
       {
         $set: {
@@ -315,7 +315,7 @@ describe('get app detail api', () => {
     });
 
     expect(saveRes.code).toBe(200);
-    const draft = await MongoAppVersion.findOne({ appId, isAutoSave: true }).lean();
+    const draft = await findOneAppVersionDoc({ appId, isAutoSave: true });
     expect(draft?.nodes.find((node) => node.nodeId === 'tool-1')?.metadataLocale).toBe('en');
     const savedTools = draft?.nodes
       .find((node) => node.nodeId === 'agent-1')

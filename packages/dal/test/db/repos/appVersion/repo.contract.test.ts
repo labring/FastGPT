@@ -1,0 +1,1729 @@
+import { Schema, Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  inspectMongoExplainResult,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import {
+  CreateAppVersionWriteSchema,
+  CreateDerivedPublishedAppVersionWriteSchema,
+  MAX_APP_VERSION_PAGE_LIMIT,
+  UpdateAppVersionNodesAndResourcesWriteSchema,
+  UpsertAutoSaveAppVersionWriteSchema
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import {
+  AppVersionCollectionName,
+  appVersionMongoCollection,
+  type AppVersionMongoDoc
+} from '../../../../db/repos/appVersion/mongo/schema';
+
+const makeNode = (nodeId: string, name = nodeId): StoreNodeItemType => ({
+  nodeId,
+  name,
+  flowNodeType: FlowNodeTypeEnum.workflowStart,
+  inputs: [],
+  outputs: []
+});
+
+const makeEdge = (source: string, target: string): StoreEdgeItemType => ({
+  source,
+  target,
+  sourceHandle: `${source}-source-right`,
+  targetHandle: `${target}-target-left`
+});
+
+describe('AppVersionRepository Phase 1A dialect, schema purity & contract guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all 24 methods', async () => {
+    const repo = injectRepo(AppVersionRepoToken);
+    const id = createEntityId();
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.create({ data: { appId: id, tmbId: id } }),
+        () =>
+          repo.createDerivedPublishedVersion({
+            data: { sourceVersionId: id, appId: id, tmbId: id, nodes: [], resources: [] }
+          }),
+        () =>
+          repo.upsertAutoSave({
+            data: { appId: id, tmbId: id, nodes: [], edges: [], resources: [] }
+          }),
+        () => repo.findByIdAndAppId({ id, appId: id }),
+        () => repo.findLatestByAppId({ appId: id }),
+        () => repo.findLatestPublishedByAppId({ appId: id }),
+        () => repo.findIdByIdAndAppId({ id, appId: id }),
+        () => repo.findLatestPublishedIdByAppId({ appId: id }),
+        () => repo.existsPublishedAfterId({ appId: id, afterId: id }),
+        () => repo.findPageByAppId({ appId: id }),
+        () => repo.findNamesByIds({ ids: [id] }),
+        () => repo.listNonAutoSaveNamesByAppId({ appId: id }),
+        () => repo.findNodesByIds({ ids: [id] }),
+        () => repo.findWorkflowsByIds({ ids: [id] }),
+        () => repo.findLatestPublishedWorkflowsByAppIds({ appIds: [id] }),
+        () => repo.findWorkflowByIdAndAppId({ id, appId: id }),
+        () => repo.findResourcesByIdAndAppId({ id, appId: id }),
+        () => repo.findModelResourcesByIds({ ids: [id] }),
+        () => repo.iterateModelResourcesByIds({ ids: [id] }),
+        () =>
+          repo.findResourcesByIdsAndResourceMatchers({
+            ids: [id],
+            matchers: [{ type: 'model', ids: ['m1'] }]
+          }),
+        () => repo.updateVersionNameByIdAndAppId({ id, appId: id, versionName: 'v1' }),
+        () => repo.updateResourcesByIdAndAppId({ id, appId: id, resources: [] }),
+        () =>
+          repo.updateNodesAndResourcesByIdAndAppId({
+            id,
+            appId: id,
+            data: { nodes: [], resources: [] }
+          }),
+        () => repo.deleteByAppId({ appId: id })
+      ],
+      expectedMessagePattern: /AppVersionRepository/
+    });
+  });
+
+  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+    const backends = createContractBackends({
+      mongoCollections: [appVersionMongoCollection],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
+    });
+
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  });
+});
+
+describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
+  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+  const backends = createContractBackends({
+    mongoCollections: [appVersionMongoCollection]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(AppVersionRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('supports CRUD, upsertAutoSave, narrow projections, pagination, model/resource queries & BSON fidelity', async () => {
+        const appId1 = createEntityId();
+        const appId2 = createEntityId();
+        const tmbId1 = createEntityId();
+        const tmbId2 = createEntityId();
+        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
+          appVersionMongoCollection
+        );
+
+        // 1. 非法 ID 与空数组早退守卫
+        expect(await repo.findByIdAndAppId({ id: 'bad-id', appId: appId1 })).toBeNull();
+        expect(await repo.findByIdAndAppId({ id: appId1, appId: 'bad-id' })).toBeNull();
+        expect(await repo.findLatestByAppId({ appId: 'bad-id' })).toBeNull();
+        expect(await repo.findLatestPublishedByAppId({ appId: 'bad-id' })).toBeNull();
+        expect(await repo.findIdByIdAndAppId({ id: 'bad-id', appId: appId1 })).toBeNull();
+        expect(await repo.findIdByIdAndAppId({ id: appId1, appId: 'bad-id' })).toBeNull();
+        expect(await repo.findLatestPublishedIdByAppId({ appId: 'bad-id' })).toBeNull();
+        expect(await repo.existsPublishedAfterId({ appId: 'bad-id', afterId: appId1 })).toBe(false);
+        expect(await repo.existsPublishedAfterId({ appId: appId1, afterId: 'bad-id' })).toBe(false);
+        expect(await repo.findPageByAppId({ appId: 'bad-id' })).toEqual({ total: 0, list: [] });
+        expect(await repo.findNamesByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findNamesByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.listNonAutoSaveNamesByAppId({ appId: 'bad-id' })).toEqual([]);
+        expect(await repo.findNodesByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findNodesByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.findWorkflowsByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findWorkflowsByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.findLatestPublishedWorkflowsByAppIds({ appIds: [] })).toEqual([]);
+        expect(await repo.findLatestPublishedWorkflowsByAppIds({ appIds: ['bad-id'] })).toEqual([]);
+        expect(await repo.findWorkflowByIdAndAppId({ id: 'bad-id', appId: appId1 })).toBeNull();
+        expect(await repo.findResourcesByIdAndAppId({ id: 'bad-id', appId: appId1 })).toBeNull();
+        expect(await repo.findModelResourcesByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findModelResourcesByIds({ ids: [appId1], modelIds: [] })).toEqual([]);
+        expect(await repo.findModelResourcesByIds({ ids: [appId1], modelIds: [''] })).toEqual([]);
+        {
+          const yielded: unknown[] = [];
+          for await (const row of repo.iterateModelResourcesByIds({ ids: [] })) {
+            yielded.push(row);
+          }
+          for await (const row of repo.iterateModelResourcesByIds({
+            ids: [appId1],
+            modelIds: []
+          })) {
+            yielded.push(row);
+          }
+          expect(yielded).toEqual([]);
+        }
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: [],
+            matchers: [{ type: 'dataset', ids: ['d1'] }]
+          })
+        ).toEqual([]);
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: [appId1],
+            matchers: []
+          })
+        ).toEqual([]);
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: [appId1],
+            matchers: [{ type: 'dataset', ids: [''] }]
+          })
+        ).toEqual([]);
+        expect(
+          await repo.updateVersionNameByIdAndAppId({
+            id: 'bad-id',
+            appId: appId1,
+            versionName: 'v'
+          })
+        ).toBe(false);
+        expect(
+          await repo.updateResourcesByIdAndAppId({ id: 'bad-id', appId: appId1, resources: [] })
+        ).toBe(false);
+        expect(
+          await repo.updateNodesAndResourcesByIdAndAppId({
+            id: 'bad-id',
+            appId: appId1,
+            data: { nodes: [], resources: [] }
+          })
+        ).toBe(false);
+        expect(await repo.deleteByAppId({ appId: 'bad-id' })).toBe(0);
+
+        // 2. 写契约校验（强校验成员 ID、节点骨架、连线、快照与资源，拒绝 null/原始值脏写入，保留编码后工具集节点）
+        await expect(
+          repo.create({ data: { id: 'bad-id', appId: appId1, tmbId: tmbId1 } })
+        ).rejects.toThrow();
+        await expect(repo.create({ data: { appId: 'bad-id', tmbId: tmbId1 } })).rejects.toThrow();
+        await expect(repo.create({ data: { appId: appId1, tmbId: 'bad-id' } })).rejects.toThrow();
+        await expect(
+          repo.upsertAutoSave({
+            data: { appId: 'bad-id', tmbId: tmbId1, nodes: [], edges: [], resources: [] }
+          })
+        ).rejects.toThrow();
+        for (const invalidCreatePayload of [
+          { appId: appId1 },
+          { appId: appId1, tmbId: tmbId1, nodes: [null] },
+          { appId: appId1, tmbId: tmbId1, nodes: [{}] },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                nodeId: 'n1',
+                name: 'bad-type',
+                flowNodeType: 'not-a-valid-node-type',
+                inputs: [],
+                outputs: []
+              }
+            ]
+          },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                ...makeNode('bad-toolset'),
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                toolConfig: {
+                  mcpToolSet: { url: 'https://mcp.example.com', toolList: [] },
+                  httpToolSet: { toolList: [] }
+                }
+              }
+            ]
+          },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                ...makeNode('bad-secret-toolset'),
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                toolConfig: {
+                  httpToolSet: {
+                    toolList: [],
+                    headerSecret: 'not-an-object'
+                  }
+                }
+              }
+            ]
+          },
+          { appId: appId1, tmbId: tmbId1, edges: [false] },
+          { appId: appId1, tmbId: tmbId1, referenceSnapshots: ['invalid'] },
+          { appId: appId1, tmbId: tmbId1, resources: [42] },
+          { appId: appId1, tmbId: tmbId1, chatConfig: 'invalid-chat-config' }
+        ]) {
+          expect(CreateAppVersionWriteSchema.safeParse(invalidCreatePayload).success).toBe(false);
+          await expect(
+            Promise.resolve(Reflect.apply(repo.create, repo, [{ data: invalidCreatePayload }]))
+          ).rejects.toThrow();
+        }
+        expect(
+          UpsertAutoSaveAppVersionWriteSchema.safeParse({
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [null],
+            edges: [false],
+            referenceSnapshots: ['invalid'],
+            resources: [42]
+          }).success
+        ).toBe(false);
+        expect(
+          UpdateAppVersionNodesAndResourcesWriteSchema.safeParse({
+            nodes: [null],
+            resources: [42]
+          }).success
+        ).toBe(false);
+        expect(
+          CreateDerivedPublishedAppVersionWriteSchema.safeParse({
+            sourceVersionId: createEntityId(),
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [null],
+            resources: []
+          }).success
+        ).toBe(false);
+        expect(
+          CreateDerivedPublishedAppVersionWriteSchema.safeParse({
+            sourceVersionId: createEntityId(),
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [],
+            resources: [42]
+          }).success
+        ).toBe(false);
+        expect(
+          await repo.createDerivedPublishedVersion({
+            data: {
+              sourceVersionId: createEntityId(),
+              appId: appId1,
+              tmbId: tmbId1,
+              nodes: [],
+              resources: []
+            }
+          })
+        ).toBeNull();
+        await expect(
+          Promise.resolve(
+            Reflect.apply(repo.updateResourcesByIdAndAppId, repo, [
+              { id: createEntityId(), appId: appId1, resources: [42] }
+            ])
+          )
+        ).rejects.toThrow();
+
+        // 编码后的 MCP/HTTP 工具集节点与历史发布回写形态（null position/toolConfig、lafModule、布尔 customHeaders、旧双字段 headerSecret）应通过写契约并原样持久化
+        const encodedMcpInputSchema = JSON.stringify({
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: { query: { type: 'string' } }
+        });
+        const encodedToolSetVersion = await repo.create({
+          data: {
+            appId: appId2,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                nodeId: 'encoded-mcp-root',
+                name: 'Encoded MCP',
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                position: null,
+                inputs: [],
+                outputs: [],
+                toolConfig: {
+                  mcpToolSet: {
+                    url: 'https://mcp.example.com/sse',
+                    headerSecret: { 'X-Key': { value: null } },
+                    toolList: [
+                      {
+                        name: 'search',
+                        description: null,
+                        inputSchema: encodedMcpInputSchema
+                      }
+                    ]
+                  },
+                  httpToolSet: null
+                }
+              },
+              {
+                nodeId: 'legacy-laf',
+                name: 'Legacy Laf',
+                flowNodeType: 'lafModule',
+                position: null,
+                toolConfig: null,
+                inputs: [],
+                outputs: []
+              },
+              {
+                nodeId: 'legacy-http-toolset',
+                name: 'Legacy HTTP ToolSet',
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                inputs: [],
+                outputs: [],
+                toolConfig: {
+                  httpToolSet: {
+                    toolList: [{ name: 'fetch', description: null }],
+                    customHeaders: false,
+                    headerSecret: { Authorization: { value: '', secret: 'enc-secret' } }
+                  }
+                }
+              }
+            ],
+            edges: [],
+            resources: []
+          }
+        });
+        expect(encodedToolSetVersion.nodes).toEqual([
+          {
+            nodeId: 'encoded-mcp-root',
+            name: 'Encoded MCP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            position: null,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              mcpToolSet: {
+                url: 'https://mcp.example.com/sse',
+                headerSecret: { 'X-Key': { value: null } },
+                toolList: [
+                  {
+                    name: 'search',
+                    description: null,
+                    inputSchema: encodedMcpInputSchema
+                  }
+                ]
+              },
+              httpToolSet: null
+            }
+          },
+          {
+            nodeId: 'legacy-laf',
+            name: 'Legacy Laf',
+            flowNodeType: 'lafModule',
+            position: null,
+            toolConfig: null,
+            inputs: [],
+            outputs: []
+          },
+          {
+            nodeId: 'legacy-http-toolset',
+            name: 'Legacy HTTP ToolSet',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpToolSet: {
+                toolList: [{ name: 'fetch', description: null }],
+                customHeaders: false,
+                headerSecret: { Authorization: { value: '', secret: 'enc-secret' } }
+              }
+            }
+          }
+        ]);
+        await repo.deleteByAppId({ appId: appId2 });
+
+        // 3. 创建（大写实体 ID 归一化、空对象保真）并核对底层 BSON 类型
+        const preassignedId = createEntityId(Date.now() - 4000);
+        const t1 = new Date('2026-06-01T10:00:00.000Z');
+        const v1 = await repo.create({
+          data: {
+            id: preassignedId.toUpperCase(),
+            appId: appId1.toUpperCase(),
+            tmbId: tmbId1.toUpperCase(),
+            time: t1,
+            nodes: [
+              {
+                ...makeNode('start-1'),
+                // 验证 minimize: false 在顶层 Schema 上保留空对象不被 Mongoose 剔除
+                debugResult: {}
+              } as StoreNodeItemType
+            ],
+            edges: [makeEdge('start-1', 'chat-1')],
+            chatConfig: { welcomeText: 'hello', questionGuide: { open: true } },
+            referenceSnapshots: [],
+            isPublish: true,
+            isAutoSave: false,
+            versionName: 'v1.0',
+            resources: [
+              { type: 'model', id: 'MODEL-UPPER-1' },
+              { type: 'dataset', id: 'ds-1' }
+            ]
+          }
+        });
+        expect(v1).toEqual({
+          _id: preassignedId,
+          appId: appId1,
+          tmbId: tmbId1,
+          time: t1,
+          nodes: [{ ...makeNode('start-1'), debugResult: {} }],
+          edges: [makeEdge('start-1', 'chat-1')],
+          chatConfig: expect.objectContaining({
+            welcomeText: 'hello',
+            questionGuide: { open: true },
+            variables: [],
+            entryPoints: []
+          }),
+          referenceSnapshots: [],
+          isPublish: true,
+          isAutoSave: false,
+          versionName: 'v1.0',
+          resources: [
+            { type: 'model', id: 'MODEL-UPPER-1' },
+            { type: 'dataset', id: 'ds-1' }
+          ]
+        });
+
+        // 重复主键冲突统一映射 DbUniqueConflictError
+        await expect(
+          repo.create({
+            data: { id: preassignedId, appId: appId1, tmbId: tmbId1 }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        // 核对底层 BSON 物理存储：_id/appId 为 ObjectId，tmbId 为 string，minimize:false 保留空对象，无 __v
+        const rawV1 = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
+        expect(rawV1).not.toBeNull();
+        expect(rawV1?._id).toBeInstanceOf(Types.ObjectId);
+        expect(rawV1?.appId).toBeInstanceOf(Types.ObjectId);
+        expect(typeof rawV1?.tmbId).toBe('string');
+        expect(rawV1?.tmbId).toBe(tmbId1);
+        expect(rawV1?.time).toBeInstanceOf(Date);
+        expect(rawV1?.nodes).toEqual([{ ...makeNode('start-1'), debugResult: {} }]);
+        expect(rawV1?.chatConfig).toMatchObject({
+          welcomeText: 'hello',
+          questionGuide: { open: true },
+          variables: [],
+          entryPoints: []
+        });
+        expect(Object.hasOwn(rawV1 ?? {}, '__v')).toBe(false);
+
+        // 4. upsertAutoSave（首次创建 + 二次更新省略 versionName 时保留原名称 + 显式传入时覆盖）
+        const autoTime1 = new Date('2026-06-01T11:00:00.000Z');
+        const autoCreated = await repo.upsertAutoSave({
+          data: {
+            appId: appId1,
+            tmbId: tmbId1,
+            time: autoTime1,
+            nodes: [makeNode('auto-1')],
+            edges: [],
+            chatConfig: { welcomeText: 'hi' },
+            versionName: 'auto-initial',
+            resources: [{ type: 'tool', id: 'tool-1' }]
+          }
+        });
+        expect(autoCreated._id).toMatch(/^[0-9a-f]{24}$/);
+        expect(autoCreated.nodes).toEqual([makeNode('auto-1')]);
+        expect(autoCreated.chatConfig).toMatchObject({
+          welcomeText: 'hi',
+          variables: [],
+          entryPoints: []
+        });
+        expect(autoCreated.resources).toEqual([{ type: 'tool', id: 'tool-1' }]);
+
+        const autoTime2 = new Date('2026-06-01T12:00:00.000Z');
+        const autoUpdated = await repo.upsertAutoSave({
+          data: {
+            appId: appId1,
+            tmbId: tmbId2,
+            time: autoTime2,
+            nodes: [makeNode('auto-2')],
+            edges: [makeEdge('auto-2', 'end-2')],
+            resources: [{ type: 'model', id: 'llm-auto' }]
+          }
+        });
+        expect(autoUpdated._id).toBe(autoCreated._id);
+        expect(autoUpdated.nodes).toEqual([makeNode('auto-2')]);
+        // 省略 versionName / chatConfig 时不覆盖原字段
+        const autoFull = await repo.findByIdAndAppId({ id: autoCreated._id, appId: appId1 });
+        expect(autoFull?.versionName).toBe('auto-initial');
+        expect(autoFull?.chatConfig).toMatchObject({
+          welcomeText: 'hi',
+          variables: [],
+          entryPoints: []
+        });
+        expect(autoFull?.tmbId).toBe(tmbId2);
+        expect(autoFull?.isAutoSave).toBe(true);
+
+        // 5. 同毫秒排序、发布状态与跨应用隔离
+        const sameMs = new Date('2026-06-02T12:00:00.000Z');
+        const v2Id = createEntityId(Date.now() - 2000);
+        const v3Id = createEntityId(Date.now() + 2000);
+        expect(v2Id < v3Id).toBe(true);
+
+        const v2 = await repo.create({
+          data: {
+            id: v2Id,
+            appId: appId1,
+            tmbId: tmbId1,
+            time: sameMs,
+            nodes: [makeNode('v2-node')],
+            edges: [],
+            isPublish: true,
+            isAutoSave: false,
+            versionName: 'v2.0',
+            resources: [{ type: 'model', id: 'llm-2' }]
+          }
+        });
+        const v3 = await repo.create({
+          data: {
+            id: v3Id,
+            appId: appId1,
+            tmbId: tmbId2,
+            time: sameMs,
+            nodes: [makeNode('v3-draft-node')],
+            edges: [],
+            isPublish: false,
+            versionName: 'v3-manual-draft',
+            resources: [{ type: 'skill', id: 'skill-1' }]
+          }
+        });
+        const otherAppVersion = await repo.create({
+          data: {
+            appId: appId2,
+            tmbId: tmbId2,
+            time: new Date('2026-06-03T00:00:00.000Z'),
+            nodes: [makeNode('app2-node')],
+            edges: [],
+            isPublish: true,
+            versionName: 'app2-v1',
+            resources: [
+              { type: 'model', id: 'llm-app2' },
+              { type: 'agent', id: 'agent-1' }
+            ]
+          }
+        });
+
+        // 单条与最新查询（跨 appId 严格隔离）
+        expect(await repo.findByIdAndAppId({ id: v2._id, appId: appId1 })).toEqual(v2);
+        expect(await repo.findByIdAndAppId({ id: v2._id, appId: appId2 })).toBeNull();
+        expect((await repo.findLatestByAppId({ appId: appId1 }))?._id).toBe(v3._id);
+        expect((await repo.findLatestPublishedByAppId({ appId: appId1 }))?._id).toBe(v2._id);
+        expect(await repo.findIdByIdAndAppId({ id: v2._id, appId: appId1 })).toBe(v2._id);
+        expect(await repo.findIdByIdAndAppId({ id: v2._id, appId: appId2 })).toBeNull();
+        expect(await repo.findLatestPublishedIdByAppId({ appId: appId1 })).toBe(v2._id);
+        expect(await repo.existsPublishedAfterId({ appId: appId1, afterId: v1._id })).toBe(true);
+        expect(await repo.existsPublishedAfterId({ appId: appId1, afterId: v2._id })).toBe(false);
+
+        // findPageByAppId 分页、isPublish 过滤、limit 钳位与窄投影字段集
+        const pageAll = await repo.findPageByAppId({
+          appId: appId1,
+          offset: -5,
+          limit: MAX_APP_VERSION_PAGE_LIMIT + 100
+        });
+        expect(pageAll.total).toBe(4);
+        const allowedListKeys = new Set([
+          '_id',
+          'appId',
+          'isPublish',
+          'time',
+          'tmbId',
+          'versionName'
+        ]);
+        for (const item of pageAll.list) {
+          expect(Object.keys(item).every((key) => allowedListKeys.has(key))).toBe(true);
+          expect(Object.hasOwn(item, 'nodes')).toBe(false);
+          expect(Object.hasOwn(item, 'edges')).toBe(false);
+          expect(Object.hasOwn(item, 'chatConfig')).toBe(false);
+          expect(Object.hasOwn(item, 'resources')).toBe(false);
+        }
+        const pagePublished = await repo.findPageByAppId({
+          appId: appId1,
+          isPublish: true,
+          offset: 0,
+          limit: 1
+        });
+        expect(pagePublished.total).toBe(2);
+        expect(pagePublished.list.map((item) => item._id)).toEqual([v2._id]);
+
+        // findNamesByIds & listNonAutoSaveNamesByAppId（排除 isAutoSave: true，保留 false 与缺省/null）
+        const names = await repo.findNamesByIds({
+          ids: [v1._id, v1._id.toUpperCase(), 'bad-id', otherAppVersion._id]
+        });
+        expect(names).toHaveLength(2);
+        expect(names).toEqual(
+          expect.arrayContaining([
+            { _id: v1._id, versionName: 'v1.0' },
+            { _id: otherAppVersion._id, versionName: 'app2-v1' }
+          ])
+        );
+        const nonAutoNames = await repo.listNonAutoSaveNamesByAppId({ appId: appId1 });
+        expect(nonAutoNames.map((item) => item._id)).toEqual([v3._id, v2._id, v1._id]);
+
+        // 窄投影查询：findNodesByIds / findWorkflowsByIds / findWorkflowByIdAndAppId / findResourcesByIdAndAppId
+        const nodesRows = await repo.findNodesByIds({ ids: [v1._id, otherAppVersion._id] });
+        expect(nodesRows).toHaveLength(2);
+        for (const row of nodesRows) {
+          expect(Object.keys(row).sort()).toEqual(['_id', 'appId', 'nodes']);
+        }
+        const wfRows = await repo.findWorkflowsByIds({ ids: [v1._id, v2._id] });
+        expect(wfRows).toHaveLength(2);
+        const allowedWorkflowKeys = new Set([
+          '_id',
+          'appId',
+          'chatConfig',
+          'edges',
+          'nodes',
+          'referenceSnapshots',
+          'resources'
+        ]);
+        for (const row of wfRows) {
+          expect(Object.keys(row).every((key) => allowedWorkflowKeys.has(key))).toBe(true);
+          expect(Object.hasOwn(row, 'tmbId')).toBe(false);
+          expect(Object.hasOwn(row, 'versionName')).toBe(false);
+        }
+        const latestWfs = await repo.findLatestPublishedWorkflowsByAppIds({
+          appIds: [appId1, appId2, createEntityId()]
+        });
+        expect(latestWfs).toHaveLength(2);
+        expect(latestWfs.map((row) => row._id).sort()).toEqual(
+          [v2._id, otherAppVersion._id].sort()
+        );
+        expect((await repo.findWorkflowByIdAndAppId({ id: v1._id, appId: appId1 }))?.nodes).toEqual(
+          [{ ...makeNode('start-1'), debugResult: {} }]
+        );
+        expect(await repo.findWorkflowByIdAndAppId({ id: v1._id, appId: appId2 })).toBeNull();
+        expect(await repo.findResourcesByIdAndAppId({ id: v1._id, appId: appId1 })).toEqual({
+          _id: v1._id,
+          resources: [
+            { type: 'model', id: 'MODEL-UPPER-1' },
+            { type: 'dataset', id: 'ds-1' }
+          ]
+        });
+
+        // findModelResourcesByIds & iterateModelResourcesByIds（支持大小写不敏感匹配与无 modelIds 匹配全部 model）
+        const allModelVersions = await repo.findModelResourcesByIds({
+          ids: [v1._id, v2._id, v3._id, otherAppVersion._id]
+        });
+        expect(allModelVersions.map((item) => item._id).sort()).toEqual(
+          [v1._id, v2._id, otherAppVersion._id].sort()
+        );
+
+        const caseInsensitiveMatched = await repo.findModelResourcesByIds({
+          ids: [v1._id, v2._id, v3._id],
+          modelIds: ['model-upper-1']
+        });
+        expect(caseInsensitiveMatched.map((item) => item._id)).toEqual([v1._id]);
+
+        const streamedIds: string[] = [];
+        for await (const row of repo.iterateModelResourcesByIds({
+          ids: [v1._id, v2._id, otherAppVersion._id],
+          modelIds: ['model-upper-1', 'llm-2']
+        })) {
+          streamedIds.push(row._id);
+          // 提前 break 验证游标关闭不泄漏
+          if (streamedIds.length === 1) break;
+        }
+        expect(streamedIds).toHaveLength(1);
+
+        // findResourcesByIdsAndResourceMatchers（单类型 & 多类型 $or 精确匹配）
+        const singleMatcher = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [v1._id, v2._id, v3._id, otherAppVersion._id],
+          matchers: [{ type: 'dataset', ids: ['ds-1'] }]
+        });
+        expect(singleMatcher.map((item) => item._id)).toEqual([v1._id]);
+
+        const multiMatcher = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [v1._id, v2._id, v3._id, otherAppVersion._id],
+          matchers: [
+            { type: 'skill', ids: ['skill-1'] },
+            { type: 'agent', ids: ['agent-1'] }
+          ]
+        });
+        expect(multiMatcher.map((item) => item._id).sort()).toEqual(
+          [v3._id, otherAppVersion._id].sort()
+        );
+
+        // 6. 原地更新方法（版本名、资源快照、节点与资源快照）与幂等/跨应用隔离
+        expect(
+          await repo.updateVersionNameByIdAndAppId({
+            id: v2._id,
+            appId: appId1,
+            versionName: 'v2-renamed'
+          })
+        ).toBe(true);
+        expect(
+          await repo.updateVersionNameByIdAndAppId({
+            id: v2._id,
+            appId: appId1,
+            versionName: 'v2-renamed'
+          })
+        ).toBe(true);
+        expect(
+          await repo.updateVersionNameByIdAndAppId({
+            id: v2._id,
+            appId: appId2,
+            versionName: 'tampered'
+          })
+        ).toBe(false);
+        expect((await repo.findByIdAndAppId({ id: v2._id, appId: appId1 }))?.versionName).toBe(
+          'v2-renamed'
+        );
+
+        expect(
+          await repo.updateResourcesByIdAndAppId({
+            id: v2._id,
+            appId: appId1,
+            resources: [{ type: 'model', id: 'llm-2-new' }]
+          })
+        ).toBe(true);
+        expect(
+          await repo.updateResourcesByIdAndAppId({
+            id: v2._id,
+            appId: appId2,
+            resources: []
+          })
+        ).toBe(false);
+        expect(
+          (await repo.findResourcesByIdAndAppId({ id: v2._id, appId: appId1 }))?.resources
+        ).toEqual([{ type: 'model', id: 'llm-2-new' }]);
+
+        expect(
+          await repo.updateNodesAndResourcesByIdAndAppId({
+            id: v2._id,
+            appId: appId1,
+            data: {
+              nodes: [makeNode('v2-updated-node')],
+              resources: [{ type: 'tool', id: 'tool-updated' }]
+            }
+          })
+        ).toBe(true);
+        expect(
+          await repo.updateNodesAndResourcesByIdAndAppId({
+            id: v2._id,
+            appId: appId2,
+            data: { nodes: [], resources: [] }
+          })
+        ).toBe(false);
+        const v2AfterNodesUpdate = await repo.findWorkflowByIdAndAppId({
+          id: v2._id,
+          appId: appId1
+        });
+        expect(v2AfterNodesUpdate?.nodes).toEqual([makeNode('v2-updated-node')]);
+        expect(v2AfterNodesUpdate?.resources).toEqual([{ type: 'tool', id: 'tool-updated' }]);
+
+        // 7. 按 appId 删除所有版本（隔离其他应用）
+        expect(await repo.deleteByAppId({ appId: appId1 })).toBe(4);
+        expect((await repo.findPageByAppId({ appId: appId1 })).total).toBe(0);
+        expect((await repo.findPageByAppId({ appId: appId2 })).total).toBe(1);
+        expect(await repo.deleteByAppId({ appId: appId2 })).toBe(1);
+      });
+
+      it('chunks >500 ids across all batch read methods without truncation', async () => {
+        const tmbId = createEntityId();
+        const appIds = Array.from({ length: 505 }, () => createEntityId());
+        const docs = appIds.map((appId, idx) => ({
+          _id: new Types.ObjectId(),
+          appId: new Types.ObjectId(appId),
+          tmbId,
+          time: new Date(Date.UTC(2026, 5, 1, 0, 0, idx)),
+          nodes: [makeNode(`n-${idx}`)],
+          edges: [],
+          isPublish: true,
+          versionName: `v-${idx}`,
+          resources: [
+            { type: 'model', id: 'chunk-model' },
+            { type: 'dataset', id: 'chunk-dataset' }
+          ]
+        }));
+
+        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
+          appVersionMongoCollection
+        );
+        await model.collection.insertMany(docs);
+        const versionIds = docs.map((doc) => doc._id.toHexString());
+
+        expect(await repo.findNamesByIds({ ids: versionIds })).toHaveLength(505);
+        expect(await repo.findNodesByIds({ ids: versionIds })).toHaveLength(505);
+        expect(await repo.findWorkflowsByIds({ ids: versionIds })).toHaveLength(505);
+        expect(await repo.findLatestPublishedWorkflowsByAppIds({ appIds })).toHaveLength(505);
+        expect(
+          await repo.findModelResourcesByIds({ ids: versionIds, modelIds: ['CHUNK-MODEL'] })
+        ).toHaveLength(505);
+
+        let streamedCount = 0;
+        for await (const _ of repo.iterateModelResourcesByIds({
+          ids: versionIds,
+          modelIds: ['CHUNK-MODEL']
+        })) {
+          streamedCount++;
+        }
+        expect(streamedCount).toBe(505);
+
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: versionIds,
+            matchers: [{ type: 'dataset', ids: ['chunk-dataset'] }]
+          })
+        ).toHaveLength(505);
+      });
+
+      it('preserves legacy dirty documents (missing tmbId, non-array resources fallback, explicit empty array) and isolates corrupted rows', async () => {
+        const appId = createEntityId();
+        const tmbId = createEntityId();
+        const legacyOidTmbId = createEntityId();
+        const legacyMissingFieldsId = createEntityId();
+        const legacyNoAuthorId = createEntityId();
+        const corruptedTimeId = createEntityId();
+        const corruptedResourcesId = createEntityId();
+        const explicitEmptyResourcesId = createEntityId();
+        const corruptedArrayResourcesId = createEntityId();
+
+        // 1. 历史原始写入：tmbId 为 ObjectId、缺失 time/versionName/chatConfig/resources、保留 resourceRefs
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyMissingFieldsId),
+            appId: new Types.ObjectId(appId),
+            tmbId: new Types.ObjectId(legacyOidTmbId),
+            nodes: [{ nodeId: 'legacy-node', legacyExtra: true }],
+            edges: [],
+            resourceRefs: { skillIds: ['legacy-skill-ref'] }
+          }
+        });
+
+        // 2. 历史 v4.8.6 发布版本：仅含 appId 与工作流（无 tmbId / time / resources）
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyNoAuthorId),
+            appId: new Types.ObjectId(appId),
+            nodes: [makeNode('v486-start')],
+            edges: [],
+            isPublish: true
+          }
+        });
+
+        // 3. 损坏 time 字段（非 Date 字符串）
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedTimeId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: 'not-a-date',
+            nodes: [],
+            edges: [],
+            versionName: 'bad-time-row',
+            resources: [{ type: 'model', id: 'm1' }]
+          }
+        });
+
+        // 4. 损坏 resources 字段（非数组），但带有有效节点与 resourceRefs.skillIds，应交由已有回退恢复而不是抛错或丢行
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedResourcesId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date('2026-06-05T00:00:00.000Z'),
+            nodes: [makeNode('valid-node-with-bad-resources')],
+            edges: [],
+            isPublish: true,
+            versionName: 'bad-resources-row',
+            resources: 'corrupted-not-array',
+            resourceRefs: { skillIds: ['recovered-skill-id'] }
+          }
+        });
+
+        // 5. 显式空数组 resources: []（与缺失/非数组严格区分，不触发回退提取）
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(explicitEmptyResourcesId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date('2026-06-04T00:00:00.000Z'),
+            nodes: [makeNode('explicit-empty-node')],
+            edges: [],
+            versionName: 'empty-resources-row',
+            resources: [],
+            resourceRefs: { skillIds: ['ignored-skill-id'] }
+          }
+        });
+
+        // 6. 含非法项、合法整组工具、可恢复子工具与显式不可恢复子工具范围的数组 resources：
+        // 宽读保留原始数组供草稿基线防提权；资源窄视图仅保留合法整组授权与可恢复字符串子集，排除显式不可恢复范围防越权扩大。
+        const rawMixedResources = [
+          { invalid: true },
+          { type: 'model', id: 'valid-m1' },
+          { type: 'tool', id: 'whole-tool-omitted' },
+          { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+          { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+          { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search', null, ''] } },
+          {
+            type: 'tool',
+            id: 'unrecoverable-object-scope',
+            data: { toolNames: { allow: 'search' } }
+          },
+          { type: 'tool', id: 'unrecoverable-string-scope', data: { toolNames: 'search' } },
+          { type: 'tool', id: 'unrecoverable-number-scope', data: { toolNames: 123 } },
+          { type: 'tool', id: 'unrecoverable-null-scope', data: { toolNames: null } },
+          { type: 'tool', id: 'unrecoverable-null-items', data: { toolNames: [null, ''] } },
+          { type: 'tool', id: 'unrecoverable-empty-string-item', data: { toolNames: [''] } },
+          { type: 'tool', id: 'unrecoverable-non-object-data', data: 'search' },
+          { type: 'tool', id: 'unrecoverable-null-data', data: null }
+        ];
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedArrayResourcesId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date('2026-06-03T00:00:00.000Z'),
+            nodes: [],
+            edges: [],
+            versionName: 'mixed-resources-array-row',
+            resources: rawMixedResources
+          }
+        });
+
+        // 历史缺失字段文档正常读取，且保留 undefined 语义（不填充伪默认值）
+        const legacyDoc = await repo.findByIdAndAppId({ id: legacyMissingFieldsId, appId });
+        expect(legacyDoc).toEqual({
+          _id: legacyMissingFieldsId,
+          appId,
+          tmbId: legacyOidTmbId,
+          time: undefined,
+          nodes: [{ nodeId: 'legacy-node', legacyExtra: true }],
+          edges: [],
+          chatConfig: undefined,
+          referenceSnapshots: undefined,
+          isPublish: undefined,
+          isAutoSave: undefined,
+          versionName: undefined,
+          resources: undefined,
+          resourceRefs: { skillIds: ['legacy-skill-ref'] }
+        });
+
+        // v4.8.6 无作者版本：所有工作流读路径均正常读取，tmbId 为 undefined
+        const legacyNoAuthorDoc = await repo.findByIdAndAppId({ id: legacyNoAuthorId, appId });
+        expect(legacyNoAuthorDoc).toEqual({
+          _id: legacyNoAuthorId,
+          appId,
+          tmbId: undefined,
+          time: undefined,
+          nodes: [makeNode('v486-start')],
+          edges: [],
+          chatConfig: undefined,
+          referenceSnapshots: undefined,
+          isPublish: true,
+          isAutoSave: undefined,
+          versionName: undefined,
+          resources: undefined,
+          resourceRefs: undefined
+        });
+
+        // 损坏 time 单条宽读仍 Fail-Fast
+        await expect(repo.findByIdAndAppId({ id: corruptedTimeId, appId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+
+        // 非数组 resources 不提前抛错：宽读与工作流读均将 resources 归一为 undefined 并保留 nodes / resourceRefs 交由回退逻辑恢复
+        const recoveredDoc = await repo.findByIdAndAppId({ id: corruptedResourcesId, appId });
+        expect(recoveredDoc).toMatchObject({
+          _id: corruptedResourcesId,
+          appId,
+          tmbId,
+          nodes: [makeNode('valid-node-with-bad-resources')],
+          resources: undefined,
+          resourceRefs: { skillIds: ['recovered-skill-id'] }
+        });
+        const recoveredWorkflow = await repo.findWorkflowByIdAndAppId({
+          id: corruptedResourcesId,
+          appId
+        });
+        expect(recoveredWorkflow).toMatchObject({
+          _id: corruptedResourcesId,
+          nodes: [makeNode('valid-node-with-bad-resources')],
+          resources: undefined
+        });
+        const recoveredResNarrow = await repo.findResourcesByIdAndAppId({
+          id: corruptedResourcesId,
+          appId
+        });
+        expect(recoveredResNarrow).toEqual({
+          _id: corruptedResourcesId,
+          resources: undefined
+        });
+
+        // 显式空数组 resources: [] 严格保留为 []，不与 undefined 混淆
+        const emptyResDoc = await repo.findByIdAndAppId({ id: explicitEmptyResourcesId, appId });
+        expect(emptyResDoc?.resources).toEqual([]);
+        const emptyResNarrow = await repo.findResourcesByIdAndAppId({
+          id: explicitEmptyResourcesId,
+          appId
+        });
+        expect(emptyResNarrow).toEqual({ _id: explicitEmptyResourcesId, resources: [] });
+
+        // 含非法项、合法整组工具、可恢复工具项与显式不可恢复范围的数组：
+        // 宽读保留原始数组供草稿基线防提权；资源窄视图保留合法整组授权与可恢复子集，排除所有显式不可恢复范围绝不降级成整组授权。
+        const mixedArrayDoc = await repo.findByIdAndAppId({ id: corruptedArrayResourcesId, appId });
+        expect(mixedArrayDoc?.resources).toEqual(rawMixedResources);
+        const expectedReadableResources = [
+          { type: 'model', id: 'valid-m1' },
+          { type: 'tool', id: 'whole-tool-omitted' },
+          { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+          { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+          { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search'] } }
+        ];
+        const mixedArrayResources = await repo.findResourcesByIdAndAppId({
+          id: corruptedArrayResourcesId,
+          appId
+        });
+        expect(mixedArrayResources).toEqual({
+          _id: corruptedArrayResourcesId,
+          resources: expectedReadableResources
+        });
+        const mixedArrayLookup = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [corruptedArrayResourcesId],
+          matchers: [{ type: 'tool', ids: ['recoverable-tool'] }]
+        });
+        expect(mixedArrayLookup).toEqual([
+          {
+            _id: corruptedArrayResourcesId,
+            resources: expectedReadableResources
+          }
+        ]);
+
+        // 窄投影隔离：不投损坏字段时不受影响
+        const names = await repo.findNamesByIds({
+          ids: [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId,
+            corruptedArrayResourcesId
+          ]
+        });
+        expect(names).toHaveLength(6);
+
+        // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
+        const page = await repo.findPageByAppId({ appId });
+        expect(page.total).toBe(6);
+        expect(page.list.map((item) => item._id).sort()).toEqual(
+          [
+            legacyMissingFieldsId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId,
+            corruptedArrayResourcesId
+          ].sort()
+        );
+
+        // 批量工作流读取不再因非数组 resources 或缺失 tmbId 丢行，全部有效工作流均可返回
+        const workflows = await repo.findWorkflowsByIds({
+          ids: [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId
+          ]
+        });
+        expect(workflows.map((item) => item._id).sort()).toEqual(
+          [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId
+          ].sort()
+        );
+        expect(
+          workflows.find((item) => item._id === corruptedResourcesId)?.resources
+        ).toBeUndefined();
+        expect(workflows.find((item) => item._id === explicitEmptyResourcesId)?.resources).toEqual(
+          []
+        );
+
+        // findLatestPublishedWorkflowsByAppIds 对非数组 resources 的最新正式版本同样不丢行
+        const latestPublished = await repo.findLatestPublishedWorkflowsByAppIds({
+          appIds: [appId]
+        });
+        expect(latestPublished).toHaveLength(1);
+        expect(latestPublished[0]?._id).toBe(corruptedResourcesId);
+        expect(latestPublished[0]?.nodes).toEqual([makeNode('valid-node-with-bad-resources')]);
+        expect(latestPublished[0]?.resources).toBeUndefined();
+      });
+
+      it('derives published version preserving untouched historical nodes, raw edges, and referenceSnapshots', async () => {
+        const appId = createEntityId();
+        const tmbId = createEntityId();
+        const sourceVersionId = createEntityId();
+        const legacyEdges = [
+          {
+            id: 'legacy-edge-1',
+            source: 'v2-chat',
+            sourceHandle: 'v2-chat-source',
+            target: 'end',
+            targetHandle: 'end-target',
+            extraMeta: 'keep'
+          },
+          {
+            source: 'v2-chat',
+            target: 'end'
+          }
+        ];
+        const legacySnapshots = [
+          {
+            reference: ['removed-node', 'out'],
+            sourceLabel: 'Removed',
+            outputLabel: 'Output'
+          }
+        ];
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(sourceVersionId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            isPublish: true,
+            time: new Date('2026-06-07T00:00:00.000Z'),
+            nodes: [{ nodeId: 'v2-chat', flowNodeType: 'chatNode', legacyFlag: true, inputs: [] }],
+            edges: legacyEdges,
+            referenceSnapshots: legacySnapshots,
+            resources: [{ type: 'model', id: 'old-m' }]
+          }
+        });
+
+        expect(
+          await repo.createDerivedPublishedVersion({
+            data: {
+              sourceVersionId,
+              appId: createEntityId(),
+              tmbId,
+              nodes: [
+                { nodeId: 'v2-chat', flowNodeType: 'chatNode', legacyFlag: true, inputs: [] }
+              ],
+              resources: [{ type: 'model', id: 'new-m' }]
+            }
+          })
+        ).toBeNull();
+
+        const derivedId = await repo.createDerivedPublishedVersion({
+          data: {
+            sourceVersionId,
+            appId,
+            tmbId,
+            versionName: 'derived-model-replace',
+            nodes: [
+              {
+                nodeId: 'v2-chat',
+                flowNodeType: 'chatNode',
+                legacyFlag: true,
+                inputs: [{ key: 'model', value: 'new-m' }]
+              }
+            ],
+            resources: [{ type: 'model', id: 'new-m' }]
+          }
+        });
+        expect(derivedId).not.toBeNull();
+
+        const derivedRaw = await getDbRuntime()
+          .bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(appVersionMongoCollection)
+          .collection.findOne({ _id: new Types.ObjectId(derivedId ?? '') });
+        expect(derivedRaw?.isPublish).toBe(true);
+        expect(derivedRaw?.nodes).toEqual([
+          {
+            nodeId: 'v2-chat',
+            flowNodeType: 'chatNode',
+            legacyFlag: true,
+            inputs: [{ key: 'model', value: 'new-m' }]
+          }
+        ]);
+        expect(derivedRaw?.edges).toEqual(legacyEdges);
+        expect(derivedRaw?.referenceSnapshots).toEqual(legacySnapshots);
+        expect(derivedRaw?.resources).toEqual([{ type: 'model', id: 'new-m' }]);
+      });
+
+      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
+        const appId = createEntityId();
+        const tmbId = createEntityId();
+        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
+          appVersionMongoCollection
+        );
+
+        // 1. 普通非事务 ClientSession 透传
+        const plainSession = await model.db.startSession();
+        try {
+          const { session: nonTxSession } = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: plainSession
+          });
+          const created = await repo.create({
+            data: { appId, tmbId, versionName: 'plain-session', isPublish: true },
+            tx: nonTxSession
+          });
+          expect(await repo.findByIdAndAppId({ id: created._id, appId, tx: nonTxSession })).toEqual(
+            created
+          );
+        } finally {
+          await plainSession.endSession();
+        }
+
+        // 2. 活跃事务提交与事务内 read-your-own-writes（忽略 useReadReplica）
+        const events: string[] = [];
+        const committed = await runInTransaction(async (tx) => {
+          const created = await repo.create({
+            data: {
+              appId,
+              tmbId,
+              versionName: 'tx-committed',
+              isPublish: true,
+              resources: [{ type: 'model', id: 'tx-model' }]
+            },
+            tx
+          });
+          const inTxPage = await repo.findPageByAppId({ appId, tx, useReadReplica: true });
+          expect(inTxPage.total).toBe(2);
+          expect(inTxPage.list.some((item) => item._id === created._id)).toBe(true);
+          const inTxStreamed: string[] = [];
+          for await (const row of repo.iterateModelResourcesByIds({
+            ids: [created._id],
+            modelIds: ['TX-MODEL'],
+            tx
+          })) {
+            inTxStreamed.push(row._id);
+          }
+          expect(inTxStreamed).toEqual([created._id]);
+          tx.afterCommit(() => {
+            events.push(`committed:${created._id}`);
+          });
+          return created;
+        });
+        expect(events).toEqual([`committed:${committed._id}`]);
+
+        // 3. 活跃事务回滚：create/createDerivedPublishedVersion/upsertAutoSave/update/delete 全部回滚，afterCommit 不触发
+        const abortedHook = vi.fn<() => void>();
+        let rolledBackDerivedId: string | null = null;
+        await expect(
+          runInTransaction(async (tx) => {
+            rolledBackDerivedId = await repo.createDerivedPublishedVersion({
+              data: {
+                sourceVersionId: committed._id,
+                appId,
+                tmbId,
+                versionName: 'derived-should-rollback',
+                nodes: [makeNode('derived-rb')],
+                resources: []
+              },
+              tx
+            });
+            expect(rolledBackDerivedId).not.toBeNull();
+            await repo.upsertAutoSave({
+              data: { appId, tmbId, nodes: [makeNode('rb')], edges: [], resources: [] },
+              tx
+            });
+            await repo.updateVersionNameByIdAndAppId({
+              id: committed._id,
+              appId,
+              versionName: 'should-rollback',
+              tx
+            });
+            await repo.deleteByAppId({ appId, tx });
+            tx.afterCommit(abortedHook);
+            throw new Error('simulated appVersion tx rollback');
+          })
+        ).rejects.toThrow('simulated appVersion tx rollback');
+
+        expect(abortedHook).not.toHaveBeenCalled();
+        expect(
+          await repo.findByIdAndAppId({
+            id: rolledBackDerivedId ?? '',
+            appId,
+            useReadReplica: true
+          })
+        ).toBeNull();
+        const afterRollback = await repo.findPageByAppId({ appId, useReadReplica: true });
+        expect(afterRollback.total).toBe(2);
+        expect(
+          (await repo.findByIdAndAppId({ id: committed._id, appId, useReadReplica: true }))
+            ?.versionName
+        ).toBe('tx-committed');
+      });
+    });
+  }
+});
+
+describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, explain & hybrid mode', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('upgrades legacy index in place with zero drift, supports bidirectional old/new reads, and uses indexes cleanly', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (db === undefined) {
+        return;
+      }
+
+      // 1. 按旧 schema.ts 精确构造旧版 Mongoose 模型并写入存量文档（验证 minimize:false、chatConfigType 与 tmbId:String）
+      const LegacyChatConfigType = {
+        welcomeText: String,
+        welcomeConfig: Object,
+        variables: Array,
+        questionGuide: Object,
+        ttsConfig: Object,
+        whisperConfig: Object,
+        scheduledTriggerConfig: Object,
+        chatInputGuide: Object,
+        fileSelectConfig: Object,
+        entryPoints: Array,
+        instruction: String,
+        autoExecute: Object
+      };
+      const LegacyAppVersionSchema = new Schema(
+        {
+          tmbId: { type: String, required: true },
+          appId: { type: Schema.Types.ObjectId, ref: 'apps', required: true },
+          time: { type: Date, default: () => new Date() },
+          nodes: { type: Array, default: [] },
+          edges: { type: Array, default: [] },
+          referenceSnapshots: { type: Array },
+          chatConfig: { type: LegacyChatConfigType },
+          isPublish: Boolean,
+          isAutoSave: Boolean,
+          versionName: String,
+          resources: { type: Array }
+        },
+        { minimize: false }
+      );
+      const legacyConnection = harness.client.connection.useDb(harness.client.connection.name, {
+        noListener: true
+      });
+      const legacyModel = legacyConnection.model('app_versions', LegacyAppVersionSchema);
+      expect(legacyModel.collection.name).toBe('app_versions');
+      expect(legacyModel.collection.name).toBe(appVersionMongoCollection.name);
+
+      const legacyAppId = createEntityId();
+      const legacyTmbId = createEntityId();
+      const legacyId = createEntityId();
+      const legacyTime = new Date('2025-10-01T08:00:00.000Z');
+      await legacyModel.create({
+        _id: new Types.ObjectId(legacyId),
+        appId: new Types.ObjectId(legacyAppId),
+        tmbId: legacyTmbId,
+        time: legacyTime,
+        nodes: [makeNode('legacy-start')],
+        edges: [],
+        chatConfig: { welcomeText: 'legacy-hi' },
+        isPublish: true,
+        versionName: 'Legacy v0',
+        resources: [{ type: 'model', id: 'legacy-model' }]
+      });
+
+      // 2. 原位只增索引升级：零错误、零漂移、原索引名 `appId_1_time_-1` 原样保留
+      const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: appVersionMongoCollection,
+        legacyIndexes: [{ key: { appId: 1, time: -1 } }]
+      });
+      expect(syncReport.created).toEqual([]);
+      expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
+        'appId_1_time_-1'
+      ]);
+
+      const inspect = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [appVersionMongoCollection]
+      });
+      expect(inspect.missingIndexes).toEqual([]);
+      expect(inspect.optionMismatches).toEqual([]);
+      expect(inspect.extraManagedIndexes).toEqual([]);
+      expect(liveIndexes.find((idx) => idx.name === 'appId_1_time_-1')?.key).toEqual({
+        appId: 1,
+        time: -1
+      });
+
+      // 3. 双向兼容：旧写新读 + 新写旧读
+      const repo = injectRepo(AppVersionRepoToken);
+      const readByNew = await repo.findByIdAndAppId({ id: legacyId, appId: legacyAppId });
+      expect(readByNew).toEqual({
+        _id: legacyId,
+        appId: legacyAppId,
+        tmbId: legacyTmbId,
+        time: legacyTime,
+        nodes: [makeNode('legacy-start')],
+        edges: [],
+        chatConfig: expect.objectContaining({
+          welcomeText: 'legacy-hi',
+          variables: [],
+          entryPoints: []
+        }),
+        referenceSnapshots: [],
+        isPublish: true,
+        versionName: 'Legacy v0',
+        resources: [{ type: 'model', id: 'legacy-model' }]
+      });
+
+      const newCreated = await repo.create({
+        data: {
+          appId: legacyAppId,
+          tmbId: legacyTmbId,
+          time: new Date('2026-06-01T00:00:00.000Z'),
+          nodes: [makeNode('modern-start')],
+          edges: [],
+          chatConfig: { welcomeText: 'modern-hi' },
+          isPublish: true,
+          versionName: 'Modern v1',
+          resources: [{ type: 'model', id: 'modern-model' }]
+        }
+      });
+      const readByLegacy = await legacyModel
+        .findOne({
+          _id: new Types.ObjectId(newCreated._id),
+          appId: new Types.ObjectId(legacyAppId)
+        })
+        .lean();
+      expect(readByLegacy).not.toBeNull();
+      expect(String(readByLegacy?._id)).toBe(newCreated._id);
+      expect(readByLegacy?.tmbId).toBe(legacyTmbId);
+      expect(readByLegacy?.chatConfig).toMatchObject({
+        welcomeText: 'modern-hi',
+        variables: [],
+        entryPoints: []
+      });
+      expect(readByLegacy?.versionName).toBe('Modern v1');
+
+      // 4. 写入样本数据后验证显式投影与 explain 索引命中（零 COLLSCAN，分页零内存 SORT）
+      const extraDocs = Array.from({ length: 25 }, (_, index) => ({
+        _id: new Types.ObjectId(),
+        appId: new Types.ObjectId(index < 8 ? legacyAppId : createEntityId()),
+        tmbId: legacyTmbId,
+        time: new Date(Date.UTC(2026, 5, 2, 0, 0, index)),
+        nodes: [],
+        edges: [],
+        isPublish: index % 2 === 0,
+        versionName: `sample-${index}`,
+        resources: [{ type: 'model', id: `model-${index}` }]
+      }));
+      await db.collection(AppVersionCollectionName).insertMany(extraDocs);
+
+      const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
+        appVersionMongoCollection
+      );
+
+      const findSpy = vi.spyOn(model, 'find');
+      try {
+        await repo.findPageByAppId({ appId: legacyAppId, offset: 0, limit: 5 });
+        const pageQuery = findSpy.mock.results[0];
+        if (pageQuery?.type === 'return') {
+          expect(pageQuery.value.projection()).toEqual({
+            _id: 1,
+            appId: 1,
+            tmbId: 1,
+            versionName: 1,
+            time: 1,
+            isPublish: 1
+          });
+        }
+        await repo.findNamesByIds({ ids: [legacyId, newCreated._id] });
+        const namesQuery = findSpy.mock.results[1];
+        if (namesQuery?.type === 'return') {
+          expect(namesQuery.value.projection()).toEqual({ _id: 1, versionName: 1 });
+        }
+      } finally {
+        findSpy.mockRestore();
+      }
+
+      const pagePlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.findPageByAppId({ appId: legacyAppId, offset: 0, limit: 5 })
+      });
+      expect(pagePlan.explain.hasCollscan).toBe(false);
+      expect(pagePlan.explain.hasSort).toBe(false);
+      expect(pagePlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+
+      const latestPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findLatestPublishedByAppId({ appId: legacyAppId })
+      });
+      expect(latestPlan.explain.hasCollscan).toBe(false);
+      expect(latestPlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+
+      const byIdPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findByIdAndAppId({ id: newCreated._id, appId: legacyAppId })
+      });
+      expect(byIdPlan.explain.hasCollscan).toBe(false);
+      expect(byIdPlan.explain.usesIndex('_id_')).toBe(true);
+
+      const modelResPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findModelResourcesByIds({
+            ids: [legacyId, newCreated._id],
+            modelIds: ['modern-model']
+          })
+      });
+      expect(modelResPlan.explain.hasCollscan).toBe(false);
+      expect(modelResPlan.explain.usesIndex('_id_')).toBe(true);
+
+      // 聚合 explain 验证 findLatestPublishedWorkflowsByAppIds 命中 appId_1_time_-1
+      const aggregateExplain = inspectMongoExplainResult(
+        await model
+          .aggregate([
+            { $match: { appId: new Types.ObjectId(legacyAppId), isPublish: true } },
+            { $sort: { time: -1, _id: -1 } },
+            { $group: { _id: '$appId', doc: { $first: '$$ROOT' } } },
+            { $replaceRoot: { newRoot: '$doc' } }
+          ])
+          .explain('executionStats')
+      );
+      expect(aggregateExplain.hasCollscan).toBe(false);
+      expect(aggregateExplain.usesIndex('appId_1_time_-1')).toBe(true);
+
+      const deletePlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () => repo.deleteByAppId({ appId: legacyAppId })
+      });
+      expect(deletePlan.explain.hasCollscan).toBe(false);
+      expect(deletePlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions across all 24 methods', async () => {
+    await runPhase1AHybridVerification({
+      collections: [appVersionMongoCollection],
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(AppVersionRepoToken);
+        const appId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 1. 混合模式下通过 repos: [AppVersionRepoToken] 自动推导 mongo 事务方言
+        const createdInTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: { appId, tmbId, versionName: 'Hybrid Version', isPublish: true },
+              tx: mongoTx
+            }),
+          { repos: [AppVersionRepoToken] }
+        );
+        expect(createdInTx.versionName).toBe('Hybrid Version');
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByAppId({ appId, tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [AppVersionRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect((await repo.findPageByAppId({ appId })).total).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        // 2. 混合模式下所有 24 个仓储方法（含早退分支）传入 OceanBase 事务会话均 fail-closed
+        const allMethodCalls = (
+          tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]
+        ): Array<() => Promise<unknown>> => [
+          () => repo.create({ data: { appId, tmbId }, tx }),
+          () =>
+            repo.createDerivedPublishedVersion({
+              data: { sourceVersionId: 'bad-id', appId, tmbId, nodes: [], resources: [] },
+              tx
+            }),
+          () =>
+            repo.upsertAutoSave({
+              data: { appId, tmbId, nodes: [], edges: [], resources: [] },
+              tx
+            }),
+          () => repo.findByIdAndAppId({ id: 'bad-id', appId, tx }),
+          () => repo.findLatestByAppId({ appId: 'bad-id', tx }),
+          () => repo.findLatestPublishedByAppId({ appId: 'bad-id', tx }),
+          () => repo.findIdByIdAndAppId({ id: 'bad-id', appId, tx }),
+          () => repo.findLatestPublishedIdByAppId({ appId: 'bad-id', tx }),
+          () => repo.existsPublishedAfterId({ appId: 'bad-id', afterId: appId, tx }),
+          () => repo.findPageByAppId({ appId: 'bad-id', tx }),
+          () => repo.findNamesByIds({ ids: [], tx }),
+          () => repo.listNonAutoSaveNamesByAppId({ appId: 'bad-id', tx }),
+          () => repo.findNodesByIds({ ids: [], tx }),
+          () => repo.findWorkflowsByIds({ ids: [], tx }),
+          () => repo.findLatestPublishedWorkflowsByAppIds({ appIds: [], tx }),
+          () => repo.findWorkflowByIdAndAppId({ id: 'bad-id', appId, tx }),
+          () => repo.findResourcesByIdAndAppId({ id: 'bad-id', appId, tx }),
+          () => repo.findModelResourcesByIds({ ids: [], tx }),
+          async () => {
+            for await (const _ of repo.iterateModelResourcesByIds({ ids: [], tx })) {
+              // unreachable
+            }
+          },
+          () =>
+            repo.findResourcesByIdsAndResourceMatchers({
+              ids: [],
+              matchers: [],
+              tx
+            }),
+          () => repo.updateVersionNameByIdAndAppId({ id: 'bad-id', appId, versionName: 'x', tx }),
+          () => repo.updateResourcesByIdAndAppId({ id: 'bad-id', appId, resources: [], tx }),
+          () =>
+            repo.updateNodesAndResourcesByIdAndAppId({
+              id: 'bad-id',
+              appId,
+              data: { nodes: [], resources: [] },
+              tx
+            }),
+          () => repo.deleteByAppId({ appId: 'bad-id', tx })
+        ];
+
+        for (let idx = 0; idx < 24; idx++) {
+          await assertRejectsOceanBaseTx((obTx) => allMethodCalls(obTx)[idx]());
+        }
+
+        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样全部 fail-closed
+        for (let idx = 0; idx < 24; idx++) {
+          await expect(
+            runInTransaction((logTx) => allMethodCalls(logTx)[idx](), {
+              dialect: 'mongo',
+              datasource: 'log'
+            })
+          ).rejects.toThrow(/datasource mismatch/i);
+        }
+      }
+    });
+  });
+});
