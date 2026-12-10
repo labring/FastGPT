@@ -1,10 +1,6 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
-
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import { withTimeout } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getModelProviderMetadata, preloadModelProviders } from '../provider/controller';
@@ -13,21 +9,39 @@ import { desensitizeModel } from '../transform';
 import {
   getCachedSystemModelHandle,
   getScopedTeamModelHandle,
-  publishSystemModelHandle
+  getSystemInFlightLoad,
+  isSystemModelCacheFresh,
+  publishSystemModelHandle,
+  runVersionedCatalogRefresh,
+  setSystemInFlightLoad,
+  type InFlightCatalogLoad
 } from './cache';
 import { readModelCatalogSnapshot } from './entity';
 import { createModelHandle, type ModelHandle } from './handle';
+import { tryReadModelCatalogVersion } from './version';
+
+const SYSTEM_CONTEXT = { scope: ModelScopeEnum.system } as const;
 
 /**
  * 只读取数据库安装实例并原子发布运行时模型快照，不执行插件请求、历史迁移或自动预装。
  */
-const publishInstalledModels = async ({ language = 'en' }: { language?: string } = {}) => {
+const publishInstalledModels = async (
+  inFlight: InFlightCatalogLoad<void>,
+  options?: {
+    language?: string;
+    prefetchedVersion?: { version: string | undefined };
+  }
+) => {
+  const language = options?.language ?? 'en';
   try {
+    const catalogVersion = options?.prefetchedVersion
+      ? options.prefetchedVersion.version
+      : await tryReadModelCatalogVersion(SYSTEM_CONTEXT);
     const {
       models: dbModels,
       defaultModelIds: configuredDefaultModelIds,
       revision
-    } = await readModelCatalogSnapshot({ scope: ModelScopeEnum.system });
+    } = await readModelCatalogSnapshot(SYSTEM_CONTEXT);
     const _systemModelList = dbModels.map((dbModel) =>
       formatDbModelToRuntimeModel(dbModel, { language, fallbackProvider: false })
     );
@@ -52,7 +66,11 @@ const publishInstalledModels = async ({ language = 'en' }: { language?: string }
         configuredDefaultModelIds,
         revision,
         version
-      })
+      }),
+      {
+        version: catalogVersion,
+        stale: inFlight.stale
+      }
     );
 
     const logger = getLogger(LogCategories.MODULE.AI.CONFIG);
@@ -68,63 +86,67 @@ const publishInstalledModels = async ({ language = 'en' }: { language?: string }
   }
 };
 
-let modelReload: Promise<void> | undefined;
-
 /** 同一进程只允许一个加载器发布目录，避免慢的旧加载覆盖较新的快照。 */
-export const loadInstalledModels = (options?: Parameters<typeof publishInstalledModels>[0]) => {
-  if (!modelReload) {
-    modelReload = publishInstalledModels(options).finally(() => {
-      modelReload = undefined;
-    });
+export const loadInstalledModels = (options?: {
+  language?: string;
+  prefetchedVersion?: { version: string | undefined };
+}) => {
+  const existing = getSystemInFlightLoad();
+  if (existing) {
+    return existing.promise;
   }
-  return modelReload;
+  const entry: InFlightCatalogLoad<void> = {
+    stale: false,
+    promise: Promise.resolve()
+  };
+  entry.promise = publishInstalledModels(entry, options).finally(() => {
+    if (getSystemInFlightLoad() === entry) {
+      setSystemInFlightLoad(undefined);
+    }
+  });
+  setSystemInFlightLoad(entry);
+  return entry.promise;
 };
 
-let modelRefresh: Promise<void> | undefined;
+let modelRefresh: Promise<ModelHandle> | undefined;
 
 /**
- * 尽力读取最新目录，版本检查与快照加载总共最多等待 5 秒。
+ * 尽力读取最新目录，Redis 版本检查与快照加载总共最多等待 5 秒。
  * 失败或超时沿用已成功发布的本地快照（包括空目录）；首次加载没有快照时仍报错。
- * race 不取消底层加载，迟到的完整快照仍可正常发布，不能伪造修订号或清空旧缓存。
+ * race 不取消底层加载，迟到的完整快照仍可正常发布，不能伪造版本或清空旧缓存。
  */
 export const refreshModelHandle = async () => {
-  const refresh = async () => {
-    const requiredRevision = await injectRepo(AIModelCatalogRepoToken).readRevision({
-      scope: { scope: ModelScopeEnum.system }
-    });
-    while (
-      !getCachedSystemModelHandle() ||
-      getCachedSystemModelHandle()!.revision < requiredRevision
-    ) {
-      await loadInstalledModels();
+  await runVersionedCatalogRefresh({
+    context: SYSTEM_CONTEXT,
+    timeoutMessage: 'Model catalog refresh timed out',
+    getCached: getCachedSystemModelHandle,
+    isFresh: isSystemModelCacheFresh,
+    getInFlight: getSystemInFlightLoad,
+    startLoad: async (requiredVersion) => {
+      await loadInstalledModels({
+        prefetchedVersion: { version: requiredVersion }
+      });
+      return getCachedSystemModelHandle()!;
+    },
+    onFallback: (error, handle) => {
+      getLogger(LogCategories.MODULE.AI.CONFIG).warn(
+        'Using local model catalog after refresh failure',
+        {
+          error,
+          revision: handle.revision
+        }
+      );
+    },
+    getSharedRefresh: () => modelRefresh,
+    setSharedRefresh: (promise) => {
+      modelRefresh = promise;
     }
-  };
-
-  try {
-    modelRefresh ??= refresh().finally(() => {
-      modelRefresh = undefined;
-    });
-    await withTimeout({
-      promise: modelRefresh,
-      timeoutMs: 5000,
-      timeoutMessage: 'Model catalog refresh timed out'
-    });
-  } catch (error) {
-    const handle = getCachedSystemModelHandle();
-    if (!handle) throw error;
-    getLogger(LogCategories.MODULE.AI.CONFIG).warn(
-      'Using local model catalog after refresh failure',
-      {
-        error,
-        revision: handle.revision
-      }
-    );
-  }
+  });
 };
 
 /**
  * 启动依赖 Plugin Provider 元数据；模板 listModels 不参与已安装实例的加载和运行。
- * 历史模型迁移由启动阻塞任务负责，各节点在业务启动前重载；运行期仍由读取入口按修订号刷新。
+ * 历史模型迁移由启动阻塞任务负责，各节点在业务启动前重载；运行期仍由读取入口按 Redis 版本刷新。
  */
 export const loadSystemModels = async (refresh = false, language = 'en') => {
   // 冷启动前的请求可能已加载安装目录；目录存在不代表 Provider 元数据也已初始化。
@@ -158,7 +180,7 @@ export const updatedReloadSystemModel = async () => {
   });
 };
 
-/** 读取经过修订号检查的系统目录，明确不包含任何团队模型。 */
+/** 读取经过 Redis 版本校验的系统目录，明确不包含任何团队模型。 */
 export const getSystemModelHandle = async (): Promise<ModelHandle> => {
   await refreshModelHandle();
   const handle = getCachedSystemModelHandle();
