@@ -210,10 +210,25 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
 
   // Batch operations
   const [batchOperating, setBatchOperating] = useState(false);
-  // 按 ID 对齐最新刷新后的列表行状态（跨页未加载项保留原勾选快照），防止行刷新为未知状态后仍被批量启停覆写。
+  // 列表响应中再次出现已选渠道时立即同步其最新状态回 selectedItems，防止搜索或翻页隐藏该行后回退到勾选时的过期快照。
   const latestChannelById = new Map(channelList.map((item) => [item.id, item]));
+  const hasStaleSelectedChannelStatus = selectedItems.some((item) => {
+    const latest = latestChannelById.get(item.id);
+    return latest !== undefined && latest.status !== item.status;
+  });
+  if (hasStaleSelectedChannelStatus) {
+    setSelectedItems((prev) =>
+      prev.map((item) => {
+        const latest = latestChannelById.get(item.id);
+        return latest && latest.status !== item.status ? latest : item;
+      })
+    );
+  }
   const actionableSelectedItems = selectedItems
-    .map((item) => latestChannelById.get(item.id) ?? item)
+    .map((item) => {
+      const latest = latestChannelById.get(item.id);
+      return latest && latest.status !== item.status ? latest : item;
+    })
     .filter(isActionableChannelStatus);
   const handleBatchStatus = async (status: 1 | 2) => {
     // 批量启停与单行开关共用同一状态门槛，跳过未知跨版本渠道防止覆盖原状态。
