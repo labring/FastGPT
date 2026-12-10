@@ -686,4 +686,57 @@ describe('getRecords_v2 skill edit target', () => {
     expect((v2Expired.data.list[0] as any).value[0].interactive.status).toBe('expired');
     expect(paginatedExpired.data.list[0].value[0].interactive.status).toBe('expired');
   });
+
+  it('normalizes legacy non-record AI value entries (string/null) without failing getRecords_v2', async () => {
+    const app = await MongoApp.create({
+      name: 'Legacy Non-Record Value App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const legacyChatId = getNanoid();
+
+    await Promise.all([
+      MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: legacyChatId,
+        source: ChatSourceEnum.online,
+        title: 'Legacy Mixed Value Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: legacyChatId,
+        dataId: 'legacy-mixed-ai',
+        obj: ChatRoleEnum.AI,
+        value: [
+          'corrupted-string-entry',
+          null,
+          { type: 'text', text: { content: 'Preserved valid answer' } }
+        ]
+      })
+    ]);
+
+    const res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: legacyChatId, pageSize: 10 }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0].dataId).toBe('legacy-mixed-ai');
+    expect((res.data.list[0] as any).value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: { content: 'Preserved valid answer' } })
+      ])
+    );
+  });
 });

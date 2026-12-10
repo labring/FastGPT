@@ -754,7 +754,7 @@ describe('getChatItems', () => {
       });
     });
 
-    it('skips legacy non-record value entries in getChatItems without throwing', async () => {
+    it('normalizes legacy non-record value entries in getChatItems without throwing', async () => {
       await insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
@@ -764,7 +764,7 @@ describe('getChatItems', () => {
         chatId,
         dataId: 'ai-legacy-value-entry',
         obj: ChatRoleEnum.AI,
-        value: ['corrupted-entry', [1, 2], { text: { content: 'valid reply' } }]
+        value: ['corrupted-entry', [1, 2], null, { text: { content: 'valid reply' } }]
       });
 
       const result = await getChatItems({
@@ -778,7 +778,12 @@ describe('getChatItems', () => {
       const aiHistory = result.histories.find((h) => h.dataId === 'ai-legacy-value-entry');
       expect(aiHistory).toMatchObject({
         obj: ChatRoleEnum.AI,
-        value: ['corrupted-entry', [1, 2], { text: { content: 'valid reply' } }]
+        value: [
+          Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-entry'),
+          Object.assign<Record<string, unknown>, unknown>({}, [1, 2]),
+          {},
+          { text: { content: 'valid reply' } }
+        ]
       });
     });
   });

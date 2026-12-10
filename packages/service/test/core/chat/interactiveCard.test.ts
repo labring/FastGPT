@@ -9,7 +9,9 @@ import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/templa
 import {
   assertCompleteProjectedChatItem,
   buildClientInteractiveCardFromInterrupt,
+  isCompleteProjectedChatItem,
   normalizeChatItemsInteractive,
+  normalizeCompleteProjectedChatItems,
   reconcilePendingInteractiveCards,
   toClientInteractiveCard
 } from '@fastgpt/service/core/chat/interactiveCard';
@@ -415,17 +417,74 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
         }
       ]
     };
+
+    // 未经归一化的原始字符串、null 及旧格式嵌套 interactive 不得通过完整消息守卫。
+    expect(isCompleteProjectedChatItem(legacyMixedValueRow)).toBe(false);
+    expect(() => assertCompleteProjectedChatItem(legacyMixedValueRow)).toThrow(
+      /missing required complete-message fields/
+    );
+    for (const unnormalizedRow of [
+      {
+        _id: '65ab7007462ada7dbb899906',
+        obj: ChatRoleEnum.AI,
+        value: ['corrupted-string-entry']
+      },
+      {
+        _id: '65ab7007462ada7dbb899907',
+        obj: ChatRoleEnum.AI,
+        value: [null]
+      },
+      {
+        _id: '65ab7007462ada7dbb899908',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'childrenInteractive',
+              params: {
+                childrenResponse: {
+                  type: 'userSelect',
+                  params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ] satisfies ChatItemProjectedDTO[]) {
+      expect(isCompleteProjectedChatItem(unnormalizedRow)).toBe(false);
+      expect(() => assertCompleteProjectedChatItem(unnormalizedRow)).toThrow(
+        /missing required complete-message fields/
+      );
+    }
+
     const [normalizedLegacyMixed] = normalizeChatItemsInteractive({
       histories: [legacyMixedValueRow]
     });
+    expect(isCompleteProjectedChatItem(normalizedLegacyMixed)).toBe(true);
     const completeLegacyMixed = assertCompleteProjectedChatItem(normalizedLegacyMixed);
-    expect(completeLegacyMixed.value[0]).toBe('corrupted-string-entry');
-    expect(completeLegacyMixed.value[1]).toBeNull();
+    expect(completeLegacyMixed.value[0]).toEqual(
+      Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-string-entry')
+    );
+    expect(completeLegacyMixed.value[1]).toEqual({});
     expect(completeLegacyMixed.value[2]).toMatchObject({
       interactive: {
         type: 'userSelect',
         status: 'expired'
       }
     });
+
+    const combinedComplete = normalizeCompleteProjectedChatItems({
+      histories: [projectedRows[0], legacyMixedValueRow]
+    });
+    expect(combinedComplete).toHaveLength(2);
+    expect(combinedComplete[0].userGoodFeedback).toBe('good-on-human');
+    expect(combinedComplete[1].value[0]).toEqual(
+      Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-string-entry')
+    );
+    expect(combinedComplete[1].value[1]).toEqual({});
+    expect(() => normalizeCompleteProjectedChatItems({ histories: [projectedRows[1]] })).toThrow(
+      /missing required complete-message fields/
+    );
   });
 });

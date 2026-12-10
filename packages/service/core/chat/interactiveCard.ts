@@ -217,17 +217,67 @@ export type RawChatItemForInteractiveNormalization =
 export type CompleteProjectedChatItem = ChatItemMiniType &
   Omit<ChatItemProjectedDTO, 'obj' | 'value' | 'responseData'>;
 
+type NormalizableChatItem =
+  | ChatItemMiniType
+  | RawChatItemForInteractiveNormalization
+  | ChatItemProjectedDTO;
+
+type NormalizedChatItem =
+  | ChatItemMiniType
+  | ChatItemProjectedDTO
+  | (Omit<ChatItemMiniType, 'value'> & { value: Record<string, unknown>[] });
+
+const normalizeLegacyValueEntry = (
+  value: unknown,
+  options?: { stripInteractive?: boolean }
+): Record<string, unknown> => {
+  if (value === null || value === undefined) {
+    return {};
+  }
+  // 与旧 `{ interactive: _omit, ...rest } = value` 展开语义 1:1 等价，避免原始字符串或 null 透传导致下游 `'file' in value` 崩溃。
+  const record: Record<string, unknown> = Object.assign({}, value);
+  if (options?.stripInteractive) {
+    delete record.interactive;
+  }
+  return record;
+};
+
+const isCompleteChatItemFields = (
+  item: NormalizableChatItem | NormalizedChatItem
+): item is ChatItemMiniType => {
+  if (
+    item.obj !== ChatRoleEnum.Human &&
+    item.obj !== ChatRoleEnum.System &&
+    item.obj !== ChatRoleEnum.AI
+  ) {
+    return false;
+  }
+  if (!Array.isArray(item.value) || !item.value.every(isPlainRecord)) {
+    return false;
+  }
+  if (item.obj === ChatRoleEnum.AI) {
+    return item.value.every(
+      (entry) =>
+        isPlainRecord(entry) &&
+        (entry.interactive === undefined ||
+          ClientInteractiveCardSchema.safeParse(entry.interactive).success)
+    );
+  }
+  return true;
+};
+
+const isCompleteProjectedChatItemInternal = (
+  item: NormalizableChatItem | NormalizedChatItem
+): item is CompleteProjectedChatItem =>
+  '_id' in item && typeof item._id === 'string' && isCompleteChatItemFields(item);
+
 /**
- * 判断投影读模型是否包含消费完整消息所需的核心结构字段（`obj` 与数组 `value`），
- * 不修改或丢弃任何已投影字段，并允许读边界逐项降级跳过非对象历史脏元素。
+ * 判断投影读模型是否包含消费完整消息所需的全部已归一化核心字段（`_id`、`obj`、纯对象数组 `value` 及合法 `ClientInteractiveCard`），
+ * 不修改或丢弃任何已投影字段，且拒绝未经读边界归一化的原始字符串、`null` 或旧格式嵌套 `interactive`。
  */
 export const isCompleteProjectedChatItem = (
   item: ChatItemProjectedDTO
-): item is CompleteProjectedChatItem =>
-  (item.obj === ChatRoleEnum.Human ||
-    item.obj === ChatRoleEnum.System ||
-    item.obj === ChatRoleEnum.AI) &&
-  Array.isArray(item.value);
+): item is CompleteProjectedChatItem => isCompleteProjectedChatItemInternal(item);
 
 /**
  * 在消费完整消息的入口校验并收窄投影读模型，保留全部已投影字段（含 Human 反馈等稀疏扩展字段）。
@@ -277,9 +327,63 @@ const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
   };
 };
 
-const isProjectedDtoItem = (
-  item: ChatItemMiniType | RawChatItemForInteractiveNormalization | ChatItemProjectedDTO
-): item is ChatItemProjectedDTO => '_id' in item && typeof item._id === 'string';
+const normalizeChatItemsList = ({
+  histories,
+  hasMoreNext = false
+}: {
+  histories: readonly NormalizableChatItem[];
+  hasMoreNext?: boolean;
+}): NormalizedChatItem[] =>
+  histories.map((item, itemIndex): NormalizedChatItem => {
+    if (!Array.isArray(item.value)) {
+      return item;
+    }
+
+    if (item.obj !== ChatRoleEnum.AI) {
+      if (item.value.every(isPlainRecord)) {
+        return item;
+      }
+      return {
+        ...item,
+        value: item.value.map((v) => (isPlainRecord(v) ? v : normalizeLegacyValueEntry(v)))
+      };
+    }
+
+    const isLastMessageInPage = itemIndex === histories.length - 1;
+    const hasFollowingHuman =
+      !isLastMessageInPage && histories[itemIndex + 1]?.obj === ChatRoleEnum.Human;
+
+    const lastVisibleInteractiveValueIndex = (() => {
+      if (!isLastMessageInPage) return -1;
+      for (let i = item.value.length - 1; i >= 0; i -= 1) {
+        const candidate = item.value[i];
+        if (
+          isPlainRecord(candidate) &&
+          !candidate.displayOnly &&
+          candidate.interactive !== undefined
+        ) {
+          return i;
+        }
+      }
+      return -1;
+    })();
+
+    const nextValues = item.value.map((value, valueIndex) =>
+      isPlainRecord(value)
+        ? normalizeAiInteractiveEntry(value, valueIndex, {
+            chatItemDataId: item.dataId,
+            isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
+            hasMoreNext,
+            hasFollowingHuman
+          })
+        : normalizeLegacyValueEntry(value, { stripInteractive: true })
+    );
+
+    return {
+      ...item,
+      value: nextValues
+    };
+  });
 
 /**
  * 对一页聊天历史批量执行只读交互卡片投影（不原地修改输入对象，原样保留全部投影键），
@@ -292,80 +396,50 @@ export function normalizeChatItemsInteractive(params: {
   histories: readonly ChatItemProjectedDTO[];
   hasMoreNext?: boolean;
 }): ChatItemProjectedDTO[];
-export function normalizeChatItemsInteractive({
+export function normalizeChatItemsInteractive(params: {
+  histories: readonly NormalizableChatItem[];
+  hasMoreNext?: boolean;
+}): NormalizedChatItem[] {
+  return normalizeChatItemsList(params);
+}
+
+/**
+ * 对已包含完整消息字段的投影历史统一执行只读归一化并校验收窄为完整消息数组，
+ * 供直查 ChatItem 仓储的读取链路复用（确保先归一化再校验，避免半截收窄或旧字符串元素透传）。
+ */
+export function normalizeCompleteProjectedChatItems(params: {
+  histories: readonly ChatItemProjectedDTO[];
+  hasMoreNext?: boolean;
+}): CompleteProjectedChatItem[];
+export function normalizeCompleteProjectedChatItems(params: {
+  histories: readonly NormalizableChatItem[];
+  hasMoreNext?: boolean;
+}): ChatItemMiniType[];
+export function normalizeCompleteProjectedChatItems({
   histories,
   hasMoreNext = false
 }: {
-  histories: readonly (
-    | ChatItemMiniType
-    | RawChatItemForInteractiveNormalization
-    | ChatItemProjectedDTO
-  )[];
+  histories: readonly NormalizableChatItem[];
   hasMoreNext?: boolean;
-}): (ChatItemMiniType | ChatItemProjectedDTO)[] {
-  return histories.map((item, itemIndex): ChatItemMiniType | ChatItemProjectedDTO => {
-    const isLastMessageInPage = itemIndex === histories.length - 1;
-    const hasFollowingHuman =
-      !isLastMessageInPage && histories[itemIndex + 1]?.obj === ChatRoleEnum.Human;
-
-    const findLastVisibleInteractiveIndex = (values: readonly unknown[]) => {
-      if (!isLastMessageInPage) return -1;
-      for (let i = values.length - 1; i >= 0; i -= 1) {
-        const candidate = values[i];
-        if (
-          isPlainRecord(candidate) &&
-          !candidate.displayOnly &&
-          candidate.interactive !== undefined
-        ) {
-          return i;
+}): (CompleteProjectedChatItem | ChatItemMiniType)[] {
+  return normalizeChatItemsList({ histories, hasMoreNext }).map(
+    (item): CompleteProjectedChatItem | ChatItemMiniType => {
+      if ('_id' in item && item._id !== undefined) {
+        if (!isCompleteProjectedChatItemInternal(item)) {
+          throw new Error(
+            `Projected chat item ${String(item._id)} is missing required complete-message fields (obj, value)`
+          );
         }
-      }
-      return -1;
-    };
-
-    if (isProjectedDtoItem(item)) {
-      if (item.obj !== ChatRoleEnum.AI || !Array.isArray(item.value)) {
         return item;
       }
-
-      const lastVisibleInteractiveValueIndex = findLastVisibleInteractiveIndex(item.value);
-      const nextProjectedValues: unknown[] = item.value.map((value, valueIndex) => {
-        if (!isPlainRecord(value)) {
-          return value;
-        }
-        return normalizeAiInteractiveEntry(value, valueIndex, {
-          chatItemDataId: item.dataId,
-          isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
-          hasMoreNext,
-          hasFollowingHuman
-        });
-      });
-
-      return {
-        ...item,
-        value: nextProjectedValues
-      };
-    }
-
-    if (item.obj !== ChatRoleEnum.AI) {
+      if (!isCompleteChatItemFields(item)) {
+        throw new Error(
+          `Projected chat item ${item.dataId ?? 'unknown'} is missing required complete-message fields (obj, value)`
+        );
+      }
       return item;
     }
-
-    const lastVisibleInteractiveValueIndex = findLastVisibleInteractiveIndex(item.value);
-    const nextValues: AIChatItemValueItemType[] = item.value.map((value, valueIndex) =>
-      normalizeAiInteractiveEntry(value, valueIndex, {
-        chatItemDataId: item.dataId,
-        isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
-        hasMoreNext,
-        hasFollowingHuman
-      })
-    );
-
-    return {
-      ...item,
-      value: nextValues
-    };
-  });
+  );
 }
 
 export type ActiveCheckpointSummary = {
