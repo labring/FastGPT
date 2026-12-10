@@ -3,12 +3,12 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import type { FastGPTSemType } from '@fastgpt/global/support/marketing/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { UserTagsEnum, type UserTagsType } from '@fastgpt/global/support/user/type';
-import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 管理端用户分页默认每页条数。 */
@@ -28,7 +28,12 @@ export const UserStatusWriteSchema = strictEnum(UserStatusEnum, {
 });
 export type UserStatus = z.infer<typeof UserStatusWriteSchema>;
 
-export const UserStatusFieldReadSchema = optionalFallbackEnum(UserStatusEnum);
+/**
+ * 持久化用户状态读契约：
+ * - 保留字段缺省（`undefined`，供旧 Mongoose 水合默认 `active` 路径识别）与显式无效值（`'unknown'`，`null`/未知枚举）的区分；
+ * - 避免把显式损坏的持久化状态静默折叠为缺省而误当作 `active`。
+ */
+export const UserStatusFieldReadSchema = fallbackEnum(UserStatusEnum).optional();
 
 export const UserTagWriteSchema = strictEnum(UserTagsEnum, {
   reason: '用户标签写入路径仅接受受支持的平台标签枚举值'
@@ -315,7 +320,7 @@ export const UserLoginReadSchema = UserBaseReadSchema.pick({
 });
 export type UserLoginDTO = z.infer<typeof UserLoginReadSchema>;
 
-/** 管理端用户列表分页窄 Read Schema。 */
+/** 管理端用户列表分页窄 Read Schema（透传持久化 `status`/`createTime`，不在仓储虚构默认值，由外层响应契约保持原有校验语义）。 */
 export const UserAdminListItemReadSchema = UserBaseReadSchema.pick({
   _id: true,
   username: true,
@@ -323,10 +328,11 @@ export const UserAdminListItemReadSchema = UserBaseReadSchema.pick({
   avatar: true,
   status: true,
   createTime: true
-}).extend({
-  status: nullishToDefault(UserStatusFieldReadSchema, UserStatusEnum.active),
-  createTime: nullishToDefault(PersistedDateSchema, () => new Date(0))
-});
+}).transform(({ _id, username, contact, avatar, status, createTime }) => ({
+  _id,
+  username,
+  ...omitUndefinedFields({ contact, avatar, status, createTime })
+}));
 export type UserAdminListItemDTO = z.infer<typeof UserAdminListItemReadSchema>;
 
 /** 管理端注册趋势图分桶聚合窄 Read Schema。 */
@@ -384,12 +390,6 @@ export type UpdateUserProfileWriteInput = z.input<typeof UpdateUserProfileWriteS
 
 /** `users` 领域仓储公开契约（Phase 1A Mongo 先行收口）。 */
 export type UserRepository = {
-  /** 按主键查询完整用户读模型（不含密码散列）。 */
-  findById: (params: { id: string } & DbReadOptions) => Promise<UserDTO | null>;
-
-  /** 按用户名查询完整用户读模型（不含密码散列）。 */
-  findByUsername: (params: { username: string } & DbReadOptions) => Promise<UserDTO | null>;
-
   /** 按用户名查询用户主键 ID（仅投影 `_id`）。 */
   findIdByUsername: (params: { username: string } & DbReadOptions) => Promise<string | null>;
 

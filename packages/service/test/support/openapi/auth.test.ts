@@ -98,14 +98,16 @@ describe('openapi auth', () => {
     const openApiModel = connectionMongo.connection.models[OPEN_API_COLLECTION_NAME];
     updateApiKeyUsedTimeSpy = vi.spyOn(openApiModel, 'updateOne');
     const userRepo = injectRepo(UserRepoToken);
-    const owner =
-      (await userRepo.findByUsername({ username: 'openapi-auth-default-owner' })) ??
-      (await userRepo.create({
-        data: { username: 'openapi-auth-default-owner', password: 'password' }
-      }));
+    const ownerId =
+      (await userRepo.findIdByUsername({ username: 'openapi-auth-default-owner' })) ??
+      (
+        await userRepo.create({
+          data: { username: 'openapi-auth-default-owner', password: 'password' }
+        })
+      )._id;
     await MongoTeam.findOneAndUpdate(
       { _id: teamId },
-      { $set: { ownerId: owner._id, name: 'openapi default team', deleteTime: null } },
+      { $set: { ownerId, name: 'openapi default team', deleteTime: null } },
       { upsert: true }
     );
     await connectionMongo.connection.collection(TeamMemberCollectionName).updateOne(
@@ -113,7 +115,7 @@ describe('openapi auth', () => {
       {
         $set: {
           teamId: new Types.ObjectId(teamId),
-          userId: new Types.ObjectId(owner._id),
+          userId: new Types.ObjectId(ownerId),
           status: TeamMemberStatusEnum.active
         }
       },

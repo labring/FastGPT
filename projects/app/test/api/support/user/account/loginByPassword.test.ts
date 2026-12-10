@@ -513,7 +513,7 @@ describe('loginByPassword API', () => {
       expect.objectContaining({ message: UserErrEnum.accountCancellationPending })
     );
     await expect(
-      injectRepo(UserRepoToken).findById({ id: testUser._id })
+      injectRepo(UserRepoToken).findLoginById({ id: testUser._id })
     ).resolves.not.toMatchObject({
       language: 'en'
     });
@@ -546,7 +546,7 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.language).toBe('en');
     expect(updatedUser?.lastLoginTmbId).toBe(testTmb._id);
   });
@@ -566,7 +566,7 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.fastgpt_sem).toMatchObject({ visitor_id: 'visitor-1' });
   });
 
@@ -590,7 +590,7 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.fastgpt_sem).toMatchObject({ visitor_id: 'stored-visitor' });
   });
 

@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { UserSchema } from '@fastgpt/global/support/user/type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getUserDetail, getUsernameMap } from '@fastgpt/service/support/user/controller';
@@ -40,6 +42,24 @@ describe('getUserDetail status', () => {
     expect((await getUserDetail({ userId: userWithoutStatus._id })).status).toBe(
       UserStatusEnum.active
     );
+  });
+
+  it('does not fold explicit null or invalid persisted status to active, allowing outer UserSchema rejection', async () => {
+    for (const badStatus of [null, 'legacy_invalid_status']) {
+      const userWithBadStatus = await setupUser({
+        username: `detail-status-${badStatus === null ? 'null' : 'invalid'}`
+      });
+      await connectionMongo.connection
+        .collection('users')
+        .updateOne(
+          { _id: new Types.ObjectId(userWithBadStatus._id) },
+          { $set: { status: badStatus } }
+        );
+
+      const detail = await getUserDetail({ userId: userWithBadStatus._id });
+      expect(detail.status).toBe(UNKNOWN_ENUM_VALUE);
+      expect(() => UserSchema.parse(detail)).toThrow();
+    }
   });
 });
 

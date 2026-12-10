@@ -17,6 +17,7 @@ import {
 import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
 import {
   applyKeysetCursor,
+  getDashboardDateExpression,
   MAX_MONGO_INSERT_CHUNK_SIZE,
   type MongoUpsertUniqueKey
 } from '@fastgpt/dal/db/mongo/query';
@@ -2162,5 +2163,45 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
     });
     expect(aggExplain.hasCollscan).toBe(false);
     expect(aggExplain.hasSort).toBe(true);
+
+    expect(
+      getDashboardDateExpression({ date: '$createTime', timezone: '+08:00', granularity: 'day' })
+    ).toEqual({
+      $dateToString: { format: '%Y-%m-%d', date: '$createTime', timezone: '+08:00' }
+    });
+    expect(
+      getDashboardDateExpression({ date: '$createTime', timezone: '+08:00', granularity: 'month' })
+    ).toEqual({
+      $dateToString: { format: '%Y-%m-01', date: '$createTime', timezone: '+08:00' }
+    });
+    expect(
+      getDashboardDateExpression({
+        date: '$createTime',
+        timezone: '+08:00',
+        granularity: 'quarter'
+      })
+    ).toEqual({
+      $dateToString: {
+        format: '%Y-%m-%d',
+        date: {
+          $dateFromParts: {
+            year: { $year: { date: '$createTime', timezone: '+08:00' } },
+            month: {
+              $subtract: [
+                { $month: { date: '$createTime', timezone: '+08:00' } },
+                {
+                  $mod: [
+                    { $subtract: [{ $month: { date: '$createTime', timezone: '+08:00' } }, 1] },
+                    3
+                  ]
+                }
+              ]
+            },
+            day: 1
+          }
+        },
+        timezone: 'UTC'
+      }
+    });
   });
 });

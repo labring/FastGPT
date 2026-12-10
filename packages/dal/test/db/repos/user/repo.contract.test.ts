@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { UserTagsEnum } from '@fastgpt/global/support/user/type';
@@ -167,14 +168,15 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       });
     }
 
-    expect(await repo.findById({ id: 'invalid' })).toBeNull();
+    expect(await repo.findDetailById({ id: 'invalid' })).toBeNull();
     expect(await repo.findUsernameById({ id: 'invalid' })).toBeNull();
     expect(await repo.findIdByUsername({ username: '' })).toBeNull();
+    expect(await repo.existsByUsername({ username: '' })).toBe(false);
     expect(await repo.existsByIdAndStatus({ id: 'invalid', status: UserStatusEnum.active })).toBe(
       false
     );
 
-    // 保留 .lean() 缺失 status 为 undefined（供 syncUser / lifecycle 1:1 判别）与未知语言原样透传
+    // 保留 .lean() 缺失 status 为 undefined（供 syncUser / lifecycle / changeOwner 1:1 判别）与未知语言原样透传
     const legacyStatus = await repo.listStatusesByIds({ ids: [legacyId, 'invalid'] });
     expect(legacyStatus).toEqual([{ _id: legacyId, status: undefined }]);
     expect(await repo.findDetailById({ id: legacyId })).toMatchObject({
@@ -185,6 +187,21 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     });
     expect((await repo.findDetailById({ id: legacyId }))?.status).toBeUndefined();
 
+    // 管理端列表不虚构 status: active 或 createTime: 1970-01-01，保留持久化缺失与显式无效状态三态差异
+    const legacyAdminPage = await repo.findAdminPage({
+      userId: legacyId,
+      offset: 0,
+      limit: 10
+    });
+    expect(legacyAdminPage.list).toEqual([
+      {
+        _id: legacyId,
+        username: 'legacy-no-status',
+        createTime: new Date('2026-12-01T00:00:00.000Z')
+      }
+    ]);
+    expect(Object.hasOwn(legacyAdminPage.list[0]!, 'status')).toBe(false);
+
     // 显式保留 contact: null 与省略 contact 的三态区别
     expect((await repo.findDetailById({ id: nullContactId }))?.contact).toBeNull();
     expect(await repo.findContactById({ id: nullContactId })).toEqual({
@@ -193,17 +210,34 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       contact: null
     });
 
-    // 历史脏字段按字段降级，绝不丢行或抛 DbRecordCorruptedError
-    const dirtyUser = await repo.findById({ id: dirtyId });
+    // 历史脏字段按字段降级，绝不丢行或抛 DbRecordCorruptedError；显式无效 status 归一为 'unknown' 而非 undefined
+    expect(await repo.existsByUsername({ username: 'dirty-tags@example.com' })).toBe(true);
+    const dirtyUser = await repo.findDetailById({ id: dirtyId });
     expect(dirtyUser).toMatchObject({
       _id: dirtyId,
       username: 'dirty-tags@example.com',
       tags: ['wecom'],
-      fastgpt_sem: { visitor_id: 'v-ok' }
+      hasPassword: false
     });
-    expect(dirtyUser?.status).toBeUndefined();
+    expect(dirtyUser?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(dirtyUser?.contact).toBeUndefined();
-    expect(dirtyUser?.timezone).toBeUndefined();
+    expect((await repo.findLoginById({ id: dirtyId }))?.fastgpt_sem).toEqual({
+      visitor_id: 'v-ok'
+    });
+    expect((await repo.findTimezoneById({ id: dirtyId }))?.timezone).toBeUndefined();
+    const dirtyAdminPage = await repo.findAdminPage({
+      userId: dirtyId,
+      offset: 0,
+      limit: 10
+    });
+    expect(dirtyAdminPage.list).toEqual([
+      {
+        _id: dirtyId,
+        username: 'dirty-tags@example.com',
+        status: UNKNOWN_ENUM_VALUE
+      }
+    ]);
+    expect(Object.hasOwn(dirtyAdminPage.list[0]!, 'createTime')).toBe(false);
 
     // 原子补齐缺失 status 为 inactive
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(true);
@@ -335,19 +369,18 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
         password: 'random-generated-password-32-chars'
       })
     ).toBe(true);
-    const afterAnon = await repo.findById({ id: anonUser._id });
-    expect(afterAnon).toMatchObject({
+    const afterAnonDetail = await repo.findDetailById({ id: anonUser._id });
+    expect(afterAnonDetail).toMatchObject({
       _id: anonUser._id,
       username: 'cancel-me@example.com-abcd1234-delete',
       status: UserStatusEnum.forbidden,
       contact: ''
     });
-    expect(afterAnon?.avatar).toBeUndefined();
-    expect(afterAnon?.phonePrefix).toBeUndefined();
-    expect(afterAnon?.lastLoginTmbId).toBeUndefined();
-    expect(afterAnon?.tags).toBeUndefined();
-    expect(afterAnon?.fastgpt_sem).toBeUndefined();
-    expect(afterAnon?.meta).toBeUndefined();
+    expect(afterAnonDetail?.tags).toBeUndefined();
+    const afterAnonLogin = await repo.findLoginById({ id: anonUser._id });
+    expect(afterAnonLogin?.lastLoginTmbId).toBeUndefined();
+    expect(afterAnonLogin?.fastgpt_sem).toBeUndefined();
+    expect(await repo.findFirstActivatedWecomLicenseIdByIds({ ids: [anonUser._id] })).toBeNull();
 
     // 管理端分页与虚拟 cancelled 状态组合查询
     const cancelledPage = await repo.findAdminPage({
@@ -471,6 +504,51 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
         ]
       });
 
+      // 校验 anonymizeById 精确 $unset 原有 8 个字段（含未通过 UserDTO 暴露的 inviterId / avatar / phonePrefix / meta）
+      const rawAnonId = createEntityId();
+      await model.create({
+        _id: new Types.ObjectId(rawAnonId),
+        username: 'raw-anon@example.com',
+        password: hashStr('raw-anon-psw'),
+        status: UserStatusEnum.active,
+        phonePrefix: 86,
+        avatar: '/raw-avatar.png',
+        contact: '13800000001',
+        tags: [UserTagsEnum.wecom],
+        fastgpt_sem: { visitor_id: 'raw-v1' },
+        inviterId: new Types.ObjectId(),
+        lastLoginTmbId: new Types.ObjectId(),
+        openaiAccount: { key: 'sk-test', baseUrl: 'https://example.invalid' },
+        meta: { isActivatedWecomLicense: true }
+      });
+      expect(
+        await repo.anonymizeById({
+          id: rawAnonId,
+          username: 'raw-anon@example.com-abcd1234-delete',
+          password: 'random-generated-password-32-chars'
+        })
+      ).toBe(true);
+      const rawAfterAnon = await model
+        .findOne({ _id: new Types.ObjectId(rawAnonId) })
+        .lean<Record<string, unknown>>();
+      expect(rawAfterAnon).toMatchObject({
+        username: 'raw-anon@example.com-abcd1234-delete',
+        status: UserStatusEnum.forbidden,
+        contact: ''
+      });
+      for (const unsetField of [
+        'phonePrefix',
+        'avatar',
+        'meta',
+        'tags',
+        'fastgpt_sem',
+        'inviterId',
+        'lastLoginTmbId',
+        'openaiAccount'
+      ]) {
+        expect(Object.hasOwn(rawAfterAnon ?? {}, unsetField)).toBe(false);
+      }
+
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
         collections: coreMongoCollections,
@@ -488,7 +566,7 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
   it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
-        () => injectRepo(UserRepoToken).findById({ id: createEntityId() }),
+        () => injectRepo(UserRepoToken).findDetailById({ id: createEntityId() }),
         () => injectRepo(UserRepoToken).findIdByUsername({ username: 'alice' }),
         () => injectRepo(UserRepoToken).countAll(),
         () => injectRepo(UserRepoToken).create({ data: { username: 'alice' } }),
@@ -515,7 +593,9 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
         );
         expect(created.username).toBe('hybrid-user@example.com');
 
-        await assertRejectsOceanBaseTx((obTx) => currentRepo.findById({ id: 'invalid', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findDetailById({ id: 'invalid', tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.findIdByUsername({ username: '', tx: obTx })
         );

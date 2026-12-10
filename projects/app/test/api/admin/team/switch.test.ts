@@ -149,7 +149,7 @@ describe('PUT /api/admin/team/switch', () => {
     );
     expect(delSessionSpy).not.toHaveBeenCalled();
 
-    const updatedRoot = await injectRepo(UserRepoToken).findById({ id: rootUser._id });
+    const updatedRoot = await injectRepo(UserRepoToken).findLoginById({ id: rootUser._id });
     expect(updatedRoot?.lastLoginTmbId).toBe(res.data.tmbId);
 
     const switchedRootTmb = await injectRepo(

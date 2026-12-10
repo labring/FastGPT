@@ -15,17 +15,6 @@ import { formatTeamAccountCancellationSummary } from './account/cancellation/for
 import { getUserPasswordAvailability } from './account/password/service';
 import { SsoConfigurationUnavailableError } from '../../common/system/sso';
 
-export async function authUserExist({ userId, username }: { userId?: string; username?: string }) {
-  const userRepo = injectRepo(UserRepoToken);
-  if (userId) {
-    return userRepo.findById({ id: userId });
-  }
-  if (username) {
-    return userRepo.findByUsername({ username });
-  }
-  return null;
-}
-
 /**
  * 按用户 ID 批量查询用户名，返回以规范化用户 ID 为键的映射。
  * 自动过滤非法 ID 并去重，使用主库窄投影读取。
@@ -103,7 +92,8 @@ export async function getUserDetail({
   return {
     _id: user._id,
     username: user.username,
-    status: user.status ?? UserStatusEnum.active,
+    // 仅在持久化 status 缺省时对齐旧 Mongoose 默认 'active'；显式 null/未知枚举保持原样透传给外层 OpenAPI UserSchema 校验。
+    status: (user.status === undefined ? UserStatusEnum.active : user.status) as UserType['status'],
     avatar: tmb.avatar,
     timezone: user.timezone ?? 'Asia/Shanghai',
     team,

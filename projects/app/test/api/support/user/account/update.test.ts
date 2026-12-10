@@ -58,7 +58,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('en');
   });
 
@@ -69,7 +69,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.timezone).toBe('America/New_York');
   });
 
@@ -80,7 +80,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('zh-Hant');
     expect(updatedUser?.timezone).toBe('Asia/Tokyo');
   });
@@ -116,7 +116,7 @@ describe('update (user account) API', () => {
 
     expect(res.code).toBe(200);
     // Nothing should change
-    const updatedUser = await injectRepo(UserRepoToken).findById({ id: testUser._id });
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('zh-CN');
     expect(updatedUser?.timezone).toBe('Asia/Shanghai');
   });

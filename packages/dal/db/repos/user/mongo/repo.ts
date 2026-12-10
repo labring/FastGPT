@@ -7,7 +7,11 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
+import {
+  buildEqOrInFilter,
+  getDashboardDateExpression,
+  normalizeMongoNumericFields
+} from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -64,24 +68,6 @@ import {
   type UserUsernameDTO
 } from '../repo.type';
 import { userMongoCollection, type UserMongoDoc } from './schema';
-
-const USER_FULL_PROJECTION = {
-  _id: 1,
-  username: 1,
-  status: 1,
-  createTime: 1,
-  passwordUpdateTime: 1,
-  openaiAccount: 1,
-  timezone: 1,
-  language: 1,
-  lastLoginTmbId: 1,
-  fastgpt_sem: 1,
-  phonePrefix: 1,
-  contact: 1,
-  tags: 1,
-  meta: 1,
-  avatar: 1
-} as const;
 
 const USER_ID_PROJECTION = { _id: 1 } as const;
 const USER_USERNAME_PROJECTION = { _id: 1, username: 1 } as const;
@@ -148,39 +134,6 @@ const AggregateRegistrationArgsSchema = z.object({
   timezone: z.string().trim().min(1),
   granularity: UserDashboardGranularitySchema
 });
-
-const buildUserDashboardDateExpression = ({
-  timezone,
-  granularity
-}: {
-  timezone: string;
-  granularity: UserDashboardGranularity;
-}) => {
-  if (granularity === 'quarter') {
-    const month = { $month: { date: '$createTime', timezone } };
-    return {
-      $dateToString: {
-        format: '%Y-%m-%d',
-        date: {
-          $dateFromParts: {
-            year: { $year: { date: '$createTime', timezone } },
-            month: { $subtract: [month, { $mod: [{ $subtract: [month, 1] }, 3] }] },
-            day: 1
-          }
-        },
-        timezone: 'UTC'
-      }
-    };
-  }
-
-  return {
-    $dateToString: {
-      format: granularity === 'month' ? '%Y-%m-01' : '%Y-%m-%d',
-      date: '$createTime',
-      timezone
-    }
-  };
-};
 
 const toHasPasswordDoc = (doc: { password?: unknown } & Record<string, unknown>) => {
   const { password, ...rest } = doc;
@@ -255,35 +208,6 @@ export class MongoUserRepository
       meta: parsed.meta !== undefined ? omitUndefinedFields(parsed.meta) : undefined,
       avatar: parsed.avatar
     });
-  }
-
-  async findById({
-    id,
-    tx,
-    useReadReplica
-  }: { id: string } & DbReadOptions): Promise<UserDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const idOid = this.tryOid(id);
-    if (idOid === null) {
-      return null;
-    }
-
-    const doc = await this.model.findOne({ _id: idOid }, USER_FULL_PROJECTION, readOpts).lean();
-    return this.parseNullable(doc);
-  }
-
-  async findByUsername({
-    username,
-    tx,
-    useReadReplica
-  }: { username: string } & DbReadOptions): Promise<UserDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    if (username.length === 0) {
-      return null;
-    }
-
-    const doc = await this.model.findOne({ username }, USER_FULL_PROJECTION, readOpts).lean();
-    return this.parseNullable(doc);
   }
 
   async findIdByUsername({
@@ -966,7 +890,8 @@ export class MongoUserRepository
       { $match: { createTime: { $gte: parsed.startTime } } },
       {
         $addFields: {
-          localTime: buildUserDashboardDateExpression({
+          localTime: getDashboardDateExpression({
+            date: '$createTime',
             timezone: parsed.timezone,
             granularity: parsed.granularity
           })

@@ -30,21 +30,23 @@ import type { parseHeaderCertRet } from '@test/mocks/request';
  */
 export async function getRootUser(): Promise<parseHeaderCertRet> {
   const userRepo = injectRepo(UserRepoToken);
-  const rootUser = await (async () => {
-    const existingRoot = await userRepo.findByUsername({ username: 'root' });
-    if (existingRoot) return existingRoot;
+  const rootUserId = await (async () => {
+    const existingRootId = await userRepo.findIdByUsername({ username: 'root' });
+    if (existingRootId) return existingRootId;
 
     try {
-      return await userRepo.create({
-        data: {
-          username: 'root',
-          password: '123456'
-        }
-      });
+      return (
+        await userRepo.create({
+          data: {
+            username: 'root',
+            password: '123456'
+          }
+        })
+      )._id;
     } catch (error) {
       if (isDbUniqueConflictError(error)) {
-        const concurrentRoot = await userRepo.findByUsername({ username: 'root' });
-        if (concurrentRoot) return concurrentRoot;
+        const concurrentRootId = await userRepo.findIdByUsername({ username: 'root' });
+        if (concurrentRootId) return concurrentRootId;
       }
 
       throw error;
@@ -53,7 +55,7 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
 
   const team = await MongoTeam.create({
     name: 'test team',
-    ownerId: rootUser._id
+    ownerId: rootUserId
   });
 
   // Initialize free subscription plan for the team
@@ -64,13 +66,13 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
   const tmb = await injectRepo(TeamMemberRepoToken).create({
     data: {
       teamId: String(team._id),
-      userId: String(rootUser._id),
+      userId: String(rootUserId),
       status: TeamMemberStatusEnum.active
     }
   });
 
   return {
-    userId: String(rootUser._id),
+    userId: String(rootUserId),
     apikey: '',
     appId: '',
     authType: AuthUserTypeEnum.token,
