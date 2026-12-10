@@ -187,6 +187,7 @@ export const createPerLoopSpillReader = ({
           cache.set(spillId, cached);
           return { ok: true, entry: cached };
         }
+        // 已到计划清理时间时淘汰本地缓存并回源确认底层对象是否仍在；对象仍在则返回原文，已删除则返回未命中。
         cache.delete(spillId);
         cachedBytes = Math.max(0, cachedBytes - cached.byteLength);
       }

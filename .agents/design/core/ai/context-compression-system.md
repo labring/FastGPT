@@ -183,7 +183,7 @@ sequenceDiagram
 3. **独立层级前缀 + 权限隔离 + 会话删除联动**：
    - 对象 Key 设为独立顶层前缀：`tool-spill/${encodeSegment(sourceType)}/${encodeSegment(sourceId)}/${encodeSegment(chatId)}/${spillId}`。
    - **严禁放入 `chat/` 前缀**：`chat/` 前缀受 `isAuthorizedChatFileS3Key` 用户文件下载鉴权控制，放进去会让关闭 `showRunningStatus` 的分享用户越权下载内部原始工具报文。
-   - **服务端可信校验**：`sourceType/sourceId/chatId/teamId` 全部取自服务端可信上下文，读取解密后二次校验 `envelope.meta.teamId === currentTeamId` 与 `Date.now() <= envelope.meta.expiresAt`，跨租户/跨会话按构造返回 `NoSuchKey`。
+   - **服务端可信校验**：`sourceType/sourceId/chatId/teamId` 全部取自服务端可信上下文，读取解压后二次校验 `envelope.meta` 归属字段（`teamId`/`sourceType`/`sourceId`/`chatId`/`spillId`），跨租户/跨会话按未命中返回；`expiresAt` 仅用于驱动 `s3_ttls` 后台异步清理，底层对象尚未被回收时仍允许同会话读取原文（单轮缓存到期时回源确认对象是否仍在）。
    - **幂等 TTL 与联动清理**：默认 TTL **24 小时**（覆盖跨天多轮追问与暂停恢复），TTL 写入统一调用现成的 `S3TtlRepoToken.extendExpirationUpsert`（`$max` 幂等续期，避免 `create` 产生重复记录提前误删）；并在 `deleteChatResourcesBySource` 同一事务中挂接 `scheduleS3Deletion({ bucketName: 'private', prefix, delayMs: 0, tx })`，同时覆盖单会话删除与整 App 删除清理。
 4. **内容寻址 `spillId` 与单轮读穿缓存**：
    - L1/L2 统一采用确定性内容寻址：`sp_${sha256(toolCallId + '\0' + content).slice(0, 24)}`（防止某些网关跨轮复用 `call_0` 覆盖旧快照，同时天然支持 L2 补落盘幂等复用）。

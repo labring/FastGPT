@@ -73,7 +73,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
     ).toBe(false);
   });
 
-  it('writes TTL before S3 upload, round-trips gzipped Unicode JSON envelope in 1 GET, and enforces tenant/expiry boundaries', async () => {
+  it('writes TTL before S3 upload, round-trips gzipped Unicode JSON envelope in 1 GET, and enforces tenant/object-presence boundaries', async () => {
     const callOrder: string[] = [];
     let uploadedBuffer: Buffer | undefined;
 
@@ -118,8 +118,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
       chatId: 'chat-1',
-      spillId: 'sp_0123456789abcdef01234567',
-      now: () => fixedNow + 10_000
+      spillId: 'sp_0123456789abcdef01234567'
     });
     expect(okRead.ok).toBe(true);
     if (okRead.ok) {
@@ -134,21 +133,34 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
       chatId: 'chat-1',
-      spillId: 'sp_0123456789abcdef01234567',
-      now: () => fixedNow + 10_000
+      spillId: 'sp_0123456789abcdef01234567'
     });
     expect(crossTeam).toMatchObject({ ok: false, reason: 'not_found_or_expired' });
 
-    // Expired snapshot fails closed even before S3 TTL garbage collection runs.
-    const expired = await source.readSpill({
+    // Even past planned TTL (fixedNow + 60s < Date.now()), an existing S3 object remains readable
+    // for the authorized tenant/session until s3_ttls garbage collection actually removes it.
+    const pastTtlStillPresent = await source.readSpill({
       teamId: 'team-A',
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
       chatId: 'chat-1',
-      spillId: 'sp_0123456789abcdef01234567',
-      now: () => fixedNow + 120_000
+      spillId: 'sp_0123456789abcdef01234567'
     });
-    expect(expired).toMatchObject({ ok: false, reason: 'not_found_or_expired' });
+    expect(pastTtlStillPresent.ok).toBe(true);
+    if (pastTtlStillPresent.ok) {
+      expect(pastTtlStillPresent.content).toBe(rawContent);
+    }
+
+    // Once S3 TTL garbage collection removes the object, reading returns not_found_or_expired.
+    uploadedBuffer = undefined;
+    const afterGc = await source.readSpill({
+      teamId: 'team-A',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: 'chat-1',
+      spillId: 'sp_0123456789abcdef01234567'
+    });
+    expect(afterGc).toMatchObject({ ok: false, reason: 'not_found_or_expired' });
   });
 
   it('schedules whole-source prefix deletion and single-chat exact-key deletions cleanly', async () => {
@@ -347,8 +359,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       sourceId: 'app-1',
       chatId: 'chat-1',
       spillId,
-      maxBytes,
-      now: () => fixedNow + 1000
+      maxBytes
     });
     expect(coldRead.ok).toBe(true);
     if (coldRead.ok) {

@@ -1035,4 +1035,54 @@ describe('Tool Output Spill & read_tool_output (P0 Acceptance)', () => {
     expect(impossibleRes.response.length).toBeLessThanOrEqual(200);
     expect(JSON.parse(impossibleRes.response).error).toBe('MAX_CHARS_TOO_SMALL');
   });
+
+  it('revalidates expired per-loop cache entries against backing storage and serves content while object exists', async () => {
+    const spillId = 'sp_past_ttl_recheck_0001';
+    const rawContent = JSON.stringify({ ticket: 'T-300', status: 'settled' });
+    const expiredMeta = {
+      spillId,
+      toolName: 'list_tickets',
+      callId: 'c_past_ttl',
+      format: 'json' as const,
+      byteLength: Buffer.byteLength(rawContent, 'utf-8'),
+      charLength: rawContent.length,
+      createdAt: Date.now() - 120_000,
+      expiresAt: Date.now() - 60_000
+    };
+
+    let objectPresent = true;
+    const readMock = vi.fn(async () =>
+      objectPresent
+        ? { ok: true as const, content: rawContent, metadata: expiredMeta }
+        : {
+            ok: false as const,
+            reason: 'not_found_or_expired' as const,
+            message: 'Snapshot removed by TTL GC'
+          }
+    );
+    const reader = createPerLoopSpillReader({
+      store: {
+        save: vi.fn(),
+        read: readMock,
+        listActiveRefs: () => []
+      }
+    });
+
+    reader.prime({ content: rawContent, metadata: expiredMeta });
+
+    // Cached entry is past expiresAt -> reader evicts cache and confirms with backing store;
+    // because the underlying S3 object still exists, read succeeds with the original content.
+    const stillThere = await reader.read(spillId);
+    expect(readMock).toHaveBeenCalledTimes(1);
+    expect(stillThere.ok).toBe(true);
+    if (stillThere.ok) {
+      expect(stillThere.entry.content).toBe(rawContent);
+    }
+
+    // Once the underlying S3 object is actually removed, revalidation returns not_found_or_expired.
+    objectPresent = false;
+    const afterRemoval = await reader.read(spillId);
+    expect(readMock).toHaveBeenCalledTimes(2);
+    expect(afterRemoval).toMatchObject({ ok: false, reason: 'not_found_or_expired' });
+  });
 });

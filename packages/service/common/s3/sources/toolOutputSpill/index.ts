@@ -254,13 +254,11 @@ export class S3ToolOutputSpillSource extends S3PrivateBucket {
     chatId,
     spillId,
     maxBytes = TOOL_OUTPUT_SPILL_MAX_BYTES,
-    signal,
-    now = Date.now
+    signal
   }: ToolOutputSpillScope & {
     spillId: string;
     maxBytes?: number;
     signal?: AbortSignal;
-    now?: () => number;
   }): Promise<AgentToolOutputSpillReadResult> {
     if (!TOOL_OUTPUT_SPILL_ID_PATTERN.test(spillId)) {
       return {
@@ -306,14 +304,14 @@ export class S3ToolOutputSpillSource extends S3PrivateBucket {
       }
 
       const { meta, content } = parsed.data;
-      // 服务端强校验归属与过期时间，避免跨租户伪造或 s3_ttls 异步回收延迟窗口。
+      // 服务端强校验归属，防止跨租户或跨会话伪造；TTL 仅驱动 s3_ttls 后台清理，
+      // 只要底层 S3 对象尚未被回收就直接返回原文，避免在异步清理窗口内人为拦截导致模型重调上游工具。
       if (
         meta.teamId !== teamId ||
         meta.sourceType !== sourceType ||
         meta.sourceId !== sourceId ||
         meta.chatId !== chatId ||
-        meta.spillId !== spillId ||
-        now() > meta.expiresAt
+        meta.spillId !== spillId
       ) {
         return {
           ok: false,

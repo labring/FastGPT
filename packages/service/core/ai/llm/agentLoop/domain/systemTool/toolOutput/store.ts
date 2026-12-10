@@ -199,11 +199,7 @@ export const createInMemoryToolOutputSpillStore = (
       }
 
       const entry = records.get(spillId);
-      if (!entry || now() > entry.metadata.expiresAt) {
-        if (entry) {
-          records.delete(spillId);
-          totalBytes = Math.max(0, totalBytes - entry.metadata.byteLength);
-        }
+      if (!entry) {
         return {
           ok: false,
           reason: 'not_found_or_expired',
