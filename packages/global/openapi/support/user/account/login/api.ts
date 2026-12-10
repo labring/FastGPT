@@ -2,15 +2,17 @@ import { SessionLifecycleSchema } from '../../../../../support/user/session/type
 import { z } from 'zod';
 import { OAuthEnum } from '../../../../../support/user/constant';
 import { LanguageSchema } from '../../../../../common/i18n/type';
+import { strictEnum } from '../../../../../common/zod/enum';
 import { UserSchema } from '../../../../../support/user/type';
 import { TeamTmbItemSchema } from '../../../../../support/user/team/type';
 import {
   AccountLoginUsernameSchema,
+  AccountContactChannelReadSchema,
   AccountContactChannelSchema,
   AccountContactUsernameSchema,
-  AccountKindSchema,
+  AccountKindReadSchema,
   AccountPasswordSchema,
-  AccountVerificationUnsupportedReasonSchema,
+  AccountVerificationUnsupportedReasonReadSchema,
   ExternalAuthStringSchema,
   ShortAuthStringSchema
 } from '../../../../../support/user/account/verification/type';
@@ -62,7 +64,7 @@ export const LoginVerificationRequiredResponseSchema = z
       example: 'login-challenge-token'
     }),
     method: z.literal('code').meta({ description: '二次验证方式', example: 'code' }),
-    channel: AccountContactChannelSchema,
+    channel: AccountContactChannelReadSchema,
     maskedTarget: z.string().meta({
       description: '验证码接收目标的脱敏值',
       example: 'us***@example.com'
@@ -135,8 +137,11 @@ export const LoginVerificationResolveResponseSchema = z.discriminatedUnion('stat
       status: z.literal('unsupported').meta({
         description: '账号当前不具备登录二次验证能力，主服务回退密码登录'
       }),
-      accountKind: AccountKindSchema.meta({ description: '账号类型识别结果', example: 'email' }),
-      unsupportedReason: AccountVerificationUnsupportedReasonSchema.meta({
+      accountKind: AccountKindReadSchema.meta({
+        description: '账号类型识别结果',
+        example: 'email'
+      }),
+      unsupportedReason: AccountVerificationUnsupportedReasonReadSchema.meta({
         description: '不支持二次验证的原因',
         example: 'no_available_verification_method'
       })
@@ -394,7 +399,9 @@ export type SsoGetAuthorizationURLResponseType = z.infer<
 
 // ===== OAuth Login =====
 export const OauthLoginBodySchema = PublicAuthTrackRegisterParamsSchema.extend({
-  type: z.enum(OAuthEnum).meta({ description: 'OAuth 登录类型' }),
+  type: strictEnum(OAuthEnum, {
+    reason: 'OAuth 登录写路径 provider 类型强校验，未知值直接拒绝'
+  }).meta({ description: 'OAuth 登录类型' }),
   callbackUrl: ExternalAuthStringSchema.meta({ description: '回调 URL' }),
   props: z
     .record(ExternalAuthStringSchema, ExternalAuthStringSchema)

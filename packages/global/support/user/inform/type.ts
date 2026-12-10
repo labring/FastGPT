@@ -1,4 +1,7 @@
-import type { InformLevelEnum, SendInformTemplateCodeEnum } from './constants';
+import { fallbackEnum } from '../../../common/zod/enum';
+import { InformLevelEnum, type SendInformTemplateCodeEnum } from './constants';
+
+export const InformLevelReadSchema = fallbackEnum(InformLevelEnum);
 
 export type SendInformProps = {
   level: `${InformLevelEnum}`;

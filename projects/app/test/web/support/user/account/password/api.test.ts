@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { POST } from '@/web/common/api/request';
 import {
@@ -28,15 +29,28 @@ describe('password account API', () => {
     });
   });
 
-  it('starts the password-change verification flow', async () => {
+  it('starts the password-change verification flow and normalizes unknown methods', async () => {
     const body = { source: 'verificationMethod' } as const;
+    vi.mocked(POST).mockResolvedValueOnce({
+      status: 'verificationRequired',
+      method: 'passkey'
+    });
 
-    await authorizePasswordChange(body);
+    const result = await authorizePasswordChange(body);
 
     expect(POST).toHaveBeenCalledWith({
       url: '/proApi/support/user/account/password/authorization',
       data: body
     });
+    expect(result).toEqual({
+      status: 'verificationRequired',
+      method: UNKNOWN_ENUM_VALUE
+    });
+
+    vi.mocked(POST).mockResolvedValueOnce(null);
+    await expect(authorizePasswordChange(body)).rejects.toThrow(
+      'common:core.chat.error.data_error'
+    );
   });
 
   it('hashes the raw password before submitting the short-lived token', async () => {

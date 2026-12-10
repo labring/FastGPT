@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '../../../../../../common/zod/enum';
 import { openAPIDocument } from '../../../../../../openapi/provider/devapi';
 import { openAPIPaths } from '../../../../../../openapi/path';
 import {
   FastLoginBodySchema,
   LoginByCodeBodySchema,
   LoginByPasswordBodySchema,
+  LoginVerificationRequiredResponseSchema,
+  LoginVerificationResolveResponseSchema,
   OpenAPIUserSchema,
   LoginSuccessResponseSchema,
   OauthLoginBodySchema,
@@ -14,6 +17,7 @@ import {
   WxLoginBodySchema,
   WxLoginResultResponseSchema
 } from '../../../../../../openapi/support/user/account/login/api';
+import { RefreshSessionResponseSchema } from '../../../../../../openapi/support/user/account/session/api';
 import { GetImgCaptchaQuerySchema } from '../../../../../../openapi/support/user/account/captcha/api';
 import { UpdatePasswordByCodeBodySchema } from '../../../../../../openapi/support/user/account/password/api';
 import {
@@ -401,5 +405,91 @@ describe('user account OpenAPI contracts', () => {
         language: 'ja-JP'
       }).language
     ).toBe('en');
+  });
+
+  it('degrades unknown read enums on login/user/session responses while keeping write/supported channels strict', () => {
+    const baseUser = {
+      _id: objectIdLike,
+      username: 'user@example.com',
+      avatar: '/icon/avatar.svg',
+      timezone: 'Asia/Shanghai',
+      hasPassword: true,
+      status: 'future_status',
+      tags: ['wecom', 'future_tag'],
+      accountCancellation: {
+        status: 'future_cancel_phase'
+      },
+      team: {
+        userId: objectIdLike,
+        teamId: objectIdLike,
+        teamName: 'FastGPT 团队',
+        memberName: '普通成员',
+        avatar: '/icon/avatar.svg',
+        tmbId: objectIdLike,
+        status: 'active',
+        permission: {}
+      },
+      permission: {}
+    };
+
+    const parsedUser = OpenAPIUserSchema.parse(baseUser);
+    expect(parsedUser.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedUser.tags).toEqual(['wecom']);
+    expect(parsedUser.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(
+      LoginVerificationRequiredResponseSchema.parse({
+        status: 'verificationRequired',
+        challenge: 'challenge-token',
+        method: 'code',
+        channel: 'push',
+        maskedTarget: 'u***@example.com',
+        expiredAt: '2026-01-02T00:05:00.000Z'
+      }).channel
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(
+      LoginVerificationResolveResponseSchema.parse({
+        status: 'unsupported',
+        accountKind: 'passkey',
+        unsupportedReason: 'future_reason'
+      })
+    ).toEqual({
+      status: 'unsupported',
+      accountKind: UNKNOWN_ENUM_VALUE,
+      unsupportedReason: UNKNOWN_ENUM_VALUE
+    });
+    expect(
+      LoginVerificationResolveResponseSchema.safeParse({
+        status: 'supported',
+        accountKind: 'push',
+        method: 'code',
+        channel: 'push',
+        target: 'user@example.com'
+      }).success
+    ).toBe(false);
+
+    expect(
+      OauthLoginBodySchema.safeParse({
+        type: 'unknown_provider',
+        callbackUrl: 'https://fastgpt.example.com/login/provider',
+        props: { code: '123' }
+      }).success
+    ).toBe(false);
+
+    const parsedRefresh = RefreshSessionResponseSchema.parse({
+      status: 'future_refresh_status',
+      session: {
+        sessionId: 's1',
+        serverTime: 1000,
+        createdAt: 1000,
+        accessExpiresAt: 2000,
+        refreshExpiresAt: 3000,
+        absoluteExpiresAt: 4000,
+        generation: 1,
+        contextVersion: 1
+      }
+    });
+    expect(parsedRefresh.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

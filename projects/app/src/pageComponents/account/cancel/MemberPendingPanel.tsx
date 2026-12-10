@@ -1,5 +1,5 @@
 import { Box, Text, VStack } from '@chakra-ui/react';
-import type { TeamAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import type { TeamAccountCancellationStatusRead } from '@fastgpt/global/support/user/account/cancellation/type';
 import { useTranslation } from 'next-i18next';
 import TeamSelector from '@/pageComponents/account/TeamSelector';
 
@@ -10,7 +10,7 @@ export const MemberPendingPanel = ({
   scheduledCancelAt
 }: {
   teamName: string;
-  status: TeamAccountCancellationStatus;
+  status: TeamAccountCancellationStatusRead;
   scheduledCancelAt?: Date | string;
 }) => {
   const { t } = useTranslation();

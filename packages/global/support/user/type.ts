@@ -2,15 +2,35 @@ import { AccountCancellationSummarySchema } from './account/cancellation/type';
 import z from 'zod';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { LanguageSchema, type LangEnum } from '../../common/i18n/type';
+import { fallbackEnum, strictEnum } from '../../common/zod/enum';
 import { TeamPermission } from '../permission/user/controller';
 import { UserStatusEnum } from './constant';
 import { TeamMemberStatusEnum } from './team/constant';
 import { TeamMemberStatusReadSchema, TeamTmbItemSchema } from './team/type';
 import type { FastGPTSemType } from '../marketing/type';
 
-export const UserTagsSchema = z.enum(['wecom']);
+export const UserTagsSchema = strictEnum(['wecom'], {
+  reason: '用户标签用于精准权限/模板匹配与写侧强校验；读路径数组由 UserTagsReadSchema 过滤未知标签'
+});
 export const UserTagsEnum = UserTagsSchema.enum;
 export type UserTagsType = z.infer<typeof UserTagsSchema>;
+
+const normalizeUserTagsRead = (value: unknown): unknown => {
+  if (!Array.isArray(value)) return value;
+  return value.filter((item): item is UserTagsType => UserTagsSchema.safeParse(item).success);
+};
+
+/** 读路径用户标签列表：丢弃跨版本未识别标签，避免未知标签混入匹配集合导致误命中。 */
+export const UserTagsReadSchema = z.preprocess(
+  normalizeUserTagsRead,
+  z.array(UserTagsSchema).optional()
+);
+
+export const UserStatusWriteSchema = strictEnum(UserStatusEnum, {
+  reason: '用户账号状态写路径强校验，禁止未知状态写入数据库'
+});
+export const UserStatusReadSchema = fallbackEnum(UserStatusEnum);
+export type UserStatusReadType = z.infer<typeof UserStatusReadSchema>;
 
 export type UserMetaType = {
   isActivatedWecomLicense?: boolean;
@@ -44,10 +64,10 @@ export const UserSchema = z.object({
   team: TeamTmbItemSchema,
   permission: z.instanceof(TeamPermission),
   contact: z.string().nullish(),
-  tags: z.array(UserTagsSchema).optional(),
+  tags: UserTagsReadSchema,
   hasPassword: z.boolean(),
   passwordAvailable: z.boolean().optional(),
-  status: z.enum(UserStatusEnum).meta({ description: '账号状态' })
+  status: UserStatusReadSchema.meta({ description: '账号状态' })
 });
 export type UserType = z.infer<typeof UserSchema>;
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
   finishPostLoginAction,
@@ -639,5 +640,20 @@ describe('post login action state', () => {
       startPostLoginAction({ state: started, key: 'user-2:team-2', action: 'memberName' })
         .currentLinkId
     ).toBeUndefined();
+  });
+
+  it('does not prompt account activation when user status degrades to unknown', () => {
+    expect(
+      shouldPromptAccountActivation({
+        status: UNKNOWN_ENUM_VALUE,
+        passwordAvailable: true
+      })
+    ).toBe(false);
+    expect(
+      shouldPromptAccountActivation({
+        status: UserStatusEnum.inactive,
+        passwordAvailable: true
+      })
+    ).toBe(true);
   });
 });

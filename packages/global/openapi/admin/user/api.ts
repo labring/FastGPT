@@ -1,8 +1,10 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalEmptyToUndefined } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../api';
 import { UserStatusEnum } from '../../../support/user/constant';
+import { UserStatusReadSchema, UserStatusWriteSchema } from '../../../support/user/type';
 import { TeamMemberNameSchema } from '../../../support/user/team/memberName';
 import { TeamTmbItemSchema } from '../../../support/user/team/type';
 
@@ -32,7 +34,7 @@ export const UserItemSchema = z.object({
   teams: z.array(AdminUserTeamSchema).default([]).meta({
     description: '用户未离开的团队成员信息，包含停用成员，排除已删除团队；无团队时为空数组'
   }),
-  status: z.enum(UserStatusEnum).meta({
+  status: UserStatusReadSchema.meta({
     description: '用户实际状态；注销仅为管理端按用户名推断的虚拟状态，不改变此字段'
   }),
   createTime: z.date().meta({ description: '创建时间' }),
@@ -51,7 +53,12 @@ export type UserItemType = z.infer<typeof UserItemSchema>;
  * ============================================================================ */
 
 // cancelled 只用于管理端筛选与展示，不能写入 users.status。
-export const AdminUserStatusFilterEnum = z.enum({ ...UserStatusEnum, cancelled: 'cancelled' });
+export const AdminUserStatusFilterEnum = strictEnum(
+  { ...UserStatusEnum, cancelled: 'cancelled' },
+  {
+    reason: '管理端用户状态筛选入参强校验，避免未知值被过滤后退化为全量查询'
+  }
+);
 export type AdminUserStatusFilterType = z.infer<typeof AdminUserStatusFilterEnum>;
 
 export const GetUsersBodySchema = createPaginationSchema({
@@ -95,7 +102,7 @@ export const UpdateUserBodySchema = z.object({
   _id: z.string().min(1).meta({ description: '用户ID' }),
   username: z.string().min(1).optional().meta({ description: '新用户名' }),
   password: z.string().min(1).optional().meta({ description: '新密码' }),
-  status: z.enum(UserStatusEnum).optional().meta({ description: '用户状态' })
+  status: UserStatusWriteSchema.optional().meta({ description: '用户状态' })
 });
 export type UpdateUserBodyType = z.infer<typeof UpdateUserBodySchema>;
 
