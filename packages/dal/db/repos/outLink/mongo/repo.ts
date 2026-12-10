@@ -581,17 +581,16 @@ export class MongoOutLinkRepository
         'limit.maxUsagePoints': parsed.limit?.maxUsagePoints
       }).filter(([, value]) => value !== undefined)
     );
-    const clearExpiry = parsed.limit?.expiredTime === null;
-    if (Object.keys($set).length === 0 && !clearExpiry) {
+    const update = {
+      ...(Object.keys($set).length > 0 && { $set }),
+      ...(parsed.limit?.expiredTime === null && { $unset: { 'limit.expiredTime': 1 } })
+    };
+    if (Object.keys(update).length === 0) {
       const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
       return this.parseNullable(current, OutLinkShareIdReadSchema);
     }
 
-    return this.updateAndReadShareId({
-      filter,
-      update: clearExpiry ? { $set, $unset: { 'limit.expiredTime': 1 } } : { $set },
-      txOpts
-    });
+    return this.updateAndReadShareId({ filter, update, txOpts });
   }
 
   private async updateAndReadShareId({
