@@ -7,13 +7,14 @@ import {
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { ChatItemMiniType, UserChatItemType } from '@fastgpt/global/core/chat/type';
+import type { HistoricalChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { countChatItemDocs } from '@test/utils/chatItemFixture';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound, updateInteractiveChat } from '@fastgpt/service/core/chat/saveChat';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 
 it('resumes persisted form and select in one round via WorkflowCheckpoint', async () => {
   // 对应用户导出的“回复 → 表单 → 用户选择 → 回复”：两个交互均未填写说明文字。
@@ -84,8 +85,19 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
   });
 
   /** 从数据库 checkpoint 恢复交互，并经过与 API 相同的占位准备、执行、结果保存流程。 */
-  const runRound = async (text: string, histories: ChatItemMiniType[] = []) => {
+  const runRound = async (text: string, histories: readonly HistoricalChatItemType[] = []) => {
     const userContent = input(text);
+    const { histories: preparedHistories } = await prepareWorkflowFileContext({
+      query: userContent.value,
+      histories,
+      scope: {
+        sourceType: source.sourceType,
+        sourceId: source.sourceId,
+        uid: props.tmbId,
+        chatId: source.chatId
+      },
+      maxFileAmount: 20
+    });
     const prepared = await preChatRound({
       ...props,
       userContent,
@@ -110,7 +122,7 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
         edges: storeEdges2RuntimeEdges(edges),
         overrides: {
           checkpointContext,
-          histories,
+          histories: preparedHistories,
           query: userContent.value
         }
       });

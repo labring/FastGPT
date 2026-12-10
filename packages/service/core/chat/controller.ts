@@ -8,7 +8,12 @@ import {
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { AdminFbkSchema } from '@fastgpt/global/core/chat/type';
+import {
+  AdminFbkSchema,
+  type ChatHistoryItemResType,
+  type HistoricalChatItemType,
+  type HistoricalChatItemWithResponsesType
+} from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -23,12 +28,7 @@ import {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
-import {
-  normalizeChatItemsInteractive,
-  parseHistoricalCompleteChatItem,
-  type CompleteProjectedChatItem,
-  type PersistedCompleteChatItem
-} from './interactiveCard';
+import { normalizeChatItemsInteractive, parseHistoricalCompleteChatItem } from './interactiveCard';
 
 const SELECTABLE_FIELD_MAP = new Map<string, ChatItemSelectableField>(
   CHAT_ITEM_SELECTABLE_FIELDS.map((field) => [field, field])
@@ -96,20 +96,19 @@ export type GetChatItemsResult<THistory> = {
 type CompleteChatItemFieldPattern =
   | `${string}obj${string}value${string}`
   | `${string}value${string}obj${string}`;
-type FeedbackChatItemFieldPattern =
-  | `${string}userGoodFeedback${string}`
-  | `${string}userBadFeedback${string}`;
 
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
  * 恢复模式读取压缩点之后的完整历史，普通分页始终按消息 _id 排序。
  */
 export async function getChatItems(
-  params: GetChatItemsParams<CompleteChatItemFieldPattern & FeedbackChatItemFieldPattern>
-): Promise<GetChatItemsResult<PersistedCompleteChatItem>>;
+  params: GetChatItemsParams<CompleteChatItemFieldPattern> & {
+    nodeResponseMode: 'preview' | 'full';
+  }
+): Promise<GetChatItemsResult<HistoricalChatItemWithResponsesType>>;
 export async function getChatItems(
   params: GetChatItemsParams<CompleteChatItemFieldPattern>
-): Promise<GetChatItemsResult<CompleteProjectedChatItem>>;
+): Promise<GetChatItemsResult<HistoricalChatItemType>>;
 export async function getChatItems(
   params: GetChatItemsParams
 ): Promise<GetChatItemsResult<ChatItemProjectedDTO>>;
@@ -129,8 +128,8 @@ export async function getChatItems({
   completeRound = false,
   includeInternalContext = offset === 0 && limit === 0
 }: GetChatItemsParams): Promise<
-  | GetChatItemsResult<CompleteProjectedChatItem>
-  | GetChatItemsResult<PersistedCompleteChatItem>
+  | GetChatItemsResult<HistoricalChatItemWithResponsesType>
+  | GetChatItemsResult<HistoricalChatItemType>
   | GetChatItemsResult<ChatItemProjectedDTO>
 > {
   /**
@@ -542,91 +541,106 @@ export async function getChatItems({
     histories,
     hasMoreNext
   });
-  const attachNodeResponses = async <
-    THistory extends ChatItemProjectedDTO | CompleteProjectedChatItem | PersistedCompleteChatItem
-  >(
-    targetHistories: THistory[]
-  ): Promise<GetChatItemsResult<THistory>> => {
-    if (shouldReadNodeResponse !== 'none' && targetHistories.length > 0) {
-      const chatItemDataIds = targetHistories.flatMap((item) =>
-        item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
-      );
-
-      if (chatItemDataIds.length > 0) {
-        const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {
-          const map = new Map<string, T[]>();
-          rows.forEach((row) => {
-            const val = map.get(row.chatItemDataId) || [];
-            val.push(row);
-            map.set(row.chatItemDataId, val);
-          });
-          return map;
-        };
-
-        const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
-        if (shouldReadNodeResponse === 'preview') {
-          const rows = await chatItemResponseRepo.listByChatItemDataIds({
-            sourceType,
-            sourceId,
-            chatId,
-            chatItemDataIds,
-            mode: 'preview'
-          });
-          const previewResponsesMap = groupByChatItemDataId(rows);
-
-          targetHistories.forEach((item) => {
-            if (item.obj !== ChatRoleEnum.AI) return;
-
-            item.responseData = previewResponsesMap
-              .get(String(item.dataId))
-              ?.flatMap((row) =>
-                row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
-              );
-          });
-        } else {
-          const rows = await chatItemResponseRepo.listByChatItemDataIds({
-            sourceType,
-            sourceId,
-            chatId,
-            chatItemDataIds,
-            mode: 'full'
-          });
-          const fullResponsesMap = groupByChatItemDataId(rows);
-
-          targetHistories.forEach((item) => {
-            if (item.obj !== ChatRoleEnum.AI) return;
-
-            item.responseData = composeChatItemResponseData({
-              rows: fullResponsesMap.get(String(item.dataId)) || []
-            });
-          });
-        }
-      }
+  const loadNodeResponsesMap = async (
+    targetHistories: readonly { obj?: ChatRoleEnum; dataId?: string }[]
+  ): Promise<Map<string, ChatHistoryItemResType[]> | undefined> => {
+    if (shouldReadNodeResponse === 'none' || targetHistories.length === 0) {
+      return undefined;
     }
 
-    return {
-      histories: targetHistories,
-      total,
-      hasMorePrev,
-      hasMoreNext
-    };
+    const chatItemDataIds = targetHistories.flatMap((item) =>
+      item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
+    );
+    if (chatItemDataIds.length === 0) {
+      return undefined;
+    }
+
+    const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
+    const rows = await chatItemResponseRepo.listByChatItemDataIds({
+      sourceType,
+      sourceId,
+      chatId,
+      chatItemDataIds,
+      mode: shouldReadNodeResponse
+    });
+    const grouped = new Map<string, typeof rows>();
+    rows.forEach((row) => {
+      const list = grouped.get(row.chatItemDataId) ?? [];
+      list.push(row);
+      grouped.set(row.chatItemDataId, list);
+    });
+
+    const responsesMap = new Map<string, ChatHistoryItemResType[]>();
+    grouped.forEach((itemRows, dataId) => {
+      responsesMap.set(
+        dataId,
+        shouldReadNodeResponse === 'preview'
+          ? itemRows.flatMap((row) =>
+              row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
+            )
+          : composeChatItemResponseData({ rows: itemRows })
+      );
+    });
+    return responsesMap;
   };
 
   const hasCompleteMessageFields =
     selectableFields.includes('obj') && selectableFields.includes('value');
   if (!hasCompleteMessageFields) {
-    return attachNodeResponses(normalizedHistories);
+    const responsesMap = await loadNodeResponsesMap(normalizedHistories);
+    if (responsesMap) {
+      normalizedHistories.forEach((item) => {
+        if (item.obj !== ChatRoleEnum.AI) return;
+        const attached = responsesMap.get(String(item.dataId));
+        item.responseData = shouldReadNodeResponse === 'full' ? (attached ?? []) : attached;
+      });
+    }
+    return {
+      histories: normalizedHistories,
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
   }
 
-  const projectsFeedbackFields =
-    selectableFields.includes('userGoodFeedback') || selectableFields.includes('userBadFeedback');
-  return projectsFeedbackFields
-    ? attachNodeResponses(
-        normalizedHistories.map((item) =>
-          parseHistoricalCompleteChatItem(item, { allowNullFeedback: true })
-        )
-      )
-    : attachNodeResponses(normalizedHistories.map((item) => parseHistoricalCompleteChatItem(item)));
+  const parsedHistories = normalizedHistories.map(parseHistoricalCompleteChatItem);
+  if (shouldReadNodeResponse === 'none') {
+    return {
+      histories: parsedHistories,
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
+  }
+
+  const responsesMap = await loadNodeResponsesMap(parsedHistories);
+  if (!responsesMap) {
+    return {
+      histories: parsedHistories.map((item): HistoricalChatItemWithResponsesType => {
+        if (item.obj !== ChatRoleEnum.AI) return item;
+        const { responseData: _rawResponseData, ...rest } = item;
+        return rest;
+      }),
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
+  }
+
+  return {
+    histories: parsedHistories.map((item): HistoricalChatItemWithResponsesType => {
+      if (item.obj !== ChatRoleEnum.AI) return item;
+      const { responseData: _rawResponseData, ...rest } = item;
+      const attached = responsesMap.get(String(item.dataId));
+      if (shouldReadNodeResponse === 'full') {
+        return { ...rest, responseData: attached ?? [] };
+      }
+      return attached !== undefined ? { ...rest, responseData: attached } : rest;
+    }),
+    total,
+    hasMorePrev,
+    hasMoreNext
+  };
 }
 
 /**

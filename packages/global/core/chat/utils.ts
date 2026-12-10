@@ -2,9 +2,10 @@ import { type DispatchNodeResponseType } from '../workflow/runtime/type';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { ChatRoleEnum, ChatSourceEnum } from './constants';
 import {
-  type AIChatItemValueItemType,
   type ChatHistoryItemResType,
   type ChatItemMiniType,
+  type HistoricalAIChatItemValueItemType,
+  type HistoricalChatItemType,
   type UserChatItemValueItemType
 } from './type';
 import { sliceStrStartEnd } from '../../common/string/tools';
@@ -19,13 +20,19 @@ import { getUserChatSelect } from './input/utils';
  * 比较函数必须同时看 a、b：只看 a 时两条 system 消息互相都「更小」，排序结果依赖引擎实现，
  * 多条 system 会被倒序。按「是否 system」比较后依赖 sort 的稳定性，各组内部保持原顺序。
  */
-export const concatHistories = (histories1: ChatItemMiniType[], histories2: ChatItemMiniType[]) => {
-  const newHistories = [...histories1, ...histories2];
-  const rolePriority = (item: ChatItemMiniType) => (item.obj === ChatRoleEnum.System ? 0 : 1);
+export const concatHistories = <
+  T1 extends HistoricalChatItemType,
+  T2 extends HistoricalChatItemType = T1
+>(
+  histories1: readonly T1[],
+  histories2: readonly T2[]
+): (T1 | T2)[] => {
+  const newHistories: (T1 | T2)[] = [...histories1, ...histories2];
+  const rolePriority = (item: HistoricalChatItemType) => (item.obj === ChatRoleEnum.System ? 0 : 1);
   return newHistories.sort((a, b) => rolePriority(a) - rolePriority(b));
 };
 
-export const hasContextCheckpoint = (history: ChatItemMiniType) =>
+export const hasContextCheckpoint = (history: HistoricalChatItemType) =>
   history.obj === ChatRoleEnum.AI &&
   history.value.some((value) => !value.displayOnly && Boolean(value.contextCheckpoint));
 
@@ -292,7 +299,7 @@ export const stripModerationRecordsFromNodeResponses = (
 };
 
 // Remove dataset cite in ai response
-export const removeAIResponseCite = <T extends AIChatItemValueItemType[] | string>(
+export const removeAIResponseCite = <T extends HistoricalAIChatItemValueItemType[] | string>(
   value: T,
   retainCite: boolean
 ): T => {
@@ -302,7 +309,7 @@ export const removeAIResponseCite = <T extends AIChatItemValueItemType[] | strin
     return removeDatasetCiteText(value, false) as T;
   }
 
-  return value.map<AIChatItemValueItemType>((item) => ({
+  return value.map<HistoricalAIChatItemValueItemType>((item) => ({
     ...item,
     ...(item.text?.content
       ? {

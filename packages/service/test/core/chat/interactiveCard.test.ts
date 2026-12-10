@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -479,7 +479,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(combinedComplete[1].value[1]).toEqual({});
     expect(() => normalizeCompleteProjectedChatItems({ histories: [projectedRows[1]] })).toThrow();
 
-    // 1. 合法持久化的 null 反馈三态：允许反馈的 getChatItems 读边界保留 null，未投影反馈的完整消费入口安全剥离 null 且不阻断。
+    // 1. 合法持久化的 null 反馈三态：历史完整读边界统一保留 null 与 responseData: null。
     const nullFeedbackRow: ChatItemProjectedDTO = {
       _id: '65ab7007462ada7dbb899909',
       dataId: 'ai-null-feedback',
@@ -490,9 +490,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       userBadFeedback: null
     };
 
-    const persistedNullFeedback = parseHistoricalCompleteChatItem(nullFeedbackRow, {
-      allowNullFeedback: true
-    });
+    const persistedNullFeedback = parseHistoricalCompleteChatItem(nullFeedbackRow);
     if (persistedNullFeedback.obj !== ChatRoleEnum.AI) {
       throw new Error('Expected AI historical item');
     }
@@ -500,14 +498,53 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(persistedNullFeedback.userBadFeedback).toBeNull();
     expect(persistedNullFeedback.responseData).toBeNull();
 
-    const [strippedCompleteNull] = normalizeCompleteProjectedChatItems({
+    const [normalizedNullFeedback] = normalizeCompleteProjectedChatItems({
       histories: [nullFeedbackRow]
     });
-    expect(strippedCompleteNull.obj).toBe(ChatRoleEnum.AI);
-    expect('userGoodFeedback' in strippedCompleteNull).toBe(false);
-    expect('userBadFeedback' in strippedCompleteNull).toBe(false);
+    if (normalizedNullFeedback.obj !== ChatRoleEnum.AI) {
+      throw new Error('Expected AI normalized item');
+    }
+    expect(normalizedNullFeedback.userGoodFeedback).toBeNull();
+    expect(normalizedNullFeedback.userBadFeedback).toBeNull();
+    expect(normalizedNullFeedback.responseData).toBeNull();
 
-    // 2. 兼容数据库存量缺失 url 的 Human.file 与旧版单数 tool / 缺展示字段 tools（1:1 非阻断读取）。
+    // 2. 兼容跨版本未知 Human.file.type（降级为 unknown 并保留文件名与 URL/key），以及缺失 url 的私有附件与稀疏 tool。
+    const unknownFileWithUrlRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899913',
+      dataId: 'human-future-file-url',
+      obj: ChatRoleEnum.Human,
+      value: [
+        {
+          type: 'file',
+          file: {
+            type: 'future_file',
+            name: 'archive.bin',
+            url: 'https://example.com/archive.bin'
+          }
+        }
+      ]
+    };
+    const parsedUnknownWithUrl = parseHistoricalCompleteChatItem(unknownFileWithUrlRow);
+    expect(parsedUnknownWithUrl.value[0]).toEqual({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'archive.bin',
+        url: 'https://example.com/archive.bin'
+      }
+    });
+    const [normalizedUnknownWithUrl] = normalizeCompleteProjectedChatItems({
+      histories: [unknownFileWithUrlRow]
+    });
+    expect(normalizedUnknownWithUrl.value[0]).toEqual({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'archive.bin',
+        url: 'https://example.com/archive.bin'
+      }
+    });
+
     const legacyCompatibleHuman = parseHistoricalCompleteChatItem({
       _id: '65ab7007462ada7dbb899911',
       dataId: 'human-file-no-url',
@@ -515,13 +552,18 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       value: [
         {
           type: 'file',
-          file: { type: 'file', key: 'chat/files/spec.pdf', name: 'spec.pdf' }
+          file: { type: 'future_file', key: 'chat/files/spec.bin', name: 'spec.bin' }
         }
       ]
     });
+    if (legacyCompatibleHuman.obj !== ChatRoleEnum.Human) {
+      throw new Error('Expected Human historical item');
+    }
+    const inferredUrl: string | null | undefined = legacyCompatibleHuman.value[0]?.file?.url;
+    expect(inferredUrl).toBeUndefined();
     expect(legacyCompatibleHuman.value[0]).toEqual({
       type: 'file',
-      file: { type: 'file', key: 'chat/files/spec.pdf', name: 'spec.pdf' }
+      file: { type: ChatFileTypeEnum.unknown, key: 'chat/files/spec.bin', name: 'spec.bin' }
     });
 
     const legacyToolAi = parseHistoricalCompleteChatItem({

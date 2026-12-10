@@ -2,6 +2,7 @@ import type {
   AIChatItemValueItemType,
   ChatItemMiniType,
   ChatItemValueItemType,
+  HistoricalChatItemType,
   RuntimeUserPromptType,
   SystemChatItemValueItemType,
   ToolModuleResponseItemType,
@@ -73,7 +74,7 @@ export const simpleUserContentPart = (content: ChatCompletionContentPart[]) => {
 };
 
 // 获取最后一个压缩检查点的位置。检查点会替代它之前的普通上下文。
-const getLatestCheckpointPosition = (messages: ChatItemMiniType[]) => {
+const getLatestCheckpointPosition = (messages: readonly HistoricalChatItemType[]) => {
   for (let index = messages.length - 1; index >= 0; index--) {
     const item = messages[index];
     if (item.obj !== ChatRoleEnum.AI) continue;
@@ -95,7 +96,7 @@ const getLatestCheckpointPosition = (messages: ChatItemMiniType[]) => {
  * 根据最后一个 contextCheckpoint 重建待请求的历史。
  * checkpoint 前只保留 System 历史，避免压缩后的上下文又叠加旧对话导致重复计入。
  */
-const getCheckpointAwareMessages = (messages: ChatItemMiniType[]) => {
+const getCheckpointAwareMessages = (messages: readonly HistoricalChatItemType[]) => {
   const checkpointPosition = getLatestCheckpointPosition(messages);
   if (!checkpointPosition) return messages;
 
@@ -512,7 +513,7 @@ export const chats2GPTMessages = ({
   reserveReason = true,
   reserveSelect = false
 }: {
-  messages: ChatItemMiniType[];
+  messages: readonly HistoricalChatItemType[];
   reserveId: boolean;
   reserveTool?: boolean;
   reserveReason?: boolean;
@@ -560,13 +561,15 @@ export const chats2GPTMessages = ({
   const isClosedInteractiveCard = (status: ClientInteractiveCard['status']) =>
     status === 'expired' || status === 'cancelled';
 
-  const getLatestInteractiveCard = (item?: ChatItemMiniType): ClientInteractiveCard | undefined => {
+  const getLatestInteractiveCard = (
+    item?: HistoricalChatItemType
+  ): ClientInteractiveCard | undefined => {
     if (item?.obj !== ChatRoleEnum.AI) return;
     return item.value.findLast((value) => !value.displayOnly && value.interactive)?.interactive;
   };
 
   /** 新 Ask 只从扁平直调 ClientInteractiveCard 读取；带 parentToolCallId 属于父工具续跑，不伪造为父模型的 ask_user 调用。 */
-  const getAsk = (item?: ChatItemMiniType) => {
+  const getAsk = (item?: HistoricalChatItemType) => {
     const interactive = getLatestInteractiveCard(item);
     if (!interactive || interactive.parentToolCallId || interactive.type !== 'agentAsk') return;
     const parsed = AgentAskInteractiveSchema.safeParse(interactive);
@@ -574,7 +577,7 @@ export const chats2GPTMessages = ({
   };
   const getAskResponse = (
     ask: NonNullable<ReturnType<typeof getAsk>>,
-    human?: ChatItemMiniType
+    human?: HistoricalChatItemType
   ) => {
     if (human?.obj !== ChatRoleEnum.Human) return 'Waiting for user answer.';
     const select = getUserChatSelect(human.value);
@@ -653,7 +656,7 @@ export const chats2GPTMessages = ({
     };
   };
   /** 只消费实际展示的末次预览调用，避免把同轮语法校验失败的调用也补成已确认。 */
-  const getPreviewToolContext = (item?: ChatItemMiniType) => {
+  const getPreviewToolContext = (item?: HistoricalChatItemType) => {
     if (item?.obj !== ChatRoleEnum.AI) return;
     const interactive = getLatestInteractiveCard(item);
     // 真正子工作流内的预览由父工具恢复，不能伪造为父模型直接调用。
@@ -718,24 +721,25 @@ export const chats2GPTMessages = ({
             };
           }
           if (item.file) {
+            const fileUrl = item.file.url ?? '';
             const type = normalizeChatFileType({
               type: item.file.type,
               filename: item.file.name,
-              url: item.file.url
+              url: fileUrl
             });
             if (type === ChatFileTypeEnum.image) {
               return {
                 type: 'image_url',
                 key: item.file.key || undefined,
                 image_url: {
-                  url: item.file.url
+                  url: fileUrl
                 }
               };
             } else {
               return {
                 type: 'file_url',
                 name: item.file?.name || '',
-                url: item.file.url,
+                url: fileUrl,
                 fileType: type,
                 key: item.file.key || undefined
               };

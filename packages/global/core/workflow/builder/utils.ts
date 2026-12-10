@@ -1,4 +1,7 @@
-import type { AIChatItemValueItemType, UserChatItemType } from '../../chat/type';
+import type {
+  HistoricalAIChatItemValueItemType,
+  HistoricalUserChatItemType
+} from '../../chat/type';
 import { getUserChatSelect } from '../../chat/input/utils';
 import {
   WorkflowBuilderPreviewInteractiveSchema,
@@ -61,7 +64,7 @@ export const getWorkflowBuilderVersionDisplayState = ({
 };
 
 /** 读取 AI 消息末次交互中的预览展示值（直接读取扁平 ClientInteractiveCard），不修改聊天记录。 */
-export const getWorkflowBuilderPreview = (values: readonly AIChatItemValueItemType[]) => {
+export const getWorkflowBuilderPreview = (values: readonly HistoricalAIChatItemValueItemType[]) => {
   const interactive = values.findLast(
     (value) => !value.displayOnly && value.interactive
   )?.interactive;
@@ -79,7 +82,7 @@ export const getWorkflowBuilderPreviewDecision = ({
   userContent
 }: {
   preview: WorkflowBuilderPreviewInteractive;
-  userContent: UserChatItemType;
+  userContent: HistoricalUserChatItemType;
 }): WorkflowBuilderPreviewDecision | undefined => {
   const select = getUserChatSelect(userContent.value);
   if (select) {

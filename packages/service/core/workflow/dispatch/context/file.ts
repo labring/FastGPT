@@ -1,10 +1,17 @@
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type {
-  ChatFileStoreValue,
-  ChatItemMiniType,
-  UserChatItemFileItemType,
-  UserChatItemValueItemType
+import {
+  ChatHistoryItemResSchema,
+  type AIChatItemValueItemType,
+  type ChatFileStoreValue,
+  type ChatItemMiniType,
+  type HistoricalAIChatItemType,
+  type HistoricalChatItemType,
+  type HistoricalToolModuleResponseItemType,
+  type HistoricalUserChatItemFileType,
+  type ToolModuleResponseItemType,
+  type UserChatItemFileItemType,
+  type UserChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
 import path from 'node:path';
 import { getFileMaxSize } from '../../../../common/file/utils';
@@ -112,13 +119,13 @@ export type WorkflowFileRegistrationSource =
   | 'plugin';
 
 export type WorkflowFileRegister = (params: {
-  file: ChatFileStoreValue | UserChatItemFileItemType;
+  file: ChatFileStoreValue | UserChatItemFileItemType | HistoricalUserChatItemFileType;
   source: WorkflowFileRegistrationSource;
 }) => Promise<WorkflowFileRef | undefined>;
 
 type PrepareWorkflowFileContextParams = {
   query: UserChatItemValueItemType[];
-  histories: ChatItemMiniType[];
+  histories: readonly HistoricalChatItemType[];
   scope: WorkflowFileEntryScope;
   maxFileAmount: number;
   maxBytesPerFile?: number;
@@ -324,7 +331,13 @@ const createDerivedWorkflowFileContext = async ({
     register: (params) => {
       // 同一 Child 的额度检查和新增登记串行执行，避免并发输入同时占用最后一个名额。
       const registration = registrationQueue.then(async () => {
-        const existingRef = registry.context.resolveInputFile(params.file);
+        const existingRef = registry.context.resolveInputFile({
+          ...params.file,
+          url:
+            'url' in params.file && typeof params.file.url === 'string'
+              ? params.file.url
+              : undefined
+        });
         if (existingRef) return existingRef;
         if (registry.getFileCount() >= Math.max(parent.limits.maxFileAmount, 0)) return;
 
@@ -459,7 +472,7 @@ export const prepareWorkflowFileContext = async ({
   };
 
   const registerInputFile: WorkflowFileRegister = async ({ file, source }) => {
-    const originalUrl = 'url' in file ? file.url : undefined;
+    const originalUrl = 'url' in file && typeof file.url === 'string' ? file.url : undefined;
     const fileKey =
       'key' in file && typeof file.key === 'string' && file.key ? file.key : undefined;
     const resolvedFile = await (async () => {
@@ -481,7 +494,7 @@ export const prepareWorkflowFileContext = async ({
         };
       }
 
-      const fileUrl = 'url' in file ? file.url : undefined;
+      const fileUrl = 'url' in file && typeof file.url === 'string' ? file.url : undefined;
       if (!isAbsoluteHttpUrl(fileUrl) || !validateFileUrlDomain(fileUrl)) {
         if (source === 'query') {
           throw new UserError('Invalid workflow file URL');
@@ -547,7 +560,7 @@ export const prepareWorkflowFileContext = async ({
   };
 
   const prepareFile = async (
-    file: UserChatItemFileItemType,
+    file: HistoricalUserChatItemFileType,
     source: 'query' | 'history'
   ): Promise<UserChatItemFileItemType | undefined> => {
     const ref = await registerInputFile({ file, source });
@@ -556,7 +569,7 @@ export const prepareWorkflowFileContext = async ({
         ...file,
         name: ref.name,
         type: ref.type,
-        ...('url' in file ? { url: ref.modelUrl } : {})
+        url: ref.modelUrl
       };
   };
 
@@ -626,6 +639,42 @@ export const prepareWorkflowFileContext = async ({
     getSource
   };
 
+  const narrowHistoricalTool = (
+    tool: HistoricalToolModuleResponseItemType
+  ): ToolModuleResponseItemType => ({
+    ...tool,
+    id: tool.id ?? '',
+    toolName: tool.toolName ?? '',
+    toolAvatar: tool.toolAvatar ?? '',
+    params: tool.params ?? '',
+    functionName: tool.functionName ?? ''
+  });
+
+  const narrowHistoricalAIItem = (history: HistoricalAIChatItemType): ChatItemMiniType => {
+    const { userGoodFeedback, userBadFeedback, responseData, value, ...rest } = history;
+    const narrowedResponseData = Array.isArray(responseData)
+      ? responseData.flatMap((entry) => {
+          const parsed = ChatHistoryItemResSchema.safeParse(entry);
+          return parsed.success ? [parsed.data] : [];
+        })
+      : undefined;
+
+    return {
+      ...rest,
+      ...(typeof userGoodFeedback === 'string' ? { userGoodFeedback } : {}),
+      ...(typeof userBadFeedback === 'string' ? { userBadFeedback } : {}),
+      ...(narrowedResponseData !== undefined ? { responseData: narrowedResponseData } : {}),
+      value: value.map((entry): AIChatItemValueItemType => {
+        const { tool, tools, ...restEntry } = entry;
+        return {
+          ...restEntry,
+          ...(tool !== undefined ? { tool: tool ? narrowHistoricalTool(tool) : null } : {}),
+          ...(tools !== undefined ? { tools: tools ? tools.map(narrowHistoricalTool) : null } : {})
+        };
+      })
+    };
+  };
+
   const preparedQuery: UserChatItemValueItemType[] = await Promise.all(
     filterWorkflowQueryFiles({ query, maxFileAmount }).map(async (item) => {
       if (!item.file) return { ...item };
@@ -636,7 +685,10 @@ export const prepareWorkflowFileContext = async ({
     })
   );
   const preparedHistories: ChatItemMiniType[] = await Promise.all(
-    histories.map(async (history) => {
+    histories.map(async (history): Promise<ChatItemMiniType> => {
+      if (history.obj === ChatRoleEnum.AI) {
+        return narrowHistoricalAIItem(history);
+      }
       if (history.obj !== ChatRoleEnum.Human) return { ...history };
       // 历史按文件身份去重后计额度，避免重复 key 或 URL 别名挤掉其它文件；保留文本原始顺序。
       const selectedFiles = selectFileInputs({
@@ -644,30 +696,36 @@ export const prepareWorkflowFileContext = async ({
           item.file ? [{ file: item.file, index }] : []
         ),
         maxFiles: maxFileAmount,
-        getIdentity: ({ file }) =>
-          file.key
-            ? `chat:${file.key}`
-            : (fileContext.getIdentity(file.url) ?? getFileUrlIdentity(file.url))
+        getIdentity: ({ file }) => {
+          if (file.key) return `chat:${file.key}`;
+          const fileUrl = typeof file.url === 'string' ? file.url : '';
+          return fileContext.getIdentity(fileUrl) ?? getFileUrlIdentity(fileUrl);
+        }
       });
       const selectedFileIndexes = new Set(selectedFiles.map(({ index }) => index));
       const selectedValues = history.value.filter(
         (item, index) => !item.file || selectedFileIndexes.has(index)
       );
       const value = await Promise.all(
-        selectedValues.map(async (value) => {
-          if (!value.file) {
-            return { ...value };
+        selectedValues.map(async (entry): Promise<UserChatItemValueItemType | undefined> => {
+          const { text, file, ...restEntry } = entry;
+          const narrowedBase: UserChatItemValueItemType = {
+            ...restEntry,
+            ...(text ? { text } : {})
+          };
+          if (!file) {
+            return narrowedBase;
           }
 
-          const file = await prepareFile(value.file, 'history');
-          return file ? { ...value, file } : undefined;
+          const preparedFile = await prepareFile(file, 'history');
+          return preparedFile ? { ...narrowedBase, file: preparedFile } : undefined;
         })
       );
 
       return {
         ...history,
-        value: value.filter((item): item is NonNullable<typeof item> => item !== undefined)
-      } as ChatItemMiniType;
+        value: value.filter((item): item is UserChatItemValueItemType => item !== undefined)
+      };
     })
   );
 

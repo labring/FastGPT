@@ -11,6 +11,7 @@ import {
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
 import {
+  ChatFileTypeEnum,
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
@@ -23,7 +24,10 @@ import { Types } from '@fastgpt/service/common/mongo';
 import {
   AIChatItemSchema,
   UserChatItemSchema,
-  type ChatItemMiniType
+  type HistoricalAIChatItemType,
+  type HistoricalAIChatItemWithResponsesType,
+  type HistoricalChatItemType,
+  type HistoricalChatItemWithResponsesType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getUserChatSelect } from '@fastgpt/global/core/chat/input/utils';
@@ -41,7 +45,11 @@ describe('getChatItems', () => {
   });
 
   /** 这些断言读取 AI 专有字段，先验证角色，避免依赖已移除类型或隐式 any。 */
-  function requireAIItem(item: ChatItemMiniType) {
+  function requireAIItem(
+    item: HistoricalChatItemWithResponsesType
+  ): HistoricalAIChatItemWithResponsesType;
+  function requireAIItem(item: HistoricalChatItemType): HistoricalAIChatItemType;
+  function requireAIItem(item: HistoricalChatItemType | HistoricalChatItemWithResponsesType) {
     if (item.obj !== ChatRoleEnum.AI) throw new Error('Expected an AI history item');
     return item;
   }
@@ -187,12 +195,13 @@ describe('getChatItems', () => {
       limit: 20,
       field: 'obj value'
     });
-    expect(displayed.histories[1].value[0]).toMatchObject({
+    const displayedAi = requireAIItem(displayed.histories[1]);
+    expect(displayedAi.value[0]).toMatchObject({
       tools: [{ params: '', response: '', hideDetails: true }]
     });
-    expect(displayed.histories[1].value[0].tools?.[0]).not.toHaveProperty('content');
-    expect(displayed.histories[1].value[0].toolResponses?.[0]).not.toHaveProperty('content');
-    expect(displayed.histories[1].value[0]).not.toHaveProperty('inputContext');
+    expect(displayedAi.value[0].tools?.[0]).not.toHaveProperty('content');
+    expect(displayedAi.value[0].toolResponses?.[0]).not.toHaveProperty('content');
+    expect(displayedAi.value[0]).not.toHaveProperty('inputContext');
   });
 
   it('ignores invalid persisted selects in display and recovery without rewriting stored messages', async () => {
@@ -852,6 +861,26 @@ describe('getChatItems', () => {
           sourceType: ChatSourceTypeEnum.app,
           appId,
           chatId: legacyAndDirtyChatId,
+          dataId: 'human-future-file-type',
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              type: 'file',
+              file: {
+                type: 'future_file',
+                name: 'cross-version.bin',
+                url: 'https://example.com/cross-version.bin'
+              }
+            }
+          ]
+        }),
+        insertChatItemDoc({
+          teamId: testUser.teamId,
+          tmbId: testUser.tmbId,
+          userId: testUser.userId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId,
+          chatId: legacyAndDirtyChatId,
           dataId: 'ai-invalid-inner-value',
           obj: ChatRoleEnum.AI,
           value: [{ text: { content: 12 } }, { text: { content: 'Kept valid text' } }]
@@ -870,6 +899,18 @@ describe('getChatItems', () => {
       expect(humanRow?.value[0]).toEqual({
         type: 'file',
         file: { type: 'file', key: 'chat/files/doc.pdf', name: 'doc.pdf' }
+      });
+
+      const unknownFileRow = mixedResult.histories.find(
+        (h) => h.dataId === 'human-future-file-type'
+      );
+      expect(unknownFileRow?.value[0]).toEqual({
+        type: 'file',
+        file: {
+          type: ChatFileTypeEnum.unknown,
+          name: 'cross-version.bin',
+          url: 'https://example.com/cross-version.bin'
+        }
       });
 
       const dirtyAiRow = mixedResult.histories.find((h) => h.dataId === 'ai-invalid-inner-value');

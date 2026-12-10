@@ -3,6 +3,7 @@ import paginationHandler from '@/pages/api/core/chat/record/getPaginationRecords
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
+  ChatFileTypeEnum,
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
@@ -786,5 +787,82 @@ describe('getRecords_v2 skill edit target', () => {
     expect(res.data.list[0].dataId).toBe('ai-null-fb-paginated');
     expect(res.data.list[0].userGoodFeedback).toBeNull();
     expect(res.data.list[0].userBadFeedback).toBeNull();
+  });
+
+  it('preserves cross-version unknown attachment metadata and falls back type to unknown in getRecords_v2 and getPaginationRecords', async () => {
+    const app = await MongoApp.create({
+      name: 'Cross Version File Records App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const fileChatId = getNanoid();
+
+    await Promise.all([
+      MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fileChatId,
+        source: ChatSourceEnum.online,
+        title: 'Unknown File Type Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fileChatId,
+        dataId: 'human-future-file',
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            type: 'file',
+            file: {
+              type: 'future_file',
+              name: 'cross-version.bin',
+              url: 'https://example.com/cross-version.bin'
+            }
+          }
+        ]
+      })
+    ]);
+
+    const v2Res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: fileChatId, pageSize: 10 }
+    });
+    expect(v2Res.code).toBe(200);
+    expect(v2Res.data.list).toHaveLength(1);
+    const v2Item = v2Res.data.list[0];
+    expect(v2Item.obj).toBe(ChatRoleEnum.Human);
+    if (v2Item.obj === ChatRoleEnum.Human) {
+      expect(v2Item.value[0]).toEqual({
+        file: {
+          type: ChatFileTypeEnum.unknown,
+          name: 'cross-version.bin',
+          url: 'https://example.com/cross-version.bin'
+        }
+      });
+    }
+
+    const pageRes = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: fileChatId, offset: 0, pageSize: 10 }
+    });
+    expect(pageRes.code).toBe(200);
+    expect(pageRes.data.list).toHaveLength(1);
+    expect(pageRes.data.list[0].value[0]).toMatchObject({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'cross-version.bin',
+        url: 'https://example.com/cross-version.bin'
+      }
+    });
   });
 });

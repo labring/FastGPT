@@ -1,7 +1,9 @@
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
-import type { PersistedChatItemMini } from './interactiveCard';
+import type {
+  HistoricalChatItemType,
+  UserChatItemFileItemType
+} from '@fastgpt/global/core/chat/type';
 import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
@@ -29,7 +31,7 @@ const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] =>
 };
 
 /** 刷新历史消息中的服务端文件 URL，返回新 histories，不修改传入对象。 */
-export const addPreviewUrlToChatItems = async <T extends PersistedChatItemMini>({
+export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>({
   histories,
   type,
   getPreviewUrl = createChatFilePreviewUrlGetter()
@@ -85,7 +87,7 @@ export const addPreviewUrlToChatItems = async <T extends PersistedChatItemMini>(
     };
   }
 
-  async function addToChatflow<TItem extends PersistedChatItemMini>(item: TItem): Promise<TItem> {
+  async function addToChatflow<TItem extends HistoricalChatItemType>(item: TItem): Promise<TItem> {
     if (item.obj === ChatRoleEnum.AI) {
       return {
         ...item,
@@ -116,7 +118,7 @@ export const addPreviewUrlToChatItems = async <T extends PersistedChatItemMini>(
     } as TItem;
   }
 
-  async function addToWorkflowTool<TItem extends PersistedChatItemMini>(
+  async function addToWorkflowTool<TItem extends HistoricalChatItemType>(
     item: TItem
   ): Promise<TItem> {
     if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {

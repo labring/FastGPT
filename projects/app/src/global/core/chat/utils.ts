@@ -1,7 +1,7 @@
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   ChatHistoryItemResType,
-  ChatItemMiniType,
+  HistoricalChatItemWithResponsesType,
   ToolCiteLinksType,
   ErrorTextItemType
 } from '@fastgpt/global/core/chat/type';
@@ -35,17 +35,7 @@ const isSandboxToolId = (toolId?: string) =>
 const isSandboxChatTool = (tool?: { functionName?: string } | null) =>
   isSandboxToolId(tool?.functionName);
 
-type ChatItemPreviewInput =
-  | Exclude<ChatItemMiniType, { obj: ChatRoleEnum.AI }>
-  | (Omit<
-      Extract<ChatItemMiniType, { obj: ChatRoleEnum.AI }>,
-      'userGoodFeedback' | 'userBadFeedback'
-    > & {
-      userGoodFeedback?: string | null;
-      userBadFeedback?: string | null;
-    });
-
-const hasSandboxToolInChatValue = (historyItem: ChatItemPreviewInput) => {
+const hasSandboxToolInChatValue = (historyItem: HistoricalChatItemWithResponsesType) => {
   if (historyItem.obj !== ChatRoleEnum.AI) return false;
 
   return historyItem.value.some((item) => {
@@ -56,7 +46,7 @@ const hasSandboxToolInChatValue = (historyItem: ChatItemPreviewInput) => {
   });
 };
 
-const withUseAgentSandbox = <T extends ChatItemPreviewInput>(
+const withUseAgentSandbox = <T extends HistoricalChatItemWithResponsesType>(
   historyItem: T,
   useAgentSandbox: boolean
 ): T => {
@@ -118,7 +108,7 @@ export const getPublicChatItemErrorText = (
  * 先按完整响应关系提取并脱敏公开错误摘要，再执行 `filterPublicNodeResponseData` 裁剪节点详情，
  * 返回新记录对象而不修改入参。
  */
-export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemPreviewInput>(
+export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithResponsesType>(
   item: T,
   showCite: boolean
 ): T => {
@@ -142,7 +132,7 @@ export const sanitizeOutLinkChatHistoryItem = <T extends ChatItemPreviewInput>(
   };
 };
 
-export function transformPreviewHistories<T extends ChatItemPreviewInput>(
+export function transformPreviewHistories<T extends HistoricalChatItemWithResponsesType>(
   histories: T[],
   responseDetail: boolean
 ): T[] {
@@ -176,7 +166,9 @@ const extractCitationIdsFromText = (text: string): string[] => {
   return Array.from(new Set(ids));
 };
 
-export function addStatisticalDataToHistoryItem<T extends ChatItemPreviewInput>(historyItem: T): T {
+export function addStatisticalDataToHistoryItem<T extends HistoricalChatItemWithResponsesType>(
+  historyItem: T
+): T {
   if (historyItem.obj !== ChatRoleEnum.AI) return historyItem;
   const useAgentSandbox =
     historyItem.useAgentSandbox === true || hasSandboxToolInChatValue(historyItem);
