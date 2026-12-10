@@ -1198,6 +1198,78 @@ test('middleware resolves section landings, language roots, and historical paths
       `https://${crossHost}/openapi/intro?tab=auth`
     );
 
+    const localeAliasCases = [
+      ['zh-Hans', 'doc.fastgpt.cn'],
+      ['zh-hans', 'doc.fastgpt.cn'],
+      ['zh-sg', 'doc.fastgpt.cn'],
+      ['en-US', 'doc.fastgpt.io'],
+      ['en-us', 'doc.fastgpt.io']
+    ];
+    for (const [alias, targetHost] of localeAliasCases) {
+      const aliasPage = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/openapi/intro?tab=auth`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasPage.status, 301, `${host}/${alias}/openapi/intro must 301`);
+      assert.equal(
+        aliasPage.headers.get('location'),
+        `https://${targetHost}/openapi/intro?tab=auth`
+      );
+
+      const aliasRoot = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/?utm_source=test`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasRoot.status, 301, `${host}/${alias}/ must 301`);
+      assert.equal(
+        aliasRoot.headers.get('location'),
+        `https://${targetHost}/guide/getting-started?utm_source=test`
+      );
+
+      const aliasLegacyDocs = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/docs/introduction`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasLegacyDocs.status, 301, `${host}/${alias}/docs/introduction must 301`);
+      assert.equal(
+        aliasLegacyDocs.headers.get('location'),
+        `https://${targetHost}/guide/getting-started`
+      );
+
+      const aliasMd = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/openapi/intro.md?raw=1`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasMd.status, 301, `${host}/${alias}/openapi/intro.md must 301`);
+      assert.equal(
+        aliasMd.headers.get('location'),
+        `https://${targetHost}/openapi/intro.md?raw=1`
+      );
+
+      const aliasLlms = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/llms-full.txt?v=1`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasLlms.status, 301, `${host}/${alias}/llms-full.txt must 301`);
+      assert.equal(aliasLlms.headers.get('location'), `https://${targetHost}/llms-full.txt?v=1`);
+    }
+
+    const zhHantPass = ownerMiddleware(
+      new NextRequest(`https://${host}/zh-Hant/openapi/intro`, {
+        headers: { host }
+      })
+    );
+    assert.equal(zhHantPass.status, 200, `${host}/zh-Hant/* must not redirect as Simplified Chinese`);
+    assert.equal(
+      zhHantPass.headers.get('x-middleware-rewrite'),
+      `https://${host}/${ownerLocale}/zh-Hant/openapi/intro`
+    );
+
     const rootHit = ownerMiddleware(
       new NextRequest(`https://${host}/?utm_source=home`, { headers: { host } })
     );
