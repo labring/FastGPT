@@ -17,6 +17,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
@@ -33,7 +34,6 @@ import { memberGroupService } from '@fastgpt/service/support/permission/memberGr
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   findOneResourcePermissionDoc,
   insertResourcePermissionDocs
@@ -374,10 +374,12 @@ describe('createTeamDefaultGroup', () => {
       typeof import('@fastgpt/service/support/permission/memberGroup/controllers')
     >('@fastgpt/service/support/permission/memberGroup/controllers');
 
-    const team = await MongoTeam.create({
-      name: 'Cross Version Role Team',
-      ownerId: new Types.ObjectId(),
-      avatar: '/imgs/team.png'
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Cross Version Role Team',
+        ownerId: new Types.ObjectId().toHexString(),
+        avatar: '/imgs/team.png'
+      }
     });
     const teamId = String(team._id);
     const [manager, ordinary] = await injectRepo(TeamMemberRepoToken).createMany({

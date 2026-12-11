@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
-import { TeamCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { CouponTypeEnum } from '@fastgpt/global/support/wallet/sub/coupon/constants';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 export const TeamSubCouponCollectionName = 'team_sub_coupons';
 export const DEFAULT_TEAM_SUB_COUPON_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -49,7 +49,7 @@ const TeamSubCouponMongoSchema = new Schema<TeamSubCouponMongoDoc>(
     },
     redeemedTeamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName
+      ref: DAL_MONGO_COLLECTION_NAMES.teams
     },
     expiredAt: {
       type: Date,

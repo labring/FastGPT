@@ -11,13 +11,13 @@ import { isUserStatusAllowedForAuth } from '@fastgpt/global/support/user/utils';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getTmbInfoByTmbId } from '../../team/controller';
-import { MongoTeam } from '../../team/teamSchema';
 
 /**
  * 根据已解析的认证凭据查询当前调用主体的完整身份、所属团队、权限摘要与限额信息。
@@ -137,7 +137,7 @@ export async function getWhoamiDetail({
 
       const [user, team, tmb] = await Promise.all([
         injectRepo(UserRepoToken).findUsernameById({ id: certificate.userId }),
-        MongoTeam.findOne({ _id: certificate.teamId, deleteTime: null }, 'name').lean(),
+        injectRepo(TeamRepoToken).findActiveNameById({ id: certificate.teamId }),
         injectRepo(TeamMemberRepoToken).findRoleByIdAndTeam({
           id: String(certificate.tmbId),
           teamId: String(certificate.teamId)

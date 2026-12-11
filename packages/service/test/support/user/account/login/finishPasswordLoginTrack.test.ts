@@ -14,9 +14,9 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { resolveCRMVisitorId } from '@fastgpt/service/support/marketing/attribution';
 import { getUserDetail } from '@fastgpt/service/support/user/controller';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   finishPasswordLogin,
   getPasswordLoginUser
@@ -72,9 +72,11 @@ describe('finishPasswordLogin track uid persistence', () => {
         status: UserStatusEnum.active
       }
     });
-    const createdTeam = await MongoTeam.create({
-      name: 'Track Login Team',
-      ownerId: createdUser._id
+    const createdTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Track Login Team',
+        ownerId: createdUser._id
+      }
     });
     const createdTmb = await injectRepo(TeamMemberRepoToken).create({
       data: {

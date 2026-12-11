@@ -5,11 +5,11 @@ import {
 } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { AccountCancellationCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getActiveAccountCancellationByUserId } from './read';
 import { withTeamLock, withUserLock } from '../../lock';
-import { MongoTeam } from '../../team/teamSchema';
 
 const accountCancellationCache = new AccountCancellationCache({
   logger: getLogger(LogCategories.INFRA.REDIS)
@@ -24,10 +24,10 @@ export type AccountCancellationCacheTargets = {
 export const getAccountCancellationCacheTargets = async (
   userId: string
 ): Promise<AccountCancellationCacheTargets> => {
-  const teams = await MongoTeam.find({ ownerId: userId }, { _id: 1 }).lean();
+  const teamIds = await injectRepo(TeamRepoToken).listIdsByOwner({ ownerId: userId });
 
   return {
-    teamIds: teams.map((team) => String(team._id)),
+    teamIds,
     userIds: [String(userId)]
   };
 };

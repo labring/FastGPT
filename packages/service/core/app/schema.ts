@@ -1,11 +1,9 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { defineIndex, Schema, getMongoModel } from '../../common/mongo';
 import type { AppMongoSchemaType } from '@fastgpt/global/core/app/type';
-import {
-  TeamCollectionName,
-  TeamMemberCollectionName
-} from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 
+const TeamCollectionName = 'teams';
 export const AppCollectionName = 'apps';
 
 export const chatConfigType = {

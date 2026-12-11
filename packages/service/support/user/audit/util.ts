@@ -11,11 +11,10 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { readFromSecondary } from '../../../common/mongo/utils';
-import { MongoTeam } from '../team/teamSchema';
 import type {
   AdminAuditEventEnum,
   AuditEventEnum,
@@ -108,7 +107,7 @@ export function getI18nInformLevel(level: string): string {
   return i18nT('common:UnKnow');
 }
 
-/** 解析管理员持久化操作者成员 ID：按团队真实所有者（MongoTeam.ownerId）查出自有团队成员锚点，避免切换至客户团队后随客户团队删除而失效。 */
+/** 解析管理员持久化操作者成员 ID：按团队真实所有者（ownerId）查出自有团队成员锚点，避免切换至客户团队后随客户团队删除而失效。 */
 export const resolvePersistentAdminAuditTmbId = async ({
   userId,
   fallbackTmbId
@@ -116,21 +115,17 @@ export const resolvePersistentAdminAuditTmbId = async ({
   userId: string;
   fallbackTmbId: string;
 }): Promise<string> => {
-  const ownedTeam = await MongoTeam.findOne(
-    {
+  const ownedTeamId = await injectRepo(TeamRepoToken)
+    .findOldestActiveIdByOwner({
       ownerId: userId,
-      $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }]
-    },
-    '_id',
-    readFromSecondary
-  )
-    .sort({ _id: 1 })
-    .lean()
+      sortBy: '_id',
+      useReadReplica: true
+    })
     .catch(() => null);
-  if (ownedTeam?._id) {
+  if (ownedTeamId) {
     const ownMemberId = await injectRepo(TeamMemberRepoToken)
       .findIdByTeamAndUser({
-        teamId: String(ownedTeam._id),
+        teamId: ownedTeamId,
         userId: String(userId),
         useReadReplica: true
       })

@@ -14,12 +14,12 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
 import { getFakeUsers } from '@test/datas/users';
 
@@ -189,7 +189,9 @@ describe('getWhoamiDetail', () => {
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
     // 即使该用户在另一个团队仍是 active，会话绑定团队的成员离职后也不能静默回退到其他团队。
-    const otherTeam = await MongoTeam.create({ name: 'Other Team', ownerId: member.userId });
+    const otherTeam = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Other Team', ownerId: member.userId }
+    });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     await teamMemberRepo.create({
       data: {

@@ -2,7 +2,7 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as loginApi from '@/pages/api/support/user/account/session/loginByPassword';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -68,9 +68,11 @@ describe('loginByPassword API', () => {
       }
     });
 
-    testTeam = await MongoTeam.create({
-      name: 'Test Team',
-      ownerId: testUser._id
+    testTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team',
+        ownerId: testUser._id
+      }
     });
 
     await initTeamFreePlan({
@@ -256,9 +258,11 @@ describe('loginByPassword API', () => {
           status: UserStatusEnum.active
         }
       });
-      const legacyTeam = await MongoTeam.create({
-        name: `Team ${username}`,
-        ownerId: legacyUser._id
+      const legacyTeam = await injectRepo(TeamRepoToken).create({
+        data: {
+          name: `Team ${username}`,
+          ownerId: legacyUser._id
+        }
       });
       await initTeamFreePlan({
         teamId: String(legacyTeam._id)
@@ -314,9 +318,11 @@ describe('loginByPassword API', () => {
         status: UserStatusEnum.active
       }
     });
-    const legacyTeam = await MongoTeam.create({
-      name: `Team ${username}`,
-      ownerId: legacyUser._id
+    const legacyTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: `Team ${username}`,
+        ownerId: legacyUser._id
+      }
     });
     await initTeamFreePlan({
       teamId: String(legacyTeam._id)
@@ -403,7 +409,11 @@ describe('loginByPassword API', () => {
     expect(res.code).toBe(200);
     expect(res.data.user.team.teamName).toBe('orphan-use Team');
     expect(res.data.user.team.role).toBe('owner');
-    await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(1);
+    await expect(
+      connectionMongo.connection
+        .collection('teams')
+        .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+    ).resolves.toBe(1);
     await expect(
       injectRepo(TeamMemberRepoToken).countByUserAndStatuses({
         userId: String(loginUser._id),
@@ -480,11 +490,19 @@ describe('loginByPassword API', () => {
 
           expect(secondLogin.code).not.toBe(200);
           // 验证材料消费前事务尚未提交，其他请求不应看到兜底创建的团队。
-          await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
+          await expect(
+            connectionMongo.connection
+              .collection('teams')
+              .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+          ).resolves.toBe(0);
 
           releaseFirstConsume();
           await expect(firstLogin).resolves.toMatchObject({ code: 200 });
-          await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(1);
+          await expect(
+            connectionMongo.connection
+              .collection('teams')
+              .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+          ).resolves.toBe(1);
         } finally {
           releaseFirstConsume();
         }
@@ -525,7 +543,11 @@ describe('loginByPassword API', () => {
 
         expect(res.code).toBe(500);
         expect(res.error).toBe(consumeError);
-        await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
+        await expect(
+          connectionMongo.connection
+            .collection('teams')
+            .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+        ).resolves.toBe(0);
         await expect(
           connectionMongo.connection
             .collection(TeamMemberCollectionName)
@@ -580,7 +602,11 @@ describe('loginByPassword API', () => {
     });
 
     expect(res.code).toBe(500);
-    await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
+    await expect(
+      connectionMongo.connection
+        .collection('teams')
+        .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+    ).resolves.toBe(0);
   });
 
   it('should keep single-team login failure when the user has no usable team', async () => {
@@ -604,7 +630,11 @@ describe('loginByPassword API', () => {
     });
 
     expect(res.code).toBe(500);
-    await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
+    await expect(
+      connectionMongo.connection
+        .collection('teams')
+        .countDocuments({ ownerId: new Types.ObjectId(loginUser._id) })
+    ).resolves.toBe(0);
   });
 
   it('should reject a finalizing user before profile updates and session creation', async () => {
@@ -721,9 +751,11 @@ describe('loginByPassword API', () => {
       }
     });
 
-    const rootTeam = await MongoTeam.create({
-      name: 'Root Team',
-      ownerId: rootUser._id
+    const rootTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Root Team',
+        ownerId: rootUser._id
+      }
     });
 
     await initTeamFreePlan({
