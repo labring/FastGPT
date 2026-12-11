@@ -464,8 +464,10 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
     const typesTs = emitTypeScriptTypesFile(ir);
     const resourcesTs = emitTypeScriptResourcesFile(ir);
     expect(typesTs).toContain('legacyScore?: number;');
+    expect(typesTs).not.toContain('updateTime?: string;');
     expect(resourcesTs).toContain('legacyScalarArrayFields');
     expect(resourcesTs).toContain('"legacyField": "legacyScore"');
+    expect(resourcesTs).toContain('"defaultEmptyStringFields"');
   });
 
   it('keeps committed SDK IR and generated TypeScript/Python/Go/Java sources 100% drift-free', async () => {

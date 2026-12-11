@@ -52,9 +52,22 @@ const normalizeLegacyScalarArrayFields = (
   const walk = (node: unknown, rule: LegacyScalarArrayFieldPath, depth: number): void => {
     if (node === null || node === undefined) return;
     if (depth === rule.parentPath.length) {
-      if (isRecord(node) && typeof node[rule.field] === 'number') {
-        node[rule.legacyField] = node[rule.field];
-        node[rule.field] = [];
+      if (isRecord(node)) {
+        if (typeof node[rule.field] === 'number') {
+          node[rule.legacyField] = node[rule.field];
+          node[rule.field] = [];
+        }
+        if (rule.defaultEmptyStringFields) {
+          for (const def of rule.defaultEmptyStringFields) {
+            if (
+              def.whenPresent in node &&
+              node[def.whenPresent] !== undefined &&
+              (node[def.field] === undefined || node[def.field] === null)
+            ) {
+              node[def.field] = '';
+            }
+          }
+        }
       }
       return;
     }

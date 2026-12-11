@@ -408,12 +408,24 @@ const CHAT_RECORDS_GET_RESPONSE_DATA_SPEC: OperationSpec = {
     {
       parentPath: ['*', 'quoteList', '*'],
       field: 'score',
-      legacyField: 'legacyScore'
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
     },
     {
       parentPath: ['*', 'retrievalResults', '*'],
       field: 'score',
-      legacyField: 'legacyScore'
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
     }
   ]
 };
@@ -470,17 +482,35 @@ const CHAT_RECORDS_LIST_BY_ANCHOR_SPEC: OperationSpec = {
     {
       parentPath: ['list', '*', 'totalQuoteList', '*'],
       field: 'score',
-      legacyField: 'legacyScore'
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
     },
     {
       parentPath: ['list', '*', 'responseData', '*', 'quoteList', '*'],
       field: 'score',
-      legacyField: 'legacyScore'
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
     },
     {
       parentPath: ['list', '*', 'responseData', '*', 'retrievalResults', '*'],
       field: 'score',
-      legacyField: 'legacyScore'
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
     }
   ]
 };

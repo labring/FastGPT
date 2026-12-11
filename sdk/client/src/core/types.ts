@@ -145,6 +145,8 @@ export type LegacyScalarArrayFieldPath = {
   field: string;
   /** 历史标量数值写入的目标字段名（例如 `legacyScore`） */
   legacyField: string;
+  /** 当对象存在指定区分字段且目标字符串字段缺失/为空时，补齐为空字符串以兼容 v0.1.0 非空字符串契约 */
+  defaultEmptyStringFields?: Array<{ field: string; whenPresent: string }>;
 };
 
 export type OperationSpec = {

@@ -373,14 +373,26 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
     const quotes = resData[0]?.quoteList ?? [];
     expect(quotes).toHaveLength(4);
 
-    // v0.1.0 消费者兼容回归：按 'q' in quote 收窄后可直接调用 quote.score.map(...)
+    // v0.1.0 消费者兼容回归：按 'q' in quote 收窄后可直接调用 quote.score.map(...) 与 quote.updateTime.slice(0, 10)
     const v010MappedScores = quotes.map((quote) => {
       if ('q' in quote) {
-        return quote.score.map((item) => item.value);
+        return {
+          date: quote.updateTime.slice(0, 10),
+          values: quote.score.map((item) => item.value)
+        };
       }
-      return quote.score.map((item) => item.value);
+      return {
+        date: null,
+        values: quote.score.map((item) => item.value)
+      };
     });
-    expect(v010MappedScores).toEqual([[], [], [], [0.91]]);
+    expect(v010MappedScores).toEqual([
+      { date: '', values: [] },
+      { date: '', values: [] },
+      { date: null, values: [] },
+      { date: '2026-01-01', values: [0.91] }
+    ]);
+    expect('updateTime' in quotes[2]!).toBe(false);
 
     expect(quotes[0]?.legacyScore).toBe(0.75);
     expect(quotes[1]?.legacyScore).toBe(0);
@@ -388,21 +400,37 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
     expect(quotes[3]?.legacyScore).toBeUndefined();
     expect(resData[0]?.retrievalResults?.[0]?.score).toEqual([]);
     expect(resData[0]?.retrievalResults?.[0]?.legacyScore).toBe(0.63);
+    expect(
+      resData[0]?.retrievalResults?.[0] && 'q' in resData[0].retrievalResults[0]
+        ? resData[0].retrievalResults[0].updateTime
+        : undefined
+    ).toBe('');
 
     const anchorRes = await client.chat.records.listByAnchor({ chatId: 'c1' });
     const aiItem = anchorRes.list[0];
     const anchorQuotes = aiItem?.obj === 'AI' ? (aiItem.totalQuoteList ?? []) : [];
+    const anchorV010 = anchorQuotes.map((quote) =>
+      'q' in quote
+        ? { date: quote.updateTime.slice(0, 10), values: quote.score.map((item) => item.value) }
+        : { date: null, values: quote.score.map((item) => item.value) }
+    );
+    expect(anchorV010).toEqual([
+      { date: '', values: [] },
+      { date: null, values: [0.95] }
+    ]);
     const anchorQuote0 = anchorQuotes[0];
     expect(anchorQuote0 && 'q' in anchorQuote0 ? anchorQuote0.q : undefined).toBe('锚点历史正文');
-    expect(anchorQuote0?.score.map((item) => item.value)).toEqual([]);
     expect(anchorQuote0?.legacyScore).toBe(0.75);
-    expect(anchorQuotes[1]?.score.map((item) => item.value)).toEqual([0.95]);
     expect(anchorQuotes[1]?.legacyScore).toBeUndefined();
 
-    const anchorNodeQuote =
-      aiItem?.obj === 'AI' ? aiItem.responseData?.[0]?.quoteList?.[0] : undefined;
+    const anchorNodeQuotes =
+      aiItem?.obj === 'AI' ? (aiItem.responseData?.[0]?.quoteList ?? []) : [];
+    const anchorNodeQuote = anchorNodeQuotes[0];
     expect(anchorNodeQuote?.score).toEqual([]);
     expect(anchorNodeQuote?.legacyScore).toBe(0);
+    expect(
+      anchorNodeQuote && 'q' in anchorNodeQuote ? anchorNodeQuote.updateTime.slice(0, 10) : null
+    ).toBe('');
 
     const _searchScoreTypeCheck = (item: DatasetsSearchRes['list'][number]) => {
       const values: number[] = item.score.map((entry) => entry.value);

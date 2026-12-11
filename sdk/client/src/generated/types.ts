@@ -4330,8 +4330,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
-        /** 更新时间 */
-        updateTime?: string;
+        /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+        updateTime: string;
         /** 来源名称 */
         sourceName: string;
         /** 来源 ID */
@@ -4456,8 +4456,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
-        /** 更新时间 */
-        updateTime?: string;
+        /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+        updateTime: string;
         /** 来源名称 */
         sourceName: string;
         /** 来源 ID */
@@ -4839,8 +4839,8 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
-              updateTime?: string;
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+              updateTime: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */
@@ -4956,8 +4956,8 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
-              updateTime?: string;
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+              updateTime: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */
@@ -5640,8 +5640,8 @@ export type ChatRecordsListByAnchorRes = {
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
-                /** 更新时间 */
-                updateTime?: string;
+                /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+                updateTime: string;
                 /** 来源名称 */
                 sourceName: string;
                 /** 来源 ID */
@@ -5766,8 +5766,8 @@ export type ChatRecordsListByAnchorRes = {
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
-                /** 更新时间 */
-                updateTime?: string;
+                /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+                updateTime: string;
                 /** 来源名称 */
                 sourceName: string;
                 /** 来源 ID */
@@ -6018,8 +6018,8 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
-              updateTime?: string;
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
+              updateTime: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */

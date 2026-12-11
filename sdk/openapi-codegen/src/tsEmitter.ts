@@ -131,6 +131,25 @@ export const renderTsType = ({
   }
 };
 
+const isLegacyFullQuoteCompatObject = (properties: IrProperty[]): boolean => {
+  const hasLegacyUnion = properties.some(
+    (p) => splitArrayAndLegacyNumberUnion(p.schema) !== undefined
+  );
+  if (!hasLegacyUnion) return false;
+  const hasRequiredQ = properties.some(
+    (p) =>
+      p.name === 'q' && p.required && p.schema.kind === 'primitive' && p.schema.type === 'string'
+  );
+  const hasOptionalUpdateTime = properties.some(
+    (p) =>
+      p.name === 'updateTime' &&
+      !p.required &&
+      p.schema.kind === 'primitive' &&
+      p.schema.type === 'string'
+  );
+  return hasRequiredQ && hasOptionalUpdateTime;
+};
+
 const renderTsObjectLiteral = ({
   properties,
   additionalProperties,
@@ -166,6 +185,8 @@ const renderTsObjectLiteral = ({
   const lines: string[] = ['{'];
 
   const existingPropNames = new Set(properties.map((p) => p.name));
+  const preserveLegacyUpdateTime =
+    direction === 'output' && isLegacyFullQuoteCompatObject(properties);
 
   for (const prop of properties) {
     const legacyUnion =
@@ -173,9 +194,14 @@ const renderTsObjectLiteral = ({
     const legacyFieldName = `legacy${capitalize(prop.name)}`;
     const preserveLegacyArray =
       legacyUnion !== undefined && !existingPropNames.has(legacyFieldName);
+    const forceRequiredString = preserveLegacyUpdateTime && prop.name === 'updateTime';
 
     const doc = formatJsDoc({
-      lines: [prop.description],
+      lines: [
+        forceRequiredString
+          ? `${prop.description ?? '更新时间'}（历史记录缺失时在 SDK 响应边界归一化为空字符串）`
+          : prop.description
+      ],
       deprecated: prop.deprecated === true,
       indent: nextIndent
     });
@@ -188,7 +214,7 @@ const renderTsObjectLiteral = ({
       isOctetStreamInput: isOctetStreamInput && prop.name === 'file',
       indent: nextIndent
     });
-    const optMark = prop.required ? '' : '?';
+    const optMark = prop.required || forceRequiredString ? '' : '?';
     lines.push(`${nextIndent}${formatPropertyKey(prop.name)}${optMark}: ${propType};`);
 
     if (preserveLegacyArray) {
@@ -309,6 +335,7 @@ type LegacyScalarArrayFieldPath = {
   parentPath: string[];
   field: string;
   legacyField: string;
+  defaultEmptyStringFields?: Array<{ field: string; whenPresent: string }>;
 };
 
 /**
@@ -318,8 +345,7 @@ const collectLegacyScalarArrayFields = (
   schema: IrSchema | undefined
 ): LegacyScalarArrayFieldPath[] => {
   if (schema === undefined) return [];
-  const results: LegacyScalarArrayFieldPath[] = [];
-  const seen = new Set<string>();
+  const ruleMap = new Map<string, LegacyScalarArrayFieldPath>();
 
   const visit = (node: IrSchema, parentPath: string[]): void => {
     switch (node.kind) {
@@ -341,14 +367,30 @@ const collectLegacyScalarArrayFields = (
         return;
       case 'object': {
         const propNames = new Set(node.properties.map((p) => p.name));
+        const hasLegacyUpdateTime = isLegacyFullQuoteCompatObject(node.properties);
         for (const prop of node.properties) {
           const legacyUnion = splitArrayAndLegacyNumberUnion(prop.schema);
           const legacyField = `legacy${capitalize(prop.name)}`;
           if (legacyUnion !== undefined && !propNames.has(legacyField)) {
             const key = `${parentPath.join('.')}|${prop.name}|${legacyField}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              results.push({ parentPath, field: prop.name, legacyField });
+            const existing = ruleMap.get(key);
+            if (existing === undefined) {
+              ruleMap.set(key, {
+                parentPath,
+                field: prop.name,
+                legacyField,
+                ...(hasLegacyUpdateTime
+                  ? { defaultEmptyStringFields: [{ field: 'updateTime', whenPresent: 'q' }] }
+                  : {})
+              });
+            } else if (hasLegacyUpdateTime) {
+              const defs = existing.defaultEmptyStringFields ?? [];
+              if (!defs.some((d) => d.field === 'updateTime' && d.whenPresent === 'q')) {
+                existing.defaultEmptyStringFields = [
+                  ...defs,
+                  { field: 'updateTime', whenPresent: 'q' }
+                ];
+              }
             }
             visit(legacyUnion.arraySchema, [...parentPath, prop.name]);
           } else {
@@ -366,7 +408,7 @@ const collectLegacyScalarArrayFields = (
   };
 
   visit(schema, []);
-  return results;
+  return [...ruleMap.values()];
 };
 
 /**
