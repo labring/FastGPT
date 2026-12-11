@@ -8,10 +8,12 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MyModelItemSchema, type MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
+import configModelZhCN from '@fastgpt/web/i18n/zh-CN/config_model.json';
 import { getModelTestDefaults } from '@test/modelCache';
 import PersonalModelReplaceModal from '@/pageComponents/model/PersonalModelReplaceModal';
 import type {
   GetModelIssuesResponse,
+  ModelIssueCategory,
   ModelIssueResourceItem
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { getModelIssues, postReplacePersonalModelReferences } from '@/web/core/ai/model/api';
@@ -77,8 +79,11 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
 }));
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { count?: number }) =>
-      key === 'config_model:personal_related_app_count' ? `${key} ${options?.count}` : key
+    t: (key: string, options?: { count?: number }) => {
+      if (key === 'config_model:replace_modal_title') return configModelZhCN.replace_modal_title;
+      if (key === 'config_model:personal_related_app_count') return `${key} ${options?.count}`;
+      return key;
+    }
   })
 }));
 let dom: JSDOM;
@@ -132,7 +137,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const renderModal = () =>
+const renderModal = (category: ModelIssueCategory = 'dataset', onClose: () => void = vi.fn()) =>
   act(async () =>
     root.render(
       React.createElement(
@@ -142,9 +147,9 @@ const renderModal = () =>
           QueryClientProvider,
           { client },
           React.createElement(PersonalModelReplaceModal, {
-            category: 'dataset',
+            category,
             teamId: 'team',
-            onClose: vi.fn(),
+            onClose,
             onReplaced: vi.fn()
           })
         )
@@ -216,7 +221,8 @@ it('opens related apps only for an owned dataset with a positive count', async (
       ...Array.from({ length: 19 }, (_, index) => ({
         ...app,
         _id: (index + 1).toString(16).padStart(24, '0'),
-        name: `Related app ${index + 1}`
+        name: `Related app ${index + 1}`,
+        publishedVersionName: 'config_model:replace_modal_title'
       }))
     ]
   });
@@ -264,6 +270,7 @@ it('opens related apps only for an owned dataset with a positive count', async (
   expect(cells).toHaveLength(3);
   expect(cells?.[0]?.querySelector('p')?.textContent).toBe('Support assistant');
   expect(cells?.[1]?.textContent).toBe('Production v3');
+  expect(table?.tBodies[0]?.rows[1]?.cells[1]?.textContent).toBe('模型替换');
   const view = table?.querySelector('a');
   expect(view?.textContent).toBe('config_model:personal_view');
   expect(view?.getAttribute('href')).toBe(`/app/detail?appId=${appId}&version=published`);
@@ -287,6 +294,57 @@ const issuePage = ({
 
 const submitLabel = 'config_model:replace_action';
 const selectLabel = 'Select target';
+
+it('translates the version subtitle after publishing a partial app replacement', async () => {
+  const replaced = {
+    modelId: 'replaced-model',
+    name: 'Replaced model',
+    status: 'disabled',
+    type: ModelTypeEnum.llm
+  } as const;
+  const remaining = { ...replaced, modelId: 'remaining-model', name: 'Remaining model' };
+  const app: ModelIssueResourceItem = {
+    id: firstId,
+    name: 'Support assistant',
+    type: AppTypeEnum.workflow,
+    publishedVersionName: 'Production v3',
+    issues: [replaced, remaining]
+  };
+  const firstPage: GetModelIssuesResponse = {
+    total: 1,
+    resources: [app],
+    models: [],
+    embeddingDatasetCount: 0
+  };
+  vi.mocked(getModelIssues)
+    .mockResolvedValueOnce(firstPage)
+    .mockResolvedValue({
+      ...firstPage,
+      resources: [
+        { ...app, publishedVersionName: 'config_model:replace_modal_title', issues: [remaining] }
+      ]
+    });
+  vi.mocked(postReplacePersonalModelReferences).mockResolvedValue({ completed: true });
+  const onClose = vi.fn();
+
+  await renderModal('agent', onClose);
+  const appRow = () =>
+    Array.from(dom.window.document.querySelectorAll('section p'), (p) => p.textContent);
+  await waitForModal(() => expect(appRow()).toContain('Production v3'));
+  await click(getButton(selectLabel));
+  await click(getButton('config_model:personal_publish'));
+
+  await waitForModal(() => {
+    expect(appRow()).toContain('Remaining model');
+    expect(appRow()).not.toContain('Replaced model');
+    expect(appRow()).toContain('模型替换');
+  });
+  expect(postReplacePersonalModelReferences).toHaveBeenCalledExactlyOnceWith({
+    resourceType: 'app',
+    items: [{ appId: firstId, replacements: [{ from: replaced.modelId, to: 'replacement' }] }]
+  });
+  expect(onClose).not.toHaveBeenCalled();
+});
 
 it('shows migrated deleted sources as disabled and offers retiring targets only for unusable sources', async () => {
   vi.mocked(getModelIssues).mockResolvedValue(

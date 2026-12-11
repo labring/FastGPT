@@ -362,6 +362,7 @@ const ModelIssueResource = ({
 }) => {
   const { t } = useSafeTranslation();
   const isDataset = category === 'dataset';
+  const publishedVersionName = t(resource.publishedVersionName);
   const relatedAppsText =
     relatedCount === undefined
       ? undefined
@@ -412,10 +413,10 @@ const ModelIssueResource = ({
               {resource.name}
             </Text>
           </MyTooltip>
-          {!isDataset && resource.publishedVersionName && (
-            <MyTooltip label={resource.publishedVersionName} showOnlyWhenOverflow>
+          {!isDataset && publishedVersionName && (
+            <MyTooltip label={publishedVersionName} showOnlyWhenOverflow>
               <Text isTruncated minW={0} maxW={'50%'} fontSize={'sm'} color={'myGray.500'}>
-                {resource.publishedVersionName}
+                {publishedVersionName}
               </Text>
             </MyTooltip>
           )}
