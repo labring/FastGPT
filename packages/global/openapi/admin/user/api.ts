@@ -8,6 +8,7 @@ import {
   UserStatusReadSchema,
   UserStatusWriteSchema
 } from '../../../support/user/type';
+import { PASSWORD_AVAILABILITY_REASONS } from '../../../support/user/account/password/type';
 import { TeamMemberNameSchema } from '../../../support/user/team/memberName';
 import { TeamTmbItemSchema } from '../../../support/user/team/type';
 
@@ -44,9 +45,10 @@ export const UserItemSchema = z.object({
   isSsoUser: z
     .boolean()
     .meta({ description: '是否为 SSO 用户（SSO 关闭密码时用于禁用密码相关操作）' }),
-  passwordAvailability: optionalFallbackEnum(['available', 'sso', 'wecom']).meta({
+  passwordAvailability: optionalFallbackEnum(PASSWORD_AVAILABILITY_REASONS).meta({
     description:
-      '平台密码可用性（available=允许维护平台密码，sso=受 SSO 禁用密码策略限制，wecom=SaaS 企业微信账号不可用）'
+      '平台密码可用性（available=允许维护平台密码，sso=受 SSO 禁用密码策略限制，wecom=SaaS 企业微信账号不可用）',
+    example: 'available'
   })
 });
 export type UserItemType = z.infer<typeof UserItemSchema>;

@@ -16,7 +16,6 @@ import {
   PASSWORD_CHANGE_SESSION_TTL_SECONDS,
   assertUserPasswordAvailable,
   createPasswordChangeSession,
-  getSsoUserIdSet,
   getUserPasswordAvailability,
   getUsersPasswordPolicyMap,
   isSsoPasswordDisabled,
@@ -367,15 +366,6 @@ describe('SSO password policy', () => {
       await expect(
         getUserPasswordAvailability('tenant-hyphens', { userId: githubUserId })
       ).resolves.toBe(true);
-
-      const ssoIds = await getSsoUserIdSet([
-        { _id: new Types.ObjectId(ssoWecomUserId), username: 'wecom-sso-u1' },
-        { _id: new Types.ObjectId(githubUserId), username: 'tenant-hyphens' },
-        { _id: new Types.ObjectId(unmigratedSsoUserId), username: 'legacy-sso-user' }
-      ]);
-      expect(ssoIds.has(ssoWecomUserId)).toBe(true);
-      expect(ssoIds.has(githubUserId)).toBe(false);
-      expect(ssoIds.has(unmigratedSsoUserId)).toBe(true);
 
       const saasWecomUserId = createEntityId();
       await userAccountRepo.bind({

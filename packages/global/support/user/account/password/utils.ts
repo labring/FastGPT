@@ -1,4 +1,5 @@
 import { resolveAccountKindByUsername } from '../verification/utils';
+import type { PasswordAvailabilityReason } from './type';
 
 /**
  * 「禁止 SSO 用户使用平台密码」策略所需的 SSO 配置切片。
@@ -33,8 +34,6 @@ export const isSsoUsername = (username: string | undefined, sso?: SsoPasswordPol
     username: username ?? '',
     ssoConfigured: sso?.enabled === true
   }) === 'sso';
-
-export type PasswordAvailabilityReason = 'available' | 'wecom' | 'sso';
 
 /**
  * 判断指定账号在当前 SSO 配置下是否允许使用/维护平台密码。

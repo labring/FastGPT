@@ -1588,5 +1588,7 @@
   "ops_sandbox_archive_run_expired": "归档任务状态已过期或中断，已刷新最新实例状态",
   "ops_sandbox_archive_poll_stopped": "归档进度同步多次失败，已停止自动轮询，请稍后手动刷新",
   "order_detail": "订单详情",
-  "yuan": "{{amount}}元"
+  "yuan": "{{amount}}元",
+  "password_unavailable_wecom_tip": "该账号为企业微信账号，不支持设置或修改平台密码。",
+  "password_unavailable_sso_tip": "当前已开启「禁止 SSO 用户使用密码」，该账号属于 SSO 账号，无法设置或修改平台密码。如需恢复，请在「用户设置 - 自定义用户系统配置」中关闭该开关。"
 }

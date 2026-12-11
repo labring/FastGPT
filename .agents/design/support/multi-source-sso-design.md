@@ -145,6 +145,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 | `packages/global/support/user/account/verification/utils.ts` | `resolveAccountKindByUsername` 靠字符串前缀猜 `AccountKind`（`wecom-` 存在 `oauth/sso` 与 `oauth/wecom` 歧义） | 新增基于 `externalAccounts[]` 的纯函数 `resolveAccountVerificationByBindings`：`type: 'sso'` 明确走 `oauth/sso`，`type: 'wecom'` 明确走 `oauth/wecom`；仅在无绑定记录时回退到邮箱/手机号/本地账号判定 |
 | `fastgpt-pro/admin/src/service/support/user/account/password/verification/service.ts` | 解析靠 `user.username`，回调校验 `identity.username === user.username` | 改用单次 `userAccountRepo.listByUserId` 解析密码可用性与核验方式；回调校验返回的 `(type, externalId)` 在绑定表中归属当前 `userId` |
 | `fastgpt-pro/admin/src/service/support/user/account/cancellation/eligibility.ts` 及核验回调 | 同上 | 同上，基于绑定表解析与校验归属 |
+| `fastgpt-pro/admin/src/service/support/wecom/controllers/license.ts` & `wecom/handler/auth.ts` | 直接按 `wecom-${userid}` 查 `MongoUser` 或比对 `username` | 复用 `user_external_accounts`（`type: 'wecom'`）优先查找，无绑定记录时仅对未迁移存量用户回退旧 `username`（防止误命中已绑定 `type: 'sso'` 的 `wecom-*` 用户） |
 
 ---
 

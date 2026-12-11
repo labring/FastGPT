@@ -6,12 +6,7 @@ import {
   isDbUniqueConflictError
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import {
-  collectMongoErrorChain,
-  getMongoBulkWriteErrors,
-  isMongoUniqueConflictOnFields,
-  isNonNullObject
-} from '../../../mongo/errors';
+import { extractCollidingBulkIndices } from '../../../mongo/errors';
 import { buildEqOrInFilter, DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -46,31 +41,6 @@ const compareUserAccounts = (a: UserAccountDTO, b: UserAccountDTO): number => {
   const diff = a.boundAt.getTime() - b.boundAt.getTime();
   if (diff !== 0) return diff;
   return a._id.localeCompare(b._id);
-};
-
-const extractBulkWriteErrorIndices = (error: unknown, chunkLength: number): Set<number> | null => {
-  const indices = new Set<number>();
-  for (const node of collectMongoErrorChain(error)) {
-    const writeErrors = getMongoBulkWriteErrors(node);
-    if (writeErrors === undefined) continue;
-    for (const entry of writeErrors) {
-      if (!isNonNullObject(entry)) continue;
-      const directIndex = 'index' in entry ? Reflect.get(entry, 'index') : undefined;
-      const nestedErr = 'err' in entry ? Reflect.get(entry, 'err') : undefined;
-      const nestedIndex =
-        isNonNullObject(nestedErr) && 'index' in nestedErr
-          ? Reflect.get(nestedErr, 'index')
-          : undefined;
-      const idx = typeof directIndex === 'number' ? directIndex : nestedIndex;
-      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < chunkLength) {
-        indices.add(idx);
-      }
-    }
-    if (indices.size > 0) {
-      return indices;
-    }
-  }
-  return chunkLength === 1 ? new Set([0]) : null;
 };
 
 /** 外部身份绑定仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
@@ -136,21 +106,15 @@ export class MongoUserAccountRepository
       return [];
     }
 
-    const docs: UserAccountDTO[] = [];
-    for (const chunk of this.chunkBatch(uniqueExternalIds)) {
-      const rows = await this.model
-        .find(
-          {
-            type: normalizedType,
-            externalId: buildEqOrInFilter(chunk)
-          },
-          USER_ACCOUNT_PROJECTION,
-          readOpts
-        )
-        .lean();
-      docs.push(...this.parseList(rows));
-    }
-    return docs;
+    return this.findManyByInChunks({
+      values: uniqueExternalIds,
+      buildFilter: (externalIdFilter) => ({
+        type: normalizedType,
+        externalId: externalIdFilter
+      }),
+      projection: USER_ACCOUNT_PROJECTION,
+      readOpts
+    });
   }
 
   async listByUserId({
@@ -212,15 +176,15 @@ export class MongoUserAccountRepository
       }
     }
 
-    const docs: UserAccountDTO[] = [];
-    for (const chunk of this.chunkBatch(userOids)) {
-      const filter: FilterQuery<UserAccountMongoDoc> =
+    const docs = await this.findManyByInChunks({
+      values: userOids,
+      buildFilter: (userIdFilter) =>
         normalizedType !== undefined
-          ? { type: normalizedType, userId: buildEqOrInFilter(chunk) }
-          : { userId: buildEqOrInFilter(chunk) };
-      const rows = await this.model.find(filter, USER_ACCOUNT_PROJECTION, readOpts).lean();
-      docs.push(...this.parseList(rows));
-    }
+          ? { type: normalizedType, userId: userIdFilter }
+          : { userId: userIdFilter },
+      projection: USER_ACCOUNT_PROJECTION,
+      readOpts
+    });
     return docs.sort(compareUserAccounts);
   }
 
@@ -292,7 +256,7 @@ export class MongoUserAccountRepository
         });
       } catch (error) {
         // 活跃事务内发生并发 E11000 时服务端已中止该事务：严禁复用 txOpts 回查，直接转抛可重试的 DbTransactionConflictError。
-        if (isMongoUniqueConflictOnFields({ error, fields: ['type', 'externalId'] })) {
+        if (this.isUniqueConflictOnFields({ error, fields: ['type', 'externalId'] })) {
           throw new DbTransactionConflictError(
             error,
             `${this.tableName} concurrent bind conflict inside transaction`
@@ -329,7 +293,7 @@ export class MongoUserAccountRepository
           .lean();
         return this.parseRow(doc);
       } catch (error) {
-        if (!isMongoUniqueConflictOnFields({ error, fields: ['type', 'externalId'] })) {
+        if (!this.isUniqueConflictOnFields({ error, fields: ['type', 'externalId'] })) {
           throw error;
         }
         const existing = await this.model
@@ -484,7 +448,7 @@ export class MongoUserAccountRepository
             error: rawCause,
             fields: ['type', 'externalId']
           }) ||
-            isMongoUniqueConflictOnFields({ error, fields: ['type', 'externalId'] }))
+            this.isUniqueConflictOnFields({ error, fields: ['type', 'externalId'] }))
         ) {
           throw new DbTransactionConflictError(
             error,
@@ -508,13 +472,13 @@ export class MongoUserAccountRepository
         if (!this.isPureBulkUniqueConflictOnFields({ error, fields: ['type', 'externalId'] })) {
           throw error;
         }
-        const failedIndices = extractBulkWriteErrorIndices(error, chunk.length);
+        const failedIndices = extractCollidingBulkIndices(error, chunk.length);
         if (failedIndices === null) {
           throw error;
         }
 
         // ordered: false 下，所有未进入 writeErrors 的文档已在本批成功落库。
-        boundCount += chunk.length - failedIndices.size;
+        boundCount += chunk.length - failedIndices.length;
 
         for (const failedIndex of failedIndices) {
           const entry = chunk[failedIndex];

@@ -1588,5 +1588,7 @@
   "ops_sandbox_archive_run_expired": "Archive task status expired or was interrupted; latest instance status refreshed",
   "ops_sandbox_archive_poll_stopped": "Failed to sync archive progress repeatedly; auto-refresh stopped. Please refresh manually.",
   "order_detail": "Order details",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "This is a WeCom account and does not support setting or changing a platform password.",
+  "password_unavailable_sso_tip": "Disable password login for SSO users is enabled. This SSO account cannot set or change a platform password. To re-enable it, turn off this setting in User Settings - Custom User System."
 }
