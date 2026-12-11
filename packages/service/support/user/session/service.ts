@@ -1,6 +1,6 @@
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { isUserStatusAllowedForAuth } from '@fastgpt/global/support/user/utils';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -55,7 +55,7 @@ export const findActiveSessionAccount = async ({
 
   if (
     !user ||
-    user.status === UserStatusEnum.forbidden ||
+    !isUserStatusAllowedForAuth(user.status) ||
     !member ||
     !team ||
     (isRoot && user.username !== 'root')

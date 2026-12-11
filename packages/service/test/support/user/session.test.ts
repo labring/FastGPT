@@ -4,7 +4,9 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { parseSessionDeviceInfo } from '@fastgpt/service/support/user/session/device';
+import { getFakeUsers } from '@test/datas/users';
 
 // 重新加载模块时保留完整测试快照；会话限制只由配置值驱动。
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
@@ -33,16 +35,19 @@ let authUserSession: typeof import('@fastgpt/service/support/user/session').auth
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
 let getUserSessionCount: typeof import('@fastgpt/service/support/user/session').getUserSessionCount;
+let findActiveSessionAccount: typeof import('@fastgpt/service/support/user/session/service').findActiveSessionAccount;
 let originalMaxLoginSession: number;
 
 beforeAll(async () => {
   // test/setup.ts imports the auth chain before this file, so reset it before loading the service.
   vi.resetModules();
   const sessionModule = await import('@fastgpt/service/support/user/session');
+  const sessionServiceModule = await import('@fastgpt/service/support/user/session/service');
   authUserSession = sessionModule.authUserSession;
   createUserSession = sessionModule.createUserSession;
   delUserAllSession = sessionModule.delUserAllSession;
   getUserSessionCount = sessionModule.getUserSessionCount;
+  findActiveSessionAccount = sessionServiceModule.findActiveSessionAccount;
   originalMaxLoginSession = getTestInstanceConfig().security.maxLoginSession;
 });
 
@@ -237,5 +242,33 @@ describe('user session service', () => {
       clientType: 'unknown',
       deviceKind: 'unknown'
     });
+  });
+
+  it('rejects unknown persisted user status in findActiveSessionAccount while allowing legacy omitted status', async () => {
+    const { owner } = await getFakeUsers(1);
+    const usersCol = connectionMongo.connection.collection('users');
+
+    await usersCol.updateOne({ _id: new Types.ObjectId(owner.userId) }, { $unset: { status: '' } });
+    await expect(
+      findActiveSessionAccount({
+        userId: owner.userId,
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        isRoot: false
+      })
+    ).resolves.toMatchObject({ username: expect.any(String) });
+
+    await usersCol.updateOne(
+      { _id: new Types.ObjectId(owner.userId) },
+      { $set: { status: 'future_locked' } }
+    );
+    await expect(
+      findActiveSessionAccount({
+        userId: owner.userId,
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        isRoot: false
+      })
+    ).resolves.toBeNull();
   });
 });
