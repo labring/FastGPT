@@ -1,7 +1,7 @@
-import { ModelErrEnum } from './code/model';
+import modelErrs, { ModelErrEnum } from './code/model';
 import { UserError } from './utils';
 
-export const NON_RETRYABLE_MODEL_ERROR_CODES: ReadonlySet<string> = new Set<ModelErrEnum>([
+const NON_RETRYABLE_MODEL_ERROR_LIST = [
   ModelErrEnum.unExist,
   ModelErrEnum.unConfigured,
   ModelErrEnum.noAvailableChannel,
@@ -16,7 +16,15 @@ export const NON_RETRYABLE_MODEL_ERROR_CODES: ReadonlySet<string> = new Set<Mode
   ModelErrEnum.inputTooLong,
   ModelErrEnum.invalidImage,
   ModelErrEnum.invalidRequest
-]);
+] as const;
+
+export const NON_RETRYABLE_MODEL_ERROR_CODES: ReadonlySet<string> = new Set<ModelErrEnum>(
+  NON_RETRYABLE_MODEL_ERROR_LIST
+);
+
+const NON_RETRYABLE_MODEL_ERROR_CODE_MAP: ReadonlyMap<string, number> = new Map(
+  NON_RETRYABLE_MODEL_ERROR_LIST.map((statusText) => [statusText, modelErrs[statusText].code])
+);
 
 /**
  * 判断模型未配置、下架、停用或类型不匹配等配置错误。
@@ -29,20 +37,32 @@ export const isModelConfigError = (error: unknown): error is UserError =>
 /**
  * 判断模型或向量化调用错误是否属于确定性失败（重试无法恢复）。
  * 优先尊重分类错误对象上显式携带的 retryable 标记（兼容跨 bundle 序列化与动态可重试场景），
- * 再按稳定机器码识别配置错误与永久性模型错误。
+ * 再按稳定机器码或跨服务响应中的 `(statusText, code)` 识别配置错误与永久性模型错误。
  */
 export const isNonRetryableModelError = (error: unknown): boolean => {
   if (typeof error === 'object' && error !== null) {
-    const record = error as { name?: unknown; retryable?: unknown; message?: unknown };
+    const name = 'name' in error ? error.name : undefined;
+    const retryable = 'retryable' in error ? error.retryable : undefined;
     if (
-      (record.name === 'EmbeddingRequestError' || record.name === 'ModelRequestError') &&
-      typeof record.retryable === 'boolean'
+      (name === 'EmbeddingRequestError' || name === 'ModelRequestError') &&
+      typeof retryable === 'boolean'
     ) {
-      return !record.retryable;
+      return !retryable;
     }
-    return (
-      typeof record.message === 'string' && NON_RETRYABLE_MODEL_ERROR_CODES.has(record.message)
-    );
+
+    // 跨服务（如 Pro RPC）返回的响应体 message 已被翻译，需同时校验 statusText 与登记业务码。
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const code = 'code' in error ? error.code : undefined;
+    if (
+      typeof statusText === 'string' &&
+      typeof code === 'number' &&
+      NON_RETRYABLE_MODEL_ERROR_CODE_MAP.get(statusText) === code
+    ) {
+      return true;
+    }
+
+    const message = 'message' in error ? error.message : undefined;
+    return typeof message === 'string' && NON_RETRYABLE_MODEL_ERROR_CODES.has(message);
   }
 
   return typeof error === 'string' && NON_RETRYABLE_MODEL_ERROR_CODES.has(error);
@@ -56,7 +76,7 @@ export const getModelErrorRetryDelayMs = (error: unknown): number | undefined =>
   if (typeof error !== 'object' || error === null || isNonRetryableModelError(error)) {
     return undefined;
   }
-  const retryAfterMs = (error as { retryAfterMs?: unknown }).retryAfterMs;
+  const retryAfterMs = 'retryAfterMs' in error ? error.retryAfterMs : undefined;
   return typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
     ? retryAfterMs
     : undefined;

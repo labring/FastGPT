@@ -4,7 +4,7 @@ import {
   isModelConfigError,
   isNonRetryableModelError
 } from '../../../common/error/model';
-import { ModelErrEnum } from '../../../common/error/code/model';
+import modelErrs, { ModelErrEnum } from '../../../common/error/code/model';
 import { UserError } from '../../../common/error/utils';
 
 describe('isModelConfigError', () => {
@@ -98,6 +98,30 @@ describe('isNonRetryableModelError', () => {
         name: 'ModelRequestError',
         message: ModelErrEnum.imageDownloadFailed,
         retryable: true
+      })
+    ).toBe(false);
+  });
+
+  it('recognizes translated cross-service error payloads by matching (statusText, code)', () => {
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.contentBlocked].code,
+        statusText: ModelErrEnum.contentBlocked,
+        message: '输入内容触发安全风控'
+      })
+    ).toBe(true);
+    expect(
+      isNonRetryableModelError({
+        code: 500,
+        statusText: ModelErrEnum.contentBlocked,
+        message: '输入内容触发安全风控'
+      })
+    ).toBe(false);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败'
       })
     ).toBe(false);
   });
