@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
-import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { UserCollectionName, UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { assertPasswordLoginUser } from '@fastgpt/service/support/user/account/login/service';
 
 describe('assertPasswordLoginUser', () => {
@@ -12,14 +13,18 @@ describe('assertPasswordLoginUser', () => {
     const userAccountRepo = injectRepo(UserAccountRepoToken);
     for (const userId of createdUserIds.splice(0)) {
       await userAccountRepo.deleteByUserId({ userId });
-      await MongoUser.deleteOne({ _id: userId });
+      await connectionMongo.connection
+        .collection(UserCollectionName)
+        .deleteOne({ _id: new Types.ObjectId(userId) });
     }
   });
 
   it('rejects users bound to SaaS wecom regardless of username prefix', async () => {
-    const user = await MongoUser.create({
-      username: 'plain-wecom-user',
-      status: UserStatusEnum.active
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'plain-wecom-user',
+        status: UserStatusEnum.active
+      }
     });
     createdUserIds.push(String(user._id));
 
@@ -38,9 +43,11 @@ describe('assertPasswordLoginUser', () => {
   });
 
   it('allows self-hosted SSO users whose legacy username starts with wecom-', async () => {
-    const user = await MongoUser.create({
-      username: 'wecom-sso-employee',
-      status: UserStatusEnum.active
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'wecom-sso-employee',
+        status: UserStatusEnum.active
+      }
     });
     createdUserIds.push(String(user._id));
 
@@ -57,9 +64,11 @@ describe('assertPasswordLoginUser', () => {
   });
 
   it('falls back to legacy wecom- prefix check for unmigrated users without bindings', async () => {
-    const user = await MongoUser.create({
-      username: 'wecom-legacy-unmigrated',
-      status: UserStatusEnum.active
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'wecom-legacy-unmigrated',
+        status: UserStatusEnum.active
+      }
     });
     createdUserIds.push(String(user._id));
 

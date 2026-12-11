@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
+import { UserCollectionName } from '@fastgpt/global/support/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+
+const getUsersCollection = () => connectionMongo.connection.collection(UserCollectionName);
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
@@ -54,7 +56,7 @@ const seedRawUser = async (username: string) => {
     status: 'active',
     createTime: new Date()
   };
-  await MongoUser.collection.insertOne(doc);
+  await getUsersCollection().insertOne(doc);
   return doc;
 };
 
@@ -276,7 +278,7 @@ describe('backfillUserExternalAccounts', () => {
     });
 
     // 原 users.username 保持不变
-    const storedGithubUser = await MongoUser.collection.findOne({ _id: githubUser._id });
+    const storedGithubUser = await getUsersCollection().findOne({ _id: githubUser._id });
     expect(storedGithubUser?.username).toBe('git-octocat');
 
     // 重放必须零写入幂等（不产生任何更新或新增绑定）
