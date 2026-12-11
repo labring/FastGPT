@@ -7587,6 +7587,10 @@ export type DatasetsDetailRes = {
       showTopP?: boolean;
       responseFormatList?: string[];
       showStopSign?: boolean;
+      /**
+       * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+       * @deprecated
+       */
       censor?: boolean;
       vision?: boolean;
       audio?: boolean;
@@ -7645,6 +7649,10 @@ export type DatasetsDetailRes = {
       showTopP?: boolean;
       responseFormatList?: string[];
       showStopSign?: boolean;
+      /**
+       * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+       * @deprecated
+       */
       censor?: boolean;
       vision?: boolean;
       audio?: boolean;
@@ -8271,6 +8279,10 @@ export type ModelsCatalogRes = {
             showTopP?: boolean;
             responseFormatList?: string[];
             showStopSign?: boolean;
+            /**
+             * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+             * @deprecated
+             */
             censor?: boolean;
             vision?: boolean;
             audio?: boolean;

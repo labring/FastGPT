@@ -143,8 +143,6 @@
   "model.alias_tip": "模型在系統中展示的名字，方便使用者理解",
   "model.basic_config_section": "基本配置",
   "model.upcoming_deprecation": "即將下架",
-  "model.censor": "啟用敏感校驗",
-  "model.censor_tip": "如果需要進行敏感校驗，則開啟該開關",
   "model.unitPrice": "模型價格（積分）",
   "model.defaultConfig": "額外 Body 參數",
   "model.defaultConfig_tip": "每次請求時候，都會攜帶該額外 Body 參數",

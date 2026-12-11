@@ -12,7 +12,7 @@ import {
 import { defineMongoCollection } from '../../../mongo/collection';
 
 /**
- * 4.18.0 sandbox 实例记录集合（与 4.17.x `agent_sandbox_instances_v2` 双表隔离）。
+ * 4.18.0 sandbox 实例记录集合。
  *
  * 记录 FastGPT 业务归属和远端 provider 资源的映射关系，远端资源本身不在 Mongo 中保存。
  */

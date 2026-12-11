@@ -19,6 +19,7 @@ const configKeysMap: Record<ModelTypeEnum, string[]> = {
     'showTopP',
     'responseFormatList',
     'showStopSign',
+    // 已弃用字段：保留结构映射以兼容旧扁平模板，运行时不读取该字段。
     'censor',
     'vision',
     'audio',

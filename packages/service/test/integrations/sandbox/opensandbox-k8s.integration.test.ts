@@ -24,11 +24,11 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getVolumeManagerEnvConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/config';
 import {
-  assertSessionVolumeExists,
   deleteSessionVolume,
   ensureSessionVolume,
   getOrphanVolumeMarkerKey,
   getSessionVolumeClaimName,
+  inspectSessionVolume,
   listSessionVolumes
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
@@ -487,7 +487,7 @@ describe
         ).status
       ).toBe(400);
 
-      // 2. 创建带外部所有权标签的 PVC 与无标签存量 PVC，验证越权保护与 legacy 接管开关
+      // 2. 创建带外部所有权标签的 PVC 与无标签存量 PVC，验证越权保护与拒绝操作
       const storageClass = runKubectl([
         'get',
         'deployment',
@@ -517,25 +517,22 @@ describe
       applyPvcManifest(foreignPvc, { 'helm.sh/chart': 'external-stack' });
       applyPvcManifest(unlabeledPvc);
 
-      await expect(
-        assertSessionVolumeExists(foreignPvc, { allowLegacyUnlabeled: true })
-      ).rejects.toThrow(/missing fastgpt-volume-manager ownership labels|volume-manager/);
-      await expect(deleteSessionVolume(foreignPvc, { allowLegacyUnlabeled: true })).rejects.toThrow(
+      await expect(inspectSessionVolume(foreignPvc)).rejects.toThrow(
+        /missing fastgpt-volume-manager ownership labels|volume-manager/
+      );
+      await expect(deleteSessionVolume(foreignPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
 
       await expect(ensureSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
-      await expect(
-        assertSessionVolumeExists(unlabeledPvc, { allowLegacyUnlabeled: true })
-      ).resolves.toBe(unlabeledPvc);
+      await expect(inspectSessionVolume(unlabeledPvc)).rejects.toThrow(
+        /missing fastgpt-volume-manager ownership labels|volume-manager/
+      );
       await expect(deleteSessionVolume(unlabeledPvc)).rejects.toThrow(
         /missing fastgpt-volume-manager ownership labels|volume-manager/
       );
-      await expect(
-        deleteSessionVolume(unlabeledPvc, { allowLegacyUnlabeled: true })
-      ).resolves.toBeUndefined();
 
       // 3. Terminating PVC 代次等待与删除前置 UID 校验
       await ensureSessionVolume(terminatingPvc);

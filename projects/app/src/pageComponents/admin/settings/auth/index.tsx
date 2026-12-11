@@ -179,9 +179,13 @@ const AuthSettingComponent = () => {
   const cancellationEnabled = useWatch({ control, name: 'accountCancellation.enabled' });
   const ssoAutoLogin = useWatch({ control, name: 'sso.autoLogin' });
   const ssoDisablePassword = useWatch({ control, name: 'sso.disablePasswordForSsoUsers' });
-  const [fastLoginText, setFastLoginText] = useState(() =>
-    JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2)
+  const defaultFastLoginText = useMemo(
+    () => JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2),
+    [effectiveConfig.fastLogin]
   );
+  const [fastLoginDraft, setFastLoginDraft] = useState<{ base: string; text: string } | null>(null);
+  const fastLoginText =
+    fastLoginDraft?.base === defaultFastLoginText ? fastLoginDraft.text : defaultFastLoginText;
 
   useEffect(() => {
     if (effectiveConfig && Object.keys(effectiveConfig).length > 0) {
@@ -191,8 +195,6 @@ const AuthSettingComponent = () => {
           security.effectiveConfig?.passwordLoginMinuteLimitCount ?? 10,
         maxLoginSession: security.effectiveConfig?.maxLoginSession ?? 10
       });
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setFastLoginText(JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2));
     }
   }, [effectiveConfig, security.effectiveConfig, reset]);
 
@@ -275,14 +277,14 @@ const AuthSettingComponent = () => {
       successToast: 'admin:settings_saved',
       errorToast: 'admin:failed_to_save_settings',
       onSuccess: () => {
+        setFastLoginDraft(null);
         void auth.refetch();
         void security.refetch();
       }
     }
   );
 
-  const isFastLoginDirty =
-    showFastLogin && fastLoginText !== JSON.stringify(effectiveConfig.fastLogin ?? [], null, 2);
+  const isFastLoginDirty = showFastLogin && fastLoginText !== defaultFastLoginText;
 
   return (
     <AdminSettingPage
@@ -939,7 +941,12 @@ const AuthSettingComponent = () => {
                 <Textarea
                   isInvalid={Boolean(form.getFieldState('fastLogin', form.formState).error)}
                   value={fastLoginText}
-                  onChange={(event) => setFastLoginText(event.target.value)}
+                  onChange={(event) =>
+                    setFastLoginDraft({
+                      base: defaultFastLoginText,
+                      text: event.target.value
+                    })
+                  }
                   rows={8}
                   fontFamily={'mono'}
                   placeholder='[{"key":"sso","authUrl":"https://example.com/login"}]'

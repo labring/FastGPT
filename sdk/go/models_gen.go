@@ -6504,12 +6504,15 @@ type DatasetsDetailResAgentModelConfig struct {
 	ShowTopP           *bool    `json:"showTopP,omitempty"`
 	ResponseFormatList []string `json:"responseFormatList,omitempty"`
 	ShowStopSign       *bool    `json:"showStopSign,omitempty"`
-	Censor             *bool    `json:"censor,omitempty"`
-	Vision             *bool    `json:"vision,omitempty"`
-	Audio              *bool    `json:"audio,omitempty"`
-	Video              *bool    `json:"video,omitempty"`
-	Reasoning          *bool    `json:"reasoning,omitempty"`
-	ReasoningEffort    *bool    `json:"reasoningEffort,omitempty"`
+	// 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Censor          *bool `json:"censor,omitempty"`
+	Vision          *bool `json:"vision,omitempty"`
+	Audio           *bool `json:"audio,omitempty"`
+	Video           *bool `json:"video,omitempty"`
+	Reasoning       *bool `json:"reasoning,omitempty"`
+	ReasoningEffort *bool `json:"reasoningEffort,omitempty"`
 	// 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
 	ReasoningEffortList     []string          `json:"reasoningEffortList,omitempty"`
 	FunctionCall            *bool             `json:"functionCall,omitempty"`
@@ -7342,12 +7345,15 @@ type ModelsCatalogResDataModelsItemLLMConfig struct {
 	ShowTopP           *bool    `json:"showTopP,omitempty"`
 	ResponseFormatList []string `json:"responseFormatList,omitempty"`
 	ShowStopSign       *bool    `json:"showStopSign,omitempty"`
-	Censor             *bool    `json:"censor,omitempty"`
-	Vision             *bool    `json:"vision,omitempty"`
-	Audio              *bool    `json:"audio,omitempty"`
-	Video              *bool    `json:"video,omitempty"`
-	Reasoning          *bool    `json:"reasoning,omitempty"`
-	ReasoningEffort    *bool    `json:"reasoningEffort,omitempty"`
+	// 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Censor          *bool `json:"censor,omitempty"`
+	Vision          *bool `json:"vision,omitempty"`
+	Audio           *bool `json:"audio,omitempty"`
+	Video           *bool `json:"video,omitempty"`
+	Reasoning       *bool `json:"reasoning,omitempty"`
+	ReasoningEffort *bool `json:"reasoningEffort,omitempty"`
 	// 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
 	ReasoningEffortList []string `json:"reasoningEffortList,omitempty"`
 	FunctionCall        *bool    `json:"functionCall,omitempty"`

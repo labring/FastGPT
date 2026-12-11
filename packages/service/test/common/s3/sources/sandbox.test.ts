@@ -6,7 +6,6 @@ vi.unmock('@fastgpt/service/common/s3/buckets/private');
 
 import {
   buildSandboxArchiveObjectKey,
-  LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
@@ -61,9 +60,8 @@ const createMockSource = () => {
 };
 
 describe('S3SandboxSource .tar.zst archive helpers', () => {
-  it('builds encoded generation object keys under v2 prefix and keeps legacy prefix constant', () => {
+  it('builds encoded generation object keys under v2 prefix', () => {
     expect(SANDBOX_ARCHIVE_PREFIX).toBe('sandbox/archive-v2');
-    expect(LEGACY_SANDBOX_ARCHIVE_PREFIX).toBe('sandbox/archive');
     expect(buildSandboxArchiveObjectKey('sandbox/a:1', 'gen123')).toBe(
       'sandbox/archive-v2/sandbox%2Fa%3A1/gen123.tar.zst'
     );

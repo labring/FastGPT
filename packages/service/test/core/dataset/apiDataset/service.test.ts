@@ -739,28 +739,6 @@ describe('createApiDatasetCollection', () => {
     expect(mockListFiles).not.toHaveBeenCalledWith({ parentId: 'stale-feishu-folder' });
   });
 
-  it('旧客户端传入 SYSTEM_ROOT 哨兵时自动归一为 syncAll=true，不创建或查询 SYSTEM_ROOT', async () => {
-    mockListFiles.mockResolvedValueOnce([apiFile('root-file', 'file', false, 'Root File')]);
-    const authorizeChanges = vi.fn().mockResolvedValue(undefined);
-
-    await call({
-      apiFiles: [apiFile('SYSTEM_ROOT', 'folder', true, 'ROOT_FOLDER')],
-      authorizeChanges
-    });
-
-    expect(authorizeChanges).toHaveBeenCalledWith(
-      expect.objectContaining({ enableDatasetSyncAll: true })
-    );
-    expect(folderDocs().map((doc: any) => doc.apiFileId)).not.toContain('SYSTEM_ROOT');
-    expect(createdFileParams().map((p: any) => p.apiFileId)).toEqual(['root-file']);
-    expect(mockUpdateSyncScope).toHaveBeenCalledWith({
-      teamId: 'team-id',
-      datasetId: 'dataset-id',
-      syncAll: true,
-      tx: expect.objectContaining({ id: 'mock-tx' })
-    });
-  });
-
   it('dataset.syncAll 已为 true 但存在暂停目录时，整库导入仍校验 enableDatasetSyncAll 并在同一事务恢复', async () => {
     mockListApiCollectionsForImport.mockResolvedValue([
       {

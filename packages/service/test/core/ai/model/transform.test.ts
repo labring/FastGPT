@@ -235,4 +235,22 @@ describe('flatModelToDocumentData', () => {
       expect(doc.config.reasoningEffortList).toEqual(['none', 'low', 'medium', 'high', 'xhigh']);
     }
   });
+
+  it('retains deprecated censor field in LLM schema and transforms without error', () => {
+    expect(LLMModelConfigSchema.shape.censor.meta()?.deprecated).toBe(true);
+    const doc = flatModelToDocumentData({
+      type: ModelTypeEnum.llm,
+      provider: 'OpenAI',
+      model: 'gpt-legacy-censor',
+      name: 'GPT Legacy Censor',
+      maxContext: 128000,
+      maxTokens: 4096,
+      quoteMaxToken: 64000,
+      censor: true
+    });
+    expect(doc.type).toBe(ModelTypeEnum.llm);
+    if (doc.type === ModelTypeEnum.llm) {
+      expect(doc.config.censor).toBe(true);
+    }
+  });
 });

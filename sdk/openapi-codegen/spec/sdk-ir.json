@@ -27304,9 +27304,13 @@
                             "name": "censor",
                             "schema": {
                               "kind": "primitive",
-                              "type": "boolean"
+                              "type": "boolean",
+                              "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                              "deprecated": true
                             },
-                            "required": false
+                            "required": false,
+                            "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                            "deprecated": true
                           },
                           {
                             "name": "vision",
@@ -27722,9 +27726,13 @@
                             "name": "censor",
                             "schema": {
                               "kind": "primitive",
-                              "type": "boolean"
+                              "type": "boolean",
+                              "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                              "deprecated": true
                             },
-                            "required": false
+                            "required": false,
+                            "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                            "deprecated": true
                           },
                           {
                             "name": "vision",
@@ -36089,9 +36097,13 @@
                                         "name": "censor",
                                         "schema": {
                                           "kind": "primitive",
-                                          "type": "boolean"
+                                          "type": "boolean",
+                                          "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                                          "deprecated": true
                                         },
-                                        "required": false
+                                        "required": false,
+                                        "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                                        "deprecated": true
                                       },
                                       {
                                         "name": "vision",
@@ -70521,9 +70533,13 @@
                         "name": "censor",
                         "schema": {
                           "kind": "primitive",
-                          "type": "boolean"
+                          "type": "boolean",
+                          "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                          "deprecated": true
                         },
-                        "required": false
+                        "required": false,
+                        "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                        "deprecated": true
                       },
                       {
                         "name": "vision",
@@ -70939,9 +70955,13 @@
                         "name": "censor",
                         "schema": {
                           "kind": "primitive",
-                          "type": "boolean"
+                          "type": "boolean",
+                          "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                          "deprecated": true
                         },
-                        "required": false
+                        "required": false,
+                        "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                        "deprecated": true
                       },
                       {
                         "name": "vision",
@@ -74160,9 +74180,13 @@
                                     "name": "censor",
                                     "schema": {
                                       "kind": "primitive",
-                                      "type": "boolean"
+                                      "type": "boolean",
+                                      "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                                      "deprecated": true
                                     },
-                                    "required": false
+                                    "required": false,
+                                    "description": "已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段",
+                                    "deprecated": true
                                   },
                                   {
                                     "name": "vision",
