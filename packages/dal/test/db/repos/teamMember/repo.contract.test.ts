@@ -497,7 +497,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
   });
 
-  it('paginates with pinned, waiting, unmigrated fallback, malformed display fields, and usage filter', async () => {
+  it('paginates with pinned, waiting, malformed display fields, and usage filter', async () => {
     if (ctx.dialect !== 'mongo') {
       return;
     }
