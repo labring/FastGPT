@@ -49,9 +49,9 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
 
     try {
       const teamRepo = injectRepo(TeamRepoToken);
-      // 1. 检查团队是否存在
-      const team = await teamRepo.findById({ id: teamId });
-      if (!team) {
+      // 1. 检查团队是否存在（仅按主键存在性校验，避免无关脏字段阻断已发起的团队清理）
+      const teamExists = await teamRepo.existsById({ id: teamId });
+      if (!teamExists) {
         logger.warn('Team not found for deletion', { teamId });
         return;
       }

@@ -157,6 +157,17 @@ export class MongoTeamRepository
     }
   }
 
+  async existsById({ id, tx, useReadReplica }: { id: string } & DbReadOptions): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const doc = await this.model.findOne({ _id: idOid }, TEAM_ID_PROJECTION, readOpts).lean();
+    return doc !== null;
+  }
+
   async existsActiveById({
     id,
     tx,
@@ -513,15 +524,15 @@ export class MongoTeamRepository
     cursorTeamId: string | null;
     upperTeamId: string;
     limit: number;
-  } & DbReadOptions): Promise<TeamInformTargetDTO[]> {
+  } & DbReadOptions): Promise<{ items: TeamInformTargetDTO[]; nextCursor: string | null }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const upperOid = this.tryOid(upperTeamId);
     if (upperOid === null) {
-      return [];
+      return { items: [], nextCursor: null };
     }
     const cursorOid = cursorTeamId !== null ? this.tryOid(cursorTeamId) : null;
     if (cursorTeamId !== null && cursorOid === null) {
-      return [];
+      return { items: [], nextCursor: null };
     }
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: 100,
@@ -546,7 +557,14 @@ export class MongoTeamRepository
       )
       .lean();
 
-    return this.parseList(docs, TeamInformTargetReadSchema);
+    // 基于 MongoDB 查询返回的原始页尾文档推进游标，避免极端脏行被 parseList 过滤后截断扫描。
+    const tailDoc = docs.length > 0 ? docs[docs.length - 1] : undefined;
+    const nextCursor = tailDoc !== undefined ? this.parseRow(tailDoc, TeamIdReadSchema)._id : null;
+
+    return {
+      items: this.parseList(docs, TeamInformTargetReadSchema),
+      nextCursor
+    };
   }
 
   async countActive({

@@ -197,12 +197,12 @@ export const TeamExternalProviderReadSchema = TeamBaseReadSchema.pick({
 });
 export type TeamExternalProviderDTO = z.infer<typeof TeamExternalProviderReadSchema>;
 
-/** 模型下架通知任务团队窄 Read Schema（仅投影 `_id`/`ownerId`/`name`/`notificationAccount`）。 */
-export const TeamInformTargetReadSchema = TeamBaseReadSchema.pick({
-  _id: true,
-  ownerId: true,
-  name: true,
-  notificationAccount: true
+/** 模型下架通知与团队通知任务窄 Read Schema（仅投影 `_id`/`ownerId`/`name`/`notificationAccount`，缺名历史团队保留进入投递判断）。 */
+export const TeamInformTargetReadSchema = z.object({
+  _id: EntityIdSchema,
+  ownerId: OptionalEntityIdSchema,
+  name: OptionalDisplayStringSchema,
+  notificationAccount: NullableDisplayStringSchema
 });
 export type TeamInformTargetDTO = z.infer<typeof TeamInformTargetReadSchema>;
 
@@ -277,6 +277,8 @@ export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWrit
 export type TeamRepository = {
   create: (params: { data: CreateTeamWriteInput } & DbWriteOptions) => Promise<TeamDTO>;
 
+  existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
+
   existsActiveById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
 
   findById: (params: { id: string } & DbReadOptions) => Promise<TeamDTO | null>;
@@ -345,7 +347,7 @@ export type TeamRepository = {
       upperTeamId: string;
       limit: number;
     } & DbReadOptions
-  ) => Promise<TeamInformTargetDTO[]>;
+  ) => Promise<{ items: TeamInformTargetDTO[]; nextCursor: string | null }>;
 
   countActive: (params: { searchKey?: string } & DbReadOptions) => Promise<number>;
 

@@ -2,12 +2,15 @@ import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
-import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import {
+  TeamInformTargetReadSchema,
+  type TeamRepository
+} from '@fastgpt/dal/db/repos/team/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -114,6 +117,10 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       })
     ).rejects.toThrow(DbUniqueConflictError);
 
+    expect(await repo.existsById({ id: teamId.toUpperCase() })).toBe(true);
+    expect(await repo.existsById({ id: createEntityId() })).toBe(false);
+    expect(await repo.existsById({ id: 'invalid-id' })).toBe(false);
+
     expect(await repo.existsActiveById({ id: teamId.toUpperCase() })).toBe(true);
     expect(await repo.existsActiveById({ id: 'invalid-id' })).toBe(false);
 
@@ -217,6 +224,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       }
     });
     expect(await repo.findById({ id: deletedTeam._id })).not.toBeNull();
+    expect(await repo.existsById({ id: deletedTeam._id })).toBe(true);
     expect(await repo.existsActiveById({ id: deletedTeam._id })).toBe(false);
     expect(await repo.findNameById({ id: deletedTeam._id })).toEqual({
       _id: deletedTeam._id,
@@ -231,6 +239,24 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         excludeOwnerId: otherOwnerId
       })
     ).toBeNull();
+
+    // 已软删除且包含历史字符串 balance 的团队：existsById 仅查主键仍返回 true（不因脏字段阻断删除），findById 仍走完整读校验
+    const corruptedDeletedTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(corruptedDeletedTeamId),
+        name: 'Corrupted Deleted Team',
+        ownerId: new Types.ObjectId(ownerId),
+        balance: '1200',
+        deleteTime: new Date('2026-04-02T00:00:00.000Z')
+      }
+    });
+    expect(await repo.existsById({ id: corruptedDeletedTeamId })).toBe(true);
+    expect(await repo.existsActiveById({ id: corruptedDeletedTeamId })).toBe(false);
+    await expect(repo.findById({ id: corruptedDeletedTeamId })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
 
     // 审计窄读对历史非字符串 name / avatar 独立回退为 undefined，不丢行
     const dirtyTeamId = createEntityId();
@@ -364,27 +390,36 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       upperTeamId,
       limit: 2
     });
-    expect(page1.map((t) => t._id)).toEqual([t1, t2]);
+    expect(page1.items.map((t) => t._id)).toEqual([t1, t2]);
+    expect(page1.nextCursor).toBe(t2);
     const page2 = await repo.listActiveInformTargetsByIdRange({
-      cursorTeamId: page1[1]._id,
+      cursorTeamId: page1.nextCursor,
       upperTeamId,
       limit: 2
     });
-    expect(page2.map((t) => t._id)).toEqual([t3]);
+    expect(page2.items.map((t) => t._id)).toEqual([t3]);
+    expect(page2.nextCursor).toBe(t3);
+    expect(
+      await repo.listActiveInformTargetsByIdRange({
+        cursorTeamId: page2.nextCursor,
+        upperTeamId,
+        limit: 2
+      })
+    ).toEqual({ items: [], nextCursor: null });
     expect(
       await repo.listActiveInformTargetsByIdRange({
         cursorTeamId: 'bad-cursor',
         upperTeamId,
         limit: 10
       })
-    ).toEqual([]);
+    ).toEqual({ items: [], nextCursor: null });
     expect(
       await repo.listActiveInformTargetsByIdRange({
         cursorTeamId: null,
         upperTeamId: 'bad-upper',
         limit: 10
       })
-    ).toEqual([]);
+    ).toEqual({ items: [], nextCursor: null });
 
     // 超过 DEFAULT_MONGO_INSERT_CHUNK_SIZE (500) 的分片批量查询 + 脏展示行容错
     const bulkIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 5 }, (_, index) =>
@@ -624,6 +659,118 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       )
     ).rejects.toThrow('force rollback');
     expect(await repo.findById({ id: rolledBackId })).toBeNull();
+  });
+
+  it('retains missing-name teams in inform targets and advances cursor from raw tail doc even when parseList filters items', async () => {
+    const ownerId = createEntityId();
+    const startCursor = new Types.ObjectId('000000000000000000000049').toHexString();
+    const missing1 = new Types.ObjectId('000000000000000000000050').toHexString();
+    const missing2 = new Types.ObjectId('000000000000000000000051').toHexString();
+    const namedAfter = new Types.ObjectId('000000000000000000000052').toHexString();
+
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(missing1),
+        ownerId: new Types.ObjectId(ownerId)
+      }
+    });
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(missing2),
+        ownerId: new Types.ObjectId(ownerId),
+        notificationAccount: 'missing-name@example.com'
+      }
+    });
+    await repo.create({
+      data: {
+        _id: namedAfter,
+        name: 'Named Team After Missing Page',
+        ownerId
+      }
+    });
+
+    // 1. 整页缺 name 团队保留且 name 归一化为 undefined，同时可翻到后续正常团队
+    const missingPage = await repo.listActiveInformTargetsByIdRange({
+      cursorTeamId: startCursor,
+      upperTeamId: namedAfter,
+      limit: 2
+    });
+    expect(missingPage).toEqual({
+      items: [
+        {
+          _id: missing1,
+          ownerId,
+          name: undefined,
+          notificationAccount: undefined
+        },
+        {
+          _id: missing2,
+          ownerId,
+          name: undefined,
+          notificationAccount: 'missing-name@example.com'
+        }
+      ],
+      nextCursor: missing2
+    });
+    expect(await repo.findInformTargetById({ id: missing1 })).toEqual({
+      _id: missing1,
+      ownerId,
+      name: undefined,
+      notificationAccount: undefined
+    });
+    expect(await repo.findActiveInformTargetById({ id: missing2 })).toEqual({
+      _id: missing2,
+      ownerId,
+      name: undefined,
+      notificationAccount: 'missing-name@example.com'
+    });
+
+    const normalNextPage = await repo.listActiveInformTargetsByIdRange({
+      cursorTeamId: missingPage.nextCursor,
+      upperTeamId: namedAfter,
+      limit: 2
+    });
+    expect(normalNextPage).toEqual({
+      items: [
+        {
+          _id: namedAfter,
+          ownerId,
+          name: 'Named Team After Missing Page',
+          notificationAccount: undefined
+        }
+      ],
+      nextCursor: namedAfter
+    });
+
+    // 2. 即使整页记录在 parseList 阶段全部被跳过（items 为空或与原始末条不一致），nextCursor 仍按原始页尾 ID 推进并翻到后续团队
+    const originalSafeParse = TeamInformTargetReadSchema.safeParse.bind(TeamInformTargetReadSchema);
+    const safeParseSpy = vi
+      .spyOn(TeamInformTargetReadSchema, 'safeParse')
+      .mockImplementation(() => originalSafeParse({}));
+    let skippedPage!: Awaited<ReturnType<TeamRepository['listActiveInformTargetsByIdRange']>>;
+    try {
+      skippedPage = await repo.listActiveInformTargetsByIdRange({
+        cursorTeamId: startCursor,
+        upperTeamId: namedAfter,
+        limit: 2
+      });
+    } finally {
+      safeParseSpy.mockRestore();
+    }
+
+    expect(skippedPage).toEqual({
+      items: [],
+      nextCursor: missing2
+    });
+    const pageAfterSkipped = await repo.listActiveInformTargetsByIdRange({
+      cursorTeamId: skippedPage.nextCursor,
+      upperTeamId: namedAfter,
+      limit: 2
+    });
+    expect(pageAfterSkipped.items.map((item) => item._id)).toEqual([namedAfter]);
+    expect(pageAfterSkipped.nextCursor).toBe(namedAfter);
   });
 });
 
