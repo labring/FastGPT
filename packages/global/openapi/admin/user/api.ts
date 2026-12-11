@@ -5,8 +5,7 @@ import { PaginationResponseSchema, createPaginationSchema } from '../../api';
 import {
   AdminUserStatusFilterSchema,
   UserStatusReadSchema,
-  UserStatusWriteSchema,
-  type AdminUserStatusFilterType
+  UserStatusWriteSchema
 } from '../../../support/user/type';
 import { TeamMemberNameSchema } from '../../../support/user/team/memberName';
 import { TeamTmbItemSchema } from '../../../support/user/team/type';
@@ -55,10 +54,6 @@ export type UserItemType = z.infer<typeof UserItemSchema>;
  * Tags: ['Admin', 'Users', 'Read']
  * ============================================================================ */
 
-// cancelled 只用于管理端筛选与展示，不能写入 users.status；复用共享用户域唯一定义。
-export const AdminUserStatusFilterEnum = AdminUserStatusFilterSchema;
-export type { AdminUserStatusFilterType };
-
 export const GetUsersBodySchema = createPaginationSchema({
   username: z
     .string()
@@ -70,7 +65,7 @@ export const GetUsersBodySchema = createPaginationSchema({
     description: '用户ID（精确匹配）'
   }),
   statuses: z
-    .array(AdminUserStatusFilterEnum)
+    .array(AdminUserStatusFilterSchema)
     .optional()
     .meta({
       description:

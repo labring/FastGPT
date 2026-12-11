@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
-  AdminUserStatusFilterEnum,
   GetUsersBodySchema,
   UpdateUserBodySchema,
   UserItemSchema
 } from '@fastgpt/global/openapi/admin/user/api';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { AdminUserStatusFilterSchema } from '@fastgpt/global/support/user/type';
 
 describe('admin user API enum contracts', () => {
   it('degrades unknown user status on read while preserving valid statuses', () => {
@@ -29,8 +29,8 @@ describe('admin user API enum contracts', () => {
   });
 
   it('rejects unknown status filter and unknown write status (fail-closed)', () => {
-    expect(AdminUserStatusFilterEnum.safeParse('cancelled').success).toBe(true);
-    expect(AdminUserStatusFilterEnum.safeParse('suspended_v2').success).toBe(false);
+    expect(AdminUserStatusFilterSchema.safeParse('cancelled').success).toBe(true);
+    expect(AdminUserStatusFilterSchema.safeParse('suspended_v2').success).toBe(false);
     expect(
       GetUsersBodySchema.safeParse({
         pageNum: 1,

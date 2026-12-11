@@ -40,8 +40,6 @@ export const UserStatusFieldReadSchema = fallbackEnum(UserStatusEnum).optional()
 
 const USER_TAG_VALUE_SET = new Set<string>(Object.values(UserTagsEnum));
 
-export type AdminUserStatusFilter = AdminUserStatusFilterType;
-
 export const UserDashboardGranularitySchema = strictEnum(['day', 'month', 'quarter'] as const, {
   reason: '管理端用户注册趋势聚合仅支持 day / month / quarter 三种粒度'
 });
@@ -531,7 +529,7 @@ export type UserRepository = {
     params: {
       userId?: string;
       username?: string;
-      statuses?: readonly AdminUserStatusFilter[];
+      statuses?: readonly AdminUserStatusFilterType[];
       offset: number;
       limit: number;
     } & DbReadOptions

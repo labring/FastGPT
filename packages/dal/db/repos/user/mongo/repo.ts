@@ -6,7 +6,8 @@ import { accountCancellationAnonymizedUsernameReg } from '@fastgpt/global/suppor
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
   AdminUserStatusFilterSchema,
-  UserStatusWriteSchema
+  UserStatusWriteSchema,
+  type AdminUserStatusFilterType
 } from '@fastgpt/global/support/user/type';
 import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
@@ -45,7 +46,6 @@ import {
   UserStatusReadSchema,
   UserTimezoneReadSchema,
   UserUsernameReadSchema,
-  type AdminUserStatusFilter,
   type CreateUserWriteInput,
   type UpdateUserProfileWriteInput,
   type UserAdminListItemDTO,
@@ -827,7 +827,7 @@ export class MongoUserRepository
   }: {
     userId?: string;
     username?: string;
-    statuses?: readonly AdminUserStatusFilter[];
+    statuses?: readonly AdminUserStatusFilterType[];
     offset: number;
     limit: number;
   } & DbReadOptions): Promise<{ list: UserAdminListItemDTO[]; total: number }> {

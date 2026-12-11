@@ -12,10 +12,8 @@ import type { AdminSearchOption } from '@/components/admin/CompositeSearch/utils
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { getUsers } from '@/web/admin/user/api';
 import UserEditModal from './components/UserEditModal';
-import type {
-  AdminUserStatusFilterType,
-  UserItemType
-} from '@fastgpt/global/openapi/admin/user/api';
+import type { UserItemType } from '@fastgpt/global/openapi/admin/user/api';
+import type { AdminUserStatusFilterType } from '@fastgpt/global/support/user/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import UserAddModal from './components/UserAddModal';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
