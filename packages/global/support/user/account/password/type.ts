@@ -1,5 +1,5 @@
 import type z from 'zod';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '../../../../common/zod/enum';
 
 /** 平台密码可用性原因枚举值（单一事实来源，供业务判定与 OpenAPI 契约共享）。 */
 export const PASSWORD_AVAILABILITY_REASONS = ['available', 'sso', 'wecom'] as const;
