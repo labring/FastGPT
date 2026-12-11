@@ -7,7 +7,7 @@ import {
   TeamPermission,
   TeamPermissionSummarySchema
 } from '@fastgpt/global/support/permission/user/controller';
-import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { isUserStatusAllowedForAuth } from '@fastgpt/global/support/user/utils';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
@@ -79,7 +79,7 @@ export async function getWhoamiDetail({
 
     if (
       !user ||
-      user.status === UserStatusEnum.forbidden ||
+      !isUserStatusAllowedForAuth(user.status) ||
       !tmb ||
       tmb.teamId !== certificate.teamId
     ) {
@@ -182,7 +182,7 @@ export async function getWhoamiDetail({
 
     if (
       !user ||
-      user.status === UserStatusEnum.forbidden ||
+      !isUserStatusAllowedForAuth(user.status) ||
       !tmb ||
       tmb.teamId !== certificate.teamId
     ) {
