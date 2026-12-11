@@ -58,5 +58,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "تفحص رسائل المحادثة تلقائياً في الخلفية على دفعات، وتعيد بناء نقاط التوقف التفاعلية النشطة القابلة للاستعادة في جدول chat_checkpoints، وتضع علامة منتهية الصلاحية على المطالبات المتداخلة القديمة غير القابلة للاستعادة، وتزيل حقول وقت التشغيل القديمة وذواكر نقاط التوقف لتوفير مساحة التخزين.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "تم فحص {{scannedItems}} رسالة: ترحيل {{migratedCheckpoints}} نقطة توقف نشطة، وإنهاء صلاحية {{expiredTails}} مطالبة أخيرة، وضغط {{shrunkItems}} رسالة تفاعلية، وتنظيف الذواكر القديمة في {{prunedMemoryItems}} رسالة.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "ترحيل نقاط التوقف النشطة وتنظيف بيانات وقت التشغيل القديمة",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "التحقق من نقاط توقف المحادثات ونتائج ضغط الرسائل"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "التحقق من نقاط توقف المحادثات ونتائج ضغط الرسائل",
+  "migrations.20261203_backfill_user_external_accounts.name": "استكمال روابط هويات الحسابات الخارجية",
+  "migrations.20261203_backfill_user_external_accounts.description": "يعمل بشكل مستقل في الخلفية بعد بدء التشغيل لفحص مستخدمي المصادقة الخارجية الحاليين (WeChat وGitHub وGoogle وMicrosoft وWeCom وSSO) على دفعات واستكمال روابط user_external_accounts من بادئات أسماء المستخدمين القديمة وإعدادات المثيل دون تعديل أسماء المستخدمين. يتم تخطي حسابات wecom- الملتبسة لاستكمالها عند تسجيل الدخول التالي، يلي ذلك التحقق الكامل من الروابط.",
+  "migrations.20261203_backfill_user_external_accounts.users": "استكمال روابط الهويات الخارجية",
+  "migrations.20261203_backfill_user_external_accounts.validation": "التحقق من روابط الهويات الخارجية",
+  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول."
 }

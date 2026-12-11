@@ -12,7 +12,7 @@ import { checkPasswordRule } from '@fastgpt/global/common/string/password';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import {
   SsoPasswordUnavailableTip,
-  useAdminPasswordAvailability
+  useAdminAddPasswordAvailability
 } from './useAdminPasswordAvailability';
 
 type TFormData = {
@@ -36,10 +36,11 @@ export default function UserAddModal(props: { data: any; updateData: any }) {
   } = useForm({
     defaultValues: data
   });
-  // 新增时用户名还未入库，只能按当前输入值实时预判是否落在 SSO 命名空间；
+  // 新增时用户名还未入库，按当前输入值实时预判是否落入 SSO 或企微受限命名空间；
   // 用 useWatch 而非 watch()，避开 react-hooks/incompatible-library 的缓存告警。
   const watchedUsername = useWatch({ control, name: 'username' });
-  const passwordAvailable = useAdminPasswordAvailability([watchedUsername]);
+  const passwordAvailability = useAdminAddPasswordAvailability(watchedUsername);
+  const passwordAvailable = passwordAvailability === 'available';
 
   const { runAsync: onSubmit, loading: isLoading } = useRequest(
     (formData: TFormData) => {
@@ -145,7 +146,7 @@ export default function UserAddModal(props: { data: any; updateData: any }) {
               placeholder={t('admin:password_must_be_at_least_8_characters_with_at_least_two_of')}
             />
           ) : (
-            <SsoPasswordUnavailableTip />
+            <SsoPasswordUnavailableTip reason={passwordAvailability} />
           )}
         </FormControl>
         <FormControl mt={4}>

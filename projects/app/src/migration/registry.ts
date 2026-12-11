@@ -10,6 +10,7 @@ import {
   CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
   migrateChatInteractiveCheckpoints
 } from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
+import { backfillUserExternalAccounts } from './tasks/4180/20261203_backfill_user_external_accounts';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -128,6 +129,33 @@ export const systemMigrations = [
       }
     ],
     run: migrateChatInteractiveCheckpoints
+  },
+  {
+    id: '20261203_backfill_user_external_accounts',
+    version: '4.18.0',
+    // 启动后在后台独立分批回填外部认证绑定表；运行期已支持双轨读与 Lazy Backfill，不阻塞业务启动且无迁移前置。
+    independent: true,
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261203_backfill_user_external_accounts.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261203_backfill_user_external_accounts.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261203_backfill_user_external_accounts.result'),
+    progressSteps: [
+      {
+        key: 'users',
+        labelKey: i18nT(
+          'system_migration:migrations.20261203_backfill_user_external_accounts.users'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261203_backfill_user_external_accounts.validation'
+        )
+      }
+    ],
+    run: backfillUserExternalAccounts
   }
 ] as const satisfies readonly SystemMigration[];
 

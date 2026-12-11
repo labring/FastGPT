@@ -20,8 +20,10 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { addAuditLog } from '../../audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../../types/http';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { getPublicSessionCredentials } from '../../session/http';
 import { parseSessionDeviceInfo } from '../../session/device';
+import { isWecomExternalAccount } from '../password/service';
 
 /**
  * 登录流程内部传递的用户文档类型。
@@ -35,12 +37,23 @@ export type PasswordLoginUser = Omit<PasswordVerificationUser, 'password'>;
  * 校验密码登录用户是否可以继续进入普通登录或二次验证阶段。
  * 该检查必须发生在创建登录 Challenge 之前，避免禁用账号获得可继续使用的 Challenge。
  */
-export const assertPasswordLoginUser = async ({ user }: { user: PasswordLoginUser }) => {
+export const assertPasswordLoginUser = async ({
+  user,
+  session
+}: {
+  user: PasswordLoginUser;
+  session?: ClientSession;
+}) => {
   if (!isUserStatusAllowedForAuth(user.status)) {
     return Promise.reject('Invalid account!');
   }
 
-  if (user.username.startsWith('wecom-')) {
+  // 复用统一的 SaaS 企业微信判定（绑定表优先，避免把自建 wecom- SSO 用户误判为 SaaS 企微；未迁移存量回退 wecom- 前缀）。
+  const bindings = await injectRepo(UserAccountRepoToken).listByUserId({
+    userId: String(user._id),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
+  if (isWecomExternalAccount({ username: user.username, bindings })) {
     return Promise.reject(new UserError('Wecom user can not login with password'));
   }
 
@@ -88,7 +101,7 @@ export const completePasswordLogin = async ({
   fastgpt_sem?: FastGPTSemType;
   session: ClientSession;
 }) => {
-  await assertPasswordLoginUser({ user });
+  await assertPasswordLoginUser({ user, session });
 
   const userDetail = await getUserDetail({
     tmbId: user.lastLoginTmbId,

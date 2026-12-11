@@ -1588,5 +1588,7 @@
   "ops_sandbox_archive_run_expired": "歸檔任務狀態已過期或中斷，已重新整理最新實例狀態",
   "ops_sandbox_archive_poll_stopped": "歸檔進度同步多次失敗，已停止自動輪詢，請稍後手動重新整理",
   "order_detail": "訂單詳情",
-  "yuan": "{{amount}}元"
+  "yuan": "{{amount}}元",
+  "password_unavailable_wecom_tip": "該帳號為企業微信帳號，不支援設定或修改平台密碼。",
+  "password_unavailable_sso_tip": "目前已開啟「禁止 SSO 使用者使用密碼」，該帳號屬於 SSO 帳號，無法設定或修改平台密碼。如需恢復，請在「使用者設定 - 自訂使用者系統設定」中關閉此開關。"
 }

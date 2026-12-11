@@ -193,7 +193,9 @@
     "./db/repos/usageItem/repo": "./db/repos/usageItem/repo.ts",
     "./db/repos/usageItem/repo.type": "./db/repos/usageItem/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
-    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts"
+    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts",
+    "./db/repos/userAccount/repo": "./db/repos/userAccount/repo.ts",
+    "./db/repos/userAccount/repo.type": "./db/repos/userAccount/repo.type.ts"
   },
   "scripts": {
     "test": "vitest run -c vitest.config.ts",

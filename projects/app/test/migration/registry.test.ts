@@ -14,9 +14,12 @@ const createMigration = (id: string): SystemMigration => ({
 });
 
 describe('validateSystemMigrationRegistry', () => {
-  it('registers the v4.19.0 chat interactive checkpoints delayed background migration', () => {
+  it('registers the v4.19.0 chat interactive checkpoints and user external account backfill migrations', () => {
     const tasks: readonly SystemMigration[] = systemMigrations;
-    expect(tasks.map(({ id }) => id)).toEqual(['20261210_migrate_chat_interactive_checkpoints']);
+    expect(tasks.map(({ id }) => id)).toEqual([
+      '20261210_migrate_chat_interactive_checkpoints',
+      '20261203_backfill_user_external_accounts'
+    ]);
     expect(tasks[0]).toMatchObject({
       version: '4.19.0',
       requiresLegacyMongo: true,
@@ -28,11 +31,25 @@ describe('validateSystemMigrationRegistry', () => {
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.startupMigrations).toEqual([]);
     expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([
-      '20261210_migrate_chat_interactive_checkpoints'
+      '20261210_migrate_chat_interactive_checkpoints',
+      '20261203_backfill_user_external_accounts'
     ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 
+  it('appends user external account backfill as an independent v4.18.0 task', () => {
+    const task = systemMigrations.at(-1);
+    expect(task).toMatchObject({
+      id: '20261203_backfill_user_external_accounts',
+      version: '4.18.0',
+      independent: true,
+      progressSteps: [{ key: 'users' }, { key: 'validation' }]
+    });
+    expect(task).not.toHaveProperty('dependsOn');
+    expect(task).not.toHaveProperty('blockStartup');
+    expect(task).not.toHaveProperty('manual');
+    expect(task).not.toHaveProperty('delay');
+  });
   it('rejects delayed manual execution', () => {
     expect(() =>
       validateSystemMigrationRegistry([

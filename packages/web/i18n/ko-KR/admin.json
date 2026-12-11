@@ -1588,5 +1588,7 @@
   "ops_sandbox_archive_run_expired": "아카이브 작업 상태가 만료되거나 중단되어 최신 인스턴스 상태를 새로고침했습니다",
   "ops_sandbox_archive_poll_stopped": "아카이브 진행 상황 동기화에 반복 실패하여 자동 새로고침을 중지했습니다. 잠시 후 수동으로 새로고침하세요.",
   "order_detail": "주문 상세",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "이 계정은 WeCom 계정으로, 플랫폼 비밀번호 설정 또는 변경을 지원하지 않습니다.",
+  "password_unavailable_sso_tip": "'SSO 사용자 비밀번호 사용 금지'가 활성화되어 있어 이 SSO 계정은 플랫폼 비밀번호를 설정하거나 변경할 수 없습니다. 복구하려면 '사용자 설정 - 사용자 정의 사용자 시스템 설정'에서 해당 스위치를 끄세요."
 }

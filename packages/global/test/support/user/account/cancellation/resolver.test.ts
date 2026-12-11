@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountCancellationVerificationCapabilities } from '@fastgpt/global/support/user/account/cancellation/type';
-import { resolveAccountCancellationByUsername } from '@fastgpt/global/support/user/account/cancellation/resolver';
+import {
+  resolveAccountCancellationByBindings,
+  resolveAccountCancellationByUsername
+} from '@fastgpt/global/support/user/account/cancellation/resolver';
 
 const capabilities: AccountCancellationVerificationCapabilities = {
   emailCode: true,
@@ -63,6 +66,32 @@ describe('resolveAccountCancellationByUsername', () => {
     ).toMatchObject({
       status: 'unsupported',
       accountKind: 'github',
+      unsupportedReason: 'password_verification_not_allowed'
+    });
+  });
+});
+
+describe('resolveAccountCancellationByBindings', () => {
+  it('resolves wecom OAuth binding strictly to oauth/wecom even when SSO is enabled', () => {
+    expect(
+      resolveAccountCancellationByBindings({
+        externalAccountTypes: ['wecom'],
+        username: 'wecom-u1',
+        capabilities
+      })
+    ).toEqual({ status: 'supported', accountKind: 'wecom', method: 'oauth/wecom' });
+  });
+
+  it('rejects password fallback when bound provider is disabled', () => {
+    expect(
+      resolveAccountCancellationByBindings({
+        externalAccountTypes: ['wecom'],
+        username: 'wecom-u1',
+        capabilities: { ...capabilities, oauth: { ...capabilities.oauth, wecom: false } }
+      })
+    ).toEqual({
+      status: 'unsupported',
+      accountKind: 'wecom',
       unsupportedReason: 'password_verification_not_allowed'
     });
   });

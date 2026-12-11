@@ -13,11 +13,14 @@ import { type ClientSession } from '../../../../common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
+import type { UserAccountDTO } from '@fastgpt/dal/db/repos/userAccount/repo.type';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
   isSsoUsername
 } from '@fastgpt/global/support/user/account/password/utils';
+import type { PasswordAvailabilityReason } from '@fastgpt/global/support/user/account/password/type';
 import { getSsoConfigured } from '../../../../common/system/sso';
 
 export const PASSWORD_CHANGE_SESSION_TTL_SECONDS = 5 * 60;
@@ -26,6 +29,34 @@ type PasswordChangeSessionData = {
   userId: string;
   loginSessionId: string;
 };
+
+type EntityIdLike = string | { toString(): string };
+
+type UserIdentityContext = {
+  userId?: EntityIdLike;
+  session?: ClientSession;
+  bindings?: ReadonlyArray<Pick<UserAccountDTO, 'type'>>;
+};
+
+export type UserPasswordPolicySummary = {
+  isSsoUser: boolean;
+  passwordAvailability: PasswordAvailabilityReason;
+};
+
+/**
+ * 判断账号是否为 SaaS 企业微信账号（绑定 type='wecom'，或尚未迁移且以 wecom- 开头的存量账号）。
+ * 已绑定 type='sso' 但无 type='wecom' 的自建企微 SSO 账号返回 false。
+ */
+export const isWecomExternalAccount = ({
+  username,
+  bindings
+}: {
+  username: string;
+  bindings?: ReadonlyArray<Pick<UserAccountDTO, 'type'>>;
+}) =>
+  bindings && bindings.length > 0
+    ? bindings.some((binding) => binding.type === 'wecom')
+    : username.startsWith('wecom-');
 
 /** 仅在密码策略开启时读取 Pro 接入状态，避免无关账号操作依赖 Pro 可用性。 */
 export const isSsoPasswordDisabled = async () => {
@@ -36,26 +67,153 @@ export const isSsoPasswordDisabled = async () => {
   });
 };
 
-/** 使用共享账号分类规则判断持久化 username 是否属于当前 SSO 环境。 */
-export const isSsoUserByUsername = async (username: string) => {
+/**
+ * 判断用户是否属于当前 SSO 环境。
+ * 提供 userId 时优先查 user_external_accounts（存在非 sso 绑定时直接判定非 SSO，消除前缀歧义）；
+ * 无绑定记录或未提供 userId（例如建号前预检）时回退至共享 username 规则。
+ */
+export const isSsoUserByUsername = async (username: string, options?: UserIdentityContext) => {
+  const bindings =
+    options?.bindings ??
+    (options?.userId
+      ? await injectRepo(UserAccountRepoToken).listByUserId({
+          userId: String(options.userId),
+          tx: bridgeClientSessionToDbSession(options.session, 'main')
+        })
+      : undefined);
+  if (bindings && bindings.length > 0) {
+    if (!bindings.some((binding) => binding.type === 'sso')) return false;
+    return getSsoConfigured();
+  }
   if (!isSsoUsername(username, { enabled: true })) return false;
   return isSsoUsername(username, { enabled: await getSsoConfigured() });
 };
 
-/** 非 SSO 用户和未开启策略的部署无需访问 Pro；能力未知时拒绝受影响账号的密码操作。 */
-export const getUserPasswordAvailability = async (username: string) => {
-  if (getSystemInstanceConfig().auth.sso.disablePasswordForSsoUsers !== true) return true;
-  if (!isSsoUsername(username, { enabled: true })) return true;
+/**
+ * 批量解析一组用户的 SSO 归属与平台密码可用性，消除管理列表页的 N+1 绑定查询与重复 SSO 状态请求。
+ */
+export const getUsersPasswordPolicyMap = async (
+  users: ReadonlyArray<{ _id: EntityIdLike; username: string }>,
+  options?: { session?: ClientSession }
+): Promise<Map<string, UserPasswordPolicySummary>> => {
+  const result = new Map<string, UserPasswordPolicySummary>();
+  if (users.length === 0) return result;
+
+  const normalizedUsers = users.map((user) => ({
+    id: String(user._id),
+    username: user.username
+  }));
+
+  const bindings = await injectRepo(UserAccountRepoToken).listByUserIds({
+    userIds: normalizedUsers.map((user) => user.id),
+    tx: bridgeClientSessionToDbSession(options?.session, 'main')
+  });
+  const bindingsByUserId = new Map<string, Array<Pick<UserAccountDTO, 'type'>>>();
+  for (const binding of bindings) {
+    const list = bindingsByUserId.get(binding.userId) ?? [];
+    list.push(binding);
+    bindingsByUserId.set(binding.userId, list);
+  }
+
+  const ssoCandidateIds = new Set<string>();
+  for (const user of normalizedUsers) {
+    const userBindings = bindingsByUserId.get(user.id);
+    if (userBindings && userBindings.length > 0) {
+      if (userBindings.some((binding) => binding.type === 'sso')) {
+        ssoCandidateIds.add(user.id);
+      }
+      continue;
+    }
+    if (isSsoUsername(user.username, { enabled: true })) {
+      ssoCandidateIds.add(user.id);
+    }
+  }
+
+  const ssoConfigured = ssoCandidateIds.size > 0 ? await getSsoConfigured() : false;
+  const disablePasswordForSsoUsers =
+    getSystemInstanceConfig().auth.sso.disablePasswordForSsoUsers === true;
+
+  for (const user of normalizedUsers) {
+    const userBindings = bindingsByUserId.get(user.id);
+    const isSsoUser = ssoConfigured && ssoCandidateIds.has(user.id);
+    const isWecom = isWecomExternalAccount({
+      username: user.username,
+      bindings: userBindings
+    });
+    const passwordAvailability: PasswordAvailabilityReason = isWecom
+      ? 'wecom'
+      : isSsoUser && disablePasswordForSsoUsers
+        ? 'sso'
+        : 'available';
+    result.set(user.id, { isSsoUser, passwordAvailability });
+  }
+
+  return result;
+};
+
+/**
+ * 解析账号的平台密码可用性原因：
+ * 1. SaaS 企业微信账号（绑定 type='wecom'，或尚未迁移且以 wecom- 开头的存量账号）始终不使用本地密码；
+ *    已绑定 type='sso' 但无 type='wecom' 的自建企微 SSO 账号交由下方 SSO 策略判定。
+ * 2. 开启「禁止 SSO 用户使用密码」时，受限 SSO 账号不可用；未开启或非 SSO 账号不访问 Pro。
+ */
+export const resolveUserPasswordAvailability = async (
+  username: string,
+  options?: UserIdentityContext
+): Promise<PasswordAvailabilityReason> => {
+  const bindings =
+    options?.bindings ??
+    (options?.userId
+      ? await injectRepo(UserAccountRepoToken).listByUserId({
+          userId: String(options.userId),
+          tx: bridgeClientSessionToDbSession(options.session, 'main')
+        })
+      : undefined);
+
+  if (isWecomExternalAccount({ username, bindings })) {
+    return 'wecom';
+  }
+
+  if (getSystemInstanceConfig().auth.sso.disablePasswordForSsoUsers !== true) {
+    return 'available';
+  }
+
+  if (bindings && bindings.length > 0) {
+    if (!bindings.some((binding) => binding.type === 'sso')) return 'available';
+    return isSsoPasswordPolicyEnabled({
+      enabled: await getSsoConfigured(),
+      disablePasswordForSsoUsers: true
+    })
+      ? 'sso'
+      : 'available';
+  }
+
+  if (!isSsoUsername(username, { enabled: true })) return 'available';
 
   return isPasswordAvailableForUsername(username, {
     enabled: await getSsoConfigured(),
     disablePasswordForSsoUsers: true
-  });
+  })
+    ? 'available'
+    : 'sso';
 };
 
-/** 在密码比对或最终写入前拒绝受限 SSO 用户。 */
-export const assertUserPasswordAvailable = async (username: string) => {
-  if (!(await getUserPasswordAvailability(username))) {
+/** 非 SSO/企微用户和未开启策略的部署无需访问 Pro；能力未知时拒绝受影响账号的密码操作。 */
+export const getUserPasswordAvailability = async (
+  username: string,
+  options?: UserIdentityContext
+) => (await resolveUserPasswordAvailability(username, options)) === 'available';
+
+/** 在密码比对或最终写入前拒绝 SaaS 企业微信及受限 SSO 用户。 */
+export const assertUserPasswordAvailable = async (
+  username: string,
+  options?: UserIdentityContext
+) => {
+  const availability = await resolveUserPasswordAvailability(username, options);
+  if (availability === 'wecom') {
+    throw new UserError('Wecom user can not login with password');
+  }
+  if (availability === 'sso') {
     throw new UserError(UserErrEnum.ssoPasswordUnavailable);
   }
 };

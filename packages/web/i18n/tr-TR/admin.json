@@ -1593,5 +1593,7 @@
   "ops_sandbox_archive_run_expired": "Arşivleme görevi durumu sona erdi veya kesintiye uğradı; güncel örnek durumu yenilendi",
   "ops_sandbox_archive_poll_stopped": "Arşivleme ilerlemesi birden fazla kez senkronize edilemedi; otomatik yenileme durduruldu. Lütfen manuel olarak yenileyin.",
   "order_detail": "Sipariş detayları",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "Bu bir WeCom hesabıdır ve platform parolası ayarlamayı veya değiştirmeyi desteklemez.",
+  "password_unavailable_sso_tip": "'SSO kullanıcıları için parolayı devre dışı bırak' etkin olduğundan bu SSO hesabı platform parolası ayarlayamaz veya değiştiremez. Geri açmak için 'Kullanıcı Ayarları - Özel Kullanıcı Sistemi' altından bu ayarı kapatın."
 }

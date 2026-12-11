@@ -58,5 +58,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "后台自动分批扫描历史对话消息，将可恢复的活跃末尾交互断点迁入 chat_checkpoints 表，无法恢复的旧嵌套交互标记为已过期，并清理历史消息中的旧交互运行态字段与旧断点记忆以释放存储空间。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "已扫描 {{scannedItems}} 条消息：迁移活跃断点 {{migratedCheckpoints}} 条，过期归档末尾交互 {{expiredTails}} 条，瘦身交互卡片消息 {{shrunkItems}} 条，清理旧断点记忆 {{prunedMemoryItems}} 条。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "迁移活跃交互断点并清理历史运行态数据",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "校验会话断点与消息瘦身结果"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "校验会话断点与消息瘦身结果",
+  "migrations.20261203_backfill_user_external_accounts.name": "回填外部账号身份绑定表",
+  "migrations.20261203_backfill_user_external_accounts.description": "启动后在后台独立分批扫描存量外部认证用户（微信、GitHub、Google、Microsoft、企业微信与 SSO），按用户名历史前缀与当前实例配置回填至 user_external_accounts 绑定表；不改写原 username，支持断点续跑、跳过歧义企微前缀交由下次登录自动补齐，并在结束后全量校验绑定完整性。",
+  "migrations.20261203_backfill_user_external_accounts.users": "回填外部身份绑定",
+  "migrations.20261203_backfill_user_external_accounts.validation": "校验外部身份绑定完整性",
+  "migrations.20261203_backfill_user_external_accounts.result": "已扫描 {{scannedCount}} 个用户，回填 {{backfilledCount}} 条外部身份绑定，跳过 {{skippedAmbiguousWecomCount}} 个待登录自动识别的企微前缀账号。"
 }
