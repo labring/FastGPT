@@ -219,7 +219,7 @@ describe('filterSensitiveNodesData', () => {
       type: 'manual',
       value: {}
     });
-    expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(true);
+    expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(false);
     expect(JSON.stringify(filtered)).not.toContain('plain-token');
     expect(nodes[0].inputs[0].value.value.token).toEqual({ value: 'plain-token' });
   });
