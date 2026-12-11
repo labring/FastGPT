@@ -17,7 +17,7 @@ import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
@@ -401,7 +401,7 @@ describe('getWhoamiDetail', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Support Bot',
@@ -472,7 +472,10 @@ describe('getWhoamiDetail', () => {
     });
 
     // 绑定应用删除后，应用 Key 应被拒绝。
-    await MongoApp.updateOne({ _id: app._id }, { $set: { deleteTime: new Date() } });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { deleteTime: new Date() } }
+    });
     await expect(
       getWhoamiDetail({
         certificate: {

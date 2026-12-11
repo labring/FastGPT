@@ -6,9 +6,9 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { deleteAppsImmediate, findAppAndAllChildren } from '@fastgpt/service/core/app/controller';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { appRecordService, AppRecordService } from '@fastgpt/service/core/app/record/service';
 import { onDelAllApp } from '@fastgpt/service/support/user/team/delete/utils';
+import { insertAppDoc } from '@test/utils/appFixture';
 
 // `test/mocks/common/mongo.ts` 默认将 mongoSessionRun 降级为无事务执行；此处解除 mock 以实测真实副本集事务回滚。
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -87,7 +87,7 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
     const tmbId = createEntityId();
     const otherTmbId = createEntityId();
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'App For Record Cleanup',
       teamId,
       tmbId,
@@ -130,20 +130,20 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
     const teamId = createEntityId();
     const tmbId = createEntityId();
 
-    const folder = await MongoApp.create({
+    const folder = await insertAppDoc({
       name: 'Folder',
       teamId,
       tmbId,
       type: AppTypeEnum.folder
     });
-    const childApp = await MongoApp.create({
+    const childApp = await insertAppDoc({
       name: 'Child App',
       teamId,
       tmbId,
       parentId: folder._id,
       type: AppTypeEnum.simple
     });
-    const standaloneApp = await MongoApp.create({
+    const standaloneApp = await insertAppDoc({
       name: 'Standalone App',
       teamId,
       tmbId,
@@ -159,7 +159,11 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
     await appRecordService.recordUsage({ appId: standaloneId, tmbId, teamId });
 
     // 1. 验证 findAppAndAllChildren 返回可序列化 string _id，传入 deleteAppsImmediate 彻底清理父子应用记录
-    const treeApps = await findAppAndAllChildren({ teamId, appId: folderId, fields: '_id' });
+    const treeApps = await findAppAndAllChildren({
+      teamId,
+      appId: folderId,
+      fields: '_id type avatar'
+    });
     expect(treeApps.every((item) => typeof item._id === 'string')).toBe(true);
     await mongoSessionRun(async (session) => {
       await deleteAppsImmediate({

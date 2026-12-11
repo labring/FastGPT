@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -15,7 +16,6 @@ import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun
 import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getAppResourceKey, mergeAppResources } from '../../../core/app/resource/utils';
-import { MongoApp } from '../../../core/app/schema';
 
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { authDatasetByTmbId } from '../dataset/auth';
@@ -93,10 +93,12 @@ export const getAppResourcesOutsideTeam = async ({
   const datasetIds = getIds(['dataset']);
   const skillIds = getIds(['skill']);
   // 保存和发布会传入事务 session，同一事务内的 MongoDB 查询必须依次执行。
-  const apps = appIds.length
-    ? await MongoApp.find({ _id: { $in: appIds }, teamId, deleteTime: null }, '_id')
-        .session(session ?? null)
-        .lean()
+  const allowedAppIds = appIds.length
+    ? await injectRepo(AppRepoToken).findActiveIdsByTeamAndIds({
+        teamId: String(teamId),
+        ids: appIds,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      })
     : [];
   const allowedDatasetIds = datasetIds.length
     ? await injectRepo(DatasetRepoToken).findActiveIdsByTeamAndIds({
@@ -116,7 +118,7 @@ export const getAppResourcesOutsideTeam = async ({
   const handle = normalized.some(({ type }) => type === 'model')
     ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
     : undefined;
-  const allowedApps = new Set(apps.map(({ _id }) => String(_id)));
+  const allowedApps = new Set(allowedAppIds);
   const allowedDatasets = new Set(allowedDatasetIds);
   const allowedSkills = new Set(activeSkillIds);
   const allowedModels = new Set(

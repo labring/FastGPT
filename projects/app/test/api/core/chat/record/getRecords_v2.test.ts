@@ -15,7 +15,7 @@ import type {
   GetRecordsV2ResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc, updateOneChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -213,7 +213,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('should read chatAgentHelper records through generic records api', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'ChatAgentHelper Records App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -291,7 +291,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('sanitizes public/nested errors and hides internal diagnostics for outLink share history', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Share Error Records App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -395,7 +395,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('normalizes legacy interactive inputForm valueType on read', async () => {
-    const legacyApp = await MongoApp.create({
+    const legacyApp = await insertAppDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       name: 'Legacy Workflow Tool',
@@ -518,7 +518,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('preserves legacy numeric quote scores in getRecords_v2 preview totalQuoteList across sparse increments', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Legacy Quote Score Records App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -602,7 +602,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('reconciles tail pending cards against active checkpoint for getRecords_v2 and getPaginationRecords', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Reconcile App',
       type: AppTypeEnum.workflow,
       teamId: testUser.teamId,
@@ -667,7 +667,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('normalizes legacy non-record AI value entries (string/null) without failing getRecords_v2', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Legacy Non-Record Value App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -720,7 +720,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('preserves persisted null userGoodFeedback/userBadFeedback in getPaginationRecords', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Nullable Feedback Records App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -768,7 +768,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('preserves cross-version unknown attachment metadata and falls back type to unknown in getRecords_v2 and getPaginationRecords', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Cross Version File Records App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -845,7 +845,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('keeps consecutive getPaginationRecords pages duplicate-free with unknown role rows and isolates corrupted initialId anchors in getRecords_v2', async () => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Corrupted Pagination & Anchor App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

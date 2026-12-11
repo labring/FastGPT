@@ -20,7 +20,8 @@ import {
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger } from '@fastgpt/service/common/logger';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import {
   failChatRound,
@@ -40,31 +41,21 @@ export const getScheduleTriggerApp = async () => {
   const startAt = new Date();
   logger.info('Schedule trigger scan started', { startAt });
 
+  const appRepo = injectRepo(AppRepoToken);
+
   // 1. Find all the app
-  const apps = await retryFn(() => {
-    return MongoApp.find(
-      {
-        scheduledTriggerConfig: { $exists: true },
-        scheduledTriggerNextTime: { $lte: new Date() }
-      },
-      {
-        _id: 1,
-        scheduledTriggerConfig: 1,
-        scheduledTriggerNextTime: 1,
-        name: 1,
-        teamId: 1,
-        tmbId: 1,
-        publishedVersionId: 1
-      }
-    ).lean();
-  });
+  const apps = await retryFn(() =>
+    appRepo.listDueScheduledTriggers({
+      now: new Date()
+    })
+  );
   logger.info('Schedule trigger scan completed', { dueCount: apps.length, startAt });
 
   /** 绑定扫描时的发布版本与到期时间，避免并发重新发布后被旧回写或清理覆盖，同时不受非字符串配置值查询转换影响。 */
-  const buildScheduleMatchFilter = (app: (typeof apps)[number]) => ({
-    _id: app._id,
-    publishedVersionId: app.publishedVersionId ?? null,
-    scheduledTriggerNextTime: app.scheduledTriggerNextTime
+  const buildScheduleCasParams = (app: (typeof apps)[number]) => ({
+    appId: app._id,
+    expectedPublishedVersionId: app.publishedVersionId,
+    expectedNextTime: app.scheduledTriggerNextTime
   });
 
   // 2. Run apps
@@ -72,7 +63,7 @@ export const getScheduleTriggerApp = async () => {
     arr: apps,
     fn: async (app) => {
       if (!app.scheduledTriggerConfig) return;
-      const scheduleMatchFilter = buildScheduleMatchFilter(app);
+      const scheduleCasParams = buildScheduleCasParams(app);
 
       // 历史或外部写入的非法 Cron/时区直接摘除下次触发时间，避免调度器死循环空转。
       if (!parseCronNextTime(app.scheduledTriggerConfig)) {
@@ -84,15 +75,18 @@ export const getScheduleTriggerApp = async () => {
             ? 'cronString'
             : 'timezone'
         });
-        await MongoApp.updateOne(scheduleMatchFilter, {
-          $unset: { scheduledTriggerNextTime: '' }
-        }).catch((err) => {
-          logger.error('Schedule trigger disable invalid next time failed', {
-            error: err,
-            appId: app._id,
-            appName: app.name
+        await appRepo
+          .updateScheduledTriggerNextTime({
+            ...scheduleCasParams,
+            nextTime: null
+          })
+          .catch((err) => {
+            logger.error('Schedule trigger disable invalid next time failed', {
+              error: err,
+              appId: app._id,
+              appName: app.name
+            });
           });
-        });
         return;
       }
 
@@ -101,12 +95,20 @@ export const getScheduleTriggerApp = async () => {
       let chatRoundFinalized = false;
 
       // Get app latest version
-      const workflowVersion = await retryFn(() => getAppLatestVersion(app._id, app));
+      const workflowVersion = await retryFn(() =>
+        getAppLatestVersion(app._id, {
+          _id: app._id,
+          publishedVersionId: app.publishedVersionId
+        })
+      );
       const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
       const userQuery: UserChatItemValueItemType[] = [
         {
           text: {
-            content: app.scheduledTriggerConfig.defaultPrompt || ''
+            content:
+              typeof app.scheduledTriggerConfig.defaultPrompt === 'string'
+                ? app.scheduledTriggerConfig.defaultPrompt
+                : ''
           }
         }
       ];
@@ -278,12 +280,14 @@ export const getScheduleTriggerApp = async () => {
           await (
             nextTime
               ? retryFn(() =>
-                  MongoApp.updateOne(scheduleMatchFilter, {
-                    $set: { scheduledTriggerNextTime: nextTime }
+                  appRepo.updateScheduledTriggerNextTime({
+                    ...scheduleCasParams,
+                    nextTime
                   })
                 )
-              : MongoApp.updateOne(scheduleMatchFilter, {
-                  $unset: { scheduledTriggerNextTime: '' }
+              : appRepo.updateScheduledTriggerNextTime({
+                  ...scheduleCasParams,
+                  nextTime: null
                 })
           ).catch((err) => {
             logger.error('Schedule trigger update next time failed', {

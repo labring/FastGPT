@@ -32,7 +32,7 @@ import skillCreate from '@/pages/api/core/ai/skill/create';
 import skillFolderCreate from '@/pages/api/core/ai/skill/folder/create';
 import skillUpdate from '@/pages/api/core/ai/skill/update';
 import skillPath from '@/pages/api/core/ai/skill/folder/path';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { APP_COLLECTION_NAME } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -286,7 +286,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
     const families: Family[] = [
       {
         label: 'app',
-        collectionName: MongoApp.collection.name,
+        collectionName: APP_COLLECTION_NAME,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'folder',
         leafType: 'simple',
@@ -300,7 +300,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'tool',
-        collectionName: MongoApp.collection.name,
+        collectionName: APP_COLLECTION_NAME,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'toolFolder',
         leafType: 'plugin',

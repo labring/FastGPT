@@ -16,8 +16,9 @@ import type {
   OutlinkResponseEvent
 } from '@fastgpt/service/support/outLink/runtime/type';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import type { AppDTO, AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { rebindChatId } from '@fastgpt/service/core/chat/delete';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
@@ -47,16 +48,13 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  AppCollectionName: 'apps',
-  MongoApp: { findById: vi.fn() }
-}));
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: vi.fn()
 }));
 vi.mock('@fastgpt/service/core/chat/controller', () => ({
   getChatItems: vi.fn()
 }));
+const appRepoOverrides = vi.hoisted<Partial<AppRepository>>(() => ({}));
 const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -64,8 +62,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withApp = createDalRepoContainerMock({
     actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withApp,
     tokenName: 'ChatRepository',
     overrides: chatRepoOverrides
   });
@@ -173,19 +176,31 @@ describe('runOutlinkRuntime', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(appRepoOverrides);
     resetDalRepoOverrides(chatRepoOverrides);
     chatRepoOverrides.findVariablesBySourceChatId = vi.fn(async () => ({
       _id: 'chat-doc-id',
       variables: { retained: 'value' }
     }));
-    vi.mocked(MongoApp.findById).mockReturnValue({
-      lean: () => ({
-        _id: 'app-id',
-        name: 'App',
-        teamId: 'app-team-id',
-        tmbId: 'app-tmb-id'
-      })
-    } as any);
+    const mockApp: AppDTO = {
+      _id: 'app-id',
+      parentId: null,
+      name: 'App',
+      teamId: 'app-team-id',
+      tmbId: 'app-tmb-id',
+      type: AppTypeEnum.simple,
+      avatar: undefined,
+      intro: '',
+      templateId: undefined,
+      modules: [],
+      edges: [],
+      chatConfig: {},
+      resourceRefs: {},
+      pluginData: undefined,
+      scheduledTriggerConfig: undefined,
+      publishedVersionId: undefined
+    };
+    appRepoOverrides.findById = vi.fn(async () => mockApp);
     vi.mocked(getAppLatestVersion).mockResolvedValue({
       nodes: [{ nodeId: 'start', inputs: [], outputs: [] }],
       edges: [],

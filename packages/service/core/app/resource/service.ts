@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import {
   AppResourcesSchema,
   type AppResourcesType,
@@ -33,6 +35,7 @@ import {
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import type { ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getSystemModelHandle, getTeamModelHandle } from '../../ai/model/catalog/service';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
@@ -43,7 +46,6 @@ import {
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
-import { MongoApp } from '../schema';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import {
@@ -865,13 +867,14 @@ const resolveBaselineFromDraft = async ({
       : storedResources;
   if (resources.length === 0) return [];
 
-  const app = await MongoApp.findById(appId, 'tmbId')
-    .session(session ?? null)
-    .lean();
-  if (!app?.tmbId) return [];
+  const tmbId = await injectRepo(AppRepoToken).findTmbIdById({
+    id: appId,
+    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+  });
+  if (!tmbId) return [];
   return filterAuthorizedAppResources({
     resources,
-    tmbId: String(app.tmbId),
+    tmbId,
     teamId,
     isRoot,
     modelHandle

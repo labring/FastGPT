@@ -1,6 +1,6 @@
 import * as getPermissionApi from '@/pages/api/core/app/getPermission';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -14,7 +14,7 @@ describe('get app permission api', () => {
     const user = users.members[0];
 
     // Create a test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'test-app',
       type: AppTypeEnum.simple,
       teamId: user.teamId,
@@ -64,7 +64,7 @@ describe('get app permission api', () => {
     const user2 = users.members[1];
 
     // Create a test app by user1
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'test-app',
       type: AppTypeEnum.simple,
       teamId: user1.teamId,

@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -9,7 +10,6 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { isProVersion } from '../../common/system/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { resolveApiKeyScope } from './utils';
-import { MongoApp } from '../../core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 
@@ -126,7 +126,10 @@ export const getAppByApiKey = async ({
   boundAppId?: string;
 }) => {
   if (!boundAppId) throw AppErrEnum.unAuthApp;
-  const app = await MongoApp.findOne({ _id: boundAppId, teamId, deleteTime: null }).lean();
+  const app = await injectRepo(AppRepoToken).findActiveById({
+    id: boundAppId,
+    teamId
+  });
   if (!app || !AppTypeList.includes(app.type)) throw AppErrEnum.unExist;
   return app;
 };

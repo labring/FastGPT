@@ -1,9 +1,10 @@
 import { Schema, type Types } from 'mongoose';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 /** 物理集合名保持与旧 `getMongoModel('app_versions', ...)` 完全一致。 */
-export const AppVersionCollectionName = 'app_versions' as const;
+export const AppVersionCollectionName = DAL_MONGO_COLLECTION_NAMES.appVersions;
 
 export type AppVersionMongoDoc = {
   _id: unknown;
@@ -47,7 +48,7 @@ const AppVersionMongoSchema = new Schema<AppVersionMongoDoc>(
     },
     appId: {
       type: Schema.Types.ObjectId,
-      ref: 'apps',
+      ref: DAL_MONGO_COLLECTION_NAMES.apps,
       required: true
     },
     time: {

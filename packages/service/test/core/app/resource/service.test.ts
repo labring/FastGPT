@@ -26,16 +26,21 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import { insertAppDoc } from '@test/utils/appFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createModelHandle, type ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const appRepoOverrides = vi.hoisted(() => ({}) as Partial<AppRepository>);
 
 const mocks = vi.hoisted(() => ({
   getAppLatestVersion: vi.fn(),
@@ -45,8 +50,20 @@ const mocks = vi.hoisted(() => ({
   authDatasetByTmbId: vi.fn(),
   authSkillByTmbId: vi.fn(),
   getTmbInfoByTmbId: vi.fn(),
-  mongoAppFindById: vi.fn()
+  findAppTmbIdById: vi.fn<AppRepository['findTmbIdById']>()
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
   getTeamModelHandle: mocks.getTeamModelHandle
@@ -56,17 +73,6 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion,
   getAppDraftVersion: mocks.getAppDraftVersion
 }));
-
-vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/schema')>();
-  return {
-    ...actual,
-    MongoApp: {
-      findById: mocks.mongoAppFindById,
-      find: actual.MongoApp.find.bind(actual.MongoApp)
-    }
-  };
-});
 
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authAppByTmbId: mocks.authAppByTmbId
@@ -96,11 +102,7 @@ describe('resource snapshots stay within their team', () => {
   const tmbId = '65f000000000000000000001';
 
   it('validates all resource types while preserving global models and system Skills', async () => {
-    // MongoApp 只替换了 findById；归属查询使用真实数据库，避免 ACL mock 掩盖团队边界。
-    const { MongoApp } = await vi.importActual<typeof import('@fastgpt/service/core/app/schema')>(
-      '@fastgpt/service/core/app/schema'
-    );
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Foreign app',
       type: AppTypeEnum.workflow,
       teamId: otherTeamId,
@@ -460,6 +462,8 @@ describe('team models in App resource permissions', () => {
   const privateId = '65f000000000000000000013';
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(appRepoOverrides);
+    appRepoOverrides.findTmbIdById = mocks.findAppTmbIdById;
     mocks.getTmbInfoByTmbId.mockResolvedValue({ teamId, permission: { hasManagePer: false } });
     const models = [
       { modelId: ownId, tmbId, isActive: true },
@@ -579,15 +583,17 @@ describe('getAppDraftResourceBaseline', () => {
   const appId = '65f000000000000000000071';
   const ownerId = '65f000000000000000000072';
   const datasetId = '65f000000000000000000073';
-  const sessionQuery = { session: vi.fn(), lean: vi.fn() };
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(appRepoOverrides);
+    appRepoOverrides.findTmbIdById = mocks.findAppTmbIdById;
     mocks.getAppDraftVersion.mockReset();
-    sessionQuery.session.mockReturnValue(sessionQuery);
-    sessionQuery.lean.mockResolvedValue({ tmbId: ownerId });
-    mocks.mongoAppFindById.mockReturnValue(sessionQuery);
+    mocks.findAppTmbIdById.mockResolvedValue(ownerId);
     mocks.getTmbInfoByTmbId.mockResolvedValue({ teamId: 'team', permission: {} });
     mocks.authDatasetByTmbId.mockReset().mockResolvedValue({ dataset: { teamId: 'team' } });
+  });
+  afterEach(() => {
+    resetDalRepoOverrides(appRepoOverrides);
   });
   const legacyDraft = () => ({
     nodes: [
@@ -609,7 +615,7 @@ describe('getAppDraftResourceBaseline', () => {
       mocks.getAppDraftVersion.mockResolvedValue({ resources });
       await expect(getAppDraftResourceBaseline({ appId })).resolves.toEqual(resources);
     }
-    expect(mocks.mongoAppFindById).not.toHaveBeenCalled();
+    expect(mocks.findAppTmbIdById).not.toHaveBeenCalled();
   });
   it('uses an already-read draft or confirmed absence without querying it again', async () => {
     const draftId = '65f00000000000000000007a';
@@ -631,7 +637,7 @@ describe('getAppDraftResourceBaseline', () => {
       resources: [{ type: 'invalid', id: datasetId }]
     });
     await expect(getAppDraftResourceBaseline({ appId })).resolves.toEqual([]);
-    expect(mocks.mongoAppFindById).not.toHaveBeenCalled();
+    expect(mocks.findAppTmbIdById).not.toHaveBeenCalled();
   });
   it('filters a missing snapshot by the App owner before using it as a baseline', async () => {
     mocks.getAppDraftVersion.mockResolvedValue(legacyDraft());
@@ -648,7 +654,7 @@ describe('getAppDraftResourceBaseline', () => {
     mocks.getAppDraftVersion.mockResolvedValue(null);
     await expect(getAppDraftResourceBaseline({ appId })).resolves.toEqual([]);
     mocks.getAppDraftVersion.mockResolvedValue(legacyDraft());
-    sessionQuery.lean.mockResolvedValue(null);
+    mocks.findAppTmbIdById.mockResolvedValue(null);
     await expect(getAppDraftResourceBaseline({ appId })).resolves.toEqual([]);
     const error = new Error('database unavailable');
     mocks.getAppDraftVersion.mockRejectedValue(error);
@@ -662,6 +668,8 @@ describe('prepareAppWorkflowResources', () => {
   const model = { modelId: 'resolved-model-id', model: 'legacy-llm', type: ModelTypeEnum.llm };
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(appRepoOverrides);
+    appRepoOverrides.findTmbIdById = mocks.findAppTmbIdById;
     mocks.getTmbInfoByTmbId.mockResolvedValue({ teamId, permission: { hasManagePer: false } });
     mocks.getAppDraftVersion.mockResolvedValue({
       resources: [{ type: 'model', id: model.modelId }]
@@ -759,7 +767,7 @@ describe('prepareAppWorkflowResources', () => {
       key: NodeInputKeyEnum.aiModelId,
       value: model.modelId
     });
-    expect(mocks.mongoAppFindById).not.toHaveBeenCalled();
+    expect(mocks.findAppTmbIdById).not.toHaveBeenCalled();
   });
 
   it('extracts selectLLMModel config values from Agent selectedTools and enforces permission checks', async () => {

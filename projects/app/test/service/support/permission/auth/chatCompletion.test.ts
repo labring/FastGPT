@@ -8,7 +8,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
@@ -20,7 +20,7 @@ import { authChatCompletionHeaderRequest } from '@/service/support/permission/au
 type TestUser = Awaited<ReturnType<typeof getUser>>;
 
 const createApiApp = (owner: TestUser) => {
-  return MongoApp.create({
+  return insertAppDoc({
     name: `app-${owner.tmbId}`,
     type: AppTypeEnum.simple,
     teamId: owner.teamId,

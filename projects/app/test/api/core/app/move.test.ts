@@ -11,7 +11,14 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
+import {
+  deleteAppDocs,
+  findAppById,
+  findAppDocs,
+  insertAppDoc,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
@@ -42,7 +49,7 @@ const createAppWithOwnerSnapshot = async ({
   name: string;
   type: AppTypeEnum;
 }) => {
-  const app = await MongoApp.create({ teamId, tmbId, name, type, modules: [] });
+  const app = await insertAppDoc({ teamId, tmbId, name, type, modules: [] });
   await mongoSessionRun((session) =>
     createResourceDefaultCollaborators({
       resource: {
@@ -72,7 +79,7 @@ const setAppCollaborators = async ({
   await mongoSessionRun(async (session) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: appId, type, teamId },
-      resourceModel: MongoApp,
+      resourceTreeAdapter: appResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.app,
       oldCollaborators: await getResourceOwnedClbs({
         teamId,
@@ -88,7 +95,7 @@ const setAppCollaborators = async ({
 
 describe('move app', () => {
   beforeEach(async () => {
-    await MongoApp.deleteMany({});
+    await deleteAppDocs({});
   });
 
   it('keeps an independent app isolated when moved into a shared folder', async () => {
@@ -118,7 +125,7 @@ describe('move app', () => {
       name: 'independent-app',
       type: AppTypeEnum.simple
     });
-    await MongoApp.updateOne({ _id: app._id }, { inheritPermission: false });
+    await updateOneAppDoc({ filter: { _id: app._id }, update: { inheritPermission: false } });
 
     const res = await Call(updateHandler, {
       auth: owner,
@@ -129,7 +136,7 @@ describe('move app', () => {
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
 
-    const updated = await MongoApp.findById(app._id).lean();
+    const updated = await findAppById(app._id);
     expect(String(updated?.parentId)).toBe(String(target._id));
     expect(updated?.inheritPermission).toBe(false);
 
@@ -181,7 +188,7 @@ describe('move app', () => {
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
 
-    const updated = await MongoApp.findById(app._id).lean();
+    const updated = await findAppById(app._id);
     expect(String(updated?.parentId)).toBe(String(target._id));
     expect(updated?.inheritPermission).toBe(true);
 
@@ -236,10 +243,10 @@ describe('move app', () => {
           { tmbId: String(member.tmbId), permission: ReadRoleVal }
         ]
       });
-      await MongoApp.updateOne(
-        { _id: app._id },
-        { parentId: String(folder._id), inheritPermission: false }
-      );
+      await updateOneAppDoc({
+        filter: { _id: app._id },
+        update: { parentId: String(folder._id), inheritPermission: false }
+      });
 
       const denied = await Call(updateHandler, {
         auth: member,
@@ -257,7 +264,7 @@ describe('move app', () => {
       expect(res.error).toBeUndefined();
       expect(res.code).toBe(200);
 
-      const updated = await MongoApp.findById(app._id).lean();
+      const updated = await findAppById(app._id);
       expect(updated?.parentId ?? null).toBeNull();
       expect(updated?.inheritPermission).toBe(false);
 
@@ -278,13 +285,13 @@ describe('move app', () => {
 
   it('rebases folder ancestor paths on moves and rejects cross-tree folder moves', async () => {
     const { owner } = await getFakeUsers(1);
-    const rootFolder = await MongoApp.create({
+    const rootFolder = await insertAppDoc({
       name: 'root-folder',
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const movingFolder = await MongoApp.create({
+    const movingFolder = await insertAppDoc({
       name: 'moving-folder',
       type: AppTypeEnum.folder,
       parentId: rootFolder._id,
@@ -293,7 +300,7 @@ describe('move app', () => {
       inheritPermission: false,
       ancestorIds: [rootFolder._id]
     });
-    const childFolder = await MongoApp.create({
+    const childFolder = await insertAppDoc({
       name: 'child-folder',
       type: AppTypeEnum.folder,
       parentId: movingFolder._id,
@@ -301,14 +308,14 @@ describe('move app', () => {
       tmbId: owner.tmbId,
       ancestorIds: [rootFolder._id, movingFolder._id]
     });
-    const leaf = await MongoApp.create({
+    const leaf = await insertAppDoc({
       name: 'leaf-app',
       type: AppTypeEnum.workflow,
       parentId: childFolder._id,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const toolFolder = await MongoApp.create({
+    const toolFolder = await insertAppDoc({
       name: 'tool-folder',
       type: AppTypeEnum.toolFolder,
       teamId: owner.teamId,
@@ -321,14 +328,14 @@ describe('move app', () => {
       body: { parentId: null }
     });
     expect(moved.error).toBeUndefined();
-    expect(await MongoApp.findById(movingFolder._id).lean()).toMatchObject({
+    expect(await findAppById(movingFolder._id)).toMatchObject({
       parentId: null,
       ancestorIds: []
     });
-    const updatedChildFolder = await MongoApp.findById(childFolder._id).lean();
+    const updatedChildFolder = await findAppById(childFolder._id);
     expect(String(updatedChildFolder?.parentId)).toBe(String(movingFolder._id));
     expect(updatedChildFolder?.ancestorIds?.map(String)).toEqual([String(movingFolder._id)]);
-    expect(await MongoApp.findById(leaf._id).lean()).not.toHaveProperty('ancestorIds');
+    expect(await findAppById(leaf._id)).not.toHaveProperty('ancestorIds');
 
     const crossTreeMove = await Call(updateHandler, {
       auth: owner,
@@ -337,7 +344,7 @@ describe('move app', () => {
     });
     // 跨树移动被明确识别为父文件夹类型不匹配，而不是笼统的参数错误。
     expect(crossTreeMove.error).toBe(AppErrEnum.parentFolderTypeMismatch);
-    expect(await MongoApp.findById(movingFolder._id).lean()).toMatchObject({
+    expect(await findAppById(movingFolder._id)).toMatchObject({
       parentId: null,
       ancestorIds: []
     });
@@ -355,21 +362,23 @@ describe('move app', () => {
       });
     const targetRoot = await createFolder('target-root');
     const targetParent = await createFolder('target-parent');
-    await MongoApp.updateOne(
-      { _id: targetParent._id },
-      { $set: { parentId: targetRoot._id, ancestorIds: [targetRoot._id] } }
-    );
+    await updateOneAppDoc({
+      filter: { _id: targetParent._id },
+      update: { $set: { parentId: targetRoot._id, ancestorIds: [targetRoot._id] } }
+    });
     const sourceRoot = await createFolder('source-root');
     const movingFolder = await createFolder('moving-folder');
-    await MongoApp.updateOne(
-      { _id: movingFolder._id },
-      { $set: { parentId: sourceRoot._id, ancestorIds: [sourceRoot._id] } }
-    );
+    await updateOneAppDoc({
+      filter: { _id: movingFolder._id },
+      update: { $set: { parentId: sourceRoot._id, ancestorIds: [sourceRoot._id] } }
+    });
     const descendant = await createFolder('descendant-folder');
-    await MongoApp.updateOne(
-      { _id: descendant._id },
-      { $set: { parentId: movingFolder._id, ancestorIds: [sourceRoot._id, movingFolder._id] } }
-    );
+    await updateOneAppDoc({
+      filter: { _id: descendant._id },
+      update: {
+        $set: { parentId: movingFolder._id, ancestorIds: [sourceRoot._id, movingFolder._id] }
+      }
+    });
 
     const response = await Call(updateHandler, {
       auth: owner,
@@ -378,8 +387,8 @@ describe('move app', () => {
     });
     expect(response.error).toBeUndefined();
 
-    const moved = await MongoApp.findById(movingFolder._id).lean();
-    const movedDescendant = await MongoApp.findById(descendant._id).lean();
+    const moved = await findAppById(movingFolder._id);
+    const movedDescendant = await findAppById(descendant._id);
     expect(moved?.ancestorIds?.map(String)).toEqual([
       String(targetRoot._id),
       String(targetParent._id)
@@ -419,7 +428,10 @@ describe('move app', () => {
       name: 'independent-app',
       type: AppTypeEnum.simple
     });
-    await MongoApp.updateOne({ _id: independentApp._id }, { inheritPermission: false });
+    await updateOneAppDoc({
+      filter: { _id: independentApp._id },
+      update: { inheritPermission: false }
+    });
 
     const inheritingApp = await createAppWithOwnerSnapshot({
       teamId,
@@ -442,7 +454,7 @@ describe('move app', () => {
       expect.arrayContaining([String(independentApp._id), String(inheritingApp._id)])
     );
 
-    const updatedIndependent = await MongoApp.findById(independentApp._id).lean();
+    const updatedIndependent = await findAppById(independentApp._id);
     expect(String(updatedIndependent?.parentId)).toBe(String(target._id));
     expect(updatedIndependent?.inheritPermission).toBe(false);
     await expect(
@@ -455,7 +467,7 @@ describe('move app', () => {
       toPermissionRows([{ tmbId: String(owner.tmbId), permission: OwnerRoleVal }])
     );
 
-    const updatedInheriting = await MongoApp.findById(inheritingApp._id).lean();
+    const updatedInheriting = await findAppById(inheritingApp._id);
     expect(String(updatedInheriting?.parentId)).toBe(String(target._id));
     expect(updatedInheriting?.inheritPermission).toBe(true);
     await expect(
@@ -517,7 +529,7 @@ describe('move app', () => {
     expect(res.code).toBe(500);
     expect(res.error).toBe(AppErrEnum.unAuthApp);
 
-    const unchanged = await MongoApp.findById(app._id).lean();
+    const unchanged = await findAppById(app._id);
     expect(unchanged?.parentId ?? null).toBeNull();
   });
 });
@@ -530,7 +542,7 @@ describe('configured move depth', () => {
       const scope = { teamId: owner.teamId, tmbId: owner.tmbId };
       const targets: string[] = [];
       for (let i = 0; i < getTestInstanceConfig().resource.maxFolderDepth; i++) {
-        const folder = await MongoApp.create({
+        const folder = await insertAppDoc({
           ...scope,
           name: `target-${i}`,
           type: folderType,
@@ -539,8 +551,8 @@ describe('configured move depth', () => {
         });
         targets.push(String(folder._id));
       }
-      const oldParent = await MongoApp.create({ ...scope, name: 'old-parent', type: folderType });
-      const moving = await MongoApp.create({
+      const oldParent = await insertAppDoc({ ...scope, name: 'old-parent', type: folderType });
+      const moving = await insertAppDoc({
         ...scope,
         name: 'moving',
         type: folderType,
@@ -548,7 +560,7 @@ describe('configured move depth', () => {
         ancestorIds: [oldParent._id],
         inheritPermission: false
       });
-      const child = await MongoApp.create({
+      const child = await insertAppDoc({
         ...scope,
         name: 'child',
         type: folderType,
@@ -557,10 +569,9 @@ describe('configured move depth', () => {
         inheritPermission: false
       });
       const snapshot = () =>
-        MongoApp.find({ _id: { $in: [moving._id, child._id] } })
-          .select('_id parentId ancestorIds')
-          .sort('_id')
-          .lean();
+        findAppDocs({ _id: { $in: [moving._id, child._id] } }, { sort: { _id: 1 } }).then((docs) =>
+          docs.map(({ _id, parentId, ancestorIds }) => ({ _id, parentId, ancestorIds }))
+        );
       const before = await snapshot();
       const move = (id: string, parentId: string | null) =>
         Call(updateHandler, { auth: owner, query: { appId: String(id) }, body: { parentId } });
@@ -571,14 +582,12 @@ describe('configured move depth', () => {
       const parentIds = targets.slice(0, -2);
       const moved = await move(String(moving._id), parentIds.at(-1) ?? null);
       expect(moved.code).toBe(200);
-      expect((await MongoApp.findById(moving._id).lean())?.ancestorIds.map(String)).toEqual(
-        parentIds
-      );
-      expect((await MongoApp.findById(child._id).lean())?.ancestorIds.map(String)).toEqual([
+      expect((await findAppById(moving._id))?.ancestorIds?.map(String)).toEqual(parentIds);
+      expect((await findAppById(child._id))?.ancestorIds?.map(String)).toEqual([
         ...parentIds,
         String(moving._id)
       ]);
-      const leaf = await MongoApp.create({
+      const leaf = await insertAppDoc({
         ...scope,
         name: 'leaf-at-limit',
         type:
@@ -586,7 +595,44 @@ describe('configured move depth', () => {
         inheritPermission: false
       });
       expect((await move(String(leaf._id), targets.at(-1)!)).code).toBe(200);
-      expect(String((await MongoApp.findById(leaf._id).lean())?.parentId)).toBe(targets.at(-1));
+      expect(String((await findAppById(leaf._id))?.parentId)).toBe(targets.at(-1));
     }
   );
+
+  it('ignores legacy unknown-type leaf children during folder move depth checks', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+
+    const targetFolder = await createAppWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'target-folder',
+      type: AppTypeEnum.folder
+    });
+    const movingFolder = await createAppWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'moving-folder',
+      type: AppTypeEnum.folder
+    });
+    const legacyLeaf = await insertAppDoc({
+      teamId,
+      tmbId,
+      name: 'legacy-unknown-leaf',
+      parentId: movingFolder._id,
+      type: 'legacy_unknown_leaf'
+    });
+
+    const res = await Call(updateHandler, {
+      auth: owner,
+      query: { appId: String(movingFolder._id) },
+      body: { parentId: String(targetFolder._id) }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
+    expect(String((await findAppById(movingFolder._id))?.parentId)).toBe(String(targetFolder._id));
+    expect(String((await findAppById(legacyLeaf._id))?.parentId)).toBe(String(movingFolder._id));
+  });
 });

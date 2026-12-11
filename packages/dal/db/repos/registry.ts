@@ -4,6 +4,7 @@ import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
+import { appMongoCollection } from './app/mongo/schema';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
@@ -78,6 +79,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   agentSkillsVersionMongoCollection,
   aiModelMongoCollection,
   aiModelCatalogMongoCollection,
+  appMongoCollection,
   appChatLogMongoCollection,
   appLogKeysMongoCollection,
   appRecordMongoCollection,

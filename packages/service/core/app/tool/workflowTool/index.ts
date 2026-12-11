@@ -1,13 +1,12 @@
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import { getGroupsByTmbId } from '../../../../support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../../../../support/permission/org/controllers';
-import { MongoApp } from '../../schema';
 
 /**
  * 获取用户级别的个人可用的工作流工具, 包括：
@@ -56,18 +55,10 @@ export const getUserAvaliableWorkflowTools = async ({
     roleListMap.set(resourceId, list);
   });
 
-  const myApps: {
-    _id: string;
-    name: string;
-    intro?: string;
-    tmbId: string;
-    type: AppTypeEnum;
-    parentId?: ParentIdType;
-    inheritPermission?: boolean;
-  }[] = await MongoApp.find(
-    { teamId, type: { $in: [AppTypeEnum.httpToolSet, AppTypeEnum.mcpToolSet] }, deleteTime: null },
-    '_id name intro tmbId type parentId inheritPermission'
-  ).lean();
+  const myApps = await injectRepo(AppRepoToken).listActiveWorkflowTools({
+    teamId,
+    types: [AppTypeEnum.httpToolSet, AppTypeEnum.mcpToolSet]
+  });
 
   // Add app permission and filter apps by read permission
   const formatApps = myApps

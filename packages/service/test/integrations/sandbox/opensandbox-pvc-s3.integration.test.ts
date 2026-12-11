@@ -61,7 +61,7 @@ import {
   getEditDebugSandboxId
 } from '@fastgpt/service/core/ai/skill/edit/config';
 import { deleteOneAgentSkillDoc, findAgentSkillById } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getSandboxIntegrationProvider } from './config';
 import { cleanupAppSandbox } from './fixtures';
 
@@ -81,7 +81,7 @@ const createAppQuery = async (
   label: string
 ): Promise<{ query: SandboxClientQuery; teamId: string }> => {
   const teamId = new Types.ObjectId().toString();
-  const app = await MongoApp.create({
+  const app = await insertAppDoc({
     name: `OpenSandbox PVC S3 ${label}`,
     type: AppTypeEnum.simple,
     teamId: new Types.ObjectId(teamId),

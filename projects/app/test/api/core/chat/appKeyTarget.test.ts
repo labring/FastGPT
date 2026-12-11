@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDocs } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDocs } from '@test/utils/chatFixture';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
@@ -27,7 +27,7 @@ let user: Awaited<ReturnType<typeof getFakeUsers>>['members'][number];
 beforeEach(async () => {
   const { owner, members } = await getFakeUsers(1);
   user = members[0];
-  const apps = await MongoApp.create(
+  const apps = await insertAppDocs(
     ['bound', 'other'].map((name) => ({
       teamId: owner.teamId,
       tmbId: owner.tmbId,

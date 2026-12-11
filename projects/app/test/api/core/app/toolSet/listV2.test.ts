@@ -6,7 +6,7 @@ import type {
   ListToolSetV2BodyType,
   ListToolSetV2ResponseType
 } from '@fastgpt/global/openapi/core/app/toolSet/api';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getUser } from '@test/datas/users';
@@ -47,7 +47,7 @@ describe('POST /api/core/app/toolSet/listV2', () => {
         }
       }
     };
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'HTTP toolset',
       type: AppTypeEnum.httpToolSet,
       teamId: user.teamId,
@@ -63,7 +63,10 @@ describe('POST /api/core/app/toolSet/listV2', () => {
       versionName: 'HTTP toolset v1',
       isPublish: true
     });
-    await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { publishedVersionId: version._id } }
+    });
 
     const response = await Call<
       ListToolSetV2BodyType,

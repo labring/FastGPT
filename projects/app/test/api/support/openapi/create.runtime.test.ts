@@ -82,7 +82,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     overrides: teamMemberOverrides
   });
 });
-vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: vi.fn() }));
 vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({
   openApiTagService: { validateTags: vi.fn() }

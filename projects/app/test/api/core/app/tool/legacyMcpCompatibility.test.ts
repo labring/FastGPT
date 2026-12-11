@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getUser } from '@test/datas/users';
 import { Call as callAPI } from '@test/utils/request';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppDocs, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc, findOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
@@ -68,7 +68,7 @@ describe('legacy MCP resource compatibility after Version migration', () => {
           mcpToolSet: { url, headerSecret: headers, toolList: [tool] }
         }
       };
-      const parent = await MongoApp.create({
+      const parent = await insertAppDoc({
         name: 'Legacy MCP',
         avatar: 'mcp.svg',
         teamId: auth.teamId,
@@ -98,13 +98,13 @@ describe('legacy MCP resource compatibility after Version migration', () => {
         versionName: 'Legacy MCP',
         isPublish: true
       });
-      await MongoApp.updateOne(
-        { _id: parent._id },
-        { $set: { publishedVersionId: publishedVersion._id } }
-      );
+      await updateOneAppDoc({
+        filter: { _id: parent._id },
+        update: { $set: { publishedVersionId: publishedVersion._id } }
+      });
       const sourceIds = [parent._id];
       if (generation !== 'inline-empty-id') {
-        const child = await MongoApp.create({
+        const child = await insertAppDoc({
           name: 'search',
           avatar: 'mcp.svg',
           teamId: auth.teamId,
@@ -132,7 +132,7 @@ describe('legacy MCP resource compatibility after Version migration', () => {
         sourceIds.push(child._id);
       }
       const sourceQuery = { _id: { $in: sourceIds } };
-      const sourceBefore = await MongoApp.find(sourceQuery).sort({ _id: 1 }).lean();
+      const sourceBefore = await findAppDocs(sourceQuery, { sort: { _id: 1 } });
       const sourceId = String(parent._id);
       const toolsetPreview = await Call(preview, {
         auth,
@@ -204,7 +204,7 @@ describe('legacy MCP resource compatibility after Version migration', () => {
         expect(options).toEqual({ url, headers: expectedHeaders })
       );
       expect(mocks.call).toHaveBeenCalledTimes(2);
-      expect(await MongoApp.find(sourceQuery).sort({ _id: 1 }).lean()).toEqual(sourceBefore);
+      expect(await findAppDocs(sourceQuery, { sort: { _id: 1 } })).toEqual(sourceBefore);
     },
     30000
   );

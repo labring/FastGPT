@@ -9,7 +9,7 @@ import {
   getChatMessagesDataIds,
   validateChatRoundDataIds
 } from '@fastgpt/service/core/chat/utils/dataIdValidation';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getUser } from '@test/datas/users';
 
@@ -22,7 +22,7 @@ describe('chat dataId validation', () => {
     testUser = await getUser('test-user');
     chatId = getNanoid(24);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

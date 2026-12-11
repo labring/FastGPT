@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -22,7 +23,6 @@ import {
 import type { OutlinkAppType, OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { getAppLatestVersion } from '../../../core/app/version/controller';
 import { createWorkflowResourceContext } from '../../../core/workflow/dispatch/context/resource';
-import { MongoApp } from '../../../core/app/schema';
 import { getChatItems } from '../../../core/chat/controller';
 import {
   failChatRound,
@@ -263,7 +263,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
   try {
     // Load the published app and its latest workflow config in parallel.
     const [app, workflowVersion] = await Promise.all([
-      MongoApp.findById(outLinkConfig.appId).lean(),
+      injectRepo(AppRepoToken).findById({ id: outLinkConfig.appId }),
       getAppLatestVersion(outLinkConfig.appId)
     ]);
     const { nodes, chatConfig, edges, resources } = workflowVersion;

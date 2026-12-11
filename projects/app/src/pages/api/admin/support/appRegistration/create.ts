@@ -6,8 +6,9 @@ import {
   type CreateAppRegistrationResponse
 } from '@fastgpt/global/openapi/admin/support/appRegistration/api';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { appRegistrationService } from '@fastgpt/service/support/appRegistration/service';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
@@ -42,7 +43,7 @@ async function handler(
   }).body;
 
   // 2. 查应用与套餐限额（在事务外完成只读元信息获取，避免拉长写事务）
-  const app = await MongoApp.findById(appId);
+  const app = await injectRepo(AppRepoToken).findById({ id: appId });
   if (!app) {
     return Promise.reject('App not found');
   }

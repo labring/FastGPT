@@ -4,7 +4,7 @@ import * as listApi from '@/pages/api/core/app/logs/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -85,7 +85,7 @@ describe('getUsers API', () => {
     testTmbId = String(teamMember._id);
 
     // Create a test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App Logs',
       type: AppTypeEnum.simple,
       teamId: team._id,
@@ -497,15 +497,18 @@ describe('getUsers API', () => {
     expect(shareUser2).toBeUndefined();
 
     // Preserves published v4.18.1 string[] contract for sources: mixed known + future channel passes validation and matches known source
-    const resMixed = await Call<GetLogUsersBody, EmptyQuery, GetLogUsersResponse>(getUsers.default, {
-      auth: authUser,
-      body: {
-        appId: testAppId,
-        dateStart,
-        dateEnd,
-        sources: ['online', 'future_channel']
+    const resMixed = await Call<GetLogUsersBody, EmptyQuery, GetLogUsersResponse>(
+      getUsers.default,
+      {
+        auth: authUser,
+        body: {
+          appId: testAppId,
+          dateStart,
+          dateEnd,
+          sources: ['online', 'future_channel']
+        }
       }
-    });
+    );
     expect(resMixed.code).toBe(200);
     expect(resMixed.data.list.map((u) => u.outLinkUid)).toEqual(['online-user']);
   });

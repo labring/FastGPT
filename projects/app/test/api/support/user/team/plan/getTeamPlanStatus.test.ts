@@ -8,7 +8,7 @@ import type {
   GetTeamPlanStatusResponse,
   GetTeamPlanEntitlementsResponse
 } from '@fastgpt/global/openapi/support/user/team/api';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, insertAppDocs } from '@test/utils/appFixture';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -53,7 +53,7 @@ describe('getTeamPlanStatus', () => {
     configureAgentQuota();
     const { owner } = await getFakeUsers(0);
     const otherTeamUser = await getUser('other team');
-    await MongoApp.insertMany([
+    await insertAppDocs([
       ...Array.from({ length: 10 }, () => ({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -89,7 +89,7 @@ describe('getTeamPlanStatus', () => {
     expect(initialUsage.data?.standard?.maxAppAmount).toBe(10);
     expect(initialUsage.data?.usedAppAmount).toBe(12);
 
-    await MongoApp.create({
+    await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'legacy extra Agent',

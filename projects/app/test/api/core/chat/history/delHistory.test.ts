@@ -2,7 +2,7 @@ import handler from '@/pages/api/core/chat/history/delHistory';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
@@ -50,7 +50,7 @@ describe('delHistory api test', () => {
   beforeEach(async () => {
     testUser = await getUser('test-user-del-history');
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

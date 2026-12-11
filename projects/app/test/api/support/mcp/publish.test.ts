@@ -8,7 +8,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
@@ -61,7 +61,7 @@ describe('support/mcp publish management', () => {
 
   it('allows a team owner to publish MCP with authProxy enabled', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'owner app',
@@ -104,7 +104,7 @@ describe('support/mcp publish management', () => {
       tmbId: member.tmbId,
       permission: TeamApikeyCreatePermissionVal
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       name: 'member app',
@@ -134,7 +134,7 @@ describe('support/mcp publish management', () => {
 
   it('allows the owner to enable authProxy on their MCP publication', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'owner update app',
@@ -172,7 +172,7 @@ describe('support/mcp publish management', () => {
   it('rejects enabling authProxy when a non-owner updates their MCP publication', async () => {
     const { members } = await getFakeUsers(1);
     const [member] = members;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       name: 'member update app',
@@ -210,7 +210,7 @@ describe('support/mcp publish management', () => {
   it('allows a non-owner to disable an existing authProxy setting', async () => {
     const { members } = await getFakeUsers(1);
     const [member] = members;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       name: 'member disable app',
@@ -269,7 +269,7 @@ describe('support/mcp publish management', () => {
 
   it('keeps legacy v4.9.6 MCP keys without tool descriptions listable, inspectable, updatable, and deletable', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'legacy mcp app',
@@ -394,14 +394,14 @@ describe('support/mcp publish management', () => {
       tmbId: member.tmbId,
       permission: TeamApikeyCreatePermissionVal
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       name: 'handover race app',
       type: AppTypeEnum.simple
     });
     lock.beforeCreate = async () => {
-      await MongoApp.updateOne({ _id: app._id }, { $set: { tmbId: owner.tmbId } });
+      await updateOneAppDoc({ filter: { _id: app._id }, update: { $set: { tmbId: owner.tmbId } } });
       await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
         id: member.tmbId,
         userId: member.userId,

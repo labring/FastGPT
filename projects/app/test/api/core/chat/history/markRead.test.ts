@@ -5,7 +5,7 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
@@ -45,7 +45,7 @@ describe('markRead api test', () => {
     owner = await getUser(`mark-read-owner-${getNanoid(6)}`);
     readonlyUser = await getUser(`mark-read-readonly-${getNanoid(6)}`, owner.teamId);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: owner.teamId,

@@ -2,7 +2,7 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/support/openapi/copy';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -68,7 +68,7 @@ describe('support/openapi/copy', () => {
     { label: '显式应用密钥', type: ApiKeyTypeEnum.app, expectedType: 'app' }
   ])('$label 复制审计使用实际授权类型并返回明文密钥', async ({ type, expectedType }) => {
     const user = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       name: 'test app',

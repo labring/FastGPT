@@ -1,12 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  APP_COLLECTION_NAME,
+  deleteAppDocs,
+  findAppById,
+  findOneAppDoc,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 
 const mocks = vi.hoisted(() => ({
   getAppLatestVersion: vi.fn(),
@@ -71,6 +81,20 @@ vi.mock('@fastgpt/global/common/workflow/runtime', () => ({
   storeNodes2RuntimeNodes: mocks.storeNodes2RuntimeNodes
 }));
 
+const appRepoOverrides = vi.hoisted((): Partial<AppRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+});
+
 import { getScheduleTriggerApp } from '@/service/core/app/utils';
 
 const createBaseAppDoc = (overrides: Record<string, unknown> = {}) => {
@@ -99,11 +123,12 @@ describe('getScheduleTriggerApp', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    await MongoApp.deleteMany({});
+    resetDalRepoOverrides(appRepoOverrides);
+    await deleteAppDocs({});
 
     const appDoc = createBaseAppDoc();
     defaultAppId = appDoc._id;
-    await MongoApp.collection.insertOne(appDoc);
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne(appDoc);
 
     mocks.getAppLatestVersion.mockResolvedValue({
       versionId: 'version-id',
@@ -183,7 +208,7 @@ describe('getScheduleTriggerApp', () => {
       }
     });
 
-    const updatedApp = await MongoApp.findById(defaultAppId).lean();
+    const updatedApp = await findAppById(defaultAppId);
     expect(updatedApp?.scheduledTriggerNextTime).toBeInstanceOf(Date);
     expect(updatedApp!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
   });
@@ -205,7 +230,7 @@ describe('getScheduleTriggerApp', () => {
   });
 
   it('unsets invalid non-string/missing-timezone records on first scan without aborting sibling valid apps or logging defaultPrompt', async () => {
-    await MongoApp.deleteMany({});
+    await deleteAppDocs({});
     const dueTime = new Date('2026-06-07T00:00:00.000Z');
     const numericTimezoneApp = createBaseAppDoc({
       name: 'Numeric Timezone App',
@@ -234,20 +259,22 @@ describe('getScheduleTriggerApp', () => {
         defaultPrompt: 'run valid'
       }
     });
-    await MongoApp.collection.insertMany([numericTimezoneApp, missingTimezoneApp, validApp]);
+    await connectionMongo.connection
+      .collection(APP_COLLECTION_NAME)
+      .insertMany([numericTimezoneApp, missingTimezoneApp, validApp]);
 
     await getScheduleTriggerApp();
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
     const [storedNumeric, storedMissing, storedValid] = await Promise.all([
-      MongoApp.collection.findOne({ _id: numericTimezoneApp._id }),
-      MongoApp.collection.findOne({ _id: missingTimezoneApp._id }),
-      MongoApp.collection.findOne({ _id: validApp._id })
+      findOneAppDoc({ _id: numericTimezoneApp._id }),
+      findOneAppDoc({ _id: missingTimezoneApp._id }),
+      findOneAppDoc({ _id: validApp._id })
     ]);
     expect(storedNumeric?.scheduledTriggerNextTime).toBeUndefined();
     expect(storedMissing?.scheduledTriggerNextTime).toBeUndefined();
     expect(storedValid?.scheduledTriggerNextTime).toBeInstanceOf(Date);
-    expect(storedValid!.scheduledTriggerNextTime.getTime()).toBeGreaterThan(Date.now());
+    expect(storedValid!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
 
     expect(mocks.loggerError).toHaveBeenCalledTimes(2);
     expect(mocks.loggerError).toHaveBeenCalledWith(
@@ -268,7 +295,7 @@ describe('getScheduleTriggerApp', () => {
   });
 
   it('does not overwrite a concurrently republished schedule on cleanup or post-run writeback', async () => {
-    await MongoApp.deleteMany({});
+    await deleteAppDocs({});
     const staleDueTime = new Date('2026-06-07T00:00:00.000Z');
     const republishedNextTime = new Date('2099-06-09T00:00:00.000Z');
 
@@ -290,20 +317,20 @@ describe('getScheduleTriggerApp', () => {
         defaultPrompt: ''
       }
     });
-    await MongoApp.collection.insertMany([invalidApp, validApp]);
+    await connectionMongo.connection
+      .collection(APP_COLLECTION_NAME)
+      .insertMany([invalidApp, validApp]);
 
     const invalidNewVersionId = new Types.ObjectId();
     const validNewVersionId = new Types.ObjectId();
-    const origUpdateOne = MongoApp.updateOne.bind(MongoApp);
-    const updateSpy = vi.spyOn(MongoApp, 'updateOne').mockImplementation(((
-      filter: Record<string, unknown>,
-      update: Record<string, unknown>
-    ) => {
+    const appRepo = injectRepo(AppRepoToken);
+    const origUpdateScheduledTriggerNextTime = appRepo.updateScheduledTriggerNextTime.bind(appRepo);
+    appRepoOverrides.updateScheduledTriggerNextTime = vi.fn(async (params) => {
       // 在清理旧脏记录落库前模拟并发重新发布合法计划。
-      if (String(filter._id) === String(invalidApp._id) && '$unset' in update) {
-        return origUpdateOne(
-          { _id: invalidApp._id },
-          {
+      if (params.appId === String(invalidApp._id) && params.nextTime === null) {
+        await updateOneAppDoc({
+          filter: { _id: invalidApp._id },
+          update: {
             $set: {
               publishedVersionId: invalidNewVersionId,
               scheduledTriggerConfig: {
@@ -314,15 +341,15 @@ describe('getScheduleTriggerApp', () => {
               scheduledTriggerNextTime: republishedNextTime
             }
           }
-        ).then(() => origUpdateOne(filter, update));
+        });
       }
-      return origUpdateOne(filter, update);
-    }) as typeof MongoApp.updateOne);
+      return origUpdateScheduledTriggerNextTime(params);
+    });
 
     mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
-      await origUpdateOne(
-        { _id: validApp._id },
-        {
+      await updateOneAppDoc({
+        filter: { _id: validApp._id },
+        update: {
           $set: {
             publishedVersionId: validNewVersionId,
             scheduledTriggerConfig: {
@@ -333,7 +360,7 @@ describe('getScheduleTriggerApp', () => {
             scheduledTriggerNextTime: republishedNextTime
           }
         }
-      );
+      });
       return {
         assistantResponses: [{ text: { content: 'ok' } }],
         durationSeconds: 1.2,
@@ -357,12 +384,12 @@ describe('getScheduleTriggerApp', () => {
     try {
       await getScheduleTriggerApp();
     } finally {
-      updateSpy.mockRestore();
+      resetDalRepoOverrides(appRepoOverrides);
     }
 
     const [afterInvalid, afterValid] = await Promise.all([
-      MongoApp.findById(invalidApp._id).lean(),
-      MongoApp.findById(validApp._id).lean()
+      findAppById(invalidApp._id),
+      findAppById(validApp._id)
     ]);
     expect(afterInvalid?.publishedVersionId?.toString()).toBe(invalidNewVersionId.toString());
     expect(afterInvalid?.scheduledTriggerNextTime).toEqual(republishedNextTime);

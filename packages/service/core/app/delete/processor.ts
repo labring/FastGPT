@@ -1,14 +1,15 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppDeleteNodeDTO } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import type { AppDeleteJobData } from './index';
 import { findAppAndAllChildren, deleteAppDataProcessor } from '../controller';
 import { batchRun } from '@fastgpt/global/common/system/utils';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
-import { MongoApp } from '../schema';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
 
-const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppSchemaType[] }) => {
+const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppDeleteNodeDTO[] }) => {
   // 每个 App 使用独立 Source Lease；任务内串行用于限制外部资源清理压力。
   const results = await batchRun({
     arr: apps,
@@ -31,7 +32,8 @@ export const appDeleteProcessor: Processor<AppDeleteJobData> = async (job) => {
     // 1. 查找应用及其所有子应用
     const apps = await findAppAndAllChildren({
       teamId,
-      appId
+      appId,
+      fields: '_id type avatar'
     });
 
     if (!apps || apps.length === 0) {
@@ -40,20 +42,16 @@ export const appDeleteProcessor: Processor<AppDeleteJobData> = async (job) => {
     }
 
     // 2. 安全检查：确保所有要删除的应用都已标记为 deleteTime
-    const markedForDelete = await MongoApp.find(
-      {
-        _id: { $in: apps.map((app) => app._id) },
-        teamId,
-        deleteTime: { $ne: null }
-      },
-      { _id: 1 }
-    ).lean();
+    const markedForDelete = await injectRepo(AppRepoToken).listDeletedIdsByIds({
+      teamId: String(teamId),
+      ids: apps.map((app) => String(app._id))
+    });
 
     if (markedForDelete.length !== apps.length) {
       logger.warn('App delete safety check mismatch', {
         markedCount: markedForDelete.length,
         totalCount: apps.length,
-        markedAppIds: markedForDelete.map((app) => app._id),
+        markedAppIds: markedForDelete,
         totalAppIds: apps.map((app) => app._id)
       });
       throw new Error('App delete safety check mismatch');

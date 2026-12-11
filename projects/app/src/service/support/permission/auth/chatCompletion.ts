@@ -1,6 +1,7 @@
 import type { ChatAuthProxy } from '@fastgpt/global/support/permission/chat';
 import { resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
 import type { NextApiRequest } from 'next';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { AuthResponseType } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -39,7 +40,7 @@ export const authChatCompletionHeaderRequest = async ({
   authProxy?: ChatAuthProxy;
   customUid?: string;
   showSkillReferences?: boolean;
-}): Promise<AuthResponseType> => {
+}): Promise<Omit<AuthResponseType, 'app'> & { app: AppEntityType }> => {
   const {
     legacyAppId,
     parsedAppId,

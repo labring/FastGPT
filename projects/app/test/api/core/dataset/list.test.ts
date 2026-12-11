@@ -10,7 +10,7 @@ import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset
 import * as collectionEntity from '@fastgpt/service/core/dataset/collection/entity';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getAppVersionCollection } from '@test/utils/appVersionFixture';
 import type {
   GetDatasetListBody,
@@ -265,7 +265,7 @@ describe('POST /api/core/dataset/list', () => {
         parentId: folderId.toHexString()
       }
     ]);
-    await MongoApp.create({
+    await insertAppDoc({
       _id: appId,
       name: 'App referencing dataset',
       type: AppTypeEnum.workflow,
@@ -742,7 +742,7 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     });
     const allIds = [rootFolder._id, subFolder._id, leafDataset._id].sort();
 
-    // 1. 省略 parentId（undefined）：与基线 parseParentIdInMongo(undefined) === {} 一致，不限目录返回全部 3 条。
+    // 1. 省略 parentId（undefined）：与基线省略 parentId 一致，不限目录返回全部 3 条。
     const listAll = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
       handler,
       { auth: owner, body: {} }

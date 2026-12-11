@@ -1,5 +1,6 @@
 /* Auth app permission */
-import { MongoApp } from '../../../core/app/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { type AppWithPermissionType } from '@fastgpt/global/core/app/type';
 import {
   AuthUserTypeEnum,
@@ -72,7 +73,7 @@ export const authAppByTmbId = async ({
     tmbInfo ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave }));
 
   const app = await (async () => {
-    const app = await MongoApp.findOne({ _id: appId, deleteTime: null }).lean();
+    const app = await injectRepo(AppRepoToken).findActiveById({ id: appId });
 
     if (!app) {
       return Promise.reject(AppErrEnum.unExist);

@@ -1,14 +1,17 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type {
   TransferredResourceItem,
   TransferredResourceKind
 } from '@fastgpt/global/support/user/team/type';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import { MongoApp } from '../schema';
 
-const mapAppTypeToTransferredKind = (type: AppTypeEnum): TransferredResourceKind | null => {
+const mapAppTypeToTransferredKind = (
+  type: AppTypeEnum | UnknownEnumValue
+): TransferredResourceKind | null => {
   if (type === AppTypeEnum.hidden) return null;
   if (type === AppTypeEnum.simple || type === AppTypeEnum.chatAgent) return 'agent';
   if (type === AppTypeEnum.workflow) return 'workflow';
@@ -29,24 +32,25 @@ export const transferMemberApps = async ({
   toTmbId: string;
   tx?: DbSession;
 }): Promise<{ ids: string[]; resources: TransferredResourceItem[] }> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const sessionOpts = session ? { session } : undefined;
-  const rows = await MongoApp.find(
-    { teamId, tmbId: fromTmbId },
-    '_id name type deleteTime',
-    sessionOpts
-  ).lean();
-  const ids = rows.map((app) => normalizeEntityId(String(app._id)));
+  const appRepo = injectRepo(AppRepoToken);
+  const rows = await appRepo.listTransferItemsByOwner({
+    teamId: String(teamId),
+    tmbId: String(fromTmbId),
+    tx
+  });
+  const ids = rows.map((app) => normalizeEntityId(app._id));
   if (ids.length > 0) {
-    await MongoApp.updateMany(
-      { teamId, _id: { $in: ids }, tmbId: fromTmbId },
-      { $set: { tmbId: toTmbId } },
-      sessionOpts
-    );
+    await appRepo.transferOwnerByIds({
+      teamId: String(teamId),
+      fromTmbId: String(fromTmbId),
+      toTmbId: String(toTmbId),
+      appIds: ids,
+      tx
+    });
   }
   const resources: TransferredResourceItem[] = [];
   for (const app of rows) {
-    if (app.deleteTime !== null && app.deleteTime !== undefined) continue;
+    if (app.deleted) continue;
     const kind = mapAppTypeToTransferredKind(app.type);
     if (kind) resources.push({ kind, name: app.name });
   }
@@ -66,14 +70,18 @@ export const findActiveAppOwnersByIds = async ({
   const uniqueIds = Array.from(new Set(appIds.filter(Boolean)));
   if (uniqueIds.length === 0) return new Map();
 
-  const session = bridgeDbSessionToClientSession(tx);
-  const apps = await MongoApp.find(
-    { teamId, _id: { $in: uniqueIds }, deleteTime: null },
-    '_id tmbId',
-    session ? { session } : undefined
-  ).lean();
+  const apps = await injectRepo(AppRepoToken).listOwnerRefsByTeam({
+    teamId: String(teamId),
+    ids: uniqueIds,
+    activeOnly: true,
+    tx
+  });
 
-  return new Map(
-    apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
-  );
+  const ownerMap = new Map<string, string>();
+  for (const app of apps) {
+    if (app.tmbId !== undefined) {
+      ownerMap.set(normalizeEntityId(app._id), normalizeEntityId(app.tmbId));
+    }
+  }
+  return ownerMap;
 };

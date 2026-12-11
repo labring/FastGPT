@@ -12,8 +12,9 @@ import {
   resolveAppSandboxAvailability,
   type AppSandboxAvailability
 } from '@fastgpt/service/core/ai/sandbox/application/availability';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { createAgentSandboxPermissionDeniedError } from '@fastgpt/service/core/ai/sandbox/error';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
   getAppLatestVersion,
   getAppDraftWorkflow
@@ -55,7 +56,7 @@ export async function resolveSandboxSessionAvailability(
     });
   }
 
-  const app = await MongoApp.findById(session.sourceId).lean();
+  const app = await injectRepo(AppRepoToken).findById({ id: session.sourceId });
   const workflow = isChatTest
     ? await getAppDraftWorkflow(session.sourceId, app ?? undefined)
     : await getAppLatestVersion(session.sourceId, app ?? undefined);

@@ -3,7 +3,7 @@ import handler from '@/pages/api/core/app/update';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import * as appAuth from '@fastgpt/service/support/permission/app/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
@@ -19,14 +19,14 @@ describe('app update avatar transaction consistency', () => {
     const oldAvatar = `/api/system/img/avatar/${owner.teamId}/old-app.png`;
     const newAvatar = `/api/system/img/avatar/${owner.teamId}/new-app.png`;
 
-    const toolSet = await MongoApp.create({
+    const toolSet = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       type: AppTypeEnum.mcpToolSet,
       name: 'MCP ToolSet',
       avatar: oldAvatar
     });
-    const childTool = await MongoApp.create({
+    const childTool = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       parentId: toolSet._id,
@@ -53,9 +53,9 @@ describe('app update avatar transaction consistency', () => {
 
       expect(failed.code).toBe(500);
       expect(refreshAvatarSpy).toHaveBeenCalledWith(newAvatar, oldAvatar, expect.anything());
-      expect((await MongoApp.findById(toolSet._id).lean())?.avatar).toBe(oldAvatar);
-      expect((await MongoApp.findById(toolSet._id).lean())?.name).toBe('MCP ToolSet');
-      expect((await MongoApp.findById(childTool._id).lean())?.avatar).toBe(oldAvatar);
+      expect((await findAppById(toolSet._id))?.avatar).toBe(oldAvatar);
+      expect((await findAppById(toolSet._id))?.name).toBe('MCP ToolSet');
+      expect((await findAppById(childTool._id))?.avatar).toBe(oldAvatar);
       expect(addAuditLog).not.toHaveBeenCalled();
 
       // 2. 重试成功时父子应用与 refreshAvatar 同事务提交，并补发审计日志。
@@ -67,8 +67,8 @@ describe('app update avatar transaction consistency', () => {
       });
 
       expect(ok.code).toBe(200);
-      expect((await MongoApp.findById(toolSet._id).lean())?.avatar).toBe(newAvatar);
-      expect((await MongoApp.findById(childTool._id).lean())?.avatar).toBe(newAvatar);
+      expect((await findAppById(toolSet._id))?.avatar).toBe(newAvatar);
+      expect((await findAppById(childTool._id))?.avatar).toBe(newAvatar);
       expect(addAuditLog).toHaveBeenCalledTimes(1);
     } finally {
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
@@ -82,7 +82,7 @@ describe('app update avatar transaction consistency', () => {
   ])('preserves existing avatar and skips TTL scheduling for $label', async ({ avatar }) => {
     const { owner } = await getFakeUsers(1);
     const currentAvatar = `/api/system/img/avatar/${owner.teamId}/keep-app.png`;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       type: AppTypeEnum.simple,
@@ -108,18 +108,40 @@ describe('app update avatar transaction consistency', () => {
       });
 
       expect(res.code).toBe(200);
-      expect((await MongoApp.findById(app._id).lean())?.avatar).toBe(currentAvatar);
+      expect((await findAppById(app._id))?.avatar).toBe(currentAvatar);
       expect(refreshAvatarSpy).not.toHaveBeenCalled();
     } finally {
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }
   });
 
+  it('persists explicit intro: null instead of ignoring nullable intro clears', async () => {
+    const { owner } = await getFakeUsers(1);
+    const app = await insertAppDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.simple,
+      name: 'Nullable Intro App',
+      intro: 'Initial Intro'
+    });
+
+    const res = await Call(handler, {
+      auth: owner,
+      query: { appId: String(app._id) },
+      body: {
+        intro: null
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect((await findAppById(app._id))?.intro).toBeNull();
+  });
+
   it('uses the in-transaction pre-update avatar instead of stale authApp avatar under concurrent updates', async () => {
     const { owner } = await getFakeUsers(1);
     const avatarA = `/api/system/img/avatar/${owner.teamId}/a.png`;
     const avatarB = `/api/system/img/avatar/${owner.teamId}/b.png`;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       type: AppTypeEnum.simple,
@@ -131,7 +153,7 @@ describe('app update avatar transaction consistency', () => {
     const authSpy = vi.spyOn(appAuth, 'authApp').mockImplementationOnce(async (params) => {
       const authResult = await originalAuthApp(params);
       // 模拟鉴权后、当前事务执行前，另一笔并发保存已把头像 A 替换为 B。
-      await MongoApp.updateOne({ _id: app._id }, { $set: { avatar: avatarB } });
+      await updateOneAppDoc({ filter: { _id: app._id }, update: { $set: { avatar: avatarB } } });
       return authResult;
     });
 
@@ -151,7 +173,7 @@ describe('app update avatar transaction consistency', () => {
 
       expect(res.code).toBe(200);
       expect(refreshAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatarA, avatarB, expect.anything());
-      expect((await MongoApp.findById(app._id).lean())?.avatar).toBe(avatarA);
+      expect((await findAppById(app._id))?.avatar).toBe(avatarA);
     } finally {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
@@ -162,14 +184,14 @@ describe('app update avatar transaction consistency', () => {
     const { owner } = await getFakeUsers(1);
     const oldAvatar = `/api/system/img/avatar/${owner.teamId}/del-old.png`;
     const newAvatar = `/api/system/img/avatar/${owner.teamId}/del-new.png`;
-    const toolSet = await MongoApp.create({
+    const toolSet = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       type: AppTypeEnum.mcpToolSet,
       name: 'Deleting ToolSet',
       avatar: oldAvatar
     });
-    const childTool = await MongoApp.create({
+    const childTool = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       parentId: toolSet._id,
@@ -181,7 +203,10 @@ describe('app update avatar transaction consistency', () => {
     const originalAuthApp = appAuth.authApp;
     const authSpy = vi.spyOn(appAuth, 'authApp').mockImplementationOnce(async (params) => {
       const authResult = await originalAuthApp(params);
-      await MongoApp.updateOne({ _id: toolSet._id }, { $set: { deleteTime: new Date() } });
+      await updateOneAppDoc({
+        filter: { _id: toolSet._id },
+        update: { $set: { deleteTime: new Date() } }
+      });
       return authResult;
     });
 
@@ -203,8 +228,8 @@ describe('app update avatar transaction consistency', () => {
       expect(res.error).toBe(AppErrEnum.unExist);
       expect(refreshAvatarSpy).not.toHaveBeenCalled();
       expect(addAuditLog).not.toHaveBeenCalled();
-      expect((await MongoApp.findById(toolSet._id).lean())?.avatar).toBe(oldAvatar);
-      expect((await MongoApp.findById(childTool._id).lean())?.avatar).toBe(oldAvatar);
+      expect((await findAppById(toolSet._id))?.avatar).toBe(oldAvatar);
+      expect((await findAppById(childTool._id))?.avatar).toBe(oldAvatar);
     } finally {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);

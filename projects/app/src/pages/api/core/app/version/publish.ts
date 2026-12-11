@@ -18,6 +18,7 @@ import {
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -32,7 +33,6 @@ import {
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
@@ -186,12 +186,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
 
-      const updateResult = await MongoApp.updateOne(
-        { _id: appId },
-        { $set: { updateTime: new Date() } },
-        { session }
-      );
-      if (updateResult.matchedCount !== 1) throw AppErrEnum.unExist;
+      const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
+        id: appId,
+        updateTime: new Date(),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
+      if (!updated) throw AppErrEnum.unExist;
       return returnWorkflow ? version : undefined;
     });
 
@@ -242,33 +242,24 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     });
 
     // update app
-    const setUpdate = {
+    const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
+    const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
+    const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
+      id: appId,
       updateTime: new Date(),
       version: 'v2',
-      ...(isPublish && { publishedVersionId: version._id }),
-      ...(isPublish && normalizedWorkflow.chatConfig.scheduledTriggerConfig?.cronString
+      ...(isPublish ? { publishedVersionId: version._id } : {}),
+      ...(hasScheduledTrigger && scheduledConfig
         ? {
-            scheduledTriggerConfig: normalizedWorkflow.chatConfig.scheduledTriggerConfig,
-            scheduledTriggerNextTime: getNextTimeByCronStringAndTimezone(
-              normalizedWorkflow.chatConfig.scheduledTriggerConfig
-            )
+            scheduledTriggerConfig: scheduledConfig,
+            scheduledTriggerNextTime: getNextTimeByCronStringAndTimezone(scheduledConfig)
           }
         : {}),
-      'pluginData.nodeVersion': version._id
-    };
-    const updateResult = await MongoApp.updateOne(
-      { _id: appId },
-      {
-        $set: setUpdate,
-        ...(isPublish && !normalizedWorkflow.chatConfig.scheduledTriggerConfig?.cronString
-          ? { $unset: { scheduledTriggerConfig: '', scheduledTriggerNextTime: '' } }
-          : {})
-      },
-      {
-        session
-      }
-    );
-    if (updateResult.matchedCount !== 1) throw AppErrEnum.unExist;
+      ...(isPublish && !scheduledConfig?.cronString ? { clearScheduledTrigger: true } : {}),
+      nodeVersionId: version._id,
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
+    if (!updated) throw AppErrEnum.unExist;
     return returnWorkflow ? version : undefined;
   });
 

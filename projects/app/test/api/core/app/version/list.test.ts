@@ -1,4 +1,4 @@
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -12,7 +12,7 @@ import type {
 describe('app version list test', () => {
   it('should return app version list', async () => {
     const root = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'test',
       tmbId: root.tmbId,
       teamId: root.teamId
@@ -35,7 +35,7 @@ describe('app version list test', () => {
       body: {
         pageSize: 10,
         offset: 0,
-        appId: app._id
+        appId: String(app._id)
       }
     });
     expect(res.code).toBe(200);

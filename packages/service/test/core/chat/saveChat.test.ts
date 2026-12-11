@@ -18,7 +18,7 @@ import type {
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { serviceEnv } from '@fastgpt/service/env';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   clearChatItemCollection,
@@ -184,7 +184,7 @@ describe('pushChatRecords', () => {
     testTmbId = String(teamMember._id);
 
     // Create a test app for use in tests
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: team._id,

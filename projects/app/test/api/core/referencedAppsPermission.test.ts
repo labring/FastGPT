@@ -93,9 +93,9 @@ describe('referenced app visibility', () => {
     { resourceType: 'tool' as const, resourceIds: ['active-tool'] }
   ])('expands active $resourceType folder descendants', async ({ resourceType, resourceIds }) => {
     mocks.findAppAndAllChildren.mockResolvedValueOnce([
-      { _id: 'active-agent', type: AppTypeEnum.workflow, deleteTime: null },
-      { _id: 'deleted-agent', type: AppTypeEnum.workflow, deleteTime: new Date() },
-      { _id: 'active-tool', type: AppTypeEnum.tool, deleteTime: null }
+      { _id: 'active-agent', type: AppTypeEnum.workflow, deleted: false },
+      { _id: 'deleted-agent', type: AppTypeEnum.workflow, deleted: true },
+      { _id: 'active-tool', type: AppTypeEnum.tool, deleted: false }
     ]);
 
     await invoke(resourceType);

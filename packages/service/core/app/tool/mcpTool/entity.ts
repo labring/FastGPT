@@ -1,18 +1,8 @@
-import { MongoApp } from '../../schema';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppDTO, AppPartialDTO } from '@fastgpt/dal/db/repos/app/repo.type';
+import { getProjectedAppToolsets } from '../../controller';
 
-export const getMcpToolsets = async ({
-  teamId,
-  ids,
-  field
-}: {
+export const getMcpToolsets = async (params: {
   teamId: string;
   ids: string[];
   field?: Record<string, boolean>;
-}): Promise<AppSchemaType[]> => {
-  const apps = await MongoApp.find(
-    { teamId, _id: { $in: ids } },
-    field ? { ...field, publishedVersionId: true } : undefined
-  ).lean();
-  return apps;
-};
+}): Promise<(AppDTO | AppPartialDTO)[]> => getProjectedAppToolsets(params);

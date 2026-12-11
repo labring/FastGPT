@@ -14,7 +14,7 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
@@ -194,7 +194,7 @@ describe('PUT /api/admin/team/switch', () => {
     expect(switchRes.code).toBe(200);
 
     // 租户成员创建的私有应用、私有知识库、外链与 MCP 发布记录（无 root ACL 记录）
-    const privateApp = await MongoApp.create({
+    const privateApp = await insertAppDoc({
       teamId: tenantTeam._id,
       tmbId: tenantOwnerTmb._id,
       name: 'Private Tenant Workflow',

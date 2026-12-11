@@ -64,6 +64,8 @@
     "./db/repos/aiModel/repo.type": "./db/repos/aiModel/repo.type.ts",
     "./db/repos/aiModelCatalog/repo": "./db/repos/aiModelCatalog/repo.ts",
     "./db/repos/aiModelCatalog/repo.type": "./db/repos/aiModelCatalog/repo.type.ts",
+    "./db/repos/app/repo": "./db/repos/app/repo.ts",
+    "./db/repos/app/repo.type": "./db/repos/app/repo.type.ts",
     "./db/repos/appChatLog/repo": "./db/repos/appChatLog/repo.ts",
     "./db/repos/appChatLog/repo.type": "./db/repos/appChatLog/repo.type.ts",
     "./db/repos/appLogKeys/repo": "./db/repos/appLogKeys/repo.ts",

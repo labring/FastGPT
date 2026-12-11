@@ -1,4 +1,5 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { apiI18n } from '@/service/middleware/i18n';
 import {
@@ -25,7 +26,6 @@ import {
   StreamResumeUnavailableReasonEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import handler from '@/pages/api/core/chat/resume';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
@@ -49,7 +49,9 @@ vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
 const chatMocks = vi.hoisted(() => ({
   existsByScope: vi.fn<ChatRepository['existsByScope']>(),
   markAsRead: vi.fn<ChatRepository['markAsRead']>(),
-  overrides: {} as Partial<ChatRepository>
+  findTypeById: vi.fn<AppRepository['findTypeById']>(),
+  overrides: {} as Partial<ChatRepository>,
+  appOverrides: {} as Partial<AppRepository>
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -57,18 +59,17 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
+  const withChat = createDalRepoContainerMock({
     actual,
     tokenName: 'ChatRepository',
     overrides: chatMocks.overrides
   });
+  return createDalRepoContainerMock({
+    actual: withChat,
+    tokenName: 'AppRepository',
+    overrides: chatMocks.appOverrides
+  });
 });
-
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    findById: vi.fn()
-  }
-}));
 
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: vi.fn()
@@ -100,11 +101,6 @@ const appSource = {
 };
 const keyOfStream = `stream:resume:data:${teamId}:${ChatSourceTypeEnum.app}:${appId}:${chatId}`;
 const rawKeyOfStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
-
-const createFindOneResult = (data: any) =>
-  ({
-    lean: () => Promise.resolve(data)
-  }) as any;
 
 const createStreamEntry = (id: string, raw: string): StreamEntry => [id, ['raw', raw]];
 
@@ -276,7 +272,8 @@ describe('stream resume api', () => {
       uid: 'user-test',
       showCite: true
     } as any);
-    vi.mocked(MongoApp.findById).mockReturnValue(createFindOneResult({ type: AppTypeEnum.simple }));
+    chatMocks.appOverrides.findTypeById = chatMocks.findTypeById;
+    chatMocks.findTypeById.mockResolvedValue(AppTypeEnum.simple);
     vi.mocked(addPreviewUrlToChatItems).mockImplementation(async ({ histories }) => histories);
   });
 
@@ -963,9 +960,7 @@ describe('stream resume api', () => {
       showCite: false,
       canWrite: false
     } as any);
-    vi.mocked(MongoApp.findById).mockReturnValue(
-      createFindOneResult({ type: AppTypeEnum.workflowTool })
-    );
+    chatMocks.findTypeById.mockResolvedValue(AppTypeEnum.workflowTool);
     chatMocks.existsByScope.mockResolvedValue(true);
     chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({

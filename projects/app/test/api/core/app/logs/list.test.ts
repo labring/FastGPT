@@ -9,7 +9,7 @@ import getLogKeys from '@/pages/api/core/app/logs/getLogKeys';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as listApi from '@/pages/api/core/app/logs/list';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   findChatDocById,
   insertChatDoc,
@@ -130,7 +130,7 @@ describe('logs list API - errorFilter', () => {
     testTmbId = String(teamMember._id);
 
     // Create a test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App Logs List',
       type: AppTypeEnum.simple,
       teamId: team._id,
