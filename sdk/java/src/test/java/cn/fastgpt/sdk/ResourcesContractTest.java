@@ -131,8 +131,9 @@ class ResourcesContractTest {
           byte[] body =
               ("{\"code\":200,\"data\":[{\"id\":\"node-1\",\"nodeId\":\"node-1\",\"moduleType\":\"datasetSearchNode\",\"moduleName\":\"检索\",\"quoteList\":["
                       + "{\"id\":\"q1\",\"q\":\"带正文历史评分\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"a.md\",\"chunkIndex\":0,\"score\":0.75},"
-                      + "{\"id\":\"q2\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"b.md\",\"chunkIndex\":1,\"score\":0.9},"
-                      + "{\"id\":\"q3\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"c.md\",\"chunkIndex\":2,\"score\":[{\"type\":\"embedding\",\"value\":0.88,\"index\":0}]}"
+                      + "{\"id\":\"q1z\",\"q\":\"零分历史评分\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"z.md\",\"chunkIndex\":1,\"score\":0},"
+                      + "{\"id\":\"q2\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"b.md\",\"chunkIndex\":2,\"score\":0.9},"
+                      + "{\"id\":\"q3\",\"datasetId\":\"d1\",\"collectionId\":\"c1\",\"sourceName\":\"c.md\",\"chunkIndex\":3,\"score\":[{\"type\":\"embedding\",\"value\":0.88,\"index\":0}]}"
                       + "]}]}")
                   .getBytes(StandardCharsets.UTF_8);
           ex.sendResponseHeaders(200, body.length);
@@ -169,7 +170,7 @@ class ResourcesContractTest {
               .getResponseData(
                   ChatRecordsGetResponseDataParams.builder().chatId("c1").dataId("ai-1").build());
       var quotes = resData.get(0).quoteList();
-      assertEquals(3, quotes.size());
+      assertEquals(4, quotes.size());
 
       assertTrue(quotes.get(0).isVariant1());
       var fullLegacy = quotes.get(0).asVariant1().orElseThrow();
@@ -178,19 +179,43 @@ class ResourcesContractTest {
           fullLegacyScores = fullLegacy.score();
       assertEquals(0, fullLegacyScores.size());
       assertEquals(0.75, fullLegacy.legacyScore().orElseThrow());
+      var fullLegacyRoundTripJson = JsonCodec.readTree(JsonCodec.writeValueAsString(fullLegacy));
+      assertTrue(fullLegacyRoundTripJson.get("score").isNumber());
+      assertEquals(0.75, fullLegacyRoundTripJson.get("score").asDouble());
 
-      var briefLegacy = quotes.get(1).asVariant2().orElseThrow();
+      var fullZeroLegacy = quotes.get(1).asVariant1().orElseThrow();
+      assertEquals("零分历史评分", fullZeroLegacy.q());
+      assertEquals(0, fullZeroLegacy.score().size());
+      assertEquals(0.0, fullZeroLegacy.legacyScore().orElseThrow());
+      var fullZeroRoundTripJson = JsonCodec.readTree(JsonCodec.writeValueAsString(fullZeroLegacy));
+      assertTrue(fullZeroRoundTripJson.get("score").isNumber());
+      assertEquals(0.0, fullZeroRoundTripJson.get("score").asDouble());
+      var fullZeroRoundTrip =
+          JsonCodec.treeToValue(
+              fullZeroRoundTripJson,
+              ChatRecordsGetResponseDataResItem.ChatRecordsGetResponseDataResItemQuoteListItemVariant1.class);
+      assertEquals(0.0, fullZeroRoundTrip.legacyScore().orElseThrow());
+      assertEquals(0, fullZeroRoundTrip.score().size());
+
+      var briefLegacy = quotes.get(2).asVariant2().orElseThrow();
       List<ChatRecordsGetResponseDataResItem.ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem>
           briefLegacyScores = briefLegacy.score();
       assertEquals(0, briefLegacyScores.size());
       assertEquals(0.9, briefLegacy.legacyScore().orElseThrow());
+      var briefLegacyRoundTripJson = JsonCodec.readTree(JsonCodec.writeValueAsString(briefLegacy));
+      assertTrue(briefLegacyRoundTripJson.get("score").isNumber());
+      assertEquals(0.9, briefLegacyRoundTripJson.get("score").asDouble());
 
-      var briefModern = quotes.get(2).asVariant2().orElseThrow();
+      var briefModern = quotes.get(3).asVariant2().orElseThrow();
       List<ChatRecordsGetResponseDataResItem.ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem>
           briefModernScores = briefModern.score();
       assertEquals(1, briefModernScores.size());
       assertEquals(0.88, briefModernScores.get(0).value());
       assertTrue(briefModern.legacyScore().isEmpty());
+      var briefModernRoundTripJson = JsonCodec.readTree(JsonCodec.writeValueAsString(briefModern));
+      assertTrue(briefModernRoundTripJson.get("score").isArray());
+      assertEquals(1, briefModernRoundTripJson.get("score").size());
+      assertEquals(0.88, briefModernRoundTripJson.get("score").get(0).get("value").asDouble());
 
       var anchorRes =
           client.chat().records().listByAnchor(ChatRecordsListByAnchorParams.builder().chatId("c1").build());

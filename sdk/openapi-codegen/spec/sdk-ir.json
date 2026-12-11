@@ -1359,7 +1359,14 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                        "values": [
+                                          "active",
+                                          "pendingLeave",
+                                          "leave",
+                                          "forbidden",
+                                          "waiting",
+                                          "unknown"
+                                        ],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -1419,7 +1426,14 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                        "values": [
+                                          "active",
+                                          "pendingLeave",
+                                          "leave",
+                                          "forbidden",
+                                          "waiting",
+                                          "unknown"
+                                        ],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -28690,7 +28704,14 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                "values": [
+                                  "active",
+                                  "pendingLeave",
+                                  "leave",
+                                  "forbidden",
+                                  "waiting",
+                                  "unknown"
+                                ],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -35850,7 +35871,9 @@
                                             "active",
                                             "pendingLeave",
                                             "leave",
-                                            "forbidden"
+                                            "forbidden",
+                                            "waiting",
+                                            "unknown"
                                           ],
                                           "description": "成员状态"
                                         },
@@ -36270,7 +36293,9 @@
                                             "active",
                                             "pendingLeave",
                                             "leave",
-                                            "forbidden"
+                                            "forbidden",
+                                            "waiting",
+                                            "unknown"
                                           ],
                                           "description": "成员状态"
                                         },
@@ -36538,7 +36563,9 @@
                                             "active",
                                             "pendingLeave",
                                             "leave",
-                                            "forbidden"
+                                            "forbidden",
+                                            "waiting",
+                                            "unknown"
                                           ],
                                           "description": "成员状态"
                                         },
@@ -36758,7 +36785,9 @@
                                             "active",
                                             "pendingLeave",
                                             "leave",
-                                            "forbidden"
+                                            "forbidden",
+                                            "waiting",
+                                            "unknown"
                                           ],
                                           "description": "成员状态"
                                         },
@@ -37046,7 +37075,9 @@
                                             "active",
                                             "pendingLeave",
                                             "leave",
-                                            "forbidden"
+                                            "forbidden",
+                                            "waiting",
+                                            "unknown"
                                           ],
                                           "description": "成员状态"
                                         },
@@ -39544,7 +39575,14 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                "values": [
+                                  "active",
+                                  "pendingLeave",
+                                  "leave",
+                                  "forbidden",
+                                  "waiting",
+                                  "unknown"
+                                ],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -39604,7 +39642,14 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                "values": [
+                                  "active",
+                                  "pendingLeave",
+                                  "leave",
+                                  "forbidden",
+                                  "waiting",
+                                  "unknown"
+                                ],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -71876,7 +71921,14 @@
                           "name": "status",
                           "schema": {
                             "kind": "enum",
-                            "values": ["active", "pendingLeave", "leave", "forbidden"],
+                            "values": [
+                              "active",
+                              "pendingLeave",
+                              "leave",
+                              "forbidden",
+                              "waiting",
+                              "unknown"
+                            ],
                             "description": "成员状态"
                           },
                           "required": true,
@@ -73886,7 +73938,14 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                      "values": [
+                                        "active",
+                                        "pendingLeave",
+                                        "leave",
+                                        "forbidden",
+                                        "waiting",
+                                        "unknown"
+                                      ],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -74301,7 +74360,14 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                      "values": [
+                                        "active",
+                                        "pendingLeave",
+                                        "leave",
+                                        "forbidden",
+                                        "waiting",
+                                        "unknown"
+                                      ],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -74564,7 +74630,14 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                      "values": [
+                                        "active",
+                                        "pendingLeave",
+                                        "leave",
+                                        "forbidden",
+                                        "waiting",
+                                        "unknown"
+                                      ],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -74779,7 +74852,14 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                      "values": [
+                                        "active",
+                                        "pendingLeave",
+                                        "leave",
+                                        "forbidden",
+                                        "waiting",
+                                        "unknown"
+                                      ],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -75062,7 +75142,14 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
+                                      "values": [
+                                        "active",
+                                        "pendingLeave",
+                                        "leave",
+                                        "forbidden",
+                                        "waiting",
+                                        "unknown"
+                                      ],
                                       "description": "成员状态"
                                     },
                                     "required": true,

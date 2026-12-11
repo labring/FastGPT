@@ -10,7 +10,7 @@ import {
   toPythonSnakeCase
 } from '../src/pythonEmitter';
 import { normalizeRequestSchemaToIr } from '../src/schemaNormalizer';
-import { emitTypeScriptResourcesFile } from '../src/tsEmitter';
+import { emitTypeScriptResourcesFile, emitTypeScriptTypesFile } from '../src/tsEmitter';
 
 const collectExpectedActiveSystemOps = (): string[] => {
   const keys: string[] = [];
@@ -450,6 +450,7 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
       'public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score()'
     );
     expect(resDataJava).toContain('public Optional<Double> legacyScore()');
+    expect(resDataJava).toContain('@JsonGetter("score")');
     expect(resDataJava).toContain('@JsonSetter("score")');
     expect(resDataJava).toContain(
       'return rawJson != null && rawJson.isObject() && rawJson.has("q");'
@@ -457,6 +458,14 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
     expect(listByAnchorJava).toContain(
       'public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score()'
     );
+  });
+
+  it('keeps TS quote score v0.1.0 array signatures with legacyScore normalization rules', () => {
+    const typesTs = emitTypeScriptTypesFile(ir);
+    const resourcesTs = emitTypeScriptResourcesFile(ir);
+    expect(typesTs).toContain('legacyScore?: number;');
+    expect(resourcesTs).toContain('legacyScalarArrayFields');
+    expect(resourcesTs).toContain('"legacyField": "legacyScore"');
   });
 
   it('keeps committed SDK IR and generated TypeScript/Python/Go/Java sources 100% drift-free', async () => {

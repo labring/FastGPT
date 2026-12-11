@@ -100,7 +100,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -598,7 +598,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -947,7 +947,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -1248,7 +1248,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -1701,7 +1701,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
      */
     @JsonProperty("status")
     public String status() {

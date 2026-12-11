@@ -8,6 +8,7 @@ import cn.fastgpt.sdk.transport.MultipartPayloadSource;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -1554,9 +1555,14 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
     }
 
     @JsonSetter("score")
@@ -1580,6 +1586,7 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * Returns the historical scalar numeric value for score when present instead of structured items.
      */
+    @JsonIgnore
     public Optional<Double> legacyScore() {
       return Optional.ofNullable(legacyScore);
     }
@@ -1767,9 +1774,14 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
     }
 
     @JsonSetter("score")
@@ -1793,6 +1805,7 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * Returns the historical scalar numeric value for score when present instead of structured items.
      */
+    @JsonIgnore
     public Optional<Double> legacyScore() {
       return Optional.ofNullable(legacyScore);
     }
@@ -2129,9 +2142,14 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
     }
 
     @JsonSetter("score")
@@ -2155,6 +2173,7 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * Returns the historical scalar numeric value for score when present instead of structured items.
      */
+    @JsonIgnore
     public Optional<Double> legacyScore() {
       return Optional.ofNullable(legacyScore);
     }
@@ -2342,9 +2361,14 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
     }
 
     @JsonSetter("score")
@@ -2368,6 +2392,7 @@ public final class ChatRecordsGetResponseDataResItem {
     /**
      * Returns the historical scalar numeric value for score when present instead of structured items.
      */
+    @JsonIgnore
     public Optional<Double> legacyScore() {
       return Optional.ofNullable(legacyScore);
     }

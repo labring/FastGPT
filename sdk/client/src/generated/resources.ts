@@ -403,7 +403,19 @@ const CHAT_RECORDS_GET_RESPONSE_DATA_SPEC: OperationSpec = {
   identityCarrier: 'query',
   pathParams: [],
   queryParams: ['appId', 'chatId', 'dataId', 'customUid', 'authProxy'],
-  bodyParams: []
+  bodyParams: [],
+  legacyScalarArrayFields: [
+    {
+      parentPath: ['*', 'quoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore'
+    },
+    {
+      parentPath: ['*', 'retrievalResults', '*'],
+      field: 'score',
+      legacyField: 'legacyScore'
+    }
+  ]
 };
 
 const CHAT_RECORDS_LIST_SPEC: OperationSpec = {
@@ -453,6 +465,23 @@ const CHAT_RECORDS_LIST_BY_ANCHOR_SPEC: OperationSpec = {
     'prevId',
     'nextId',
     'initialId'
+  ],
+  legacyScalarArrayFields: [
+    {
+      parentPath: ['list', '*', 'totalQuoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore'
+    },
+    {
+      parentPath: ['list', '*', 'responseData', '*', 'quoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore'
+    },
+    {
+      parentPath: ['list', '*', 'responseData', '*', 'retrievalResults', '*'],
+      field: 'score',
+      legacyField: 'legacyScore'
+    }
   ]
 };
 

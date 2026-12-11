@@ -236,7 +236,7 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
     expect(typeof _compileTimeNegativeChecks).toBe('function');
   });
 
-  it('reads full chat quotes with legacy numeric scores while keeping DatasetsSearchRes score as array', async () => {
+  it('preserves v0.1.0 score array access and normalizes legacy numeric chat quote scores', async () => {
     const client = new FastGPT({
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-personal-key',
@@ -262,6 +262,44 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
                       sourceName: 'legacy.md',
                       chunkIndex: 0,
                       score: 0.75
+                    },
+                    {
+                      id: 'q2',
+                      q: '零分历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'zero.md',
+                      chunkIndex: 1,
+                      score: 0
+                    },
+                    {
+                      id: 'q3',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'brief-legacy.md',
+                      chunkIndex: 2,
+                      score: 0.42
+                    },
+                    {
+                      id: 'q4',
+                      q: '现行数组正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      updateTime: '2026-01-01T00:00:00.000Z',
+                      sourceName: 'modern.md',
+                      chunkIndex: 3,
+                      score: [{ type: 'embedding', value: 0.91, index: 0 }]
+                    }
+                  ],
+                  retrievalResults: [
+                    {
+                      id: 'r1',
+                      q: '检索候选正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'ret.md',
+                      chunkIndex: 0,
+                      score: 0.63
                     }
                   ]
                 }
@@ -281,13 +319,40 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
                   value: [],
                   totalQuoteList: [
                     {
-                      id: 'q2',
+                      id: 'q5',
                       q: '锚点历史正文',
                       datasetId: 'ds-1',
                       collectionId: 'col-1',
                       sourceName: 'anchor.md',
                       chunkIndex: 1,
                       score: 0.75
+                    },
+                    {
+                      id: 'q6',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'anchor-modern.md',
+                      chunkIndex: 2,
+                      score: [{ type: 'reRank', value: 0.95, index: 0 }]
+                    }
+                  ],
+                  responseData: [
+                    {
+                      id: 'node-2',
+                      nodeId: 'node-2',
+                      moduleType: 'datasetSearchNode',
+                      moduleName: '检索',
+                      quoteList: [
+                        {
+                          id: 'q7',
+                          q: '锚点详情历史正文',
+                          datasetId: 'ds-1',
+                          collectionId: 'col-1',
+                          sourceName: 'anchor-node.md',
+                          chunkIndex: 0,
+                          score: 0
+                        }
+                      ]
                     }
                   ]
                 }
@@ -305,20 +370,47 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
     });
 
     const resData = await client.chat.records.getResponseData({ chatId: 'c1', dataId: 'ai-1' });
-    const quote = resData[0]?.quoteList?.[0];
-    expect(quote && 'q' in quote ? quote.q : undefined).toBe('历史正文');
-    expect(quote?.score).toBe(0.75);
+    const quotes = resData[0]?.quoteList ?? [];
+    expect(quotes).toHaveLength(4);
+
+    // v0.1.0 消费者兼容回归：按 'q' in quote 收窄后可直接调用 quote.score.map(...)
+    const v010MappedScores = quotes.map((quote) => {
+      if ('q' in quote) {
+        return quote.score.map((item) => item.value);
+      }
+      return quote.score.map((item) => item.value);
+    });
+    expect(v010MappedScores).toEqual([[], [], [], [0.91]]);
+
+    expect(quotes[0]?.legacyScore).toBe(0.75);
+    expect(quotes[1]?.legacyScore).toBe(0);
+    expect(quotes[2]?.legacyScore).toBe(0.42);
+    expect(quotes[3]?.legacyScore).toBeUndefined();
+    expect(resData[0]?.retrievalResults?.[0]?.score).toEqual([]);
+    expect(resData[0]?.retrievalResults?.[0]?.legacyScore).toBe(0.63);
 
     const anchorRes = await client.chat.records.listByAnchor({ chatId: 'c1' });
     const aiItem = anchorRes.list[0];
-    const anchorQuote =
-      aiItem && 'totalQuoteList' in aiItem ? aiItem.totalQuoteList?.[0] : undefined;
-    expect(anchorQuote && 'q' in anchorQuote ? anchorQuote.q : undefined).toBe('锚点历史正文');
-    expect(anchorQuote?.score).toBe(0.75);
+    const anchorQuotes = aiItem?.obj === 'AI' ? (aiItem.totalQuoteList ?? []) : [];
+    const anchorQuote0 = anchorQuotes[0];
+    expect(anchorQuote0 && 'q' in anchorQuote0 ? anchorQuote0.q : undefined).toBe('锚点历史正文');
+    expect(anchorQuote0?.score.map((item) => item.value)).toEqual([]);
+    expect(anchorQuote0?.legacyScore).toBe(0.75);
+    expect(anchorQuotes[1]?.score.map((item) => item.value)).toEqual([0.95]);
+    expect(anchorQuotes[1]?.legacyScore).toBeUndefined();
 
-    const _searchScoreTypeCheck = (item: DatasetsSearchRes['list'][number]): number => {
+    const anchorNodeQuote =
+      aiItem?.obj === 'AI' ? aiItem.responseData?.[0]?.quoteList?.[0] : undefined;
+    expect(anchorNodeQuote?.score).toEqual([]);
+    expect(anchorNodeQuote?.legacyScore).toBe(0);
+
+    const _searchScoreTypeCheck = (item: DatasetsSearchRes['list'][number]) => {
+      const values: number[] = item.score.map((entry) => entry.value);
       // @ts-expect-error DatasetsSearchRes score remains strict score object array
-      return item.score;
+      const invalidScalar: number = item.score;
+      // @ts-expect-error DatasetsSearchRes does not expose legacyScore
+      const invalidLegacy = item.legacyScore;
+      return { values, invalidScalar, invalidLegacy };
     };
     expect(typeof _searchScoreTypeCheck).toBe('function');
   });

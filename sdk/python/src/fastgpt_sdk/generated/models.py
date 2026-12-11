@@ -144,7 +144,7 @@ class AppsLogsSearchResListItemPublishSource(FastGPTResponseModel):
 class AppsLogsSearchResListItemSourceMemberVariant1(FastGPTResponseModel):
     name: str = Field(description="成员名称")
     avatar: str | None = Field(default=None, description="成员头像")
-    status: Literal["active", "pendingLeave", "leave", "forbidden"] = Field(description="成员状态")
+    status: Literal["active", "pendingLeave", "leave", "forbidden", "waiting", "unknown"] = Field(description="成员状态")
 
 
 class AppsLogsSearchResListItem(FastGPTResponseModel):
@@ -2574,7 +2574,7 @@ class DatasetsListResListItemSourceMember(FastGPTResponseModel):
     """来源成员"""
     name: str = Field(description="成员名称")
     avatar: str | None = Field(default=None, description="成员头像")
-    status: Literal["active", "pendingLeave", "leave", "forbidden"] = Field(description="成员状态")
+    status: Literal["active", "pendingLeave", "leave", "forbidden", "waiting", "unknown"] = Field(description="成员状态")
 
 
 class DatasetsListResListItem(FastGPTResponseModel):
@@ -2817,7 +2817,7 @@ class ModelsCatalogResDataModelsItemVariant1SourceMember(FastGPTResponseModel):
     """创建人资料，仅成员展示请求返回"""
     name: str = Field(description="成员名称")
     avatar: str | None = Field(default=None, description="成员头像")
-    status: Literal["active", "pendingLeave", "leave", "forbidden"] = Field(description="成员状态")
+    status: Literal["active", "pendingLeave", "leave", "forbidden", "waiting", "unknown"] = Field(description="成员状态")
 
 
 class ModelsCatalogResDataModelsItemVariant1Config(FastGPTResponseModel):

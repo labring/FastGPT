@@ -20,6 +20,7 @@ import type {
   FastGptClientOptions,
   FastGptIdentity,
   FastGptLogger,
+  LegacyScalarArrayFieldPath,
   OperationSpec,
   RawResponseInfo,
   RequestOptions,
@@ -35,6 +36,53 @@ const RETRYABLE_HTTP_STATUSES = new Set<number>([408, 429, 502, 503, 504]);
 
 const isRecord = (val: unknown): val is Record<string, unknown> =>
   val !== null && typeof val === 'object' && !Array.isArray(val);
+
+/**
+ * 将历史标量数值（如旧聊天引用中的 `score: 0.75`）归一化为 `field: []` + `legacyField: number`，
+ * 保持已发布的数组字段读取边界不变，同时为历史标量提供独立字段访问。
+ */
+const normalizeLegacyScalarArrayFields = (
+  payload: unknown,
+  rules: LegacyScalarArrayFieldPath[] | undefined
+): unknown => {
+  if (!rules || rules.length === 0 || payload === null || payload === undefined) {
+    return payload;
+  }
+
+  const walk = (node: unknown, rule: LegacyScalarArrayFieldPath, depth: number): void => {
+    if (node === null || node === undefined) return;
+    if (depth === rule.parentPath.length) {
+      if (isRecord(node) && typeof node[rule.field] === 'number') {
+        node[rule.legacyField] = node[rule.field];
+        node[rule.field] = [];
+      }
+      return;
+    }
+
+    const segment = rule.parentPath[depth]!;
+    if (segment === '*') {
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walk(item, rule, depth + 1);
+        }
+      } else if (isRecord(node)) {
+        for (const item of Object.values(node)) {
+          walk(item, rule, depth + 1);
+        }
+      }
+      return;
+    }
+
+    if (isRecord(node)) {
+      walk(node[segment], rule, depth + 1);
+    }
+  };
+
+  for (const rule of rules) {
+    walk(payload, rule, 0);
+  }
+  return payload;
+};
 
 const isBrowserEnvironment = (): boolean =>
   typeof globalThis !== 'undefined' &&
@@ -908,7 +956,13 @@ export class BaseClient {
             }
 
             if (spec.responseMode === 'envelope' && 'code' in parsed && 'data' in parsed) {
-              return { data: parsed.data as T, response: responseInfo };
+              return {
+                data: normalizeLegacyScalarArrayFields(
+                  parsed.data,
+                  spec.legacyScalarArrayFields
+                ) as T,
+                response: responseInfo
+              };
             }
           }
 
@@ -916,7 +970,10 @@ export class BaseClient {
             return { data: undefined as T, response: responseInfo };
           }
 
-          return { data: parsed as T, response: responseInfo };
+          return {
+            data: normalizeLegacyScalarArrayFields(parsed, spec.legacyScalarArrayFields) as T,
+            response: responseInfo
+          };
         } catch (bodyErr) {
           throw this._wrapBodyAbortError({
             error: bodyErr,

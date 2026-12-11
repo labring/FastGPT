@@ -608,6 +608,17 @@ func TestChatQuotesAndDatasetSearchLegacyScoreCompat(t *testing.T) {
 		if s, ok := briefLegacy.LegacyScore(); !ok || s != wantScore {
 			t.Fatalf("legacy brief %d LegacyScore = (%v, %v), want (%v, true)", idx, s, ok, wantScore)
 		}
+		roundTripBytes, err := json.Marshal(briefLegacy)
+		if err != nil {
+			t.Fatalf("json.Marshal(briefLegacy) error = %v", err)
+		}
+		var roundTripBrief ChatQuoteItemBrief
+		if err := json.Unmarshal(roundTripBytes, &roundTripBrief); err != nil {
+			t.Fatalf("json.Unmarshal(roundTripBrief) error = %v", err)
+		}
+		if s, ok := roundTripBrief.LegacyScore(); !ok || s != wantScore || len(roundTripBrief.Score) != 0 {
+			t.Fatalf("roundTripBrief LegacyScore = (%v, %v), Score = %+v, want (%v, true, [])", s, ok, roundTripBrief.Score, wantScore)
+		}
 	}
 
 	// 2. ListByAnchor 覆盖：totalQuoteList 与嵌入式 responseData 中的带正文数值评分

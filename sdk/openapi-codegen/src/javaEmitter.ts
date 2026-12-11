@@ -1607,10 +1607,11 @@ const emitOutputObjectClass = ({
         deprecated: f.prop.deprecated
       });
       const depAnn = f.prop.deprecated ? '  @Deprecated\n' : '';
-      const baseGetter = `${doc}${depAnn}  @JsonProperty(${toJavaStringLiteral(f.prop.name)})\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
       if (f.legacyScalarName === undefined) {
-        return baseGetter;
+        return `${doc}${depAnn}  @JsonProperty(${toJavaStringLiteral(f.prop.name)})\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
       }
+      const baseGetter = `${doc}${depAnn}  @JsonIgnore\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
+      const wireGetterName = `serialize${capitalize(f.javaName)}`;
       const setterName = `deserialize${capitalize(f.javaName)}`;
       const legacyDoc = formatJavadoc(
         [
@@ -1619,6 +1620,11 @@ const emitOutputObjectClass = ({
         { indent: '  ' }
       );
       return `${baseGetter}
+
+  @JsonGetter(${toJavaStringLiteral(f.prop.name)})
+  Object ${wireGetterName}() {
+    return this.${f.legacyScalarName} != null ? this.${f.legacyScalarName} : this.${f.javaName};
+  }
 
   @JsonSetter(${toJavaStringLiteral(f.prop.name)})
   void ${setterName}(JsonNode value) {
@@ -1638,7 +1644,8 @@ const emitOutputObjectClass = ({
     }
   }
 
-${legacyDoc}  public Optional<Double> ${f.legacyScalarName}() {
+${legacyDoc}  @JsonIgnore
+  public Optional<Double> ${f.legacyScalarName}() {
     return Optional.ofNullable(${f.legacyScalarName});
   }`;
     })
@@ -1675,6 +1682,9 @@ ${getters}
 };
 
 const wrapModelFile = (body: string): string => {
+  const jsonGetterImport = body.includes('@JsonGetter')
+    ? 'import com.fasterxml.jackson.annotation.JsonGetter;\n'
+    : '';
   const jsonSetterImport = body.includes('@JsonSetter')
     ? 'import com.fasterxml.jackson.annotation.JsonSetter;\n'
     : '';
@@ -1688,7 +1698,7 @@ import cn.fastgpt.sdk.transport.MultipartPayloadSource;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonIgnore;
+${jsonGetterImport}import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 ${jsonSetterImport}import com.fasterxml.jackson.annotation.JsonValue;

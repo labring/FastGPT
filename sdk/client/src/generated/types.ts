@@ -285,7 +285,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     } | null;
     /** 按 tmbId 解析的鉴权成员信息，仅用于展示 */
     authMember?: {
@@ -294,7 +294,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     } | null;
     /** 版本名称 */
     versionName?: string | null;
@@ -4354,16 +4354,16 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
         /** 评分列表（兼容历史数值评分） */
-        score:
-          | Array<{
-              /** 评分类型 */
-              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-              /** 评分值 */
-              value: number;
-              /** 索引 */
-              index: number;
-            }>
-          | number;
+        score: Array<{
+          /** 评分类型 */
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          /** 评分值 */
+          value: number;
+          /** 索引 */
+          index: number;
+        }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4387,16 +4387,16 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 检索排名 */
         retrievalRank?: number;
         /** 评分列表（兼容历史数值评分） */
-        score:
-          | Array<{
-              /** 评分类型 */
-              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-              /** 评分值 */
-              value: number;
-              /** 索引 */
-              index: number;
-            }>
-          | number;
+        score: Array<{
+          /** 评分类型 */
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          /** 评分值 */
+          value: number;
+          /** 索引 */
+          index: number;
+        }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
       }
   >;
   /** 思考文本 */
@@ -4480,16 +4480,16 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
         /** 评分列表（兼容历史数值评分） */
-        score:
-          | Array<{
-              /** 评分类型 */
-              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-              /** 评分值 */
-              value: number;
-              /** 索引 */
-              index: number;
-            }>
-          | number;
+        score: Array<{
+          /** 评分类型 */
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          /** 评分值 */
+          value: number;
+          /** 索引 */
+          index: number;
+        }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4513,16 +4513,16 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 检索排名 */
         retrievalRank?: number;
         /** 评分列表（兼容历史数值评分） */
-        score:
-          | Array<{
-              /** 评分类型 */
-              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-              /** 评分值 */
-              value: number;
-              /** 索引 */
-              index: number;
-            }>
-          | number;
+        score: Array<{
+          /** 评分类型 */
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          /** 评分值 */
+          value: number;
+          /** 索引 */
+          index: number;
+        }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
       }
   >;
   concatLength?: number;
@@ -4863,16 +4863,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -4896,16 +4896,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 检索排名 */
               retrievalRank?: number;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -4980,16 +4980,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -5013,16 +5013,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 检索排名 */
               retrievalRank?: number;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -5664,16 +5664,16 @@ export type ChatRecordsListByAnchorRes = {
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
                 /** 评分列表（兼容历史数值评分） */
-                score:
-                  | Array<{
-                      /** 评分类型 */
-                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                      /** 评分值 */
-                      value: number;
-                      /** 索引 */
-                      index: number;
-                    }>
-                  | number;
+                score: Array<{
+                  /** 评分类型 */
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  /** 评分值 */
+                  value: number;
+                  /** 索引 */
+                  index: number;
+                }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -5697,16 +5697,16 @@ export type ChatRecordsListByAnchorRes = {
                 /** 检索排名 */
                 retrievalRank?: number;
                 /** 评分列表（兼容历史数值评分） */
-                score:
-                  | Array<{
-                      /** 评分类型 */
-                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                      /** 评分值 */
-                      value: number;
-                      /** 索引 */
-                      index: number;
-                    }>
-                  | number;
+                score: Array<{
+                  /** 评分类型 */
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  /** 评分值 */
+                  value: number;
+                  /** 索引 */
+                  index: number;
+                }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
               }
           >;
           /** 思考文本 */
@@ -5790,16 +5790,16 @@ export type ChatRecordsListByAnchorRes = {
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
                 /** 评分列表（兼容历史数值评分） */
-                score:
-                  | Array<{
-                      /** 评分类型 */
-                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                      /** 评分值 */
-                      value: number;
-                      /** 索引 */
-                      index: number;
-                    }>
-                  | number;
+                score: Array<{
+                  /** 评分类型 */
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  /** 评分值 */
+                  value: number;
+                  /** 索引 */
+                  index: number;
+                }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -5823,16 +5823,16 @@ export type ChatRecordsListByAnchorRes = {
                 /** 检索排名 */
                 retrievalRank?: number;
                 /** 评分列表（兼容历史数值评分） */
-                score:
-                  | Array<{
-                      /** 评分类型 */
-                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                      /** 评分值 */
-                      value: number;
-                      /** 索引 */
-                      index: number;
-                    }>
-                  | number;
+                score: Array<{
+                  /** 评分类型 */
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  /** 评分值 */
+                  value: number;
+                  /** 索引 */
+                  index: number;
+                }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
               }
           >;
           concatLength?: number;
@@ -6042,16 +6042,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -6075,16 +6075,16 @@ export type ChatRecordsListByAnchorRes = {
               /** 检索排名 */
               retrievalRank?: number;
               /** 评分列表（兼容历史数值评分） */
-              score:
-                | Array<{
-                    /** 评分类型 */
-                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                    /** 评分值 */
-                    value: number;
-                    /** 索引 */
-                    index: number;
-                  }>
-                | number;
+              score: Array<{
+                /** 评分类型 */
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                /** 评分值 */
+                value: number;
+                /** 索引 */
+                index: number;
+              }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -7830,7 +7830,7 @@ export type DatasetsListRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     };
   }>;
 };
@@ -8236,7 +8236,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8305,7 +8305,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8353,7 +8353,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8395,7 +8395,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8449,7 +8449,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;

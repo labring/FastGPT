@@ -222,7 +222,7 @@ type AppsLogsSearchResListItemSourceMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
 	Status string `json:"status"`
 }
 
@@ -232,7 +232,7 @@ type AppsLogsSearchResListItemAuthMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
 	Status string `json:"status"`
 }
 
