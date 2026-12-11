@@ -927,4 +927,98 @@ describe('PluginRunContextProvider history status sync & stream resume', () => {
       status: 'error'
     });
   });
+
+  it('reduces answer/tool events via applyChatStreamEvent while filtering reasoning/plan/skill and bypassing setChatRecords on subAgentEvent', async () => {
+    let setRecordsCallsBeforeSubAgent = 0;
+    let setRecordsCallsAfterSubAgent = 0;
+
+    await renderProvider(async (props) => {
+      props.generatingMessage({
+        event: SseResponseEventEnum.answer,
+        reasoningText: 'hidden reasoning',
+        text: 'Hello '
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.answer,
+        reasoningText: 'reasoning only'
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.fastAnswer,
+        text: 'world'
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.toolCall,
+        displayOnly: true,
+        tool: {
+          id: 'tool-1',
+          toolName: 'Lookup',
+          toolAvatar: '',
+          functionName: 'lookup',
+          params: ''
+        }
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.toolParams,
+        tool: { id: 'tool-1', params: '{"q":"1"}' }
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.toolResponse,
+        tool: { id: 'tool-1', response: 'part1-' }
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.toolResponse,
+        tool: { id: 'tool-1', response: 'part2' }
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.plan,
+        plan: { planId: 'p1', name: 'ignored', steps: [] }
+      });
+      props.generatingMessage({
+        event: SseResponseEventEnum.skillCall,
+        skill: {
+          id: 's1',
+          skillName: 'ignored',
+          skillAvatar: '',
+          description: '',
+          skillMdPath: '/SKILL.md'
+        }
+      });
+
+      setRecordsCallsBeforeSubAgent = setChatRecords.mock.calls.length;
+      props.generatingMessage({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['tool-1'],
+          message: { event: SseResponseEventEnum.answer, text: 'ignored sub token' }
+        }
+      });
+      setRecordsCallsAfterSubAgent = setChatRecords.mock.calls.length;
+
+      return { responseText: 'Hello world', isNewChat: true };
+    });
+
+    await act(async () => {
+      await onSubmit({ variables: {} } as ChatBoxInputFormType);
+      await Promise.resolve();
+    });
+
+    expect(setRecordsCallsAfterSubAgent).toBe(setRecordsCallsBeforeSubAgent);
+    expect(currentRecords[1]?.value).toEqual([
+      { text: { content: 'Hello world' } },
+      {
+        id: 'tool-1',
+        displayOnly: true,
+        tools: [
+          {
+            id: 'tool-1',
+            toolName: 'Lookup',
+            toolAvatar: '',
+            functionName: 'lookup',
+            params: '{"q":"1"}',
+            response: 'part1-part2'
+          }
+        ]
+      }
+    ]);
+  });
 });

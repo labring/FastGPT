@@ -1966,4 +1966,39 @@ describe('getAgentRuntimeTools schema loading', () => {
     expect(tools[0].requestSchema.function).not.toHaveProperty('parameters');
     expect(tools[0].agentGeneratedInputKeys).toEqual([]);
   });
+
+  it('injects optional resumeAgentId parameter only for chatAgent tools and not plain workflow apps', async () => {
+    const tools = await getAgentRuntimeTools({
+      tmbId: 'tmb_1',
+      tools: [
+        { id: 'chat_agent_app', config: {} },
+        { id: 'workflow_app', config: {} }
+      ]
+    });
+
+    const chatAgentTool = tools.find((item) => item.id === 'chat_agent_app');
+    const workflowTool = tools.find((item) => item.id === 'workflow_app');
+
+    const getResumeAgentIdSchema = (properties: unknown) =>
+      typeof properties === 'object' && properties !== null && 'resumeAgentId' in properties
+        ? properties.resumeAgentId
+        : undefined;
+
+    expect(chatAgentTool?.agentGeneratedInputKeys).toContain('resumeAgentId');
+    expect(chatAgentTool?.supportsResumeAgentId).toBe(true);
+    expect(
+      getResumeAgentIdSchema(chatAgentTool?.requestSchema.function.parameters?.properties)
+    ).toMatchObject({
+      type: 'string'
+    });
+    expect(chatAgentTool?.requestSchema.function.parameters?.required ?? []).not.toContain(
+      'resumeAgentId'
+    );
+
+    expect(workflowTool?.agentGeneratedInputKeys).not.toContain('resumeAgentId');
+    expect(workflowTool?.supportsResumeAgentId).toBeUndefined();
+    expect(
+      getResumeAgentIdSchema(workflowTool?.requestSchema.function.parameters?.properties)
+    ).toBeUndefined();
+  });
 });

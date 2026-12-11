@@ -52,6 +52,7 @@ import {
 
 type RunAgentCallProps<TChildrenResponse = unknown> = {
   maxRunAgentTimes: number;
+  consumeStep?: () => boolean;
   lang?: localeType;
   completionPolicy?: AgentLoopCompletionPolicy;
   getCheckpointContext?: () => Promise<string>;
@@ -133,6 +134,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     seconds: number;
     usages?: AgentLoopUsage[];
     metadata?: unknown;
+    subAgentRef?: unknown;
     interactive?: TChildrenResponse | AgentAskInteractive;
     toolResponseCompress?: {
       response: string;
@@ -242,6 +244,7 @@ export const onCompressContext = async ({
  */
 export const runAgentLoop = async <TChildrenResponse = unknown>({
   maxRunAgentTimes,
+  consumeStep,
   lang,
   completionPolicy,
   getCheckpointContext,
@@ -435,6 +438,25 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     // Latest checkpoint text generated in this loop; caller persists it as hidden history.
     let contextCheckpoint: string | undefined;
 
+    const buildToolContents = ({
+      text,
+      content,
+      isCompressed = false,
+      formatModelResponse
+    }: {
+      text: string;
+      content?: ChatCompletionToolMessageContentPart[];
+      isCompressed?: boolean;
+      formatModelResponse?: (finalText: string) => string;
+    }) => {
+      const persistedContent = isCompressed ? text : buildToolMessageContent({ content, text });
+      const modelText = formatModelResponse ? formatModelResponse(text) : text;
+      const modelContent = isCompressed
+        ? modelText
+        : buildToolMessageContent({ content, text: modelText });
+      return { persistedContent, modelContent };
+    };
+
     // 处理 tool 里的交互
     if (childrenInteractiveParams) {
       const toolStartTime = Date.now();
@@ -464,6 +486,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           stop,
           errorMessage,
           metadata,
+          subAgentRef,
+          formatModelResponse,
           content: toolContentParts
         },
         caughtErrorMessage: interactiveToolErrorMessage
@@ -475,21 +499,25 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         })
       );
 
-      const toolContent = buildToolMessageContent({
-        content: toolContentParts,
-        text: normalizeToolResponseContent(response)
-      });
+      const normalizedResponse = normalizeToolResponseContent(response);
+      const { persistedContent: persistedToolContent, modelContent: modelToolContent } =
+        buildToolContents({
+          text: normalizedResponse,
+          content: toolContentParts,
+          formatModelResponse
+        });
       onToolRunEnd?.({
         resumed: true,
         call: resumedToolCall,
-        response: normalizeToolResponseContent(response),
-        content: toolContent,
+        response: normalizedResponse,
+        content: persistedToolContent,
         assistantMessages: toolAssistantMessages,
         assistantResponses: toolAssistantResponses,
         errorMessage: interactiveToolErrorMessage || errorMessage,
         seconds: +((Date.now() - toolStartTime) / 1000).toFixed(2),
         usages: toolUsages,
         metadata,
+        subAgentRef,
         interactive: isStopping() ? undefined : interactive
       });
 
@@ -499,7 +527,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         item.role === 'tool' && item.tool_call_id === childrenInteractiveParams.toolCallId
           ? {
               ...item,
-              content: toolContent
+              content: modelToolContent
             }
           : item
       );
@@ -509,7 +537,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       assistantMessages.push({
         role: ChatCompletionRequestMessageRoleEnum.Tool,
         tool_call_id: childrenInteractiveParams.toolCallId,
-        content: toolContent
+        content: modelToolContent
       });
       assistantMessages.push(...filterEmptyAssistantMessages(toolAssistantMessages));
       // 相同 tool 触发了多次交互, 调用的 toolId 认为是相同的
@@ -550,6 +578,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     let consecutiveSameToolRequestTimes = 0;
     while (runTimes < maxRunAgentTimes) {
       if (isStopping()) {
+        break;
+      }
+      if (consumeStep && !consumeStep()) {
+        requestError = new Error('Workflow execution step budget exhausted');
         break;
       }
       let stopAgentLoop = false;
@@ -809,6 +841,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               hideInUI,
               continuationMessage,
               metadata,
+              subAgentRef,
+              formatModelResponse,
               content: toolContent
             },
             caughtErrorMessage: toolErrorMessage
@@ -863,16 +897,20 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             };
           })();
 
-          // 工具返回结构化 content 时，保留最终展示/计费文本作为 text part，
-          // 事件、聊天记录和下一轮模型请求必须使用同一份内容。
-          const toolMessageContent = isCompressed
-            ? toolFinalResponse
-            : buildToolMessageContent({ content: toolContent, text: toolFinalResponse });
+          // 工具返回结构化 content 时，保留最终展示/计费文本作为 text part；
+          // 仅在构造发给父模型的 toolMessage 前应用 formatModelResponse（位于压缩之后），保持落库与 UI 展示纯净。
+          const { persistedContent: persistedToolContent, modelContent: modelMessageContent } =
+            buildToolContents({
+              text: toolFinalResponse,
+              content: toolContent,
+              isCompressed,
+              formatModelResponse
+            });
 
           onToolRunEnd?.({
             call: tool,
             response: toolFinalResponse,
-            content: toolMessageContent,
+            content: persistedToolContent,
             assistantMessages: toolAssistantMessages,
             assistantResponses: toolAssistantResponses,
             ...(toolErrorMessage || errorMessage
@@ -882,6 +920,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             usages: [...toolUsages, ...(toolResponseCompress ? [toolResponseCompress.usage] : [])],
             toolResponseCompress,
             metadata,
+            subAgentRef,
             hideInUI,
             interactive: isStopping() ? undefined : interactive
           });
@@ -894,7 +933,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             toolMessage: {
               tool_call_id: tool.id,
               role: ChatCompletionRequestMessageRoleEnum.Tool,
-              content: toolMessageContent
+              content: modelMessageContent
             } as ChatCompletionMessageParam,
             toolAssistantMessages: filterEmptyAssistantMessages(toolAssistantMessages)
           };
@@ -1009,6 +1048,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
       if (toolCalls.length > 0) {
+        if (runTimes >= maxRunAgentTimes) {
+          requestError = new Error(`Agent loop reached max run times: ${maxRunAgentTimes}`);
+          break;
+        }
         continue;
       }
 

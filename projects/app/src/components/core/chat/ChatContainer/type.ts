@@ -40,26 +40,41 @@ type BaseGeneratingMessageProps = {
   chatAgentBuilderVersion?: ChatAgentBuilderVersion;
 };
 
-type ToolStreamEvent =
+type SpecialStreamEvent =
   | SseResponseEventEnum.toolCall
   | SseResponseEventEnum.toolParams
-  | SseResponseEventEnum.toolResponse;
+  | SseResponseEventEnum.toolResponse
+  | SseResponseEventEnum.subAgentEvent;
+
+export type SubAgentStreamMessage = {
+  toolCallPath: string[];
+  message: generatingMessageProps;
+};
 
 export type generatingMessageProps =
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolCall;
       tool?: ToolModuleResponseItemType;
       displayOnly?: boolean;
+      subAgent?: never;
     })
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolParams | SseResponseEventEnum.toolResponse;
       tool?: WorkflowToolDeltaType;
       displayOnly?: never;
+      subAgent?: never;
     })
   | (BaseGeneratingMessageProps & {
-      event: Exclude<SseResponseEventEnum | AuxiliaryGenerationEventEnum, ToolStreamEvent>;
+      event: SseResponseEventEnum.subAgentEvent;
+      subAgent?: SubAgentStreamMessage;
       tool?: never;
       displayOnly?: never;
+    })
+  | (BaseGeneratingMessageProps & {
+      event: Exclude<SseResponseEventEnum | AuxiliaryGenerationEventEnum, SpecialStreamEvent>;
+      tool?: never;
+      displayOnly?: never;
+      subAgent?: never;
     });
 
 export type StartChatFnProps = {

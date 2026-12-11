@@ -36,6 +36,7 @@ import {
 import {
   getWorkflowContext,
   getWorkflowSandboxContext,
+  isInsideToolCall,
   isWorkflowStopping,
   runWithContext
 } from '../../context';
@@ -66,6 +67,7 @@ import { createWorkflowAgentLoopRuntime } from './adapter/runtime';
 import { createAgentNodeResponseCollector } from './nodeResponseCollector';
 import { ensureAgentSandboxRuntime } from './sub/sandbox/prepare';
 import { createAgentSubAppLookup } from './utils';
+import { SUB_AGENT_SYSTEM_PROMPT_EXTENSION } from './sub/app/session';
 import { checkModelContextModeration } from '../../../../plugin/moderation/modelInput';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 
@@ -534,6 +536,9 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     }
 
     const agentSystemPrompt = buildDefaultAgentSystemPrompt({
+      systemPromptExtension: isInsideToolCall(workflowContext.runtimeControl)
+        ? SUB_AGENT_SYSTEM_PROMPT_EXTENSION
+        : undefined,
       userSystemPrompt: formattedUserSystemPrompt,
       sandboxEnabled: Boolean(runtime.systemTools?.sandbox?.enabled)
     });

@@ -22,6 +22,7 @@ import { createToolCallToolProvider } from './toolProvider';
 import { runtimeSummaryToNodeSummary, stripNodeSummaryErrorFields } from '../../utils/summary';
 import { getDispatchModerationContext } from '../../utils/runtime';
 import {
+  consumeWorkflowBudgetStep,
   createWorkflowToolSchedulerScope,
   getWorkflowContext,
   getWorkflowFileContext
@@ -164,6 +165,7 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
         : undefined
     },
     maxRunAgentTimes: 50,
+    consumeStep: () => consumeWorkflowBudgetStep(runtimeControl, 1),
     checkIsStopping,
     stopSignal,
     leafStopGraceMs: runtimeControl.leafStopGraceMs,

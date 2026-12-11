@@ -58,4 +58,25 @@ describe('getProcessingPreviewLabel', () => {
       )
     ).toBe('思考中');
   });
+
+  it('ignores hideInUI tools and falls back to reasoning', () => {
+    const t = (key: string) => key;
+    const hiddenTool = {
+      id: 't1',
+      toolName: 'InternalTool',
+      toolAvatar: '',
+      functionName: 'internal_tool',
+      params: '{"q":"secret"}',
+      hideInUI: true
+    };
+    const mixed = {
+      reasoning: { content: 'thinking...' },
+      tools: [hiddenTool]
+    };
+
+    expect(getProcessingPreviewLabel(mixed, t)).toBe('chat:history_generating');
+    expect(getProcessingPreviewTarget(mixed)).toEqual({ type: 'reasoning' });
+    expect(getProcessingPreviewLabel({ tools: [hiddenTool] }, t)).toBe('');
+    expect(getProcessingPreviewTarget({ tools: [hiddenTool] })).toBeUndefined();
+  });
 });

@@ -1,7 +1,6 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { textAdaptGptResponse } from '@fastgpt/global/core/workflow/runtime/utils';
-import { WorkflowContext } from '../../../../context';
 import type { AgentLoopCoreEventStream, CreateAgentLoopCoreEventStreamParams } from './type';
 
 /**
@@ -69,8 +68,7 @@ export const createAgentLoopCoreEventStream = ({
           functionName: call.function.name,
           params: options?.hideDetails ? '' : (call.function.arguments ?? ''),
           ...(options?.hideDetails ? { hideDetails: true } : {})
-        },
-        ...(WorkflowContext.getStore()?.runtimeControl.isToolCall ? { displayOnly: true } : {})
+        }
       }
     });
   };
@@ -97,7 +95,8 @@ export const createAgentLoopCoreEventStream = ({
 
   const streamToolResponse: AgentLoopCoreEventStream['streamToolResponse'] = ({
     toolCallId,
-    response
+    response,
+    subAgentRef
   }) => {
     if (!streamAnswer) return;
 
@@ -110,7 +109,8 @@ export const createAgentLoopCoreEventStream = ({
           toolName: '',
           toolAvatar: '',
           params: '',
-          response: response ?? ''
+          response: response ?? '',
+          ...(subAgentRef ? { subAgentRef } : {})
         }
       }
     });

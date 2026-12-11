@@ -19,6 +19,7 @@ const RenderText = React.memo(function RenderText({
   onOpenCiteModal,
   allowedCitationIds,
   isDisabled,
+  autoPreviewHtmlCodeBlock = true,
   onSendQuestion,
   onEditQuestion,
   onQuickReplyClick
@@ -29,6 +30,7 @@ const RenderText = React.memo(function RenderText({
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
   isDisabled?: boolean;
+  autoPreviewHtmlCodeBlock?: boolean;
 } & MarkdownActionProps) {
   const sourceTarget = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceTarget);
   const chatId = useContextSelector(WorkflowRuntimeContext, (v) => v.chatId);
@@ -62,7 +64,7 @@ const RenderText = React.memo(function RenderText({
       allowedCitationIds={allowedCitationIds}
       onOpenCiteModal={onOpenCiteModal}
       isDisabled={isDisabled}
-      autoPreviewHtmlCodeBlock
+      autoPreviewHtmlCodeBlock={autoPreviewHtmlCodeBlock}
       onSendQuestion={onSendQuestion}
       onEditQuestion={onEditQuestion}
       onQuickReplyClick={onQuickReplyClick}

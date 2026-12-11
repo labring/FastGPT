@@ -327,5 +327,6 @@
   "view_all_citations": "查看全部",
   "view_citations": "查看引用",
   "sandbox_connection_closed": "沙箱连接已断开",
-  "sandbox_invalid_file_name": "文件名不合法"
+  "sandbox_invalid_file_name": "文件名不合法",
+  "processing_parallel_tools": "并行执行 {{count}} 个工具"
 }

@@ -3,7 +3,7 @@ import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import {
   ChatItemContext,
@@ -18,6 +18,7 @@ import RenderReasoningContent from './RenderReasoningContent';
 import RenderSkill from './RenderSkill';
 import RenderText from './RenderText';
 import RenderTool from './RenderTool';
+import type { RenderSubAgentValuesFn } from './SubAgentTracePanel';
 import RenderUserFormInteractive from './RenderUserFormInteractive';
 import RenderUserSelectInteractive from './RenderUserSelectInteractive';
 import RenderWorkflowBuilderVersion from './WorkflowBuilder/RenderWorkflowBuilderVersion';
@@ -30,6 +31,9 @@ import {
   findActivePendingInteractive,
   parseClientInteractiveCard
 } from '../../ChatContainer/ChatBox/utils/interactiveCard';
+import { getVisibleChatValueTools } from '../../ChatContainer/ChatBox/components/AIChatBubble/utils';
+
+const EMPTY_CITATION_IDS = new Set<string>();
 
 /** 在聊天边界绑定所属实例的操作，再以文本回调传入通用 Markdown 渲染器。 */
 const AIResponseBox = ({
@@ -49,7 +53,9 @@ const AIResponseBox = ({
   showInteractive = true,
   showWorkflowBuilderVersion = true,
   defaultExpandProcessing = true,
-  defaultExpandedProcessingTarget
+  defaultExpandedProcessingTarget,
+  nested = false,
+  toolPathKeyPrefix
 }: {
   chatItemDataId: string;
   value: AIChatItemValueItemType;
@@ -68,11 +74,17 @@ const AIResponseBox = ({
   showWorkflowBuilderVersion?: boolean;
   defaultExpandProcessing?: boolean;
   defaultExpandedProcessingTarget?: ProcessingPreviewTarget;
+  /** 嵌套渲染在子 Agent 轨迹面板中时启用：关闭根交互、提问快捷键、自动 HTML 预览和根引用弹窗。 */
+  nested?: boolean;
+  /** 当前层级之前的工具调用路径键（以 `/` 拼接），使用原始字符串以保持 `React.memo(RenderTool)` 有效。 */
+  toolPathKeyPrefix?: string;
 }) => {
   const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
   const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
-  // 展示专用内容可能跟在交互后面，待确认状态应与底部确认区使用同一份会话记录。
+  const effectiveShowInteractive = showInteractive && !nested;
+  // 展示专用内容可能跟在交互后面，待确认状态应与底部确认区使用同一份会话记录；嵌套或禁用交互时短路订阅。
   const pendingPreviewKey = useContextSelector(ChatRecordContext, (v) => {
+    if (!effectiveShowInteractive) return undefined;
     const active = findActivePendingInteractive(v.chatRecords);
     return active?.card.type === 'workflowBuilderPreview'
       ? `${active.chatItemDataId ?? ''}:${active.card.interruptId}`
@@ -83,14 +95,35 @@ const AIResponseBox = ({
   const onEditQuestion = useMemoizedFn((text: string) => fillInput({ text }));
   const enableQuickReplies = useContextSelector(QuickReplyContext, (v) => v.enableQuickReplies);
   const onQuickReplyClick = useContextSelector(QuickReplyContext, (v) => v.onQuickReplyClick);
-  const markdownActions = {
-    onSendQuestion,
-    onEditQuestion,
-    onQuickReplyClick: enableQuickReplies ? onQuickReplyClick : undefined
-  };
-  const tools = (value.tools || (value.tool ? [value.tool] : undefined))?.filter(
-    (tool) => !tool.hideInUI
+  const markdownActions = nested
+    ? {}
+    : {
+        onSendQuestion,
+        onEditQuestion,
+        onQuickReplyClick: enableQuickReplies ? onQuickReplyClick : undefined
+      };
+  const renderSubValues = useCallback<RenderSubAgentValuesFn>(
+    (subValues, subIsChatting, subToolPathKey) => (
+      <Flex flexDirection={'column'} gap={2}>
+        {subValues.map((subVal, idx) => (
+          <AIResponseBox
+            key={subVal.id || `${chatItemDataId}-sub-${idx}`}
+            chatItemDataId={chatItemDataId}
+            value={subVal}
+            isLastResponseValue={idx === subValues.length - 1}
+            isLastChild={false}
+            isChatting={subIsChatting}
+            wrapProcessing={false}
+            nested
+            toolPathKeyPrefix={subToolPathKey}
+          />
+        ))}
+      </Flex>
+    ),
+    [chatItemDataId]
   );
+  const visibleTools = getVisibleChatValueTools(value, { showRunningStatus });
+  const tools = visibleTools.length > 0 ? visibleTools : undefined;
   const disableStreamingInteraction = isChatting && isLastChild;
   const skills = value.skills;
   const reasoningContent = value.reasoning?.content || '';
@@ -123,7 +156,7 @@ const AIResponseBox = ({
     );
   }
 
-  if (showFoldableProcessing && tools && showRunningStatus) {
+  if (showFoldableProcessing && tools) {
     foldableProcessingBlocks.push(
       <Box key="tools">
         {tools.map((tool) => (
@@ -131,6 +164,8 @@ const AIResponseBox = ({
             <RenderTool
               showAnimation={isChatting}
               tool={tool}
+              toolPathKey={toolPathKeyPrefix ? `${toolPathKeyPrefix}/${tool.id}` : tool.id}
+              renderSubValues={renderSubValues}
               defaultExpanded={
                 defaultExpandedProcessingTarget?.type === 'tool' &&
                 defaultExpandedProcessingTarget.toolId === tool.id
@@ -183,14 +218,15 @@ const AIResponseBox = ({
         chatItemDataId={chatItemDataId}
         showAnimation={isChatting && isLastResponseValue}
         text={textContent}
-        onOpenCiteModal={onOpenCiteModal}
-        allowedCitationIds={allowedCitationIds}
+        onOpenCiteModal={nested ? undefined : onOpenCiteModal}
+        allowedCitationIds={nested ? EMPTY_CITATION_IDS : allowedCitationIds}
         isDisabled={disableStreamingInteraction}
+        autoPreviewHtmlCodeBlock={!nested}
       />
     );
   }
 
-  if (showInteractive && 'interactive' in value && value.interactive) {
+  if (effectiveShowInteractive && 'interactive' in value && value.interactive) {
     const interactive = parseClientInteractiveCard(value.interactive);
     if (interactive?.type === 'userSelect') {
       responseBlocks.push(
@@ -227,7 +263,7 @@ const AIResponseBox = ({
     }
   }
 
-  if (!value.hideInUI && value.chatAgentBuilderVersion) {
+  if (!value.hideInUI && !nested && value.chatAgentBuilderVersion) {
     responseBlocks.push(
       <RenderChatAgentBuilderVersion
         key={`chatAgentBuilderVersion-${value.chatAgentBuilderVersion.s3Key}`}
@@ -238,7 +274,7 @@ const AIResponseBox = ({
     );
   }
 
-  if (!value.hideInUI && showWorkflowBuilderVersion && value.workflowBuilderVersion) {
+  if (!value.hideInUI && !nested && showWorkflowBuilderVersion && value.workflowBuilderVersion) {
     responseBlocks.push(
       <RenderWorkflowBuilderVersion
         key={`workflowBuilderVersion-${value.workflowBuilderVersion.checksum}-${value.workflowBuilderVersion.s3Key ?? 'ready'}-${value.workflowBuilderVersion.expiresAt ?? ''}`}

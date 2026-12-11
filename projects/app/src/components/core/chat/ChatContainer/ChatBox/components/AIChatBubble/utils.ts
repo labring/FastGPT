@@ -1,39 +1,56 @@
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 
+export type AiContentVisibilityOptions = {
+  showRunningStatus?: boolean;
+  showSkillReferences?: boolean;
+};
+
+/** 兼容单工具 `value.tool` 与多工具 `value.tools` 形态，统一返回工具列表。 */
+export const getChatValueTools = (value: AIChatItemValueItemType) =>
+  value.tools ?? (value.tool ? [value.tool] : []);
+
+/** 按运行状态开关与工具自身 `hideInUI` 返回当前界面可见的工具列表（`AIResponseBox` 与折叠判定共用）。 */
+export const getVisibleChatValueTools = (
+  value: AIChatItemValueItemType,
+  options?: Pick<AiContentVisibilityOptions, 'showRunningStatus'>
+) => {
+  if (options?.showRunningStatus === false) return [];
+  return getChatValueTools(value).filter((tool) => !tool.hideInUI);
+};
+
 export const hasAiAnswerContent = (item: AIChatItemValueItemType) =>
   !item.hideInUI && Boolean(item.text?.content?.trim());
 
 export const hasAiInteractiveContent = (item: AIChatItemValueItemType) => Boolean(item.interactive);
 
-export const hasAiProcessingContent = (item: AIChatItemValueItemType) => {
+export const hasAiFoldableProcessingContent = (
+  item: AIChatItemValueItemType,
+  options?: Pick<AiContentVisibilityOptions, 'showRunningStatus'>
+) => {
   if (item.hideInUI) return false;
 
-  const tools = (item.tools || (item.tool ? [item.tool] : undefined))?.filter(
-    (tool) => !tool.hideInUI
-  );
   return Boolean(
     (item.reasoning?.content && !item.hideReason) ||
-    tools?.length ||
-    item.skills?.length ||
-    item.plan
+    getVisibleChatValueTools(item, options).length > 0
   );
 };
 
-export const hasAiFoldableProcessingContent = (item: AIChatItemValueItemType) => {
+export const hasAiStandaloneProcessingContent = (
+  item: AIChatItemValueItemType,
+  options?: AiContentVisibilityOptions
+) => {
   if (item.hideInUI) return false;
 
-  const tools = (item.tools || (item.tool ? [item.tool] : undefined))?.filter(
-    (tool) => !tool.hideInUI
-  );
-  return Boolean((item.reasoning?.content && !item.hideReason) || tools?.length);
+  const showSkills = options?.showRunningStatus !== false && options?.showSkillReferences !== false;
+  return Boolean((showSkills && item.skills?.length) || item.plan);
 };
 
-export const hasAiStandaloneProcessingContent = (item: AIChatItemValueItemType) => {
-  if (item.hideInUI) return false;
-
-  return Boolean(item.skills?.length || item.plan);
-};
+export const hasAiProcessingContent = (
+  item: AIChatItemValueItemType,
+  options?: AiContentVisibilityOptions
+) =>
+  hasAiFoldableProcessingContent(item, options) || hasAiStandaloneProcessingContent(item, options);
 
 /**
  * 按正文与交互边界将一条 AI 记录分成气泡，连续的思考与工具调用跟随后续正文展示。
@@ -42,14 +59,17 @@ export const hasAiStandaloneProcessingContent = (item: AIChatItemValueItemType) 
 export const groupAIChatResponseValues = ({
   chatValue,
   isLastChild,
-  isChatting
+  isChatting,
+  showRunningStatus = true,
+  showSkillReferences = true
 }: {
   chatValue: AIChatItemValueItemType[];
   isLastChild: boolean;
   isChatting: boolean;
-}) => {
+} & AiContentVisibilityOptions) => {
+  const visibility = { showRunningStatus, showSkillReferences };
   const filterList = chatValue
-    .filter((item) => !shouldFilterAiValue(item))
+    .filter((item) => !shouldFilterAiValue(item, visibility))
     .map((value) =>
       value.tools?.some((tool) => tool.hideInUI)
         ? { ...value, tools: value.tools.filter((tool) => !tool.hideInUI) }
@@ -90,23 +110,30 @@ export const groupAIChatResponseValues = ({
   return groupedValues;
 };
 
-export const shouldFilterAiValue = (item: AIChatItemValueItemType) => {
+export const shouldFilterAiValue = (
+  item: AIChatItemValueItemType,
+  options?: AiContentVisibilityOptions
+) => {
   if (item.hideInUI) return !item.interactive;
-  if (item.text?.content?.trim() || item.reasoning?.content?.trim()) return false;
-  if (!item.text && !item.reasoning) return false;
-
-  return !(
-    item.tools?.length ||
-    item.tool ||
-    item.skills?.length ||
+  if (item.text?.content?.trim() || (item.reasoning?.content?.trim() && !item.hideReason)) {
+    return false;
+  }
+  if (
+    getVisibleChatValueTools(item, options).length > 0 ||
+    hasAiStandaloneProcessingContent(item, options) ||
     item.interactive ||
-    item.plan ||
-    item.agentPlanUpdate ||
-    item.agentAsk ||
-    item.contextCheckpoint ||
     item.workflowBuilderVersion ||
     item.chatAgentBuilderVersion
-  );
+  ) {
+    return false;
+  }
+  // 仅有被当前视图开关隐藏的 tools/skills 时同样滤除，避免生成空气泡或误判为有输出内容。
+  if (getChatValueTools(item).length > 0 || item.skills?.length) {
+    return true;
+  }
+  if (!item.text && !item.reasoning) return false;
+
+  return !(item.agentPlanUpdate || item.agentAsk || item.contextCheckpoint);
 };
 
 /**

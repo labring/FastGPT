@@ -19,6 +19,7 @@ import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
+import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
@@ -90,6 +91,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatItemMongoCollection,
   chatItemResponseMongoCollection,
   chatSettingMongoCollection,
+  chatSubagentItemMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
   datasetCollectionMongoCollection,

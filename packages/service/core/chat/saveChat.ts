@@ -3,13 +3,13 @@ import type {
   AIChatItemType,
   AIChatItemValueItemType,
   ChatSummaryType,
-  ToolModuleResponseItemType,
   UserChatItemType
 } from '@fastgpt/global/core/chat/type';
 import {
   ChatSourceEnum,
   ChatRoleEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  isSkipSaveChatId
 } from '@fastgpt/global/core/chat/constants';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -33,9 +33,8 @@ import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
   chatValue2RuntimePrompt,
-  compactAssistantPlanSnapshots,
   hasAIChatSemanticValue,
-  hideInternalOnlyAIChatValue
+  mergeResumedAssistantValues
 } from '@fastgpt/global/core/chat/adapt';
 import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -43,7 +42,6 @@ import { normalizeChatFileStoreValues } from './fileStoreValue';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
-  isSkipSaveChatId,
   sealLegacyTailInteractiveInTx,
   stripUserContentFileUrls,
   updateChatItemInteractiveCardStatus
@@ -932,56 +930,6 @@ export const updateInteractiveChat = async ({
     stopped: props.stopped
   });
   let nextValue = [...(chatItem.value as AIChatItemValueItemType[])];
-
-  /** child interactive 恢复时按 toolCallId 回填上一轮的 tool response。 */
-  const mergeExistingAssistantResponses = (
-    value: AIChatItemValueItemType[]
-  ): AIChatItemValueItemType[] => {
-    const updateExistingTool = (incomingTool: ToolModuleResponseItemType) => {
-      if (!incomingTool.id) return false;
-
-      for (const item of nextValue) {
-        const existingTool = item.tools?.find((tool) => tool.id === incomingTool.id);
-        if (existingTool) {
-          existingTool.response = incomingTool.response;
-          existingTool.content = incomingTool.content ?? existingTool.content;
-          existingTool.toolName = existingTool.toolName || incomingTool.toolName;
-          existingTool.toolAvatar = existingTool.toolAvatar || incomingTool.toolAvatar;
-          existingTool.functionName = existingTool.functionName || incomingTool.functionName;
-          existingTool.params = existingTool.params || incomingTool.params;
-          return true;
-        }
-
-        if (item.tool?.id === incomingTool.id) {
-          item.tool.response = incomingTool.response;
-          item.tool.content = incomingTool.content ?? item.tool.content;
-          item.tool.toolName = item.tool.toolName || incomingTool.toolName;
-          item.tool.toolAvatar = item.tool.toolAvatar || incomingTool.toolAvatar;
-          item.tool.functionName = item.tool.functionName || incomingTool.functionName;
-          item.tool.params = item.tool.params || incomingTool.params;
-          return true;
-        }
-      }
-
-      return false;
-    };
-
-    return value.flatMap((item) => {
-      if (!item.tools?.length) return [item];
-
-      const unmergedTools = item.tools.filter((tool) => !updateExistingTool(tool));
-      if (unmergedTools.length === item.tools.length) return [item];
-
-      const { tools: _removedTools, ...rest } = item;
-      const mergedItem: AIChatItemValueItemType = unmergedTools.length
-        ? { ...rest, tools: unmergedTools }
-        : rest;
-      if (unmergedTools.length === 0 && !hasAIChatSemanticValue(mergedItem)) return [];
-
-      return [hideInternalOnlyAIChatValue(mergedItem)];
-    });
-  };
-
   /*
     在原来 chat_items 上按 interruptId 精确更新：
     1. 更新或移除对应的扁平 ClientInteractiveCard（不依赖最后一项下标，彻底消除 paymentPause pop 崩溃）；
@@ -1080,8 +1028,10 @@ export const updateInteractiveChat = async ({
         : aiContent.customFeedbacks;
     }
     if (aiResponse.value) {
-      const mergedAiContentValue = mergeExistingAssistantResponses(aiResponse.value);
-      nextValue = compactAssistantPlanSnapshots([...nextValue, ...mergedAiContentValue]);
+      nextValue = mergeResumedAssistantValues({
+        existing: nextValue,
+        incoming: aiResponse.value
+      });
     }
     if (props.stopped) {
       nextValue = expirePendingInteractiveValues(nextValue) ?? nextValue;

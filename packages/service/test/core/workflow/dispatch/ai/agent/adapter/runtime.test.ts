@@ -4,7 +4,7 @@ import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowAgentLoopRuntime as createWorkflowAgentLoopRuntimeWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/adapter/runtime';
 import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { createTestWorkflowFileContext } from '../../../context/fixtures';
+import { createTestRuntimeControl, createTestWorkflowFileContext } from '../../../context/fixtures';
 
 const { dispatchWorkflowReadFilesMock, dispatchAgentDatasetSearchMock } = vi.hoisted(() => ({
   dispatchWorkflowReadFilesMock: vi.fn(),
@@ -1150,5 +1150,56 @@ describe('createWorkflowAgentLoopRuntime', () => {
         llmRequestIds: ['req_tool_response_compress']
       })
     ]);
+  });
+
+  it('disables ask_user inside tool-call sub-agents while preserving it in canvas workflow child calls', async () => {
+    const fileContext = await createTestWorkflowFileContext();
+    const insideTool = runWithContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext,
+        runtimeControl: createTestRuntimeControl({
+          mode: 'chat',
+          maxRunTimes: 100,
+          callStack: [
+            { kind: 'root', appId: 'app_root' },
+            { kind: 'tool', appId: 'app_sub' }
+          ]
+        })
+      },
+      () =>
+        createWorkflowAgentLoopRuntimeWithoutContext({
+          context: createContext(),
+          usagePush: vi.fn(),
+          executeToolFactory: vi.fn()
+        })
+    );
+    expect(insideTool.runtime.systemTools?.ask?.enabled).toBe(false);
+    expect(insideTool.artifacts.askToolName).toBeUndefined();
+
+    const insideCanvasAppModule = runWithContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext,
+        runtimeControl: createTestRuntimeControl({
+          mode: 'chat',
+          maxRunTimes: 100,
+          callStack: [
+            { kind: 'root', appId: 'app_root' },
+            { kind: 'workflow', appId: 'app_child' }
+          ]
+        })
+      },
+      () =>
+        createWorkflowAgentLoopRuntimeWithoutContext({
+          context: createContext(),
+          usagePush: vi.fn(),
+          executeToolFactory: vi.fn()
+        })
+    );
+    expect(insideCanvasAppModule.runtime.systemTools?.ask?.enabled).toBe(true);
+    expect(insideCanvasAppModule.artifacts.askToolName).toBeTruthy();
   });
 });

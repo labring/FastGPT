@@ -1,4 +1,5 @@
 import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
+import type { SubAgentToolRefType } from '@fastgpt/global/core/chat/type';
 import type { ChatCompletionMessageToolCall } from '@fastgpt/global/core/ai/llm/type';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { AgentLoopCoreToolDisplayInfo } from '../../domain/toolInfo';
@@ -20,7 +21,11 @@ export type AgentLoopCoreEventStream = {
     options?: { hideDetails?: boolean }
   ) => void;
   streamToolParams: (args: { callId: string; argsDelta: string }) => void;
-  streamToolResponse: (args: { toolCallId: string; response?: string }) => void;
+  streamToolResponse: (args: {
+    toolCallId: string;
+    response?: string;
+    subAgentRef?: SubAgentToolRefType;
+  }) => void;
   streamPlan: (plan: AgentPlanType) => void;
   streamFlowNodeStatus: (args: { status: 'running'; name: string }) => void;
 };

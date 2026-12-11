@@ -6,7 +6,9 @@ import type {
   GetCollectionQuoteResType,
   GetRecordsV2BodyType,
   GetRecordsV2ResponseType,
-  GetResDataQueryType
+  GetResDataQueryType,
+  GetSubAgentItemsQueryType,
+  GetSubAgentItemsResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { GET, POST, DELETE } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
@@ -62,3 +64,10 @@ export const getQuoteDataList = (data: GetQuoteBodyType) =>
 
 export const getCollectionQuote = (data: GetCollectionQuoteBodyType) =>
   POST<GetCollectionQuoteResType>({ url: `/core/chat/record/getCollectionQuote`, data });
+
+/** 按根会话权限懒加载指定子 Agent 单轮执行步骤。 */
+export const getSubAgentItems = (data: GetSubAgentItemsQueryType) =>
+  GET<GetSubAgentItemsResponseType>({
+    url: '/core/chat/subagent/items',
+    params: toChatAuthQueryInput(data)
+  });

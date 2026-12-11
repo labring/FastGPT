@@ -4,6 +4,7 @@ import type {
   ChatItemValueItemType,
   HistoricalChatItemType,
   RuntimeUserPromptType,
+  SubAgentToolRefType,
   SystemChatItemValueItemType,
   ToolModuleResponseItemType,
   UserChatItemFileItemType,
@@ -44,6 +45,18 @@ import {
   parseAgentAskAnswers,
   parseAgentAskArguments
 } from '../ai/agent/utils';
+
+/**
+ * 将子 Agent 工具的纯净输出文本包装为带 `agent_id` 元数据的模型协议消息。
+ * 实时轮（在 `compressToolResponse` 之后）与跨轮历史重放共用同一实现，保证 `tool.response` 纯净且模型视角一致。
+ */
+export const wrapSubAgentToolMessage = (
+  content: string,
+  subAgentRef: Pick<SubAgentToolRefType, 'subSessionId' | 'status' | 'runSeq'>
+): string => {
+  const header = `<subagent_result agent_id="${subAgentRef.subSessionId}" status="${subAgentRef.status}" run_seq="${subAgentRef.runSeq}">`;
+  return content ? `${header}\n${content}\n</subagent_result>` : `${header}\n</subagent_result>`;
+};
 
 export const GPT2Chat = {
   [ChatCompletionRequestMessageRoleEnum.System]: ChatRoleEnum.System,
@@ -497,6 +510,130 @@ export const compactAssistantPlanSnapshots = (
   });
 };
 
+type ResumedIncomingToolFields = {
+  id?: string;
+  response?: string | null;
+  content?: ToolModuleResponseItemType['content'];
+  subAgentRef?: ToolModuleResponseItemType['subAgentRef'];
+  toolName?: string;
+  toolAvatar?: string;
+  functionName?: string;
+  params?: string;
+};
+
+/**
+ * 纯函数合并交互恢复产生的 assistant 增量（供 `saveChat.updateInteractiveChat` 与 `dispatchSubAgentTool` 共用）：
+ * - 按 `tool.id` 将 `incoming.tools[]` 与 `incoming.toolResponses[]` 回填到 `existing` 的既有 `tools[]` 或旧版 `tool`；
+ * - 严格仅在源字段 `!== undefined` 时写入目标对象，避免 Mongoose Mixed 将 `undefined` 键序列化为 BSON `null`；
+ * - 剔除已完全回填的空包装行并收敛跨暂停/恢复阶段的 plan 快照，不原地修改入参数组或元素。
+ */
+export const mergeResumedAssistantValues = ({
+  existing,
+  incoming
+}: {
+  existing: readonly AIChatItemValueItemType[];
+  incoming: readonly AIChatItemValueItemType[];
+}): AIChatItemValueItemType[] => {
+  const mergedExisting: AIChatItemValueItemType[] = [...existing];
+  const trailing: AIChatItemValueItemType[] = [];
+
+  const applyIncomingTool = (
+    target: ToolModuleResponseItemType,
+    incomingTool: ResumedIncomingToolFields
+  ): ToolModuleResponseItemType => {
+    const next: ToolModuleResponseItemType = { ...target };
+    // Mongoose Mixed 对象显式赋 undefined 会被 BSON 序列化为 null，仅在非 undefined 时写入字段。
+    if (incomingTool.response !== undefined) next.response = incomingTool.response;
+    if (incomingTool.content !== undefined) next.content = incomingTool.content;
+    if (incomingTool.subAgentRef !== undefined) next.subAgentRef = incomingTool.subAgentRef;
+    if (!next.toolName && incomingTool.toolName) next.toolName = incomingTool.toolName;
+    if (!next.toolAvatar && incomingTool.toolAvatar) next.toolAvatar = incomingTool.toolAvatar;
+    if (!next.functionName && incomingTool.functionName) {
+      next.functionName = incomingTool.functionName;
+    }
+    if (!next.params && incomingTool.params) next.params = incomingTool.params;
+    return next;
+  };
+
+  const mergeIntoExisting = (incomingTool: ResumedIncomingToolFields): boolean => {
+    if (!incomingTool.id) return false;
+
+    for (let i = 0; i < mergedExisting.length; i++) {
+      const item = mergedExisting[i];
+      const toolIndex = item.tools?.findIndex((tool) => tool.id === incomingTool.id) ?? -1;
+      if (toolIndex !== -1 && item.tools) {
+        const nextTools = [...item.tools];
+        nextTools[toolIndex] = applyIncomingTool(nextTools[toolIndex], incomingTool);
+        mergedExisting[i] = { ...item, tools: nextTools };
+        return true;
+      }
+
+      if (item.tool?.id === incomingTool.id) {
+        mergedExisting[i] = { ...item, tool: applyIncomingTool(item.tool, incomingTool) };
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  // 使用显式循环完成全部回填后再拼接 trailing，禁止把带副作用的回调赋给单次使用的 const 并展开，
+  // 防止生产 SWC minifier 将其内联为 `[...mergedExisting, ...incoming.flatMap(...)]` 导致先展开旧快照再回填。
+  for (const item of incoming) {
+    const hasTools = Boolean(item.tools?.length);
+    const hasToolResponses = Boolean(item.toolResponses?.length);
+    if (!hasTools && !hasToolResponses) {
+      trailing.push(item);
+      continue;
+    }
+
+    const unmergedTools: ToolModuleResponseItemType[] = [];
+    if (item.tools) {
+      for (const tool of item.tools) {
+        if (!mergeIntoExisting(tool)) {
+          unmergedTools.push(tool);
+        }
+      }
+    }
+
+    const unmergedToolResponses: NonNullable<AIChatItemValueItemType['toolResponses']> = [];
+    if (item.toolResponses) {
+      for (const toolRes of item.toolResponses) {
+        if (!mergeIntoExisting(toolRes)) {
+          unmergedToolResponses.push(toolRes);
+        }
+      }
+    }
+
+    const didMergeTools = Boolean(item.tools && unmergedTools.length < item.tools.length);
+    const didMergeToolResponses = Boolean(
+      item.toolResponses && unmergedToolResponses.length < item.toolResponses.length
+    );
+    if (!didMergeTools && !didMergeToolResponses) {
+      trailing.push(item);
+      continue;
+    }
+
+    const { tools: _removedTools, toolResponses: _removedToolResponses, ...rest } = item;
+    const mergedItem: AIChatItemValueItemType = {
+      ...rest,
+      ...(unmergedTools.length ? { tools: unmergedTools } : {}),
+      ...(unmergedToolResponses.length ? { toolResponses: unmergedToolResponses } : {})
+    };
+    if (
+      !unmergedTools.length &&
+      !unmergedToolResponses.length &&
+      !hasAIChatSemanticValue(mergedItem)
+    ) {
+      continue;
+    }
+
+    trailing.push(hideInternalOnlyAIChatValue(mergedItem));
+  }
+
+  return compactAssistantPlanSnapshots(mergedExisting.concat(trailing));
+};
+
 /**
  * 将 FastGPT 内部 ChatItem 历史转换为 GPT request messages。
  *
@@ -546,6 +683,7 @@ export const chats2GPTMessages = ({
     {
       response: string;
       content?: ToolModuleResponseItemType['content'];
+      subAgentRef?: ToolModuleResponseItemType['subAgentRef'];
     }
   >();
   if (restoreAgentContext)
@@ -635,6 +773,11 @@ export const chats2GPTMessages = ({
 
     const id = tool.id.trim();
     const functionName = tool.functionName.trim();
+    const effectiveSubAgentRef = resumed?.subAgentRef ?? tool.subAgentRef;
+    const normalizedResponseText = normalizeToolResponseContent(response);
+    const modelResponseText = effectiveSubAgentRef
+      ? wrapSubAgentToolMessage(normalizedResponseText, effectiveSubAgentRef)
+      : normalizedResponseText;
 
     return {
       toolCall: {
@@ -649,8 +792,8 @@ export const chats2GPTMessages = ({
         tool_call_id: id,
         role: ChatCompletionRequestMessageRoleEnum.Tool,
         content: resumed
-          ? (resumed.content ?? normalizeToolResponseContent(response))
-          : (tool.content ?? normalizeToolResponseContent(response))
+          ? (resumed.content ?? modelResponseText)
+          : (tool.content ?? modelResponseText)
       }
     };
   };

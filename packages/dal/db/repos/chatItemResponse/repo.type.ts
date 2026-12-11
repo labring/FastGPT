@@ -362,4 +362,12 @@ export type ChatItemResponseRepository = {
       timeoutMs?: number;
     } & DbWriteOptions
   ) => Promise<number>;
+
+  /** 在外链 `resetChat` 事务内将历史节点响应记录原子改绑至新的 `chatId`。 */
+  rebindChatId: (
+    params: ChatItemResponseSourceScope & {
+      oldChatId: string;
+      newChatId: string;
+    } & DbWriteOptions
+  ) => Promise<number>;
 };

@@ -75,6 +75,7 @@ import {
   getToolPromptReference,
   refFromTool
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
+import { RESUME_AGENT_ID_PARAM_KEY } from '../app/session';
 
 type AgentRuntimeNode = RuntimeNodeItemType & {
   currentCost?: number;
@@ -825,6 +826,42 @@ export const getAgentRuntimeTools = async ({
             fixedInputBindings: filterToolConfiguredParams({ params: configuredParams, inputs })
           });
 
+          // Tool 模式 chatAgent 注入可选 resumeAgentId 参数，支持父 Agent 按 agentId 续跑子 Agent 会话。
+          const shouldInjectResumeAgentId =
+            toolType === 'workflow' &&
+            authApp?.type === AppTypeEnum.chatAgent &&
+            !Object.prototype.hasOwnProperty.call(
+              compiledRuntime.fixedInputBindings,
+              RESUME_AGENT_ID_PARAM_KEY
+            ) &&
+            !compiledRuntime.agentGeneratedKeys.includes(RESUME_AGENT_ID_PARAM_KEY);
+
+          const finalAgentGeneratedKeys = shouldInjectResumeAgentId
+            ? [...compiledRuntime.agentGeneratedKeys, RESUME_AGENT_ID_PARAM_KEY]
+            : compiledRuntime.agentGeneratedKeys;
+
+          const finalRequestSchema = shouldInjectResumeAgentId
+            ? {
+                ...compiledRuntime.modelTool,
+                function: {
+                  ...compiledRuntime.modelTool.function,
+                  parameters: {
+                    ...(compiledRuntime.modelTool.function.parameters ?? {
+                      type: 'object'
+                    }),
+                    properties: {
+                      ...(compiledRuntime.modelTool.function.parameters?.properties ?? {}),
+                      [RESUME_AGENT_ID_PARAM_KEY]: {
+                        type: 'string',
+                        description:
+                          'Optional agentId from a previous invocation of this sub-agent to continue its prior conversation with full context.'
+                      }
+                    }
+                  }
+                }
+              }
+            : compiledRuntime.modelTool;
+
           return [
             {
               type: toolType,
@@ -834,10 +871,11 @@ export const getAgentRuntimeTools = async ({
               version: toolNode.version,
               toolConfig: toolNode.toolConfig,
               inputs,
-              agentGeneratedInputKeys: compiledRuntime.agentGeneratedKeys,
+              agentGeneratedInputKeys: finalAgentGeneratedKeys,
+              ...(shouldInjectResumeAgentId ? { supportsResumeAgentId: true } : {}),
               promptReference,
               params: compiledRuntime.fixedInputBindings,
-              requestSchema: compiledRuntime.modelTool
+              requestSchema: finalRequestSchema
             }
           ];
         }

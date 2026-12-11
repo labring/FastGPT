@@ -392,25 +392,12 @@ export class MongoChatItemResponseRepository
     chatIds,
     timeoutMs,
     tx
-  }: ChatItemResponseSourceScope & {
-    chatIds?: readonly string[];
-    timeoutMs?: number;
-  } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
-      throw new RangeError(`deleteBySource timeoutMs must be a positive integer, got ${timeoutMs}`);
-    }
-
+  }: Parameters<ChatItemResponseRepository['deleteBySource']>[0]): Promise<number> {
+    const deleteOpts = this.txOpts(tx, { timeoutMs, operationName: 'deleteBySource' });
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return 0;
     }
-
-    // 活跃事务已由外层 CSOT timeoutMS 统一约束，仅在非事务批量清理路径透传单命令 maxTimeMS。
-    const deleteOpts =
-      timeoutMs !== undefined && !this.isInActiveTransaction(txOpts)
-        ? { ...txOpts, maxTimeMS: timeoutMs }
-        : txOpts;
 
     if (chatIds === undefined) {
       return this.deleteManyCount(sourceFilter, deleteOpts);
@@ -426,5 +413,26 @@ export class MongoChatItemResponseRepository
       }),
       txOpts: deleteOpts
     });
+  }
+
+  async rebindChatId({
+    sourceType,
+    sourceId,
+    oldChatId,
+    newChatId,
+    tx
+  }: Parameters<ChatItemResponseRepository['rebindChatId']>[0]): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || !oldChatId || !newChatId || oldChatId === newChatId) {
+      return 0;
+    }
+
+    const res = await this.model.updateMany(
+      { ...sourceFilter, chatId: oldChatId },
+      { $set: { chatId: newChatId } },
+      txOpts
+    );
+    return res.modifiedCount ?? 0;
   }
 }

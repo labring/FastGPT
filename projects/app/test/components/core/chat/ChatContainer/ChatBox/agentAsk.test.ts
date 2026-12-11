@@ -196,4 +196,18 @@ describe('getAIChatDisplayGroups', () => {
       { text: { content: 'Visible' }, tools: [] }
     ]);
   });
+
+  it('omits empty tool-only bubble before Ask when showRunningStatus is false', () => {
+    const visibleTool = {
+      id: 'sub-1',
+      functionName: 'researcher',
+      params: '{}',
+      response: 'ok',
+      toolName: 'Researcher',
+      toolAvatar: ''
+    };
+    expect(getGroups([{ tools: [visibleTool] }, askValue], { showRunningStatus: false })).toEqual(
+      []
+    );
+  });
 });
