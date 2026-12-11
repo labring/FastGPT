@@ -1,9 +1,10 @@
 import { Box } from '@chakra-ui/react';
+import { useTranslation } from 'next-i18next';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import type { PasswordAvailabilityReason } from '@fastgpt/global/support/user/account/password/type';
 import {
   isSsoPasswordPolicyEnabled,
   resolvePasswordAvailabilityForUsername,
-  type PasswordAvailabilityReason,
   type SsoPasswordPolicyConfig
 } from '@fastgpt/global/support/user/account/password/utils';
 
@@ -72,10 +73,13 @@ export const SsoPasswordUnavailableTip = ({
   reason = 'sso'
 }: {
   reason?: Exclude<PasswordAvailabilityReason, 'available'>;
-}) => (
-  <Box fontSize="sm" color="myGray.500" lineHeight="20px">
-    {reason === 'wecom'
-      ? '该账号为企业微信账号，不支持设置或修改平台密码。'
-      : '当前已开启「禁止 SSO 用户使用密码」，该账号属于 SSO 账号，无法设置或修改平台密码。如需恢复，请在「用户设置 - 自定义用户系统配置」中关闭该开关。'}
-  </Box>
-);
+}) => {
+  const { t } = useTranslation();
+  return (
+    <Box fontSize="sm" color="myGray.500" lineHeight="20px">
+      {reason === 'wecom'
+        ? t('admin:password_unavailable_wecom_tip')
+        : t('admin:password_unavailable_sso_tip')}
+    </Box>
+  );
+};

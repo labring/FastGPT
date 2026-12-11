@@ -1622,5 +1622,7 @@
   "ops_sandbox_view_instance_all_events": "عرض كل أحداث هذا المثيل",
   "ops_sandbox_event_preview_close": "إغلاق",
   "order_detail": "تفاصيل الطلب",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "هذا حساب WeCom ولا يدعم تعيين أو تغيير كلمة مرور المنصة.",
+  "password_unavailable_sso_tip": "تم تفعيل خيار «تعطيل كلمة المرور لمستخدمي SSO»، ولا يمكن لحساب SSO هذا تعيين أو تغيير كلمة مرور المنصة. لإعادة التفعيل، أوقف هذا الخيار من «إعدادات المستخدم - نظام المستخدم المخصص»."
 }

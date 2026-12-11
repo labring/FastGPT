@@ -17,9 +17,9 @@ import type { UserAccountDTO } from '@fastgpt/dal/db/repos/userAccount/repo.type
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
-  isSsoUsername,
-  type PasswordAvailabilityReason
+  isSsoUsername
 } from '@fastgpt/global/support/user/account/password/utils';
+import type { PasswordAvailabilityReason } from '@fastgpt/global/support/user/account/password/type';
 import { getSsoConfigured } from '../../../../common/system/sso';
 
 export const PASSWORD_CHANGE_SESSION_TTL_SECONDS = 5 * 60;
@@ -36,8 +36,6 @@ type UserIdentityContext = {
   session?: ClientSession;
   bindings?: ReadonlyArray<Pick<UserAccountDTO, 'type'>>;
 };
-
-export type { PasswordAvailabilityReason };
 
 export type UserPasswordPolicySummary = {
   isSsoUser: boolean;
@@ -150,23 +148,6 @@ export const getUsersPasswordPolicyMap = async (
   }
 
   return result;
-};
-
-/**
- * 批量判定一组用户中哪些属于当前 SSO 环境，消除管理列表页的 N+1 绑定查询与重复 SSO 状态请求。
- */
-export const getSsoUserIdSet = async (
-  users: ReadonlyArray<{ _id: EntityIdLike; username: string }>,
-  options?: { session?: ClientSession }
-): Promise<Set<string>> => {
-  const policyMap = await getUsersPasswordPolicyMap(users, options);
-  const ssoUserIds = new Set<string>();
-  for (const [userId, policy] of policyMap.entries()) {
-    if (policy.isSsoUser) {
-      ssoUserIds.add(userId);
-    }
-  }
-  return ssoUserIds;
 };
 
 /**
