@@ -7,9 +7,17 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
 import { OAuthEnum } from '@fastgpt/global/support/user/constant';
 
-const createMockUser = (teamOverrides: Record<string, unknown> = {}) => ({
+const createMockUser = (
+  teamOverrides: Record<string, unknown> = {},
+  userOverrides: Record<string, unknown> = {}
+) => ({
   _id: '68ad85a7463006c963799a05',
   username: 'test@test.com',
+  timezone: 'Asia/Shanghai',
+  hasPassword: true,
+  status: 'active',
+  tags: ['wecom'],
+  ...userOverrides,
   team: {
     teamId: '68ad85a7463006c963799a06',
     tmbId: '68ad85a7463006c963799a07',
@@ -19,10 +27,22 @@ const createMockUser = (teamOverrides: Record<string, unknown> = {}) => ({
   }
 });
 
-const createMockLoginSuccess = (teamOverrides: Record<string, unknown> = {}) => ({
-  user: createMockUser(teamOverrides),
+const createMockLoginSuccess = (
+  teamOverrides: Record<string, unknown> = {},
+  userOverrides: Record<string, unknown> = {}
+) => ({
+  user: createMockUser(teamOverrides, userOverrides),
   token: 'token-1',
-  session: { sessionId: 's1' }
+  session: {
+    sessionId: 's1',
+    serverTime: 1000,
+    createdAt: 1000,
+    accessExpiresAt: 2000,
+    refreshExpiresAt: 3000,
+    absoluteExpiresAt: 4000,
+    generation: 1,
+    contextVersion: 1
+  }
 });
 
 vi.mock('@/web/common/api/request', () => ({
@@ -74,13 +94,28 @@ describe('user api', () => {
     }
   });
 
-  it('should get token login and normalize team role/status', async () => {
+  it('should get token login and normalize unknown user and team enums', async () => {
     vi.mocked(GET).mockResolvedValueOnce(
-      createMockUser({ role: 'future_role', status: 'future_status' })
+      createMockUser(
+        {
+          role: 'future_role',
+          status: 'future_status',
+          accountCancellation: { status: 'future_team_phase' }
+        },
+        {
+          status: 'future_status',
+          tags: ['wecom', 'future_tag'],
+          accountCancellation: { status: 'future_phase' }
+        }
+      )
     );
-    const user = await api.getTokenLogin();
-    expect(user.team.role).toBeUndefined();
-    expect(user.team.status).toBe(UNKNOWN_ENUM_VALUE);
+    const res = await api.getTokenLogin();
+    expect(res.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(res.tags).toEqual(['wecom']);
+    expect(res.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(res.team.role).toBeUndefined();
+    expect(res.team.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(res.team.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     vi.mocked(GET).mockResolvedValueOnce(null);
     await expect(api.getTokenLogin()).rejects.toThrow('common:core.chat.error.data_error');
@@ -146,7 +181,7 @@ describe('user api', () => {
     await api.updateContact(data);
   });
 
-  it('should login and preserve verificationRequired while normalizing login success', async () => {
+  it('should login and normalize verificationRequired channel or login success payload', async () => {
     const data = {
       username: 'test@test.com',
       password: 'password123',
@@ -164,12 +199,14 @@ describe('user api', () => {
       status: 'verificationRequired',
       challenge: 'c1',
       method: 'code',
-      channel: 'email',
-      maskedTarget: 'te***@test.com',
+      channel: 'push',
+      maskedTarget: 't***@test.com',
       expiredAt: '2026-01-02T00:05:00.000Z'
     });
-    const challengeRes = await api.postLogin(data);
-    expect('status' in challengeRes && challengeRes.status).toBe('verificationRequired');
+    await expect(api.postLogin(data)).resolves.toMatchObject({
+      status: 'verificationRequired',
+      channel: UNKNOWN_ENUM_VALUE
+    });
   });
 
   it('should login by verification code without requiring optional language', async () => {
@@ -227,9 +264,13 @@ describe('user api', () => {
     await expect(api.getWXLoginResult(params)).resolves.toEqual({ expired: true });
 
     vi.mocked(POST).mockResolvedValueOnce(
-      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+      createMockLoginSuccess(
+        { role: 'future_role', status: 'future_status' },
+        { status: 'future_status' }
+      )
     );
     const successRes = await api.getWXLoginResult(params);
+    expect(successRes && 'user' in successRes && successRes.user.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(successRes && 'user' in successRes && successRes.user.team.status).toBe(
       UNKNOWN_ENUM_VALUE
     );

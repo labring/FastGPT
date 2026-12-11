@@ -4,7 +4,7 @@ import { LanguageSchema } from '../../../../../common/i18n/type';
 import {
   AccountContactUsernameSchema,
   AccountPasswordSchema,
-  AccountVerificationMethodSchema,
+  AccountVerificationMethodReadSchema,
   ShortAuthStringSchema
 } from '../../../../../support/user/account/verification/type';
 import { createOAuthVerificationSchemaTuple } from '../../../../../support/user/account/verification/constants';
@@ -198,7 +198,7 @@ export const PasswordAuthorizationResponseSchema = z.discriminatedUnion('status'
   }),
   z.object({
     status: z.literal('verificationRequired'),
-    method: AccountVerificationMethodSchema.meta({ description: '服务端选择的唯一验证方式' })
+    method: AccountVerificationMethodReadSchema.meta({ description: '服务端选择的唯一验证方式' })
   }),
   z.object({ status: z.literal('verificationPending') }),
   z.object({ status: z.literal('verificationExpired') }),

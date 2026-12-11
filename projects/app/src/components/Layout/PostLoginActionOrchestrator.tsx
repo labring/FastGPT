@@ -11,8 +11,10 @@ import { useRouter } from 'next/router';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { getInviteLinkIdFromRoute } from '@/web/support/user/loginRedirect/invitation';
-import type { GetUnreadInformResponseType } from '@fastgpt/global/openapi/support/user/inform/api';
-import type { UserInformSchema } from '@fastgpt/global/support/user/inform/type';
+import type {
+  GetUnreadInformResponseType,
+  UserInformItemType
+} from '@fastgpt/global/openapi/support/user/inform/api';
 import { shouldPromptContactBinding } from '@/web/support/user/inform/utils';
 import {
   finishPostLoginAction,
@@ -83,7 +85,7 @@ const subscribeContactHandled = (onChange: () => void) => {
 };
 
 type PostLoginActionOrchestratorProps = {
-  importantInforms: UserInformSchema[];
+  importantInforms: UserInformItemType[];
   importantInformQueryError: boolean;
   refetchImportantInforms: () => Promise<{
     isError?: boolean;
@@ -98,7 +100,7 @@ type PostLoginActionOrchestratorProps = {
  */
 type PostLoginActionViewProps = {
   inviteLinkId: string;
-  importantInforms: UserInformSchema[];
+  importantInforms: UserInformItemType[];
   importantInformQueryError: boolean;
   refetchImportantInforms: () => Promise<{
     isError?: boolean;

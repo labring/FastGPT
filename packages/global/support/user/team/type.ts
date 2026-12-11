@@ -5,7 +5,7 @@ import { TeamMemberRoleEnum, TeamMemberStatusEnum } from './constant';
 import type { GroupMemberRole } from '../../permission/memberGroup/constant';
 import { TeamPermission } from '../../permission/user/controller';
 import { z } from 'zod';
-import { TeamAccountCancellationStatusSchema } from '../account/cancellation/type';
+import { AccountCancellationSummarySchema } from '../account/cancellation/type';
 
 /** 团队成员状态写契约：用于写路径变更与查询筛选入参，非法值必须返回 400。 */
 export const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
@@ -93,12 +93,7 @@ export const TeamTmbItemSchema = ThidPartyAccountSchema.extend({
   permission: z.instanceof(TeamPermission),
   isWecomTeam: z.boolean().optional(),
   lastSwitchTime: z.union([z.date(), z.iso.datetime({ offset: true })]).optional(),
-  accountCancellation: z
-    .object({
-      status: TeamAccountCancellationStatusSchema,
-      scheduledCancelAt: z.union([z.date(), z.iso.datetime({ offset: true })]).optional()
-    })
-    .optional()
+  accountCancellation: AccountCancellationSummarySchema.optional()
 });
 export type TeamTmbItemType = z.infer<typeof TeamTmbItemSchema>;
 

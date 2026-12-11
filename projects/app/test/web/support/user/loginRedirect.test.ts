@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { resolveLoginRedirectAfterLogin } from '../../../../src/web/support/user/loginRedirect';
 import {
   readWorkflowLocalDraft,
@@ -509,5 +510,18 @@ describe('login redirect helpers', () => {
     ).resolves.toBe(deviceRoute);
 
     expect(saveDraft).not.toHaveBeenCalled();
+  });
+
+  it('redirects fail-closed to /account/cancel when account cancellation status is unknown', async () => {
+    const unknownCancelUser = {
+      ...user,
+      accountCancellation: {
+        status: UNKNOWN_ENUM_VALUE
+      }
+    } as UserType;
+
+    await expect(resolveLoginRoute({ loginUser: unknownCancelUser })).resolves.toBe(
+      '/account/cancel'
+    );
   });
 });

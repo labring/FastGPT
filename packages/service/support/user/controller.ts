@@ -2,7 +2,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import type { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { getTmbInfoByTmbId } from './team/controller';
@@ -36,8 +35,7 @@ export async function getUsernameMap(
  * - 如实保留持久化不可识别状态（`UNKNOWN_ENUM_VALUE`）与原始语言字符串，避免通过类型断言掩盖未知分支；
  * - 对外接口维持各自既有响应边界校验（如 `OpenAPIUserSchema.parse`）或透传语义，不在已提交会话副作用后追加校验。
  */
-export type UserDetailType = Omit<UserType, 'status' | 'language'> & {
-  status: UserStatusEnum | typeof UNKNOWN_ENUM_VALUE;
+export type UserDetailType = Omit<UserType, 'language'> & {
   language: string;
 };
 
