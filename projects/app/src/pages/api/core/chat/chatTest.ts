@@ -23,7 +23,6 @@ import {
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
@@ -75,8 +74,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     appId,
     chatConfig,
     chatId,
-    interruptId,
-    interruptAction
+    interruptId
   } = chatTestProps;
   const roundState = {
     preparedRound: undefined as PreChatRoundResult | undefined,
@@ -227,7 +225,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
       interruptId,
-      interruptAction,
       fixedTitle: pluginFixedTitle,
       appSandboxEnabled,
       locale: getLocale(req)
@@ -275,12 +272,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           }
         : undefined
     );
-    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: newHistories,
-      hasMoreNext: false,
-      activeCheckpoint: preparedRound.activeCheckpoint ?? null
-    });
 
     /* start process */
     const {
@@ -326,7 +317,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       maxBytesPerFile,
       checkpointContext,
       chatConfig,
-      histories: reconciledHistories,
+      histories: newHistories,
       stream: true,
       workflowStreamResponse: streamResponseContext.responseWrite,
       responseDetail: true,

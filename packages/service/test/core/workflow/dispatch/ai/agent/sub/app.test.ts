@@ -547,9 +547,9 @@ describe('agent sub app dispatchPlugin', () => {
     const previousInterrupt = {
       interruptId: 'int_select_1',
       scopePath: 'root/child',
+      rootEntryNodeId: 'select_1',
       sourceNodeId: 'select_1',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -558,9 +558,9 @@ describe('agent sub app dispatchPlugin', () => {
     const nextInterrupt = {
       interruptId: 'int_input_2',
       scopePath: 'root/child',
+      rootEntryNodeId: 'input_2',
       sourceNodeId: 'input_2',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: 'Fill', inputForm: [] }
@@ -706,9 +706,9 @@ describe('agent sub app dispatchApp', () => {
     const previousInterrupt = {
       interruptId: 'int_select_1',
       scopePath: 'root/child',
+      rootEntryNodeId: 'select_1',
       sourceNodeId: 'select_1',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -717,9 +717,9 @@ describe('agent sub app dispatchApp', () => {
     const nextInterrupt = {
       interruptId: 'int_input_2',
       scopePath: 'root/child',
+      rootEntryNodeId: 'input_2',
       sourceNodeId: 'input_2',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: 'Fill', inputForm: [] }

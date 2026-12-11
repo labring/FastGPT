@@ -1520,8 +1520,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
             aiChatItemDataId: 'r2',
             interruptIds: ['int-1'],
             fromStatus: 'pending',
-            toStatus: 'submitted',
-            pendingInterruptCount: 2
+            toStatus: 'submitted'
           })
         ).toBe(true);
 
@@ -1530,10 +1529,27 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(afterStatus?.value?.[0]).toMatchObject({
           interactive: {
             interruptId: 'int-1',
-            status: 'submitted',
-            pendingInterruptCount: 2
+            status: 'submitted'
           }
         });
+
+        // patchValueInteractiveEntries 写路径严格校验卡片 status，拒绝未知状态静默降级落盘
+        await expect(
+          repo.patchValueInteractiveEntries({
+            id: a2._id,
+            updates: [
+              {
+                index: 0,
+                interactive: {
+                  type: 'userSelect',
+                  params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] },
+                  interruptId: 'int-1',
+                  status: 'cancelled' as 'pending'
+                }
+              }
+            ]
+          })
+        ).rejects.toThrow();
 
         // patchValueInteractiveEntries 按下标移除 interactive 同时保留兄弟 text 字段
         expect(

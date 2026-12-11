@@ -53,5 +53,10 @@
   "migrations.20261025_token_prices_per_million.name": "ترحيل أسعار النماذج الأساسية إلى وحدة المليون",
   "migrations.20261025_token_prices_per_million.description": "يقرأ النماذج الأساسية مرة واحدة، ويحفظ التسعير دفعة واحدة. تُضرب أسعار الرموز وTTS في 1000، وتُنسخ أسعار STT دون تغيير. يحافظ على الأسعار على المستوى الجذري، ويتخطى التسعير الصالح الموجود مسبقًا. نماذج الفريق مجانية. تعمل المهمة في الخلفية، فأصلح البيانات غير الصالحة وأعد المحاولة بعد الفشل.",
   "migrations.20261025_token_prices_per_million.models": "تحديث أسعار النماذج الأساسية",
-  "migrations.20261025_token_prices_per_million.result": "تم ترحيل {{migratedCount}} نماذج أساسية إلى التسعير. تبقى الأسعار الأصلية ونماذج الفريق دون تغيير."
+  "migrations.20261025_token_prices_per_million.result": "تم ترحيل {{migratedCount}} نماذج أساسية إلى التسعير. تبقى الأسعار الأصلية ونماذج الفريق دون تغيير.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.name": "ترحيل نقاط التوقف التفاعلية للمحادثات وضغط الرسائل التاريخية",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.description": "تفحص رسائل المحادثة تلقائياً في الخلفية على دفعات، وتعيد بناء نقاط التوقف التفاعلية النشطة القابلة للاستعادة في جدول chat_checkpoints، وتضع علامة منتهية الصلاحية على المطالبات المتداخلة القديمة غير القابلة للاستعادة، وتزيل حقول وقت التشغيل القديمة وذواكر نقاط التوقف لتوفير مساحة التخزين.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.result": "تم فحص {{scannedItems}} رسالة: ترحيل {{migratedCheckpoints}} نقطة توقف نشطة، وإنهاء صلاحية {{expiredTails}} مطالبة أخيرة، وضغط {{shrunkItems}} رسالة تفاعلية، وتنظيف الذواكر القديمة في {{prunedMemoryItems}} رسالة.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "ترحيل نقاط التوقف النشطة وتنظيف بيانات وقت التشغيل القديمة",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "التحقق من نقاط توقف المحادثات ونتائج ضغط الرسائل"
 }

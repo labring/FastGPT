@@ -4,6 +4,12 @@
 
 > 注：v4.18.0 升级任务已随版本线清理；v4.19+ 仅通过升级注册表追加新版本任务。冷启动空实例首次读取 `defaultConfig.json` 初始化配置域的能力保留于 `packages/service/common/system/systemInstanceConfig/defaultConfig.ts`，在 App 启动阶段执行。
 
+### v4.19.0
+
+| 任务 | 调度 | 职责 |
+| --- | --- | --- |
+| `20261210_migrate_chat_interactive_checkpoints` | 延迟自动（`delay`） | 后台自动分批将活跃末尾交互断点迁入 `chat_checkpoints`，并清理 `chatitems` 历史交互运行态字段与旧断点记忆以释放文档空间 |
+
 ## 废弃 MongoDB 索引按版本清理约定
 
 - 后续任意版本需要退役 MongoDB 索引时，统一按 Expand-Contract 两版本收缩：N 版移除 Schema/DAL 索引声明与查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增独立迁移任务并追加至 `systemMigrations` 末尾。

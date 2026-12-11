@@ -13,6 +13,7 @@ import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
 import { chatMongoCollection } from './chat/mongo/schema';
+import { chatCheckpointMongoCollection } from './chatCheckpoint/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
@@ -68,7 +69,6 @@ import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
 import { userMongoCollection } from './user/mongo/schema';
-import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
@@ -85,6 +85,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appTemplateTypeMongoCollection,
   appVersionMongoCollection,
   chatMongoCollection,
+  chatCheckpointMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
   chatItemMongoCollection,
@@ -139,8 +140,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   ttsBufferMongoCollection,
   usageMongoCollection,
   usageItemMongoCollection,
-  userMongoCollection,
-  workflowCheckpointMongoCollection
+  userMongoCollection
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */

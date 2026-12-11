@@ -8,8 +8,8 @@ import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
 import {
-  ClientInteractiveCardSchema,
-  InteractiveCardStatusSchema,
+  InteractiveCardStatusWriteSchema,
+  PersistedInteractiveCardWriteSchema,
   type InteractiveCardStatus
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
@@ -462,16 +462,15 @@ export type UpdateUserFeedbackWriteInput = z.input<typeof UpdateUserFeedbackWrit
 /** 尾部旧版交互卡下标级补丁项（`interactive: null` 表示删除该下标的非法交互字段）。 */
 export const ChatItemInteractiveEntryPatchSchema = z.object({
   index: z.number().int().nonnegative(),
-  interactive: ClientInteractiveCardSchema.nullable()
+  interactive: PersistedInteractiveCardWriteSchema.nullable()
 });
 export type ChatItemInteractiveEntryPatch = z.input<typeof ChatItemInteractiveEntryPatchSchema>;
 
 /** 交互卡片原子状态流转写契约。 */
 export const UpdateInteractiveCardStatusWriteSchema = z.object({
   interruptIds: z.array(z.string().min(1)),
-  fromStatus: InteractiveCardStatusSchema,
-  toStatus: InteractiveCardStatusSchema,
-  pendingInterruptCount: z.number().int().positive().optional()
+  fromStatus: InteractiveCardStatusWriteSchema,
+  toStatus: InteractiveCardStatusWriteSchema
 });
 
 export type ChatItemSourceScope = {
@@ -739,7 +738,6 @@ export type ChatItemRepository = {
       interruptIds: readonly string[];
       fromStatus: InteractiveCardStatus;
       toStatus: InteractiveCardStatus;
-      pendingInterruptCount?: number;
     } & DbWriteOptions
   ) => Promise<boolean>;
 

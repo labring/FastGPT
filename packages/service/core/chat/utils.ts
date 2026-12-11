@@ -63,9 +63,7 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
     return files.filter((file) => file !== undefined);
   }
 
-  async function addToInteractive(
-    interactive: ClientInteractiveCard
-  ): Promise<ClientInteractiveCard> {
+  async function addToInteractive<T extends ClientInteractiveCard>(interactive: T): Promise<T> {
     if (interactive.type !== 'userInput' || !Array.isArray(interactive.params?.inputForm)) {
       return interactive;
     }

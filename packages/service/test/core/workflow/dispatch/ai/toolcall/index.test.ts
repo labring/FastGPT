@@ -223,7 +223,6 @@ describe('dispatchRunTools', () => {
             rootEntryNodeId: 'tool_call_1',
             sourceNodeId: 'child_select',
             priority: 1 as const,
-            continuationMode: 'submit' as const,
             parentToolCallId: 'tool_1',
             prompt: {
               type: 'userSelect' as const,

@@ -53,5 +53,10 @@
   "migrations.20261025_token_prices_per_million.name": "Migrate system model prices to million units",
   "migrations.20261025_token_prices_per_million.description": "Reads system models once and saves pricing in one batch. Token/TTS rates are multiplied by 1000; STT rates are copied unchanged. Preserves root-level prices and skips valid existing pricing. Team models are free. Runs in the background; fix invalid data and retry after a failure.",
   "migrations.20261025_token_prices_per_million.models": "Update system model prices",
-  "migrations.20261025_token_prices_per_million.result": "Migrated {{migratedCount}} system models to pricing. Original prices and team models remain unchanged."
+  "migrations.20261025_token_prices_per_million.result": "Migrated {{migratedCount}} system models to pricing. Original prices and team models remain unchanged.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.name": "Migrate chat interactive checkpoints and compact history items",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.description": "Automatically scans chat messages in batches in the background, reconstructs eligible active tail interactive checkpoints into chat_checkpoints, marks non-reconstructible legacy nested prompts as expired, and strips legacy interactive runtime fields and checkpoint memories from chatitems to reclaim storage space.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.result": "Scanned {{scannedItems}} chat items: migrated {{migratedCheckpoints}} active checkpoints, expired {{expiredTails}} tail prompts, compacted {{shrunkItems}} interactive items, and pruned legacy memories on {{prunedMemoryItems}} items.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "Migrate active checkpoints and compact legacy chat items",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "Validate chat checkpoints and compacted items"
 }

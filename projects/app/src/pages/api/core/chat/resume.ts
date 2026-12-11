@@ -31,8 +31,7 @@ import {
   getStreamResumeUnavailableState
 } from '@fastgpt/service/core/chat/resume';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import {
   sanitizeOutLinkChatHistoryItem,
@@ -174,19 +173,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeResponseMode: isPlugin ? 'full' : 'preview'
     });
 
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: result.histories,
-      hasMoreNext: result.hasMoreNext,
-      loadActiveInterruptId: () =>
-        workflowCheckpointService.findActiveHeadInterruptIdByChat({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatId
-        })
-    });
+    const publicHistories = stripInternalInteractiveFields(result.histories);
 
     const previewHistories = await addPreviewUrlToChatItems({
-      histories: reconciledHistories,
+      histories: publicHistories,
       type: isPlugin ? 'workflowTool' : 'chatFlow'
     });
     const histories =

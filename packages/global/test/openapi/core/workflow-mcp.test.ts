@@ -82,7 +82,7 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
     });
   });
 
-  it('accepts debug history whose interactive omits the optional description', () => {
+  it('accepts debug history whose interactive omits the optional description and strips internal parentToolCallId', () => {
     const { history } = WorkflowDebugBodySchema.parse({
       appId: '68ad85a7463006c963799a05',
       history: [
@@ -93,8 +93,8 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
               interactive: {
                 type: 'userSelect',
                 interruptId: 'int-debug-1',
-                continuationMode: 'submit',
                 status: 'pending',
+                parentToolCallId: 'forged-parent-call',
                 params: { userSelectOptions: [{ key: 'option1', value: 'Confirm' }] }
               }
             }
@@ -106,6 +106,9 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
     expect(history[0]).toMatchObject({
       value: [{ interactive: { params: { description: '' } } }]
     });
+    expect(
+      history[0]?.obj === 'AI' ? history[0].value[0]?.interactive : undefined
+    ).not.toHaveProperty('parentToolCallId');
   });
 
   it.each([{}, { debugValueOverride: true }, { debugValueOverride: false }])(

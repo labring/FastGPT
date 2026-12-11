@@ -305,9 +305,9 @@ describe('dispatchRunAppNode', () => {
     const answeringInterrupt = {
       interruptId: 'int_select_node',
       scopePath: 'root/child',
+      rootEntryNodeId: 'child-node',
       sourceNodeId: 'select_node',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -367,9 +367,9 @@ describe('dispatchRunAppNode', () => {
     const formInterrupt = {
       interruptId: 'int_form',
       scopePath: 'root/child',
+      rootEntryNodeId: 'child-node',
       sourceNodeId: 'Form',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: '', inputForm: [] }

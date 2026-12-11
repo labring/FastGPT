@@ -62,9 +62,9 @@ export type DispatchFlowResponse = {
   debugResponse: WorkflowDebugResponse;
   /** 暂停时向客户端展示的队首扁平交互卡片（零引擎运行态字段）。 */
   workflowInteractiveResponse?: ClientInteractiveCard;
-  /** 暂停时由服务端持久化到 workflow_checkpoints 的完整作用域断点结果。 */
+  /** 暂停时由服务端持久化到 chat_checkpoints 的完整作用域断点结果。 */
   workflowSuspendResult?: WorkflowSuspendResult;
-  /** 本次运行实际创建或复用的用量记录 ID，供调用方落盘至 workflow_checkpoints。 */
+  /** 本次运行实际创建或复用的用量记录 ID，供调用方落盘至 chat_checkpoints。 */
   usageId?: string;
   [DispatchNodeResponseKeyEnum.toolResponse]: ToolRunResponseItemType;
   [DispatchNodeResponseKeyEnum.assistantResponses]: AIChatItemValueItemType[];

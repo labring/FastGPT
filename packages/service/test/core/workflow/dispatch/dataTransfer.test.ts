@@ -127,7 +127,6 @@ const cases: DataCase[] = [
         rootEntryNodeId: 'source',
         sourceNodeId: 'source',
         priority: 1 as const,
-        continuationMode: 'submit' as const,
         prompt: {
           type: 'userSelect' as const,
           params: { description: '', userSelectOptions: [{ key: 'yes', value: 'yes' }] }
@@ -155,7 +154,6 @@ const cases: DataCase[] = [
         rootEntryNodeId: 'source',
         sourceNodeId: 'source',
         priority: 1 as const,
-        continuationMode: 'submit' as const,
         prompt: {
           type: 'userInput' as const,
           params: { description: '', inputForm: [] }

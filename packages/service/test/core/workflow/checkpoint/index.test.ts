@@ -3,27 +3,24 @@ import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  encodeEdgeStateKey,
-  type DagCursor,
-  type PendingInterruptEntry
-} from '@fastgpt/global/core/workflow/checkpoint/type';
 import type {
-  WorkflowCheckpointDomainDTO,
-  WorkflowCheckpointRepository
-} from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
+  DagCursor,
+  PendingInterruptEntry
+} from '@fastgpt/global/core/workflow/checkpoint/type';
+import { encodeEdgeStateKey } from '@fastgpt/global/core/workflow/checkpoint/utils';
+import type {
+  ChatCheckpointDomainDTO,
+  ChatCheckpointRepository
+} from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
-  DEFAULT_WORKFLOW_CHECKPOINT_ACTIVE_TTL_SECONDS,
-  DEFAULT_WORKFLOW_CHECKPOINT_CONSUMED_TTL_SECONDS,
-  WORKFLOW_INTERRUPT_EXPIRED_ERROR,
-  WorkflowCheckpointService
+  ChatCheckpointService,
+  WORKFLOW_INTERRUPT_EXPIRED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 
 const makeInterrupt = (overrides: Partial<PendingInterruptEntry> = {}): PendingInterruptEntry => ({
   interruptId: 'int-1',
   scopePath: 'root/select1',
-  continuationMode: 'submit',
   priority: 1,
   rootEntryNodeId: 'select1',
   sourceNodeId: 'select1',
@@ -52,8 +49,8 @@ const makeCursor = (nodeId: string): DagCursor => {
 };
 
 const makeCheckpoint = (
-  overrides: Partial<WorkflowCheckpointDomainDTO> = {}
-): WorkflowCheckpointDomainDTO => {
+  overrides: Partial<ChatCheckpointDomainDTO> = {}
+): ChatCheckpointDomainDTO => {
   const now = new Date('2026-06-01T10:00:00.000Z');
   return {
     _id: createEntityId(),
@@ -62,32 +59,24 @@ const makeCheckpoint = (
     sourceId: createEntityId(),
     chatId: 'chat-1',
     aiChatItemDataId: 'ai-1',
-    status: 'active',
     scopes: {},
     pendingInterrupts: [makeInterrupt()],
     createdAt: now,
     updatedAt: now,
-    expiresAt: new Date(now.getTime() + DEFAULT_WORKFLOW_CHECKPOINT_ACTIVE_TTL_SECONDS * 1000),
     ...overrides
   };
 };
 
 const createFakeRepo = (
-  overrides: Partial<WorkflowCheckpointRepository> = {}
-): WorkflowCheckpointRepository => ({
-  findActiveByChat: vi.fn().mockResolvedValue(null),
-  findActiveHeadInterruptIdByChat: vi.fn().mockResolvedValue(null),
-  upsertActive: vi
+  overrides: Partial<ChatCheckpointRepository> = {}
+): ChatCheckpointRepository => ({
+  findByChat: vi.fn().mockResolvedValue(null),
+  upsertByChat: vi
     .fn()
     .mockImplementation(async ({ data, now }) =>
       makeCheckpoint({ ...data, createdAt: now ?? new Date(), updatedAt: now ?? new Date() })
     ),
-  markConsumed: vi.fn().mockResolvedValue(true),
-  findLatestConsumedByAnsweredDataIds: vi.fn().mockResolvedValue(null),
-  reopenConsumed: vi.fn().mockResolvedValue(true),
-  deleteById: vi.fn().mockResolvedValue(1),
   deleteByChat: vi.fn().mockResolvedValue(1),
-  deleteByAiChatItemDataIds: vi.fn().mockResolvedValue(1),
   deleteByChats: vi.fn().mockResolvedValue(1),
   deleteBySource: vi.fn().mockResolvedValue(1),
   ...overrides
@@ -177,10 +166,10 @@ describe('createWorkflowCheckpointContext', () => {
   });
 });
 
-describe('WorkflowCheckpointService', () => {
+describe('ChatCheckpointService', () => {
   const fixedNow = new Date('2026-06-01T10:00:00.000Z');
 
-  it('sorts priority-0 paymentPause first with 7d TTL, resolves/cancels safely, and enforces stale-ID errors', async () => {
+  it('sorts priority-0 paymentPause first without TTL, resolves resume targets, and enforces stale-ID errors', async () => {
     const biz1 = makeInterrupt({ interruptId: 'biz-1' });
     const biz2 = makeInterrupt({ interruptId: 'biz-2' });
     const pay = makeInterrupt({
@@ -189,8 +178,8 @@ describe('WorkflowCheckpointService', () => {
       prompt: { type: 'paymentPause', params: { description: 'Pay' } }
     });
     const active = makeCheckpoint({ pendingInterrupts: [biz1, biz2] });
-    const repo = createFakeRepo({ findActiveByChat: vi.fn().mockResolvedValue(active) });
-    const service = new WorkflowCheckpointService({ checkpointRepo: repo, now: () => fixedNow });
+    const repo = createFakeRepo({ findByChat: vi.fn().mockResolvedValue(active) });
+    const service = new ChatCheckpointService({ checkpointRepo: repo, now: () => fixedNow });
     const scope = {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: active.sourceId,
@@ -204,119 +193,44 @@ describe('WorkflowCheckpointService', () => {
       scopes: { root: {} },
       pendingInterrupts: [biz1, biz2, pay]
     });
-    expect(repo.upsertActive).toHaveBeenCalledWith(
+    expect(repo.upsertByChat).toHaveBeenCalledWith(
       expect.objectContaining({
         now: fixedNow,
         data: expect.objectContaining({
-          pendingInterrupts: [pay, biz1, biz2],
-          expiresAt: new Date(
-            fixedNow.getTime() + DEFAULT_WORKFLOW_CHECKPOINT_ACTIVE_TTL_SECONDS * 1000
-          )
+          pendingInterrupts: [pay, biz1, biz2]
         })
       })
     );
 
-    expect(await service.resolveActiveForResume(scope)).toEqual({
+    expect(await service.resolveForResume(scope)).toEqual({
       kind: 'resume',
       checkpoint: active,
       answeringInterrupt: biz1
     });
-    expect(await service.resolveActiveForResume({ ...scope, interruptId: 'biz-2' })).toEqual({
+    expect(await service.resolveForResume({ ...scope, interruptId: 'biz-2' })).toEqual({
       kind: 'resume',
       checkpoint: active,
       answeringInterrupt: biz2
     });
-    await expect(
-      service.resolveActiveForResume({ ...scope, interruptId: 'stale' })
-    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
-    await expect(
-      service.resolveActiveForResume({ ...scope, interruptId: 'stale', interruptAction: 'cancel' })
-    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
-    expect(repo.deleteById).not.toHaveBeenCalled();
+    await expect(service.resolveForResume({ ...scope, interruptId: 'stale' })).rejects.toThrow(
+      new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR)
+    );
+    expect(repo.deleteByChat).not.toHaveBeenCalled();
 
-    expect(
-      await service.resolveActiveForResume({
-        ...scope,
-        interruptId: 'biz-1',
-        interruptAction: 'cancel'
-      })
-    ).toEqual({ kind: 'cancelled', cancelledCheckpoint: active });
-    expect(repo.deleteById).toHaveBeenCalledWith({ id: active._id, tx: undefined });
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(null);
+    expect(await service.resolveForResume(scope)).toEqual({ kind: 'none' });
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(null);
+    await expect(service.resolveForResume({ ...scope, interruptId: 'expired' })).rejects.toThrow(
+      new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR)
+    );
 
-    vi.mocked(repo.findActiveByChat).mockResolvedValueOnce(null);
-    expect(await service.resolveActiveForResume(scope)).toEqual({ kind: 'none' });
-    vi.mocked(repo.findActiveByChat).mockResolvedValueOnce(null);
-    expect(
-      await service.resolveActiveForResume({
-        ...scope,
-        interruptId: 'expired',
-        interruptAction: 'cancel'
-      })
-    ).toEqual({ kind: 'cancelled' });
-    vi.mocked(repo.findActiveByChat).mockResolvedValueOnce(null);
-    await expect(
-      service.resolveActiveForResume({ ...scope, interruptId: 'expired' })
-    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
-
-    vi.mocked(repo.findActiveHeadInterruptIdByChat).mockResolvedValueOnce('biz-1');
-    expect(await service.findActiveHeadInterruptIdByChat(scope)).toBe('biz-1');
-  });
-
-  it('completes submit by delete, query by 24h consumed, and reopens consumed only when canReopen allows', async () => {
-    const consumed = makeCheckpoint({ status: 'consumed', answeredByDataId: 'human-2' });
-    const repo = createFakeRepo({
-      findLatestConsumedByAnsweredDataIds: vi.fn().mockResolvedValue(consumed)
-    });
-    const service = new WorkflowCheckpointService({ checkpointRepo: repo, now: () => fixedNow });
-    const scope = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: consumed.sourceId,
-      chatId: consumed.chatId
-    };
-
-    const submitCkpt = makeCheckpoint({
-      pendingInterrupts: [makeInterrupt({ continuationMode: 'submit' })]
-    });
-    await service.completeCheckpoint({ checkpoint: submitCkpt });
-    expect(repo.deleteById).toHaveBeenCalledWith({ id: submitCkpt._id, tx: undefined });
-
-    const queryCkpt = makeCheckpoint({
-      pendingInterrupts: [makeInterrupt({ continuationMode: 'query' })]
-    });
-    await service.completeCheckpoint({ checkpoint: queryCkpt, answeredByDataId: 'reply-2' });
-    expect(repo.markConsumed).toHaveBeenCalledWith({
-      id: queryCkpt._id,
-      answeredByDataId: 'reply-2',
-      expiresAt: new Date(
-        fixedNow.getTime() + DEFAULT_WORKFLOW_CHECKPOINT_CONSUMED_TTL_SECONDS * 1000
-      ),
-      now: fixedNow,
-      tx: undefined
-    });
-
-    expect(
-      await service.reopenConsumedOnSoftDelete({
-        ...scope,
-        deletedDataIds: ['human-2'],
-        canReopen: () => false
-      })
-    ).toBeNull();
-    expect(repo.reopenConsumed).not.toHaveBeenCalled();
-
-    expect(
-      await service.reopenConsumedOnSoftDelete({
-        ...scope,
-        deletedDataIds: ['human-2'],
-        canReopen: () => true
-      })
-    ).toEqual(consumed);
-    expect(repo.reopenConsumed).toHaveBeenCalledWith({
-      id: consumed._id,
-      expiresAt: new Date(
-        fixedNow.getTime() + DEFAULT_WORKFLOW_CHECKPOINT_ACTIVE_TTL_SECONDS * 1000
-      ),
-      now: fixedNow,
-      tx: undefined
+    await service.deleteByChat(scope);
+    expect(repo.deleteByChat).toHaveBeenCalledWith(scope);
+    await service.deleteByChat({ ...scope, aiChatItemDataId: 'ai-1', interruptId: 'biz-1' });
+    expect(repo.deleteByChat).toHaveBeenCalledWith({
+      ...scope,
+      aiChatItemDataId: 'ai-1',
+      interruptId: 'biz-1'
     });
   });
 });
