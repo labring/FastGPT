@@ -260,6 +260,30 @@ describe('support user OpenAPI contracts', () => {
     });
   });
 
+  it.each([
+    { event: AuditEventEnum.CREATE_APP_PUBLISH_CHANNEL, authProxy: true },
+    { event: AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL, authProxy: false }
+  ])(
+    'preserves the MCP identity proxy flag in list responses for $event',
+    ({ event, authProxy }) => {
+      const metadata = { channelName: '客服 MCP', authProxy };
+      const response = AuditListResponseSchema.parse({
+        total: 1,
+        list: [
+          {
+            _id: objectId,
+            sourceMember: { name: '张三', status: TeamMemberStatusEnum.active },
+            event,
+            timestamp: '2026-01-02T00:00:00.000Z',
+            metadata
+          }
+        ]
+      });
+
+      expect(response.list[0].metadata).toEqual(metadata);
+    }
+  );
+
   it('parses inform list, unread summary, and read query', () => {
     expect(GetUserInformListBodySchema.parse({ pageSize: '10', pageNum: '2' })).toEqual({
       pageSize: 10,
