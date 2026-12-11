@@ -17,7 +17,7 @@ import { AppListSortEnum, type AppTypeEnum } from '@fastgpt/global/core/app/cons
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
-import { clampQueryLimit, clampQueryOffset } from '../../../parse';
+import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import { APP_LIST_SORT_MONGO_MAP } from '../../_shared/appListSort';
@@ -432,33 +432,6 @@ export class MongoAppRepository
       ...(limit !== undefined && limit > 0 ? [{ $limit: limit }] : []),
       { $project: projection }
     ];
-  }
-
-  private buildCountMongoFilter(filter: AppCountFilter): FilterQuery<AppMongoDoc> | null {
-    const mongoFilter: FilterQuery<AppMongoDoc> = {};
-
-    if (filter.teamId !== undefined) {
-      const teamOid = this.tryOid(filter.teamId);
-      if (teamOid === null) {
-        return null;
-      }
-      mongoFilter.teamId = teamOid;
-    } else if (filter.teamIds !== undefined) {
-      const teamOids = this.validUniqueOids(filter.teamIds);
-      if (teamOids.length === 0) {
-        return null;
-      }
-      mongoFilter.teamId = buildEqOrInFilter(teamOids);
-    }
-
-    if (filter.types !== undefined) {
-      if (filter.types.length === 0) {
-        return null;
-      }
-      mongoFilter.type = buildEqOrInFilter(filter.types);
-    }
-
-    return mongoFilter;
   }
 
   private parseStrictRows<TSchema extends z.ZodTypeAny>(
@@ -1959,11 +1932,29 @@ export class MongoAppRepository
     useReadReplica
   }: AppCountFilter & DbReadOptions): Promise<number> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const mongoFilter = this.buildCountMongoFilter({ teamId, teamIds, types });
-    if (mongoFilter === null) {
+    if (types !== undefined && types.length === 0) {
       return 0;
     }
-    return this.model.countDocuments(mongoFilter, readOpts);
+    const baseFilter: FilterQuery<AppMongoDoc> =
+      types !== undefined ? { type: buildEqOrInFilter(types) } : {};
+
+    const scopedTeamIds = resolveEntityIdScope({ singleId: teamId, multiIds: teamIds });
+    if (scopedTeamIds === null) {
+      return 0;
+    }
+    if (scopedTeamIds !== undefined) {
+      const teamOids = scopedTeamIds.map((id) => this.oid(id));
+      let total = 0;
+      for (const chunk of this.chunkBatch(teamOids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+        total += await this.model.countDocuments(
+          { ...baseFilter, teamId: buildEqOrInFilter(chunk) },
+          readOpts
+        );
+      }
+      return total;
+    }
+
+    return this.model.countDocuments(baseFilter, readOpts);
   }
 
   async create({ data, tx }: { data: CreateAppWriteInput } & DbWriteOptions): Promise<AppDTO> {

@@ -1095,6 +1095,41 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     const spaceHits = await repo.listSystemWorkflowTools({ searchKey: ' ', limit: 20 });
     expect(spaceHits.map((item) => item._id)).toEqual([spaceTool._id]);
   });
+
+  it('counts apps with teamId/teamIds intersection, types filtering, and chunked teamIds', async () => {
+    const teamA = createEntityId();
+    const teamB = createEntityId();
+    const tmbId = createEntityId();
+
+    await Promise.all([
+      repo.create({ data: { teamId: teamA, tmbId, name: 'A Simple', type: AppTypeEnum.simple } }),
+      repo.create({
+        data: { teamId: teamA, tmbId, name: 'A Workflow', type: AppTypeEnum.workflow }
+      }),
+      repo.create({ data: { teamId: teamB, tmbId, name: 'B Simple', type: AppTypeEnum.simple } })
+    ]);
+
+    expect(await repo.count({ teamId: teamA })).toBe(2);
+    expect(await repo.count({ teamIds: [teamA, teamB] })).toBe(3);
+    expect(await repo.count({ teamIds: [teamA, teamB], types: [AppTypeEnum.simple] })).toBe(2);
+    expect(await repo.count({ teamId: teamA, types: [] })).toBe(0);
+    expect(await repo.count({ teamId: 'invalid-team-id' })).toBe(0);
+    expect(await repo.count({ teamIds: [] })).toBe(0);
+
+    // 单复数 teamId + teamIds 同时传入时取交集，禁止后者覆盖前者
+    expect(await repo.count({ teamId: teamA, teamIds: [teamB] })).toBe(0);
+    expect(await repo.count({ teamId: teamA, teamIds: [] })).toBe(0);
+    expect(await repo.count({ teamId: teamA.toUpperCase(), teamIds: [teamA, teamB] })).toBe(2);
+
+    // 超过单片上限的 teamIds 跨分片累加计数准确
+    const chunkedTeamIds = [
+      teamA,
+      ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+      teamB
+    ];
+    expect(await repo.count({ teamIds: chunkedTeamIds })).toBe(3);
+    expect(await repo.count({ teamIds: chunkedTeamIds, types: [AppTypeEnum.workflow] })).toBe(1);
+  });
 });
 
 describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid verification', () => {

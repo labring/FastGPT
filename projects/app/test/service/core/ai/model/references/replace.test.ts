@@ -42,6 +42,12 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  createPublishedAppVersionIfCurrent,
+  PublishedAppVersionConflictError,
+  updatePublishedAppVersionResourcesIfCurrent
+} from '@fastgpt/service/core/app/entity';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
 import {
   createWorkflowResourceContext,
@@ -2081,5 +2087,86 @@ describe('replace team model references', () => {
     const updatedApp = await findAppById(appId);
     expect(updatedApp?.updateTime).toBeInstanceOf(Date);
     await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+  });
+
+  it('accepts uppercase 24-hex expectedVersionId in createPublishedAppVersionIfCurrent and updatePublishedAppVersionResourcesIfCurrent', async () => {
+    const { activeLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('uppercase-version', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+    const upperInitialId = String(published._id).toUpperCase();
+
+    await runInTransaction(
+      (tx) =>
+        updatePublishedAppVersionResourcesIfCurrent({
+          teamId: actor.teamId,
+          appId,
+          expectedVersionId: upperInitialId,
+          updateResources: () => [{ type: 'model', id: activeLlm.modelId }],
+          tx
+        }),
+      { repos: [AppRepoToken, AppVersionRepoToken] }
+    );
+
+    const afterInPlace = await readPublished(appId);
+    expect(String(afterInPlace.version._id)).toBe(String(published._id));
+    expect(afterInPlace.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+
+    const updatedApp = await runInTransaction(
+      (tx) =>
+        createPublishedAppVersionIfCurrent({
+          teamId: actor.teamId,
+          appId,
+          expectedVersionId: upperInitialId,
+          version: {
+            tmbId: actor.tmbId,
+            nodes: afterInPlace.version.nodes,
+            chatConfig: afterInPlace.version.chatConfig,
+            versionName: 'Uppercase pointer publish'
+          },
+          updateResources: () => [{ type: 'model', id: activeLlm.modelId }],
+          tx
+        }),
+      { repos: [AppRepoToken, AppVersionRepoToken] }
+    );
+    expect(updatedApp._id).toBe(appId);
+
+    const afterPublish = await readPublished(appId);
+    expect(String(afterPublish.version._id)).not.toBe(String(published._id));
+
+    await expect(
+      runInTransaction(
+        (tx) =>
+          updatePublishedAppVersionResourcesIfCurrent({
+            teamId: actor.teamId,
+            appId,
+            expectedVersionId: 'not-an-object-id',
+            updateResources: () => [],
+            tx
+          }),
+        { repos: [AppRepoToken, AppVersionRepoToken] }
+      )
+    ).rejects.toThrow(PublishedAppVersionConflictError);
+
+    await expect(
+      runInTransaction(
+        (tx) =>
+          createPublishedAppVersionIfCurrent({
+            teamId: actor.teamId,
+            appId,
+            expectedVersionId: upperInitialId,
+            version: {
+              tmbId: actor.tmbId,
+              nodes: afterPublish.version.nodes,
+              chatConfig: afterPublish.version.chatConfig,
+              versionName: 'Stale pointer publish'
+            },
+            updateResources: () => [],
+            tx
+          }),
+        { repos: [AppRepoToken, AppVersionRepoToken] }
+      )
+    ).rejects.toThrow(PublishedAppVersionConflictError);
   });
 });

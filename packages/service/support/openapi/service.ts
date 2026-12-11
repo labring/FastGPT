@@ -45,7 +45,6 @@ export const transferAppApiKeys = async ({
   if (tx !== undefined && session !== undefined && bridgeDbSessionToClientSession(tx) !== session) {
     throw new Error('Conflicting transaction session and tx passed to transferAppApiKeys');
   }
-  const activeSession = session ?? bridgeDbSessionToClientSession(tx);
   const activeTx = tx ?? (session ? bridgeClientSessionToDbSession(session, 'main') : undefined);
   if (!fromTmbIds.length || appIds?.length === 0) return [];
   const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));

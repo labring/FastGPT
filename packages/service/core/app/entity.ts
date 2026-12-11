@@ -3,6 +3,7 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { CreateDerivedPublishedAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AppEntityType, AppResourcesType } from '@fastgpt/global/core/app/type';
 
 export class PublishedAppVersionConflictError extends Error {}
@@ -28,16 +29,23 @@ export const createPublishedAppVersionIfCurrent = async ({
 }): Promise<Pick<AppEntityType, '_id' | 'name' | 'avatar' | 'type'>> => {
   if (!tx) throw new Error('Publishing an app version requires a MongoDB transaction');
 
+  const normalizedExpectedVersionId = isValidEntityId(expectedVersionId)
+    ? normalizeEntityId(expectedVersionId)
+    : undefined;
   const appRepo = injectRepo(AppRepoToken);
   const app = await appRepo.findActivePublishedMetaById({ id: appId, teamId, tx });
-  if (!app || app.publishedVersionId !== expectedVersionId) {
+  if (
+    !app ||
+    !normalizedExpectedVersionId ||
+    app.publishedVersionId !== normalizedExpectedVersionId
+  ) {
     throw new PublishedAppVersionConflictError('Published version changed');
   }
 
   // 在事务快照内重读当前发布版本的最新原始资源快照，避免并发原地清理先提交后被旧基线覆盖复活，也保留可恢复的历史工具项。
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
-    id: expectedVersionId,
+    id: normalizedExpectedVersionId,
     appId,
     tx
   });
@@ -48,7 +56,13 @@ export const createPublishedAppVersionIfCurrent = async ({
 
   const time = new Date();
   const createdVersionId = await appVersionRepo.createDerivedPublishedVersion({
-    data: { ...version, sourceVersionId: expectedVersionId, resources, appId, time },
+    data: {
+      ...version,
+      sourceVersionId: normalizedExpectedVersionId,
+      resources,
+      appId,
+      time
+    },
     tx
   });
   if (!createdVersionId) {
@@ -57,7 +71,7 @@ export const createPublishedAppVersionIfCurrent = async ({
   const pointerUpdated = await appRepo.casUpdatePublishedVersionPointer({
     teamId,
     appId,
-    expectedVersionId,
+    expectedVersionId: normalizedExpectedVersionId,
     newVersionId: createdVersionId,
     updateTime: time,
     tx
@@ -90,9 +104,16 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
     throw new Error('Updating published app version resources requires a MongoDB transaction');
   }
 
+  const normalizedExpectedVersionId = isValidEntityId(expectedVersionId)
+    ? normalizeEntityId(expectedVersionId)
+    : undefined;
   const appRepo = injectRepo(AppRepoToken);
   const app = await appRepo.findActivePublishedLockById({ id: appId, teamId, tx });
-  if (!app || app.publishedVersionId !== expectedVersionId) {
+  if (
+    !app ||
+    !normalizedExpectedVersionId ||
+    app.publishedVersionId !== normalizedExpectedVersionId
+  ) {
     throw new PublishedAppVersionConflictError('Published version changed');
   }
 
@@ -102,7 +123,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   const touched = await appRepo.casTouchUpdateTimeForPublishedVersion({
     teamId,
     appId,
-    expectedVersionId,
+    expectedVersionId: normalizedExpectedVersionId,
     nextUpdateTime,
     tx
   });
@@ -110,7 +131,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
 
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
-    id: expectedVersionId,
+    id: normalizedExpectedVersionId,
     appId,
     tx
   });
@@ -120,7 +141,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   const resources = updateResources(currentVersion.resources);
 
   const updated = await appVersionRepo.updateResourcesByIdAndAppId({
-    id: expectedVersionId,
+    id: normalizedExpectedVersionId,
     appId,
     resources,
     tx
