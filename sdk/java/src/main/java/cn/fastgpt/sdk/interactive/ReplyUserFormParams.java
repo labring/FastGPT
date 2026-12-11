@@ -14,6 +14,7 @@ public final class ReplyUserFormParams {
   private final JsonField<String> appId;
   private final String chatId;
   private final Map<String, Object> values;
+  private final JsonField<String> interruptId;
   private final JsonField<Map<String, Object>> metadata;
   private final JsonField<Map<String, Object>> variables;
   private final JsonField<String> responseChatItemId;
@@ -30,6 +31,7 @@ public final class ReplyUserFormParams {
         builder.values == null
             ? Map.of()
             : Collections.unmodifiableMap(new LinkedHashMap<>(builder.values));
+    this.interruptId = builder.interruptId;
     this.metadata = builder.metadata;
     this.variables = builder.variables;
     this.responseChatItemId = builder.responseChatItemId;
@@ -54,6 +56,10 @@ public final class ReplyUserFormParams {
 
   public Map<String, Object> values() {
     return values;
+  }
+
+  public JsonField<String> interruptId() {
+    return interruptId;
   }
 
   public JsonField<Map<String, Object>> metadata() {
@@ -92,6 +98,7 @@ public final class ReplyUserFormParams {
     private JsonField<String> appId = JsonField.ofMissing();
     private String chatId;
     private Map<String, Object> values = Map.of();
+    private JsonField<String> interruptId = JsonField.ofMissing();
     private JsonField<Map<String, Object>> metadata = JsonField.ofMissing();
     private JsonField<Map<String, Object>> variables = JsonField.ofMissing();
     private JsonField<String> responseChatItemId = JsonField.ofMissing();
@@ -115,6 +122,15 @@ public final class ReplyUserFormParams {
 
     public Builder values(Map<String, Object> values) {
       this.values = values == null ? Map.of() : new LinkedHashMap<>(values);
+      return this;
+    }
+
+    public Builder interruptId(String interruptId) {
+      String trimmed = interruptId == null ? null : interruptId.trim();
+      this.interruptId =
+          (trimmed == null || trimmed.isEmpty())
+              ? JsonField.ofMissing()
+              : JsonField.of(trimmed);
       return this;
     }
 

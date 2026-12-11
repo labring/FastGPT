@@ -4,21 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"slices"
+	"strings"
 )
 
-// InteractiveType identifies a workflow human-in-the-loop pause payload variant.
+// InteractiveType identifies a flat workflow human-in-the-loop pause payload variant.
 type InteractiveType string
 
 const (
-	InteractiveTypeUserSelect              InteractiveType = "userSelect"
-	InteractiveTypeUserInput               InteractiveType = "userInput"
-	InteractiveTypePaymentPause            InteractiveType = "paymentPause"
-	InteractiveTypeChildrenInteractive     InteractiveType = "childrenInteractive"
-	InteractiveTypeToolChildrenInteractive InteractiveType = "toolChildrenInteractive"
-	InteractiveTypeLoopInteractive         InteractiveType = "loopInteractive"
-	InteractiveTypeLoopRunInteractive      InteractiveType = "loopRunInteractive"
-	InteractiveTypeUnknown                 InteractiveType = "unknown"
+	InteractiveTypeUserSelect             InteractiveType = "userSelect"
+	InteractiveTypeUserInput              InteractiveType = "userInput"
+	InteractiveTypePaymentPause           InteractiveType = "paymentPause"
+	InteractiveTypeAgentAsk               InteractiveType = "agentAsk"
+	InteractiveTypeWorkflowBuilderPreview InteractiveType = "workflowBuilderPreview"
+	InteractiveTypeUnknown                InteractiveType = "unknown"
+)
+
+// InteractiveCardStatus represents the lifecycle status of a workflow interactive card.
+type InteractiveCardStatus string
+
+const (
+	InteractiveCardStatusPending   InteractiveCardStatus = "pending"
+	InteractiveCardStatusSubmitted InteractiveCardStatus = "submitted"
+	InteractiveCardStatusExpired   InteractiveCardStatus = "expired"
 )
 
 // UserSelectInteractiveOption describes a single selectable choice in a userSelect prompt.
@@ -38,33 +45,34 @@ type UserSelectInteractiveParams struct {
 type UserInputInteractiveParams struct {
 	Description string           `json:"description,omitempty"`
 	InputForm   []map[string]any `json:"inputForm"`
-	Submitted   *bool            `json:"submitted,omitzero"`
 }
 
 // PaymentPauseInteractiveParams holds validated parameters for a paymentPause node.
 type PaymentPauseInteractiveParams struct {
 	Description string `json:"description,omitempty"`
-	Continue    *bool  `json:"continue,omitzero"`
 }
 
-// NestedInteractiveParams holds validated wrapper parameters for nested sub-workflow or loop pauses.
-type NestedInteractiveParams struct {
-	ChildrenResponse *InteractivePayload `json:"childrenResponse"`
-	Extra            map[string]any      `json:"-"`
+// InteractiveToolParams holds validated tool call parameters for agentAsk and workflowBuilderPreview pauses.
+type InteractiveToolParams struct {
+	ToolCallID string `json:"toolCallId"`
+	Arguments  string `json:"arguments"`
 }
 
-// InteractivePayload represents a normalized FastGPT workflow interactive pause payload.
-// Known variants populate UserSelect, UserInput, PaymentPause, or Nested; unrecognized or
-// malformed payloads degrade cleanly to Type == InteractiveTypeUnknown with RawType and Raw preserved.
+// InteractivePayload represents a normalized flat FastGPT workflow interactive card payload.
+// Known variants populate UserSelect, UserInput, PaymentPause, AgentAsk, or WorkflowBuilderPreview;
+// unrecognized or malformed payloads degrade cleanly to Type == InteractiveTypeUnknown with RawType, Params, and Raw preserved.
 type InteractivePayload struct {
-	Type         InteractiveType                `json:"type"`
-	RawType      string                         `json:"rawType,omitempty"`
-	UserSelect   *UserSelectInteractiveParams   `json:"-"`
-	UserInput    *UserInputInteractiveParams    `json:"-"`
-	PaymentPause *PaymentPauseInteractiveParams `json:"-"`
-	Nested       *NestedInteractiveParams       `json:"-"`
-	Params       map[string]any                 `json:"params,omitempty"`
-	Raw          map[string]any                 `json:"raw,omitempty"`
+	Type                   InteractiveType                `json:"type"`
+	RawType                string                         `json:"rawType,omitempty"`
+	InterruptID            string                         `json:"interruptId,omitempty"`
+	Status                 InteractiveCardStatus          `json:"status,omitempty"`
+	UserSelect             *UserSelectInteractiveParams   `json:"-"`
+	UserInput              *UserInputInteractiveParams    `json:"-"`
+	PaymentPause           *PaymentPauseInteractiveParams `json:"-"`
+	AgentAsk               *InteractiveToolParams         `json:"-"`
+	WorkflowBuilderPreview *InteractiveToolParams         `json:"-"`
+	Params                 map[string]any                 `json:"params,omitempty"`
+	Raw                    map[string]any                 `json:"raw,omitempty"`
 }
 
 // InteractiveUserMessage aliases ChatUserMessage for workflow recovery replies.
@@ -75,6 +83,7 @@ type ReplyUserSelectParams struct {
 	AppID               Opt[string]
 	ChatID              string
 	Value               string
+	InterruptID         string
 	Metadata            Opt[map[string]any]
 	Variables           Opt[map[string]any]
 	ResponseChatItemID  Opt[string]
@@ -90,6 +99,7 @@ type ReplyUserFormParams struct {
 	AppID               Opt[string]
 	ChatID              string
 	Values              map[string]any
+	InterruptID         string
 	Metadata            Opt[map[string]any]
 	Variables           Opt[map[string]any]
 	ResponseChatItemID  Opt[string]
@@ -106,12 +116,11 @@ func (p *InteractivePayload) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	parsed := parseInteractivePayload(raw, 12)
-	if parsed == nil {
+	if parsed := parseInteractivePayload(raw); parsed != nil {
+		*p = *parsed
+	} else {
 		*p = InteractivePayload{}
-		return nil
 	}
-	*p = *parsed
 	return nil
 }
 
@@ -120,66 +129,52 @@ func (p InteractivePayload) MarshalJSON() ([]byte, error) {
 	if p.Type == InteractiveTypeUnknown && len(p.Raw) > 0 {
 		return json.Marshal(p.Raw)
 	}
-	wire := map[string]any{
-		"type": p.Type,
+	wire := map[string]any{"type": p.Type}
+	if p.InterruptID != "" {
+		wire["interruptId"] = p.InterruptID
 	}
-	if p.Type == InteractiveTypeUnknown && p.RawType != "" {
-		wire["rawType"] = p.RawType
+	if p.Status != "" {
+		wire["status"] = p.Status
 	}
-	switch p.Type {
-	case InteractiveTypeUserSelect:
-		if p.UserSelect != nil {
-			wire["params"] = p.UserSelect
-		}
-	case InteractiveTypeUserInput:
-		if p.UserInput != nil {
-			wire["params"] = p.UserInput
-		}
-	case InteractiveTypePaymentPause:
-		if p.PaymentPause != nil {
-			wire["params"] = p.PaymentPause
-		}
-	case InteractiveTypeChildrenInteractive,
-		InteractiveTypeToolChildrenInteractive,
-		InteractiveTypeLoopInteractive,
-		InteractiveTypeLoopRunInteractive:
-		if p.Params != nil {
-			paramsMap := maps.Clone(p.Params)
-			if p.Nested != nil && p.Nested.ChildrenResponse != nil {
-				paramsMap["childrenResponse"] = p.Nested.ChildrenResponse
-			}
-			wire["params"] = paramsMap
-		} else if p.Nested != nil {
-			wire["params"] = map[string]any{"childrenResponse": p.Nested.ChildrenResponse}
-		}
-	default:
-		if p.Params != nil {
-			wire["params"] = p.Params
-		}
+	if params := p.wireParams(); params != nil {
+		wire["params"] = params
 	}
 	return json.Marshal(wire)
 }
 
-func isNestedInteractiveType(t string) bool {
-	switch InteractiveType(t) {
-	case InteractiveTypeChildrenInteractive,
-		InteractiveTypeToolChildrenInteractive,
-		InteractiveTypeLoopInteractive,
-		InteractiveTypeLoopRunInteractive:
-		return true
+func (p InteractivePayload) wireParams() any {
+	switch p.Type {
+	case InteractiveTypeUserSelect:
+		if p.UserSelect != nil {
+			return p.UserSelect
+		}
+	case InteractiveTypeUserInput:
+		if p.UserInput != nil {
+			return p.UserInput
+		}
+	case InteractiveTypePaymentPause:
+		if p.PaymentPause != nil {
+			return p.PaymentPause
+		}
+	case InteractiveTypeAgentAsk:
+		if p.AgentAsk != nil {
+			return p.AgentAsk
+		}
+	case InteractiveTypeWorkflowBuilderPreview:
+		if p.WorkflowBuilderPreview != nil {
+			return p.WorkflowBuilderPreview
+		}
 	default:
-		return false
+		if p.Params != nil {
+			return p.Params
+		}
 	}
+	return nil
 }
 
 func toStringAnyMap(val any) (map[string]any, bool) {
-	if val == nil {
-		return nil, false
-	}
-	if m, ok := val.(map[string]any); ok && m != nil {
-		return m, true
-	}
-	return nil, false
+	m, ok := val.(map[string]any)
+	return m, ok && m != nil
 }
 
 func parseUserSelectOptions(raw any) ([]UserSelectInteractiveOption, bool) {
@@ -219,169 +214,136 @@ func parseInputFormList(raw any) ([]map[string]any, bool) {
 	return out, true
 }
 
-func parseInteractivePayload(val any, maxDepth int) *InteractivePayload {
-	if maxDepth < 0 {
-		return nil
+func parseInteractiveToolParams(raw map[string]any) (*InteractiveToolParams, bool) {
+	toolCallID, idOK := raw["toolCallId"].(string)
+	arguments, argsOK := raw["arguments"].(string)
+	if !idOK || toolCallID == "" || !argsOK {
+		return nil, false
 	}
-	if existing, ok := val.(*InteractivePayload); ok {
-		if existing == nil {
+	return &InteractiveToolParams{ToolCallID: toolCallID, Arguments: arguments}, true
+}
+
+func parseInteractivePayload(val any) *InteractivePayload {
+	switch existing := val.(type) {
+	case *InteractivePayload:
+		if existing == nil || existing.Type == "" {
 			return nil
 		}
 		copied := *existing
 		return &copied
-	}
-	if existing, ok := val.(InteractivePayload); ok {
+	case InteractivePayload:
 		if existing.Type == "" {
 			return nil
 		}
-		copied := existing
-		return &copied
+		return &existing
 	}
 
 	m, ok := toStringAnyMap(val)
 	if !ok {
 		return nil
 	}
-	typeName, ok := m["type"].(string)
-	if !ok || typeName == "" {
+	rawType, _ := m["type"].(string)
+	typeName := strings.TrimSpace(rawType)
+	if typeName == "" {
 		return nil
 	}
 
+	rawID, _ := m["interruptId"].(string)
+	interruptID := strings.TrimSpace(rawID)
+	rawStatus, _ := m["status"].(string)
+	status := InteractiveCardStatus(strings.TrimSpace(rawStatus))
 	rawParams, hasParams := toStringAnyMap(m["params"])
-
-	if typeName == string(InteractiveTypeUserSelect) && hasParams {
-		if options, valid := parseUserSelectOptions(rawParams["userSelectOptions"]); valid {
-			params := &UserSelectInteractiveParams{
-				UserSelectOptions: options,
-			}
-			if desc, ok := rawParams["description"].(string); ok {
-				params.Description = desc
-			}
-			if selected, ok := rawParams["userSelectedVal"].(string); ok {
-				params.UserSelectedVal = selected
-			}
-			return &InteractivePayload{
-				Type:       InteractiveTypeUserSelect,
-				UserSelect: params,
-				Params:     maps.Clone(rawParams),
-			}
-		}
+	var clonedParams map[string]any
+	if hasParams {
+		clonedParams = maps.Clone(rawParams)
 	}
 
-	if typeName == string(InteractiveTypeUserInput) && hasParams {
-		if form, valid := parseInputFormList(rawParams["inputForm"]); valid {
-			params := &UserInputInteractiveParams{
-				InputForm: form,
-			}
-			if desc, ok := rawParams["description"].(string); ok {
-				params.Description = desc
-			}
-			if submitted, ok := rawParams["submitted"].(bool); ok {
-				params.Submitted = &submitted
-			}
-			return &InteractivePayload{
-				Type:      InteractiveTypeUserInput,
-				UserInput: params,
-				Params:    maps.Clone(rawParams),
-			}
-		}
-	}
-
-	if typeName == string(InteractiveTypePaymentPause) && hasParams {
-		params := &PaymentPauseInteractiveParams{}
-		if desc, ok := rawParams["description"].(string); ok {
-			params.Description = desc
-		}
-		if cont, ok := rawParams["continue"].(bool); ok {
-			params.Continue = &cont
-		}
-		return &InteractivePayload{
-			Type:         InteractiveTypePaymentPause,
-			PaymentPause: params,
-			Params:       maps.Clone(rawParams),
-		}
-	}
-
-	if isNestedInteractiveType(typeName) && hasParams {
-		if child := parseInteractivePayload(rawParams["childrenResponse"], maxDepth-1); child != nil {
-			paramsCopy := maps.Clone(rawParams)
-			return &InteractivePayload{
-				Type: InteractiveType(typeName),
-				Nested: &NestedInteractiveParams{
-					ChildrenResponse: child,
-					Extra:            paramsCopy,
-				},
-				Params: paramsCopy,
-			}
-		}
-	}
-
-	if typeName == string(InteractiveTypeUnknown) {
-		if rawType, ok := m["rawType"].(string); ok {
-			if rawMap, ok := toStringAnyMap(m["raw"]); ok {
+	knownType := InteractiveType(typeName)
+	switch knownType {
+	case InteractiveTypeUserSelect:
+		if hasParams {
+			if options, valid := parseUserSelectOptions(rawParams["userSelectOptions"]); valid {
+				desc, _ := rawParams["description"].(string)
+				selected, _ := rawParams["userSelectedVal"].(string)
 				return &InteractivePayload{
-					Type:    InteractiveTypeUnknown,
-					RawType: rawType,
-					Params:  maps.Clone(rawParams),
-					Raw:     maps.Clone(rawMap),
+					Type: knownType, InterruptID: interruptID, Status: status, Params: clonedParams,
+					UserSelect: &UserSelectInteractiveParams{Description: desc, UserSelectOptions: options, UserSelectedVal: selected},
 				}
 			}
+		}
+	case InteractiveTypeUserInput:
+		if hasParams {
+			if form, valid := parseInputFormList(rawParams["inputForm"]); valid {
+				desc, _ := rawParams["description"].(string)
+				return &InteractivePayload{
+					Type: knownType, InterruptID: interruptID, Status: status, Params: clonedParams,
+					UserInput: &UserInputInteractiveParams{Description: desc, InputForm: form},
+				}
+			}
+		}
+	case InteractiveTypePaymentPause:
+		if hasParams {
+			desc, _ := rawParams["description"].(string)
+			return &InteractivePayload{
+				Type: knownType, InterruptID: interruptID, Status: status, Params: clonedParams,
+				PaymentPause: &PaymentPauseInteractiveParams{Description: desc},
+			}
+		}
+	case InteractiveTypeAgentAsk, InteractiveTypeWorkflowBuilderPreview:
+		if hasParams {
+			if toolParams, valid := parseInteractiveToolParams(rawParams); valid {
+				p := &InteractivePayload{Type: knownType, InterruptID: interruptID, Status: status, Params: clonedParams}
+				if knownType == InteractiveTypeAgentAsk {
+					p.AgentAsk = toolParams
+				} else {
+					p.WorkflowBuilderPreview = toolParams
+				}
+				return p
+			}
+		}
+	default:
+		// Non-known objects without a params object or non-empty interruptId are not interactive cards.
+		if !hasParams && interruptID == "" {
+			return nil
 		}
 	}
 
 	return &InteractivePayload{
-		Type:    InteractiveTypeUnknown,
-		RawType: typeName,
-		Params:  maps.Clone(rawParams),
-		Raw:     maps.Clone(m),
+		Type: InteractiveTypeUnknown, RawType: typeName, InterruptID: interruptID, Status: status,
+		Params: clonedParams, Raw: maps.Clone(m),
 	}
 }
 
 // IsUserSelectInteractive reports whether payload is a validated userSelect prompt.
 func IsUserSelectInteractive(payload *InteractivePayload) bool {
-	return payload != nil &&
-		payload.Type == InteractiveTypeUserSelect &&
-		payload.UserSelect != nil &&
-		payload.UserSelect.UserSelectOptions != nil
+	return payload != nil && payload.Type == InteractiveTypeUserSelect && payload.UserSelect != nil
 }
 
 // IsUserInputInteractive reports whether payload is a validated userInput form prompt.
 func IsUserInputInteractive(payload *InteractivePayload) bool {
-	return payload != nil &&
-		payload.Type == InteractiveTypeUserInput &&
-		payload.UserInput != nil &&
-		payload.UserInput.InputForm != nil
+	return payload != nil && payload.Type == InteractiveTypeUserInput && payload.UserInput != nil
 }
 
 // IsPaymentPauseInteractive reports whether payload is a paymentPause prompt.
 func IsPaymentPauseInteractive(payload *InteractivePayload) bool {
-	return payload != nil &&
-		payload.Type == InteractiveTypePaymentPause &&
-		payload.PaymentPause != nil
+	return payload != nil && payload.Type == InteractiveTypePaymentPause && payload.PaymentPause != nil
 }
 
-// UnwrapInteractive recursively unwraps nested sub-workflow or loop interactive wrappers
-// (childrenResponse) to return the innermost interactive payload requiring user response.
-func UnwrapInteractive(interactive *InteractivePayload) *InteractivePayload {
-	if interactive == nil {
-		return nil
+// IsAgentAskInteractive reports whether payload is a validated agentAsk tool prompt.
+func IsAgentAskInteractive(payload *InteractivePayload) bool {
+	return payload != nil && payload.Type == InteractiveTypeAgentAsk && payload.AgentAsk != nil
+}
+
+// IsWorkflowBuilderPreviewInteractive reports whether payload is a validated workflowBuilderPreview prompt.
+func IsWorkflowBuilderPreviewInteractive(payload *InteractivePayload) bool {
+	return payload != nil && payload.Type == InteractiveTypeWorkflowBuilderPreview && payload.WorkflowBuilderPreview != nil
+}
+
+func resolveOrParseInteractive(p *InteractivePayload, raw any) *InteractivePayload {
+	if p != nil {
+		return p
 	}
-	const maxDepth = 10
-	current := interactive
-	for range maxDepth {
-		if current.Nested != nil && current.Nested.ChildrenResponse != nil {
-			current = current.Nested.ChildrenResponse
-			continue
-		}
-		if current.Params != nil {
-			if child := parseInteractivePayload(current.Params["childrenResponse"], maxDepth); child != nil {
-				current = child
-				continue
-			}
-		}
-		return current
-	}
-	return current
+	return parseInteractivePayload(raw)
 }
 
 func extractInteractiveFromCompletion(res ChatCompletionsV2Res) *InteractivePayload {
@@ -393,25 +355,30 @@ func extractInteractiveFromCompletion(res ChatCompletionsV2Res) *InteractivePayl
 		return nil
 	}
 	for _, item := range parts {
-		if parsed := parseInteractivePayload(item["interactive"], 12); parsed != nil {
+		if parsed := parseInteractivePayload(item["interactive"]); parsed != nil {
 			return parsed
 		}
 	}
 	return nil
 }
 
+func extractInteractiveFromJSON(data []byte) *InteractivePayload {
+	var decoded any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return nil
+	}
+	return extractInteractiveFromAny(decoded)
+}
+
 // ExtractInteractive inspects a ChatStreamFinalResult, ChatCompletionsV2Res, InteractivePayload,
-// or raw JSON/map response and returns any pending interactive payload, or nil if none is present.
+// or raw JSON/map response and returns any flat interactive payload, or nil if none is present.
 func ExtractInteractive(result any) *InteractivePayload {
 	if result == nil {
 		return nil
 	}
-
 	switch v := result.(type) {
-	case *InteractivePayload:
-		return parseInteractivePayload(v, 12)
-	case InteractivePayload:
-		return parseInteractivePayload(v, 12)
+	case *InteractivePayload, InteractivePayload:
+		return parseInteractivePayload(v)
 	case *ChatCompletionsV2Res:
 		if v == nil {
 			return nil
@@ -423,45 +390,30 @@ func ExtractInteractive(result any) *InteractivePayload {
 		if v == nil {
 			return nil
 		}
-		if v.Interactive != nil {
-			return v.Interactive
-		}
-		return parseInteractivePayload(v.RawInteractive, 12)
+		return resolveOrParseInteractive(v.Interactive, v.RawInteractive)
 	case ChatStreamFinalResult:
-		if v.Interactive != nil {
-			return v.Interactive
+		return resolveOrParseInteractive(v.Interactive, v.RawInteractive)
+	case *ChatSSEInteractiveEvent:
+		if v == nil {
+			return nil
 		}
-		return parseInteractivePayload(v.RawInteractive, 12)
+		return resolveOrParseInteractive(v.Interactive, v.Value)
 	case ChatSSEInteractiveEvent:
-		if v.Interactive != nil {
-			return v.Interactive
-		}
-		return parseInteractivePayload(v.Value, 12)
+		return resolveOrParseInteractive(v.Interactive, v.Value)
+	case ChatSSEEvent:
+		return nil
 	case json.RawMessage:
-		var decoded any
-		if err := json.Unmarshal(v, &decoded); err != nil {
-			return nil
-		}
-		return extractInteractiveFromAny(decoded)
+		return extractInteractiveFromJSON(v)
 	case []byte:
-		var decoded any
-		if err := json.Unmarshal(v, &decoded); err != nil {
-			return nil
-		}
-		return extractInteractiveFromAny(decoded)
+		return extractInteractiveFromJSON(v)
 	case map[string]any:
 		return extractInteractiveFromAny(v)
 	}
-
 	rawBytes, err := json.Marshal(result)
 	if err != nil {
 		return nil
 	}
-	var decoded any
-	if err := json.Unmarshal(rawBytes, &decoded); err != nil {
-		return nil
-	}
-	return extractInteractiveFromAny(decoded)
+	return extractInteractiveFromJSON(rawBytes)
 }
 
 func extractInteractiveFromAny(val any) *InteractivePayload {
@@ -469,14 +421,12 @@ func extractInteractiveFromAny(val any) *InteractivePayload {
 	if !ok {
 		return nil
 	}
-
-	if top := parseInteractivePayload(m["interactive"], 12); top != nil {
+	if top := parseInteractivePayload(m["interactive"]); top != nil {
 		return top
 	}
-	if direct := parseInteractivePayload(m, 12); direct != nil {
+	if direct := parseInteractivePayload(m); direct != nil {
 		return direct
 	}
-
 	choices, ok := m["choices"].([]any)
 	if !ok || len(choices) == 0 {
 		return nil
@@ -494,20 +444,20 @@ func extractInteractiveFromAny(val any) *InteractivePayload {
 		return nil
 	}
 	for _, item := range content {
-		itemMap, ok := toStringAnyMap(item)
-		if !ok {
-			continue
-		}
-		if parsed := parseInteractivePayload(itemMap["interactive"], 12); parsed != nil {
-			return parsed
+		if itemMap, ok := toStringAnyMap(item); ok {
+			if parsed := parseInteractivePayload(itemMap["interactive"]); parsed != nil {
+				return parsed
+			}
 		}
 	}
 	return nil
 }
 
-// IsInteractivePending reports whether a completion or stream final result contains a pending interactive prompt.
+// IsInteractivePending reports whether a completion, stream final result, or interactive card
+// is waiting for user input (Status omitted or equal to InteractiveCardStatusPending).
 func IsInteractivePending(result any) bool {
-	return ExtractInteractive(result) != nil
+	payload := ExtractInteractive(result)
+	return payload != nil && (payload.Status == "" || payload.Status == InteractiveCardStatusPending)
 }
 
 // BuildUserSelectMessage constructs a user recovery message matching FastGPT's dispatchUserSelect protocol.
@@ -527,7 +477,7 @@ func BuildUserFormMessage(values map[string]any) (InteractiveUserMessage, error)
 	return UserMessage(string(encoded)), nil
 }
 
-// InteractiveService exposes workflow interactive pause detection, unwrapping, and resumption helpers
+// InteractiveService exposes workflow interactive pause detection and resumption helpers
 // mounted on Client.Chat.Interactive.
 type InteractiveService struct {
 	chat *ChatResource
@@ -537,44 +487,36 @@ func newInteractiveService(chat *ChatResource) *InteractiveService {
 	return &InteractiveService{chat: chat}
 }
 
-// IsInteractivePending reports whether result contains a pending workflow interactive pause.
 func (s *InteractiveService) IsInteractivePending(result any) bool {
 	return IsInteractivePending(result)
 }
 
-// ExtractInteractive extracts any pending interactive payload from a completion or stream final result.
 func (s *InteractiveService) ExtractInteractive(result any) *InteractivePayload {
 	return ExtractInteractive(result)
 }
 
-// UnwrapInteractive unwraps nested sub-workflow/loop wrappers to locate the innermost prompt.
-func (s *InteractiveService) UnwrapInteractive(interactive *InteractivePayload) *InteractivePayload {
-	return UnwrapInteractive(interactive)
-}
-
-// BuildUserSelectMessage builds the user recovery message for a userSelect interactive prompt.
 func (s *InteractiveService) BuildUserSelectMessage(selectedValue string) InteractiveUserMessage {
 	return BuildUserSelectMessage(selectedValue)
 }
 
-// BuildUserFormMessage builds the user recovery message for a userInput form interactive prompt.
 func (s *InteractiveService) BuildUserFormMessage(values map[string]any) (InteractiveUserMessage, error) {
 	return BuildUserFormMessage(values)
 }
 
+func optionalInterruptID(id string) Opt[string] {
+	if trimmed := strings.TrimSpace(id); trimmed != "" {
+		return String(trimmed)
+	}
+	return Opt[string]{}
+}
+
 func buildUserSelectCompletionsParams(params ReplyUserSelectParams) ChatCompletionsV2Params {
 	return ChatCompletionsV2Params{
-		AppID:               params.AppID,
-		ChatID:              String(params.ChatID),
-		Metadata:            params.Metadata,
-		Messages:            Some([]ChatMessage{BuildUserSelectMessage(params.Value)}),
-		Variables:           params.Variables,
-		ResponseChatItemID:  params.ResponseChatItemID,
-		Detail:              params.Detail,
-		RetainDatasetCite:   params.RetainDatasetCite,
-		ShowSkillReferences: params.ShowSkillReferences,
-		CustomUID:           params.CustomUID,
-		AuthProxy:           params.AuthProxy,
+		AppID: params.AppID, ChatID: String(params.ChatID), Metadata: params.Metadata,
+		Messages: Some([]ChatMessage{BuildUserSelectMessage(params.Value)}), Variables: params.Variables,
+		ResponseChatItemID: params.ResponseChatItemID, Detail: params.Detail,
+		RetainDatasetCite: params.RetainDatasetCite, ShowSkillReferences: params.ShowSkillReferences,
+		InterruptID: optionalInterruptID(params.InterruptID), CustomUID: params.CustomUID, AuthProxy: params.AuthProxy,
 	}
 }
 
@@ -584,44 +526,26 @@ func buildUserFormCompletionsParams(params ReplyUserFormParams) (ChatCompletions
 		return ChatCompletionsV2Params{}, newBadRequestError("Failed to encode interactive form values", "", err, nil)
 	}
 	return ChatCompletionsV2Params{
-		AppID:               params.AppID,
-		ChatID:              String(params.ChatID),
-		Metadata:            params.Metadata,
-		Messages:            Some([]ChatMessage{msg}),
-		Variables:           params.Variables,
-		ResponseChatItemID:  params.ResponseChatItemID,
-		Detail:              params.Detail,
-		RetainDatasetCite:   params.RetainDatasetCite,
-		ShowSkillReferences: params.ShowSkillReferences,
-		CustomUID:           params.CustomUID,
-		AuthProxy:           params.AuthProxy,
+		AppID: params.AppID, ChatID: String(params.ChatID), Metadata: params.Metadata,
+		Messages: Some([]ChatMessage{msg}), Variables: params.Variables,
+		ResponseChatItemID: params.ResponseChatItemID, Detail: params.Detail,
+		RetainDatasetCite: params.RetainDatasetCite, ShowSkillReferences: params.ShowSkillReferences,
+		InterruptID: optionalInterruptID(params.InterruptID), CustomUID: params.CustomUID, AuthProxy: params.AuthProxy,
 	}, nil
 }
 
 // ReplyUserSelect submits a userSelect choice and resumes workflow execution in non-streaming mode.
-func (s *InteractiveService) ReplyUserSelect(
-	ctx context.Context,
-	params ReplyUserSelectParams,
-	opts ...RequestOption,
-) (*ChatCompletionsV2Res, error) {
+func (s *InteractiveService) ReplyUserSelect(ctx context.Context, params ReplyUserSelectParams, opts ...RequestOption) (*ChatCompletionsV2Res, error) {
 	return s.chat.CompletionsV2(ctx, buildUserSelectCompletionsParams(params), opts...)
 }
 
 // ReplyUserSelectStream submits a userSelect choice and resumes workflow execution as an SSE stream.
-func (s *InteractiveService) ReplyUserSelectStream(
-	ctx context.Context,
-	params ReplyUserSelectParams,
-	opts ...RequestOption,
-) (*ChatStream, error) {
+func (s *InteractiveService) ReplyUserSelectStream(ctx context.Context, params ReplyUserSelectParams, opts ...RequestOption) (*ChatStream, error) {
 	return s.chat.CompletionsV2Stream(ctx, buildUserSelectCompletionsParams(params), opts...)
 }
 
 // ReplyUserForm submits userInput form values and resumes workflow execution in non-streaming mode.
-func (s *InteractiveService) ReplyUserForm(
-	ctx context.Context,
-	params ReplyUserFormParams,
-	opts ...RequestOption,
-) (*ChatCompletionsV2Res, error) {
+func (s *InteractiveService) ReplyUserForm(ctx context.Context, params ReplyUserFormParams, opts ...RequestOption) (*ChatCompletionsV2Res, error) {
 	reqParams, err := buildUserFormCompletionsParams(params)
 	if err != nil {
 		return nil, err
@@ -630,18 +554,10 @@ func (s *InteractiveService) ReplyUserForm(
 }
 
 // ReplyUserFormStream submits userInput form values and resumes workflow execution as an SSE stream.
-func (s *InteractiveService) ReplyUserFormStream(
-	ctx context.Context,
-	params ReplyUserFormParams,
-	opts ...RequestOption,
-) (*ChatStream, error) {
+func (s *InteractiveService) ReplyUserFormStream(ctx context.Context, params ReplyUserFormParams, opts ...RequestOption) (*ChatStream, error) {
 	reqParams, err := buildUserFormCompletionsParams(params)
 	if err != nil {
 		return nil, err
 	}
 	return s.chat.CompletionsV2Stream(ctx, reqParams, opts...)
-}
-
-func cloneStringSlice(in []string) []string {
-	return slices.Clone(in)
 }

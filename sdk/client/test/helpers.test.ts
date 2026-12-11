@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { FastGptError } from '../src/core/errors';
-import { isUserInputInteractive, isUserSelectInteractive } from '../src/helpers/interactive';
+import {
+  isAgentAskInteractive,
+  isPaymentPauseInteractive,
+  isUserInputInteractive,
+  isUserSelectInteractive,
+  isWorkflowBuilderPreviewInteractive
+} from '../src/helpers/interactive';
 import { createCursorPaginator, createPageNumPaginator } from '../src/helpers/pagination';
 import { FastGPT } from '../src/index';
 import { parseJsonRecord } from './testUtils';
@@ -20,7 +26,7 @@ const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = 
   });
 
 describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () => {
-  it('detects, unwraps, and replies to userSelect and userInput interactive workflow pauses', async () => {
+  it('detects flat interactive cards, enforces status semantics, and forwards optional interruptId on resume', async () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
 
     const client = new FastGPT({
@@ -36,78 +42,156 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       }
     });
 
-    // 1. 从嵌套子流程交互响应中提取并解包最内层交互
+    // 1. 非流式 completionsV2 仅返回扁平 { type, params }（缺省 status / interruptId 视为挂起）
+    const selectCard = {
+      type: 'userSelect',
+      params: {
+        description: '请选择审批路径',
+        userSelectOptions: [
+          { key: 'opt1', value: '通过' },
+          { key: 'opt2', value: '驳回' }
+        ]
+      }
+    };
     const nonStreamCompletion = {
       id: 'cmpl-1',
       choices: [
-        {
-          index: 0,
-          message: {
-            role: 'assistant',
-            content: [
-              {
-                interactive: {
-                  type: 'childrenInteractive',
-                  params: {
-                    childrenResponse: {
-                      type: 'userSelect',
-                      params: {
-                        description: '请选择审批路径',
-                        userSelectOptions: [
-                          { key: 'opt1', value: '通过' },
-                          { key: 'opt2', value: '驳回' }
-                        ]
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        }
+        { index: 0, message: { role: 'assistant', content: [{ interactive: selectCard }] } }
       ]
     };
 
     expect(client.chat.interactive.isPending(nonStreamCompletion)).toBe(true);
-    const outer = client.chat.interactive.extract(nonStreamCompletion);
-    expect(outer?.type).toBe('childrenInteractive');
-    const inner = client.chat.interactive.unwrap(outer!);
-    expect(inner.type).toBe('userSelect');
-    expect(isUserSelectInteractive(inner)).toBe(true);
-    expect(isUserInputInteractive(inner)).toBe(false);
-
-    // 验证 README 中的严格类型收窄用法可直接访问 userSelectOptions[0].value，无需强制断言
-    if (inner.type === 'userSelect') {
-      const firstOptionValue: string = inner.params.userSelectOptions[0]!.value;
-      expect(firstOptionValue).toBe('通过');
+    const prompt = client.chat.interactive.extract(nonStreamCompletion);
+    expect(isUserSelectInteractive(prompt) && !isUserInputInteractive(prompt)).toBe(true);
+    expect([prompt?.interruptId, prompt?.status]).toEqual([undefined, undefined]);
+    if (prompt?.type === 'userSelect') {
+      expect(prompt.params.userSelectOptions[0]?.value).toBe('通过');
     }
 
-    // 未知交互类型归入独立判别值 type: 'unknown'，保留原始 rawType 与字段，避免与已知分支重叠
-    const unknownPrompt = client.chat.interactive.extract({
-      interactive: { type: 'futureCustomNode', params: { step: 1 } }
+    // 2. 覆盖其余 4 种扁平交互类型、三态 status + 未知状态 fail-closed 与未知卡片降级
+    const pendingStreamCard = client.chat.interactive.extract({
+      interactive: {
+        type: 'userInput',
+        interruptId: 'int_form_01',
+        status: 'pending',
+        params: {
+          description: '请补充项目预算',
+          inputForm: [{ type: 'input', key: 'project', label: '项目', required: true }]
+        }
+      }
     });
-    expect(unknownPrompt?.type).toBe('unknown');
-    if (unknownPrompt?.type === 'unknown') {
-      expect(unknownPrompt.rawType).toBe('futureCustomNode');
-      expect(unknownPrompt.params).toEqual({ step: 1 });
+    expect(isUserInputInteractive(pendingStreamCard)).toBe(true);
+    expect([pendingStreamCard?.interruptId, pendingStreamCard?.status]).toEqual([
+      'int_form_01',
+      'pending'
+    ]);
+    expect(client.chat.interactive.isPending(pendingStreamCard)).toBe(true);
+
+    for (const status of ['submitted', 'expired', 'future_terminal_state'] as const) {
+      const card = {
+        interactive: {
+          type: 'paymentPause',
+          interruptId: 'int_pay_01',
+          status,
+          params: { description: '余额不足' }
+        }
+      };
+      const parsed = client.chat.interactive.extract(card);
+      expect(isPaymentPauseInteractive(parsed) && parsed.status === status).toBe(true);
+      expect(client.chat.interactive.isPending(card)).toBe(false);
+      expect(client.chat.interactive.isPending(parsed)).toBe(false);
     }
 
-    // 2. 恢复 userSelect
+    const askCard = client.chat.interactive.extract({
+      type: 'agentAsk',
+      interruptId: 'int_ask_01',
+      status: 'pending',
+      params: { toolCallId: 'call_ask_1', arguments: '{"question":"确认环境？"}' }
+    });
+    expect(isAgentAskInteractive(askCard) && askCard.params.toolCallId === 'call_ask_1').toBe(true);
+
+    const previewCard = client.chat.interactive.extract({
+      type: 'workflowBuilderPreview',
+      interruptId: 'int_prev_01',
+      status: 'submitted',
+      params: { toolCallId: 'call_prev_1', arguments: '{"nodes":[]}' }
+    });
+    expect(isWorkflowBuilderPreviewInteractive(previewCard)).toBe(true);
+    expect(client.chat.interactive.isPending(previewCard)).toBe(false);
+
+    const unknownPrompt = client.chat.interactive.extract({
+      interactive: {
+        type: 'futureCustomNode',
+        interruptId: 'int_future_1',
+        status: 'expired',
+        params: { step: 1 }
+      }
+    });
+    expect(unknownPrompt?.type === 'unknown' && unknownPrompt.rawType === 'futureCustomNode').toBe(
+      true
+    );
+    expect(client.chat.interactive.isPending(unknownPrompt)).toBe(false);
+
+    // 3. 残缺已知类型降级为 unknown 并清空空白元信息；非交互带 type 对象返回 null 且不阻断 choices
+    const malformed = client.chat.interactive.extract({
+      type: 'userSelect',
+      interruptId: '   ',
+      status: '   ',
+      params: { userSelectOptions: 'invalid' }
+    });
+    expect([malformed?.type, malformed?.interruptId, malformed?.status]).toEqual([
+      'unknown',
+      undefined,
+      undefined
+    ]);
+
+    for (const nonInteractive of [
+      { type: 'answer', textDelta: 'hi' },
+      { type: 'text', text: { content: 'hi' } },
+      { type: 'flowNodeStatus', name: 'LLM', status: 'running' },
+      { type: 'unknown', event: 'custom', data: {} }
+    ]) {
+      expect(client.chat.interactive.extract(nonInteractive)).toBeNull();
+      expect(client.chat.interactive.isPending(nonInteractive)).toBe(false);
+    }
+    expect(
+      client.chat.interactive.extract({
+        type: 'chat.completion',
+        choices: nonStreamCompletion.choices
+      })?.type
+    ).toBe('userSelect');
+
+    // 4. 恢复 userSelect / userInput：undefined 与空白 interruptId 自动省略，有效值透传
     await client.chat.interactive.replyUserSelect({
       chatId: 'c-interactive',
-      value: '通过'
+      value: '通过',
+      interruptId: prompt?.interruptId
     });
-    expect(sentPayloads[0]?.messages).toEqual([{ role: 'user', content: '通过' }]);
-    expect(sentPayloads[0]?.stream).toBe(false);
-
-    // 3. 恢复 userInput 表单
+    await client.chat.interactive.replyUserSelect({
+      chatId: 'c-interactive',
+      value: '驳回',
+      interruptId: '   '
+    });
     await client.chat.interactive.replyUserForm({
       chatId: 'c-interactive',
-      values: { project: 'FastGPT', budget: 1000 }
+      values: { project: 'FastGPT', budget: 1000 },
+      interruptId: pendingStreamCard?.interruptId
     });
-    expect(sentPayloads[1]?.messages).toEqual([
+    await client.chat.interactive.replyUserForm({
+      chatId: 'c-interactive',
+      values: { project: 'FastGPT' },
+      interruptId: ''
+    });
+
+    expect(sentPayloads[0]?.messages).toEqual([{ role: 'user', content: '通过' }]);
+    expect(sentPayloads[0]?.stream).toBe(false);
+    expect('interruptId' in (sentPayloads[0] ?? {})).toBe(false);
+    expect('interruptId' in (sentPayloads[1] ?? {})).toBe(false);
+    expect(sentPayloads[2]?.interruptId).toBe('int_form_01');
+    expect(sentPayloads[2]?.messages).toEqual([
       { role: 'user', content: JSON.stringify({ project: 'FastGPT', budget: 1000 }) }
     ]);
+    expect('interruptId' in (sentPayloads[3] ?? {})).toBe(false);
   });
 
   it('auto-paginates offset and pageNum list endpoints with maxItems, pages(), toArray(), and AbortSignal', async () => {

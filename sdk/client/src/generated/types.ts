@@ -537,8 +537,6 @@ export type ChatCompletionsV2Req = {
   showSkillReferences?: boolean;
   /** 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝 */
   interruptId?: string;
-  /** 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行） */
-  interruptAction?: 'cancel';
   /** API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段 */
   customUid?: string;
   authProxy?:
@@ -5170,6 +5168,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
           }>;
           /**
            * 旧版 Ask 关联字段，新消息停止写入
@@ -5204,6 +5211,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 仅展示工具信息，不提供参数或响应详情 */
             hideDetails?: boolean;
             /** 隐藏内部工具展示，仍保留模型上下文 */
@@ -5232,16 +5248,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'userInput';
@@ -5252,8 +5260,6 @@ export type ChatRecordsListByAnchorRes = {
                     maxFiles?: number;
                     /** 是否允许在对话中选择普通文件 */
                     canSelectFile?: boolean;
-                    /** 是否使用自定义 PDF 解析配置 */
-                    customPdfParse?: boolean;
                     /** 是否允许在对话中选择图片 */
                     canSelectImg?: boolean;
                     /** 是否允许在对话中选择视频 */
@@ -5296,22 +5302,6 @@ export type ChatRecordsListByAnchorRes = {
                     label: string;
                     /** 当前填写值 */
                     value?: unknown;
-                    valueType:
-                      | 'string'
-                      | 'number'
-                      | 'boolean'
-                      | 'object'
-                      | 'arrayString'
-                      | 'arrayNumber'
-                      | 'arrayBoolean'
-                      | 'arrayObject'
-                      | 'arrayAny'
-                      | 'any'
-                      | 'chatHistory'
-                      | 'datasetQuote'
-                      | 'dynamic'
-                      | 'selectDataset'
-                      | 'selectApp';
                     description?: string;
                     /** 默认值 */
                     defaultValue?: unknown;
@@ -5327,46 +5317,24 @@ export type ChatRecordsListByAnchorRes = {
                       label: string;
                       value: string;
                     }>;
-                    /** 选项配置方式（input 手动输入 / reference 变量引用） */
-                    listInputType?: 'input' | 'reference';
-                    /** 动态选项引用变量列表 */
-                    listReference?: Array<[string, string]>;
                     canLocalUpload?: boolean;
                     canUrlUpload?: boolean;
                   }>;
-                  submitted?: boolean;
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'paymentPause';
                 params: {
                   description?: string;
-                  continue?: boolean;
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'agentAsk';
@@ -5378,16 +5346,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'workflowBuilderPreview';
@@ -5399,16 +5359,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               };
           plan?: {
             planId: string;
@@ -5508,6 +5460,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 仅展示工具信息，不提供参数或响应详情 */
             hideDetails?: boolean;
             /** 隐藏内部工具展示，仍保留模型上下文 */
