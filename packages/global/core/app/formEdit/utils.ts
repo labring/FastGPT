@@ -14,7 +14,7 @@ import { isSecretValueConfigured } from '../../../common/secret/utils';
 import { SecretRefValueSchema } from '../../../common/secret/type';
 import { normalizeToolInputValue } from '../tool/systemTool/codec';
 import { SystemToolSecretInputTypeEnum } from '../tool/systemTool/constants';
-import { isUnconfiguredSystemToolInputConfig } from '../tool/systemTool/utils';
+import { isUnconfiguredSystemToolInputConfig } from '../tool/systemTool/secret';
 import { isTeamPluginSource } from '../tool/utils';
 import { PluginStatusEnum } from '../../plugin/type';
 
@@ -584,7 +584,8 @@ const hasConfiguredValue = (value: unknown): boolean => {
 export const isToolInputValueConfigured = ({
   input,
   value = input.value,
-  hasSystemSecret
+  hasSystemSecret,
+  allowOptionalUnconfiguredSecret = false
 }: {
   input: Pick<
     FlowNodeInputItemType,
@@ -593,10 +594,19 @@ export const isToolInputValueConfigured = ({
   value?: FlowNodeInputItemType['value'];
   /** 传入 false 表示系统密钥未配置或已被管理员清除，绑定 type=system 应回退未激活态。 */
   hasSystemSecret?: boolean;
+  /** 运行时注册场景允许仅含可选密钥字段的显式未激活工具继续暴露给模型。 */
+  allowOptionalUnconfiguredSecret?: boolean;
 }) => {
   const configuredValue = value ?? input.defaultValue;
   if (input.key === NodeInputKeyEnum.systemInputConfig && isRecord(configuredValue)) {
     if (isUnconfiguredSystemToolInputConfig(configuredValue)) {
+      if (
+        allowOptionalUnconfiguredSecret &&
+        Array.isArray(input.inputList) &&
+        !input.inputList.some((config) => config.required === true)
+      ) {
+        return true;
+      }
       return false;
     }
     // 平台托管优先，旧数据残留的空 value 表不影响已激活状态；若明确无系统密钥则回到未激活。
@@ -737,13 +747,15 @@ export const checkNeedsUserConfiguration = (toolTemplate: {
  * AI 生成字段不要求开发者填写；手动必填项、默认值和密钥激活沿用同一套配置规则。
  */
 export const getToolConfigStatus = ({
-  tool
+  tool,
+  allowOptionalUnconfiguredSecret = false
 }: {
   tool: {
     inputs?: FlowNodeTemplateType['inputs'];
     hasSystemSecret?: boolean;
     source?: string;
   };
+  allowOptionalUnconfiguredSecret?: boolean;
 }): {
   needConfig: boolean;
   status: 'noConfig' | 'waitingForConfig' | 'configured';
@@ -785,7 +797,11 @@ export const getToolConfigStatus = ({
   // Check if all required fields are filled
   const effectiveHasSystemSecret = isTeamPluginSource(tool.source) ? false : tool.hasSystemSecret;
   const allConfigured = configInputs.every((input) => {
-    return isToolInputValueConfigured({ input, hasSystemSecret: effectiveHasSystemSecret });
+    return isToolInputValueConfigured({
+      input,
+      hasSystemSecret: effectiveHasSystemSecret,
+      allowOptionalUnconfiguredSecret
+    });
   });
 
   return {
@@ -799,9 +815,10 @@ export const getAgentToolRuntimeStatus = (
   tool: Pick<
     FlowNodeTemplateType,
     'inputs' | 'status' | 'pluginData' | 'hasSystemSecret' | 'source'
-  >
+  >,
+  options?: { allowOptionalUnconfiguredSecret?: boolean }
 ) => {
   if (tool.pluginData?.error) return 'invalid';
   if ((tool.status ?? tool.pluginData?.status) === PluginStatusEnum.Offline) return 'offline';
-  return getToolConfigStatus({ tool }).status;
+  return getToolConfigStatus({ tool, ...options }).status;
 };

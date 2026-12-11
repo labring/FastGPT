@@ -1,7 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';

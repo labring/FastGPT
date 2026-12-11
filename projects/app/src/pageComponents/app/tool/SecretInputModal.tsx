@@ -1,6 +1,6 @@
 import { Box, Button, Flex, HStack, Input, Tag, VStack, useDisclosure } from '@chakra-ui/react';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
@@ -430,8 +430,7 @@ export const SecretInputForm = ({
     }
   };
 
-  const isCardExpanded = (type: SystemToolSecretInputTypeEnum) =>
-    configType === type && isExpanded;
+  const isCardExpanded = (type: SystemToolSecretInputTypeEnum) => configType === type && isExpanded;
 
   const expandCard = (type: SystemToolSecretInputTypeEnum) => {
     if (configType !== type) {

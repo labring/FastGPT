@@ -2,7 +2,7 @@ import type { PluginToolSecretRepository } from '@fastgpt/dal/db/repos/pluginToo
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';

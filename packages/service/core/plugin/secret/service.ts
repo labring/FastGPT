@@ -11,7 +11,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';

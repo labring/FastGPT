@@ -637,7 +637,8 @@ export const getAgentRuntimeTools = async ({
 
         // 缺少必填运行配置或配置无效时，不把该工具注册给模型，避免模型调用后才失败。
         const configStatus = getToolConfigStatus({
-          tool: toolNode
+          tool: toolNode,
+          allowOptionalUnconfiguredSecret: true
         });
         if (configStatus.status === 'waitingForConfig') {
           getLogger(LogCategories.MODULE.AI.AGENT).warn(`[Agent] tool config incomplete`, {

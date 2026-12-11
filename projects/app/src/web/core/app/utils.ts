@@ -1,6 +1,6 @@
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';

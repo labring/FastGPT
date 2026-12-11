@@ -588,6 +588,22 @@ describe('isToolInputValueConfigured', () => {
     ).toBe(expected);
   });
 
+  it('keeps optional-only unconfigured secret as waitingForConfig on cards while allowing runtime registration', () => {
+    const optionalTool = createMockToolTemplate([
+      {
+        key: NodeInputKeyEnum.systemInputConfig,
+        label: 'Secret',
+        renderTypeList: [FlowNodeInputTypeEnum.hidden],
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }],
+        value: { type: 'manual', value: {} }
+      }
+    ]);
+    expect(getAgentToolRuntimeStatus(optionalTool)).toBe('waitingForConfig');
+    expect(getAgentToolRuntimeStatus(optionalTool, { allowOptionalUnconfiguredSecret: true })).toBe(
+      'configured'
+    );
+  });
+
   it('checks the selected mode when password inputs also support references', () => {
     const input = createMockInput({
       renderTypeList: [FlowNodeInputTypeEnum.password, FlowNodeInputTypeEnum.reference],

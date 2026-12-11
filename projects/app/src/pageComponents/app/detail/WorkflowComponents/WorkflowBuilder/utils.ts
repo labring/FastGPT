@@ -5,7 +5,7 @@ import type {
 } from '@fastgpt/global/core/workflow/type/node';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { getClientToolPreviewNode } from '@/web/core/app/api/tool';
 

@@ -7,7 +7,7 @@ import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/sys
 import {
   createUnconfiguredSystemToolInputConfig,
   isUnconfiguredSystemToolInputConfig
-} from '@fastgpt/global/core/app/tool/systemTool/utils';
+} from '@fastgpt/global/core/app/tool/systemTool/secret';
 import {
   encryptSecretValue,
   resolveSecretValue,

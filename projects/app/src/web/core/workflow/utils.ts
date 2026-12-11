@@ -1,7 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { stripAgentPromptRefs } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import { getWorkflowSecretInputKind } from '@fastgpt/global/common/workflow/input';
 import {
