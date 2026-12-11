@@ -4,7 +4,10 @@ import type {
   SystemMigrationProgressInput,
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ZodType } from 'zod';
+import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
+import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -92,7 +95,78 @@ export type SystemMigration = {
  * 未来生产升级任务的唯一有序注册表。
  * 已发布任务只能从尾部追加，禁止修改 ID、顺序、调度模式、依赖或既有函数语义。
  */
-export const systemMigrations = [] as const satisfies readonly SystemMigration[];
+export const systemMigrations = [
+  {
+    id: '20261208_cleanup_invalid_models_and_init_issues',
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    blockStartup: false,
+    independent: true,
+    nameKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.name'
+    ),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.result'
+    ),
+    progressSteps: [
+      {
+        key: 'preflight',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.preflight'
+        )
+      },
+      {
+        key: 'appVersions',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appVersions'
+        )
+      },
+      {
+        key: 'datasets',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.datasets'
+        )
+      },
+      {
+        key: 'appIssues',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appIssues'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.validation'
+        )
+      }
+    ],
+    run: cleanupInvalidModelsAndInitIssues
+  },
+  {
+    id: '20261209_cleanup_mongo_indexes',
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    // 模型软删除保留原名，必须在业务开始写入前完成旧唯一索引切换。
+    blockStartup: true,
+    nameKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.description'),
+    resultKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.result'),
+    progressSteps: [
+      {
+        key: 'cleanup',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.cleanup')
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.validation')
+      }
+    ],
+    run: cleanupLegacyModelIndexes
+  }
+] as const satisfies readonly SystemMigration[];
 
 /** 在 runner 启动前验证静态注册表，尽早暴露重复或不稳定的任务 ID。 */
 export const validateSystemMigrationRegistry = (migrations: readonly SystemMigration[]): void => {

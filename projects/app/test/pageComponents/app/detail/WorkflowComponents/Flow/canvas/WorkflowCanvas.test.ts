@@ -7,12 +7,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WorkflowCanvas, {
   CanvasOverlays
 } from '@/pageComponents/app/detail/WorkflowComponents/Flow/canvas/WorkflowCanvas';
+import WorkflowIssuesButton from '@/pageComponents/app/detail/WorkflowComponents/Flow/panels/WorkflowIssuesButton';
 import type { CanvasNode } from '@/web/core/workflow/editor/canvas/canvasTypes';
 
 const panel = createContext<'nodeTemplates' | undefined>(undefined);
 const canvasState = vi.hoisted(() => ({
   runtime: {},
   nodes: [] as CanvasNode[],
+  activePanel: '',
   fitNodes: vi.fn(),
   focusNodes: vi.fn()
 }));
@@ -24,7 +26,8 @@ vi.mock('@xyflow/react', async (importOriginal) => ({
   ReactFlow: () => null
 }));
 vi.mock('@/web/core/workflow/editor/session/workflowSession', () => ({
-  useWorkflowRuntime: () => canvasState.runtime
+  useWorkflowRuntime: () => canvasState.runtime,
+  useWorkflowIssueFocusAction: vi.fn()
 }));
 vi.mock('@/pageComponents/app/detail/WorkflowComponents/Flow/canvas/workflowCanvasContext', () => ({
   useWorkflowCanvasRendererValue: (selector: (value: unknown) => unknown) =>
@@ -51,7 +54,13 @@ vi.mock(
   })
 );
 vi.mock('@/pageComponents/app/detail/WorkflowComponents/Flow/panels/workflowPanelState', () => ({
-  useWorkflowModalValue: () => vi.fn()
+  useWorkflowModalValue: (selector: (value: unknown) => unknown) =>
+    selector({
+      activePanel: canvasState.activePanel,
+      openPanel: vi.fn(),
+      closePanel: vi.fn(),
+      setDebugLeftBoundary: vi.fn()
+    })
 }));
 vi.mock('@/pageComponents/app/detail/WorkflowComponents/Flow/NodeTemplatesModal', () => ({
   default: () => null,
@@ -83,6 +92,8 @@ const render = (child: ReactNode) =>
 beforeEach(() => {
   vi.clearAllMocks();
   canvasState.nodes = [];
+  canvasState.runtime = {};
+  canvasState.activePanel = '';
   dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
   dom.window.matchMedia = vi.fn((query: string) => ({
     media: query,
@@ -121,6 +132,47 @@ it('makes the canvas toolbar inert while a side panel is open', async () => {
 
   await renderToolbar();
   expect(toolbar?.hasAttribute('inert')).toBe(false);
+});
+
+it('hides the issues button when the last issue clears while keeping the open panel', async () => {
+  let hasIssues = false;
+  let workflow = { nodes: [] };
+  const listeners = new Set<(change: { kind: 'semantic' }) => void>();
+  canvasState.runtime = {
+    isDisposed: () => false,
+    getWorkflow: () => workflow,
+    getWorkflowIssues: () => ({
+      issues: [],
+      chatConfigIssues: hasIssues ? [{ code: 'model_unavailable_short', level: 'error' }] : []
+    }),
+    subscribe: (onChange: (change: { kind: 'semantic' }) => void) => {
+      listeners.add(onChange);
+      return () => listeners.delete(onChange);
+    },
+    subscribeIssues: () => () => undefined
+  };
+  const setHasIssues = (value: boolean) => {
+    hasIssues = value;
+    workflow = { nodes: [] };
+    listeners.forEach((listener) => listener({ kind: 'semantic' }));
+  };
+  const trigger = () => container.querySelector('button[aria-expanded]');
+  const panel = () => container.querySelector('section[aria-label="workflow:issues.title"]');
+
+  await render(createElement(WorkflowIssuesButton));
+  expect(trigger()).toBeNull();
+  await act(() => setHasIssues(true));
+  expect(trigger()?.getAttribute('aria-expanded')).toBe('false');
+
+  canvasState.activePanel = 'issues';
+  await render(createElement(WorkflowIssuesButton));
+  const openedPanel = panel();
+  expect(openedPanel?.textContent).toContain('workflow:issues.model');
+
+  await act(() => setHasIssues(false));
+  expect(trigger()).toBeNull();
+  expect(panel()).toBe(openedPanel);
+  expect(openedPanel?.textContent).toContain('workflow:issues.empty');
 });
 
 const node = (id: string, selected: boolean): CanvasNode => ({

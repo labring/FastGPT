@@ -1,10 +1,10 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelPricingSchema, ModelScopeWriteSchema } from '@fastgpt/global/core/ai/model/schema';
-import { nullishToDefault } from '../../parse';
+import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
 /** 模型作用域查询/写过滤契约：团队作用域强制携带合法 `teamId`，成员级操作额外携带 `tmbId`。 */
@@ -84,7 +84,9 @@ export type AIModelDefaultCheckDTO = z.infer<typeof AIModelDefaultCheckReadSchem
 export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   model: true,
-  type: true
+  type: true,
+  isActive: true,
+  isUpcomingDeprecation: true
 });
 export type AIModelIdentityDTO = z.infer<typeof AIModelIdentityReadSchema>;
 
@@ -99,9 +101,34 @@ export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
 
 /** 状态启停审计专用窄读视图（仅投影 `_id/name/model/provider/isActive`，保留窄投影空值归约契约）。 */
 export const AIModelStatusSummaryReadSchema = AIModelSummaryReadSchema.extend({
-  isActive: optionalNullToUndefined(z.boolean())
+  isActive: optionalNullToUndefined(z.boolean()),
+  isUpcomingDeprecation: optionalNullToUndefined(z.boolean())
 });
 export type AIModelStatusSummaryDTO = z.infer<typeof AIModelStatusSummaryReadSchema>;
+
+/** 扫描只读取模型状态、归属和类型，包含软删除以识别原模型类型。 */
+export const AIModelIssueScanReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  type: true,
+  teamId: true,
+  isActive: true,
+  isUpcomingDeprecation: true
+}).extend({
+  scope: optionalFallbackEnum(ModelScopeEnum),
+  deleteTime: PersistedDateSchema.nullish()
+});
+export type AIModelIssueScanDTO = z.infer<typeof AIModelIssueScanReadSchema>;
+
+export const DeletedAIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  type: true,
+  name: true,
+  provider: true
+}).extend({
+  scope: strictEnum(ModelScopeEnum, { reason: '只允许返回查询已锁定的系统或团队归属' }),
+  deleteTime: PersistedDateSchema
+});
+export type DeletedAIModelSummaryDTO = z.infer<typeof DeletedAIModelSummaryReadSchema>;
 
 /** 管理端排序窄读视图（仅投影 `_id/sortOrder`，保留窄投影空值归约契约）。 */
 export const AIModelSortOrderReadSchema = z.object({
@@ -199,6 +226,14 @@ export type BulkSyncSystemAIModelOperation = z.input<typeof BulkSyncSystemAIMode
 export type AIModelListSortBy = 'none' | 'idDesc';
 
 export type AIModelRepository = {
+  listIssueScanModels: (modelIds: readonly string[]) => Promise<AIModelIssueScanDTO[]>;
+
+  listDeletedSummaries: (params: {
+    teamId: string;
+    modelIds?: readonly string[];
+    tx?: DbSession;
+  }) => Promise<DeletedAIModelSummaryDTO[]>;
+
   /** 权威读取目标作用域全部完整模型文档（Fail-Fast，供目录快照加载与 JSON 导出使用）。 */
   listByScope: (params: {
     scope: AIModelScopeFilter;
@@ -319,6 +354,6 @@ export type AIModelRepository = {
     tx?: DbSession;
   }) => Promise<void>;
 
-  /** 按模型 ID 列表分片批量删除模型文档，返回实际删除条数。 */
-  deleteByIds: (params: { modelIds: readonly string[]; tx?: DbSession }) => Promise<number>;
+  /** 按模型 ID 列表软删除当前模型文档，返回实际软删除条数。 */
+  softDeleteByIds: (params: { modelIds: readonly string[]; tx?: DbSession }) => Promise<number>;
 };

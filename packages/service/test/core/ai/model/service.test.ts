@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
@@ -134,7 +135,7 @@ describe('model lifecycle', () => {
     });
 
     const orderedModels = await findAIModelDocs(
-      { scope: ModelScopeEnum.system },
+      { scope: ModelScopeEnum.system, deleteTime: null },
       { sort: { sortOrder: 1 } }
     );
     expect(orderedModels.map(({ model }) => model)).toEqual(['original', 'second']);
@@ -226,7 +227,7 @@ describe('model lifecycle', () => {
     });
 
     const runtimeOrderedModels = await findAIModelDocs(
-      { scope: ModelScopeEnum.system },
+      { scope: ModelScopeEnum.system, deleteTime: null },
       { sort: { _id: -1 } }
     );
     const afterJsonImport = sortModelOrderItems(runtimeOrderedModels);
@@ -319,7 +320,7 @@ describe('model lifecycle', () => {
     await importSystemModels({
       config: [{ ...draft, modelId: retained.modelId, model: 'imported-name' }]
     });
-    expect(await countAIModelDocs({})).toBe(1);
+    expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
     expect((await findAIModelDocById(retained.modelId))?.model).toBe('imported-name');
     expect(await countResourcePermissionDocs({ resourceId: removed.modelId })).toBe(0);
     expect(proxy.rename).toHaveBeenCalledWith(
@@ -585,6 +586,15 @@ describe('model lifecycle', () => {
       });
     }
     await deleteModels({ ...owner, modelIds: [removed.modelId] });
+    expect(await findAIModelDocById(removed.modelId)).toMatchObject({
+      model: 'original',
+      name: 'Original',
+      type: ModelTypeEnum.llm,
+      scope: ModelScopeEnum.system,
+      deleteTime: expect.any(Date),
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
     expect(await countResourcePermissionDocs({ resourceId: removed.modelId })).toBe(0);
     expect(
       await connectionMongo.connection
@@ -604,13 +614,31 @@ describe('model lifecycle', () => {
         .map((model) => model.modelId)
     ).toEqual([retained.modelId]);
     expect(getCachedSystemModelHandle()?.revision).toBe(3);
+    const recreated = await createModel({ ...owner, modelData: draft });
+    expect(recreated.modelId).not.toBe(removed.modelId);
+    expect(
+      await findDeletedModelSummaries({
+        teamId: String(new Types.ObjectId()),
+        modelIds: [removed.modelId, recreated.modelId, 'legacy-model-id']
+      })
+    ).toEqual([
+      {
+        _id: removed.modelId,
+        name: 'Original',
+        provider: draft.provider,
+        type: ModelTypeEnum.llm,
+        scope: ModelScopeEnum.system,
+        deleteTime: expect.any(Date)
+      }
+    ]);
   });
 
   it('keeps a committed deletion successful when channel cleanup fails', async () => {
     const model = await createModel({ ...owner, modelData: draft });
     proxy.remove.mockRejectedValueOnce(new Error('proxy unavailable'));
     expect(await deleteModels({ ...owner, modelIds: [model.modelId] })).toEqual(['original']);
-    expect(await countAIModelDocs({})).toBe(0);
+    expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
+    expect(await findAIModelDocById(model.modelId)).toMatchObject({ deleteTime: expect.any(Date) });
   });
 });
 
@@ -635,6 +663,17 @@ describe('team model writes', () => {
   });
 
   describe('team model mutations', () => {
+    it('retains deleted team metadata within the owning team', async () => {
+      const { modelId } = await createModel({ ...owner, modelData: draft });
+      await deleteModels({ ...owner, modelIds: [modelId] });
+      await expect(findDeletedModelSummaries({ modelIds: [modelId], teamId })).resolves.toEqual([
+        expect.objectContaining({ _id: modelId, scope: ModelScopeEnum.team })
+      ]);
+      await expect(
+        findDeletedModelSummaries({ modelIds: [modelId], teamId: String(new Types.ObjectId()) })
+      ).resolves.toEqual([]);
+    });
+
     it('binds trusted ownership and increments only the team catalog revision', async () => {
       const result = await createModel({
         ...owner,
@@ -668,7 +707,7 @@ describe('team model writes', () => {
       } finally {
         templateSpy.mockRestore();
       }
-      expect(await countAIModelDocs({})).toBe(0);
+      expect(await countAIModelDocs()).toBe(0);
 
       const created = await createModel({
         ...owner,
@@ -857,7 +896,7 @@ describe('team model writes', () => {
       await expect(
         deleteModels({ ...owner, teamId: new Types.ObjectId().toString(), modelIds: [a.modelId] })
       ).rejects.toThrow('modelUnExist');
-      expect(await countAIModelDocs({})).toBe(1);
+      expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
     });
   });
 });

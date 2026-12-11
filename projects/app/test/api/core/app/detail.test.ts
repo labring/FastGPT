@@ -27,7 +27,7 @@ import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
 
 describe('get app detail api', () => {
-  it('returns draft workflow as nodes', async () => {
+  it('returns the draft by default and the current release when requested', async () => {
     const [owner] = (await getFakeUsers(1)).members;
     const appId = await onCreateApp({
       name: 'detail nodes app',
@@ -53,6 +53,24 @@ describe('get app detail api', () => {
       edges: [],
       chatConfig: { welcomeText: 'hello' }
     });
+    const draft = await Call<PublishAppBodyType>(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        autoSave: true,
+        nodes: [
+          {
+            nodeId: 'draft-start',
+            flowNodeType: FlowNodeTypeEnum.workflowStart,
+            name: 'Draft',
+            inputs: [],
+            outputs: []
+          }
+        ],
+        chatConfig: { welcomeText: 'draft' }
+      }
+    });
+    expect(draft.code).toBe(200);
 
     const res = await Call<Record<string, never>, GetAppDetailQueryType, GetAppDetailResponseType>(
       handler,
@@ -64,8 +82,17 @@ describe('get app detail api', () => {
     );
 
     expect(res.code).toBe(200);
-    expect(res.data.nodes.map((node) => node.nodeId)).toEqual(['start-1']);
+    expect(res.data.nodes.map((node) => node.nodeId)).toEqual(['draft-start']);
     expect(res.data).not.toHaveProperty('modules');
+
+    const published = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(handler, { auth: owner, query: { appId, version: 'published' } });
+    expect(published.code).toBe(200);
+    expect(published.data.nodes.map(({ nodeId }) => nodeId)).toEqual(['start-1']);
+    expect(published.data.chatConfig.welcomeText).toBe('hello');
   });
 
   it.each([
@@ -170,56 +197,60 @@ describe('get app detail api', () => {
     }
   );
 
-  it('does not expose workflow configuration to a read-only collaborator', async () => {
-    const owner = await getUser(`detail-owner-${getNanoid(6)}`);
-    const reader = await getUser(`detail-reader-${getNanoid(6)}`, owner.teamId);
-    const appId = await onCreateApp({
-      name: 'private workflow config',
-      intro: '',
-      type: AppTypeEnum.workflow,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      nodes: [
-        {
-          nodeId: 'start-1',
-          flowNodeType: 'workflowStart',
-          name: 'Start',
-          inputs: [],
-          outputs: []
+  it.each([undefined, 'published'] as const)(
+    'does not expose %s workflow configuration to a read-only collaborator',
+    async (version) => {
+      const owner = await getUser(`detail-owner-${getNanoid(6)}`);
+      const reader = await getUser(`detail-reader-${getNanoid(6)}`, owner.teamId);
+      const appId = await onCreateApp({
+        name: 'private workflow config',
+        intro: '',
+        type: AppTypeEnum.workflow,
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        nodes: [
+          {
+            nodeId: 'start-1',
+            flowNodeType: 'workflowStart',
+            name: 'Start',
+            inputs: [],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: {
+          instruction: 'private instruction',
+          scheduledTriggerConfig: {
+            cronString: '0 9 * * *',
+            timezone: 'Asia/Shanghai',
+            defaultPrompt: 'private prompt'
+          }
         }
-      ],
-      edges: [],
-      chatConfig: {
-        instruction: 'private instruction',
-        scheduledTriggerConfig: {
-          cronString: '0 9 * * *',
-          timezone: 'Asia/Shanghai',
-          defaultPrompt: 'private prompt'
-        }
-      }
-    });
-    await insertResourcePermissionDoc({
-      resourceType: PerResourceTypeEnum.app,
-      teamId: owner.teamId,
-      resourceId: appId,
-      tmbId: reader.tmbId,
-      permission: ReadPermissionVal
-    });
+      });
+      await insertResourcePermissionDoc({
+        resourceType: PerResourceTypeEnum.app,
+        teamId: owner.teamId,
+        resourceId: appId,
+        tmbId: reader.tmbId,
+        permission: ReadPermissionVal
+      });
 
-    const res = await Call<Record<string, never>, GetAppDetailQueryType, GetAppDetailResponseType>(
-      handler,
-      {
+      const res = await Call<
+        Record<string, never>,
+        GetAppDetailQueryType,
+        GetAppDetailResponseType
+      >(handler, {
         auth: reader,
         headers: {},
-        query: { appId }
-      }
-    );
+        query: { appId, version }
+      });
 
-    expect(res.code).toBe(200);
-    expect(res.data.nodes).toEqual([]);
-    expect(res.data.edges).toEqual([]);
-    expect(res.data.chatConfig).toEqual({});
-  });
+      expect(res.code).toBe(200);
+      expect(res.data.nodes).toEqual([]);
+      expect(res.data.edges).toEqual([]);
+      expect(res.data.chatConfig).toEqual({});
+    }
+  );
 
   it('falls back unrecognized node and Agent tool metadataLocale to en across detail and auto-save', async () => {
     const owner = await getUser(`detail-locale-${getNanoid(6)}`);

@@ -170,7 +170,9 @@ describe('registerNodeInstrumentation', () => {
     const registration = registerNodeInstrumentation();
     try {
       await registration;
-      expect(global.systemMigrationRunner!.hasBlockingMigrations).toBe(false);
+      await expect(
+        getMigrationStateCollection().findOne({ _id: '20261209_cleanup_mongo_indexes' })
+      ).resolves.toMatchObject({ status: SystemMigrationStatusEnum.succeeded });
       expect(mocks.loadModels).toHaveBeenCalledTimes(1);
       expect(mocks.reloadModels).toHaveBeenCalledTimes(1);
       expect(mocks.loadModels.mock.invocationCallOrder[0]).toBeLessThan(

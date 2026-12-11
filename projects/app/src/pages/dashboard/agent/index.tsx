@@ -34,6 +34,7 @@ import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import TemplateCreatePanel from '@/pageComponents/dashboard/agent/TemplateCreatePanel';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import AppListFilters from '@/pageComponents/dashboard/agent/filters/AppListFilters';
+import ModelIssuesBanner from '@/pageComponents/model/ModelIssuesBanner';
 
 const EditFolderModal = dynamic(
   () => import('@fastgpt/web/components/common/MyModal/EditFolderModal')
@@ -235,6 +236,7 @@ const MyApps = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
             </Flex>
           )}
 
+          <ModelIssuesBanner category={'agent'} onReplaced={loadMyApps} />
           <MyBox flex={'1 0 0'} minH={0}>
             <List />
           </MyBox>

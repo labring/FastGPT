@@ -4,6 +4,11 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { BoolSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
+  DatasetModelIssueSchema,
+  DatasetModelSlotWriteSchema,
+  ModelIssueStatusWriteSchema
+} from '@fastgpt/global/core/ai/model/issue';
+import {
   APIFileServerSchema,
   ApiDatasetServerPatchSchema,
   DingtalkServerSchema,
@@ -203,6 +208,28 @@ export const DatasetReadSchema = z.object({
   dingtalkServer: tolerantLegacyObjectField(DingtalkServerSchema)
 });
 export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
+
+const DatasetModelIssueWriteSchema = DatasetModelIssueSchema.extend({
+  status: ModelIssueStatusWriteSchema,
+  slot: DatasetModelSlotWriteSchema
+});
+export type DatasetModelIssueWriteInput = z.input<typeof DatasetModelIssueWriteSchema>;
+export const DatasetModelIssueListWriteSchema = DatasetModelIssueWriteSchema.array();
+
+export const DatasetModelIssueCandidateReadSchema = DatasetReadSchema.pick({
+  _id: true,
+  tmbId: true,
+  name: true,
+  avatar: true,
+  type: true,
+  parentId: true,
+  inheritPermission: true,
+  apiDatasetServer: true,
+  updateTime: true
+}).extend({
+  modelIssues: optionalNullToUndefined(DatasetModelIssueSchema.array())
+});
+export type DatasetModelIssueCandidateDTO = z.infer<typeof DatasetModelIssueCandidateReadSchema>;
 
 /** 写权限同步加锁后返回的知识库配置窄 Read Schema。 */
 export const DatasetPermissionLockReadSchema = DatasetReadSchema.pick({
@@ -441,6 +468,9 @@ export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSch
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   _id: true,
   type: true,
+  agentModelId: true,
+  vlmModelId: true,
+  vectorModelId: true,
   collectionPermissionEnabled: true,
   apiDatasetServer: true
 });
@@ -488,6 +518,8 @@ export const DatasetEmbeddingSwitchReadSchema = DatasetReadSchema.pick({
   _id: true,
   name: true,
   avatar: true,
+  type: true,
+  agentModelId: true,
   vectorModelId: true,
   vectorModel: true,
   vlmModelId: true,
@@ -559,6 +591,11 @@ export type DatasetModelReplacementRowDTO = DatasetModelReferenceSlotRowDTO & {
   type?: DatasetTypeEnum;
 };
 
+export type DatasetModelIssueScanRowDTO = DatasetModelReferenceSlotRowDTO & {
+  teamId: string;
+  modelIssues?: z.infer<typeof DatasetModelIssueSchema>[];
+};
+
 /** 知识库列表权限范围条件（DB 无关）。 */
 export type DatasetAccessScope =
   | { kind: 'all' }
@@ -602,6 +639,7 @@ export const CreateDatasetWriteSchema = z.object({
   vectorModelId: z.string().optional(),
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
+  modelIssues: DatasetModelIssueListWriteSchema.optional(),
   vectorModel: z.string().optional(),
   agentModel: z.string().optional(),
   vlmModel: z.string().optional(),
@@ -633,6 +671,7 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
   clearVlmModel: z.boolean().optional(),
+  modelIssues: DatasetModelIssueListWriteSchema.optional(),
   websiteConfig: DatasetWebsiteConfigWriteSchema.optional(),
   chunkSettings: ChunkSettingsSchema.optional(),
   externalReadUrl: z.string().optional(),
@@ -953,17 +992,18 @@ export type DatasetRepository = {
       excludeFolder?: boolean;
       vectorModelId: string;
       disableImageIndex?: boolean;
+      modelIssues?: DatasetModelIssueWriteInput[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 流式读取活跃非目录知识库的模型引用槽位，支持按模型 ID 大小写不敏感收敛候选集。 */
   iterateModelReferences: (
-    params: { teamId: string; modelIds?: readonly string[] } & DbReadOptions
+    params: { teamId: string; modelIds?: readonly string[]; sortById?: boolean } & DbReadOptions
   ) => AsyncGenerator<DatasetModelReferenceSlotRowDTO>;
 
   /** 流式读取模型批量替换所需的活跃非目录知识库槽位与审计元信息。 */
   iterateModelReplacementRows: (
-    params: { teamId: string } & DbReadOptions
+    params: { teamId: string; modelIds?: readonly string[] } & DbReadOptions
   ) => AsyncGenerator<DatasetModelReplacementRowDTO>;
 
   /** 按团队与主键重新读取单条知识库的模型替换槽位与审计元信息（供写冲突重试）。 */
@@ -979,10 +1019,29 @@ export type DatasetRepository = {
       expected: {
         agentModelId: DatasetModelSlotExpectedState;
         vlmModelId: DatasetModelSlotExpectedState;
+        vectorModelId?: DatasetModelSlotExpectedState;
       };
       next: { agentModelId?: string; vlmModelId?: string };
+      modelIssues?: DatasetModelIssueWriteInput[];
     } & DbWriteOptions
   ) => Promise<boolean>;
+
+  listModelIssueCandidates: (
+    params: { teamId: string } & DbReadOptions
+  ) => Promise<DatasetModelIssueCandidateDTO[]>;
+  findModelIssueScanPage: (params: {
+    teamId?: string;
+    afterDatasetId?: string;
+    modelIds: readonly string[];
+    existingOnly: boolean;
+    limit: number;
+  }) => Promise<DatasetModelIssueScanRowDTO[]>;
+  updateModelIssuesIfCurrent: (params: {
+    expected: DatasetModelIssueScanRowDTO;
+    handledModelIds: readonly string[];
+    issues: DatasetModelIssueWriteInput[];
+    existingOnly: boolean;
+  }) => Promise<void>;
 
   /** 读取单个活跃知识库的向量局部索引生命周期元数据。 */
   findActiveVectorData: (

@@ -9,7 +9,6 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { collectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import {
   CollectionTrainingStatusEnum,
   TrainingModeEnum
@@ -30,6 +29,7 @@ import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -100,11 +100,7 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', async () => {
-  if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-  await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  vi.mocked(bullMQ.getQueue).mockRestore();
-  vi.mocked(bullMQ.getWorker).mockRestore();
+  const redis = await openTrainingQueue(redisUrl);
   mockGetVectors.mockClear();
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   serviceEnv.DATASET_SYNONYM_ENABLED = true;
@@ -207,6 +203,6 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
     ).toBe(1);
   } finally {
     serviceEnv.DATASET_SYNONYM_ENABLED = previousSynonymEnabled;
-    await closeRedisRuntime();
+    await redis.close();
   }
 });

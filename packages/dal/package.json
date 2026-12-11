@@ -38,6 +38,7 @@
     "./db/mongo/collection": "./db/mongo/collection.ts",
     "./db/mongo/errors": "./db/mongo/errors.ts",
     "./db/mongo/indexSync": "./db/mongo/indexSync.ts",
+    "./db/mongo/modelIssueUpdate": "./db/mongo/modelIssueUpdate.ts",
     "./db/mongo/query": "./db/mongo/query.ts",
     "./db/mongo/runtime": "./db/mongo/runtime.ts",
     "./db/mongo/session": "./db/mongo/session.ts",

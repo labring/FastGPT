@@ -14,8 +14,9 @@ export const incrementModelCatalogRevision = async ({
   scope: ModelCatalogScope;
   tx: DbSession;
 }) => {
-  await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope, tx });
+  const revision = await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope, tx });
   tx.afterCommit(() => refreshModelCatalogVersion(scope));
+  return revision;
 };
 
 /**
@@ -24,12 +25,12 @@ export const incrementModelCatalogRevision = async ({
  */
 export const runModelTransaction = <T>(
   context: ModelCatalogScope,
-  write: (tx: DbSession) => Promise<T>
+  write: (tx: DbSession, revision: number) => Promise<T>
 ) =>
   runInTransaction(
     async (tx) => {
-      await incrementModelCatalogRevision({ scope: context, tx });
-      return write(tx);
+      const revision = await incrementModelCatalogRevision({ scope: context, tx });
+      return write(tx, revision);
     },
     {
       repos: [AIModelCatalogRepoToken, AIModelRepoToken],

@@ -8,6 +8,8 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import type { DatasetModelIssue } from '@fastgpt/global/core/ai/model/issue';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
@@ -16,7 +18,10 @@ import {
   getLLMMaxChunkSize,
   isDatasetTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/training/utils';
-import type { DatasetTrainingAppendResultType } from '@fastgpt/global/core/dataset/type';
+import type {
+  DatasetSchemaType,
+  DatasetTrainingAppendResultType
+} from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
@@ -554,7 +559,8 @@ export const switchDatasetEmbeddingModel = async ({
   datasetId,
   vectorModelId,
   supportsImageEmbedding,
-  expectedModelId
+  expectedModelId,
+  computeModelIssues
 }: {
   teamId: string;
   tmbId: string;
@@ -562,6 +568,9 @@ export const switchDatasetEmbeddingModel = async ({
   vectorModelId: string;
   supportsImageEmbedding: boolean;
   expectedModelId?: string;
+  computeModelIssues: (
+    dataset: Pick<DatasetSchemaType, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
+  ) => DatasetModelIssue[];
 }) => {
   return runInTransaction(
     async (tx) => {
@@ -596,6 +605,14 @@ export const switchDatasetEmbeddingModel = async ({
         excludeFolder: isBatchReplacement,
         vectorModelId,
         disableImageIndex: !imageIndex,
+        modelIssues:
+          dataset.type === DatasetTypeEnum.folder
+            ? []
+            : computeModelIssues({
+                agentModelId: dataset.agentModelId,
+                vlmModelId: dataset.vlmModelId,
+                vectorModelId
+              }),
         tx
       });
       if (!imageIndex) {

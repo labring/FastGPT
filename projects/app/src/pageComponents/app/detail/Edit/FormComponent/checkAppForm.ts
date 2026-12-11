@@ -1,5 +1,6 @@
 import { checkStoreWorkflowBeforeRunOrPublish } from '@/web/core/workflow/service';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
 import type { TFunction } from 'next-i18next';
 import {
   getToolErrorMessage,
@@ -68,7 +69,7 @@ export const checkAppFormResourceIssues = ({
  * 2. 转换为渲染用工作流节点并调用全图校验（模型可用性、节点输入完整性等）；
  * 3. 统一提取最先命中的具体错误文案，在前端提前阻断无效发布请求。
  *
- * @returns 若校验失败返回具体的错误文案；全部校验通过返回 undefined。
+ * @returns 具体的阻断文案，或检查通过后的模型告警状态。
  */
 export const checkAppFormBeforePublish = async ({
   appId,
@@ -84,7 +85,7 @@ export const checkAppFormBeforePublish = async ({
   enableSandbox?: boolean;
   t: TFunction;
   appId?: string;
-}): Promise<string | undefined> => {
+}): Promise<{ error: string } | { hasUpcomingModelDeprecation: boolean }> => {
   // 1. 沙箱环境检查
   const sandboxError = checkAppFormSandboxIssues({
     appForm,
@@ -92,11 +93,11 @@ export const checkAppFormBeforePublish = async ({
     enableSandbox,
     t
   });
-  if (sandboxError) return sandboxError;
+  if (sandboxError) return { error: sandboxError };
 
   // 2. 表单级资源状态与权限检查（工具、技能、知识库）
   const resourceError = checkAppFormResourceIssues({ appForm, t });
-  if (resourceError) return resourceError;
+  if (resourceError) return { error: resourceError };
 
   // 3. 工作流图级校验（模型可用性、节点输入完整性等）
   const workflow = form2WorkflowFn(appForm, t);
@@ -112,12 +113,14 @@ export const checkAppFormBeforePublish = async ({
   });
 
   if (checkResults.hasError) {
-    return (
-      checkResults.firstErrorIssue?.message ||
-      t('app:app.error.publish_unExist_app') ||
-      t('common:core.workflow.Check Failed')
-    );
+    return {
+      error:
+        checkResults.firstErrorIssue?.message ||
+        t('app:app.error.publish_unExist_app') ||
+        t('common:core.workflow.Check Failed')
+    };
   }
+  if (hasDebugToolInNodes(workflow.nodes)) return { error: t('app:publish_remove_debug_tool_tip') };
 
-  return undefined;
+  return { hasUpcomingModelDeprecation: checkResults.hasUpcomingModelDeprecation };
 };

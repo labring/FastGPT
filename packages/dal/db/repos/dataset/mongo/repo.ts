@@ -7,8 +7,10 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetModelIssueSchema } from '@fastgpt/global/core/ai/model/issue';
+import { datasetModelSlots, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildModelIssueUpdatePipeline, modelIssuesUpdate } from '../../../mongo/modelIssueUpdate';
 import {
   buildEqOrInFilter,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
@@ -37,6 +39,8 @@ import {
   DatasetIndexModelRefReadSchema,
   DatasetLegacySystemRootMetaReadSchema,
   DatasetListItemReadSchema,
+  DatasetModelIssueCandidateReadSchema,
+  DatasetModelIssueListWriteSchema,
   DatasetNameReadSchema,
   DatasetParentLinkReadSchema,
   DatasetPermissionLockReadSchema,
@@ -75,6 +79,8 @@ import {
   type DatasetListItemDTO,
   type DatasetListParentScope,
   type DatasetListSort,
+  type DatasetModelIssueCandidateDTO,
+  type DatasetModelIssueScanRowDTO,
   type DatasetModelReferenceSlotRowDTO,
   type DatasetModelReplacementRowDTO,
   type DatasetModelSlotExpectedState,
@@ -208,6 +214,9 @@ const TYPE_API_SERVER_PROJECTION = {
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
   _id: 1,
   type: 1,
+  agentModelId: 1,
+  vlmModelId: 1,
+  vectorModelId: 1,
   collectionPermissionEnabled: 1,
   apiDatasetServer: 1
 } as const;
@@ -236,6 +245,8 @@ const EMBEDDING_SWITCH_PROJECTION_WITH_LEGACY = {
   _id: 1,
   name: 1,
   avatar: 1,
+  type: 1,
+  agentModelId: 1,
   vectorModelId: 1,
   vectorModel: 1,
   vlmModelId: 1,
@@ -245,6 +256,8 @@ const EMBEDDING_SWITCH_PROJECTION_BATCH = {
   _id: 1,
   name: 1,
   avatar: 1,
+  type: 1,
+  agentModelId: 1,
   vectorModelId: 1,
   vlmModelId: 1
 } as const;
@@ -262,7 +275,13 @@ const MODEL_REPLACEMENT_PROJECTION = {
   type: 1
 } as const;
 
-const LEGACY_MODEL_ID_FIELDS = ['vectorModelId', 'agentModelId', 'vlmModelId'] as const;
+const buildDatasetModelReferenceFilter = (modelIds: readonly string[]) => {
+  const ids = [
+    ...modelIds,
+    ...modelIds.filter(isValidEntityId).map((id) => new Types.ObjectId(id))
+  ];
+  return { $or: Object.values(datasetModelSlots).map((field) => ({ [field]: { $in: ids } })) };
+};
 const MONGO_ENTITY_ID_KEYS = new Set(['_id', 'parentId', 'userId', 'teamId', 'tmbId']);
 const DATASET_TYPE_VALUES = new Set<string>(Object.values(DatasetTypeEnum));
 
@@ -321,7 +340,7 @@ const toMongoCasMatch = (state: DatasetModelSlotExpectedState): unknown => {
     case 'missing':
       return { $exists: false };
     case 'null':
-      return null;
+      return { $type: 'null' };
     case 'string':
       return state.value;
     case 'entityId':
@@ -1883,7 +1902,7 @@ export class MongoDatasetRepository
 
     const doc = await this.model
       .findOneAndUpdate(
-        { _id: datasetOid, teamId: teamOid },
+        { _id: datasetOid, teamId: teamOid, deleteTime: null },
         { $inc: { collectionPermissionVersion: 1 } },
         {
           ...txOpts,
@@ -2116,14 +2135,9 @@ export class MongoDatasetRepository
     excludeFolder = false,
     vectorModelId,
     disableImageIndex = false,
+    modelIssues,
     tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    excludeFolder?: boolean;
-    vectorModelId: string;
-    disableImageIndex?: boolean;
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<DatasetRepository['updateEmbeddingModel']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const datasetOid = this.tryOid(datasetId);
     const teamOid = this.tryOid(teamId);
@@ -2138,12 +2152,13 @@ export class MongoDatasetRepository
         deleteTime: null,
         ...(excludeFolder ? { type: { $ne: DatasetTypeEnum.folder } } : {})
       },
-      {
-        $set: {
+      modelIssuesUpdate(
+        {
           vectorModelId,
           ...(disableImageIndex ? { 'chunkSettings.imageIndex': false } : {})
-        }
-      },
+        },
+        DatasetModelIssueListWriteSchema.optional().parse(modelIssues)
+      ),
       txOpts
     );
     return (res.matchedCount ?? 0) > 0;
@@ -2152,11 +2167,13 @@ export class MongoDatasetRepository
   iterateModelReferences({
     teamId,
     modelIds,
+    sortById,
     tx,
     useReadReplica
   }: {
     teamId: string;
     modelIds?: readonly string[];
+    sortById?: boolean;
   } & DbReadOptions): AsyncGenerator<DatasetModelReferenceSlotRowDTO> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -2166,22 +2183,13 @@ export class MongoDatasetRepository
       if (teamOid === null) {
         return;
       }
-      const candidates = modelIds ?? [];
-      const ids: Array<string | Types.ObjectId> = [
-        ...candidates,
-        ...candidates.filter(isValidEntityId).map((id) => new Types.ObjectId(id))
-      ];
       // 原生游标保留 CAS 比较所需的原始 BSON 类型；en strength:2 排序规则兼容历史大写实体 ID 字符串。
       const cursor = collection.find<Record<string, unknown>>(
         {
           teamId: teamOid,
           deleteTime: null,
           type: { $ne: DatasetTypeEnum.folder },
-          ...(modelIds !== undefined
-            ? {
-                $or: LEGACY_MODEL_ID_FIELDS.map((field) => ({ [field]: { $in: ids } }))
-              }
-            : {})
+          ...(modelIds !== undefined ? buildDatasetModelReferenceFilter(modelIds) : {})
         },
         {
           projection: MODEL_REFERENCE_PROJECTION,
@@ -2189,6 +2197,7 @@ export class MongoDatasetRepository
           ...(readOpts.readPreference !== undefined
             ? { readPreference: readOpts.readPreference }
             : {}),
+          ...(sortById ? { sort: { _id: 1 } } : {}),
           ...(modelIds !== undefined ? { collation: { locale: 'en', strength: 2 } } : {})
         }
       );
@@ -2207,9 +2216,12 @@ export class MongoDatasetRepository
 
   iterateModelReplacementRows({
     teamId,
+    modelIds,
     tx,
     useReadReplica
-  }: { teamId: string } & DbReadOptions): AsyncGenerator<DatasetModelReplacementRowDTO> {
+  }: Parameters<
+    DatasetRepository['iterateModelReplacementRows']
+  >[0]): AsyncGenerator<DatasetModelReplacementRowDTO> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const collection = this.model.collection;
@@ -2222,14 +2234,16 @@ export class MongoDatasetRepository
         {
           teamId: teamOid,
           deleteTime: null,
-          type: { $ne: DatasetTypeEnum.folder }
+          type: { $ne: DatasetTypeEnum.folder },
+          ...(modelIds !== undefined ? buildDatasetModelReferenceFilter(modelIds) : {})
         },
         {
           projection: MODEL_REPLACEMENT_PROJECTION,
           ...(readOpts.session !== undefined ? { session: readOpts.session } : {}),
           ...(readOpts.readPreference !== undefined
             ? { readPreference: readOpts.readPreference }
-            : {})
+            : {}),
+          ...(modelIds !== undefined ? { collation: { locale: 'en', strength: 2 } } : {})
         }
       );
       try {
@@ -2287,16 +2301,9 @@ export class MongoDatasetRepository
     datasetId,
     expected,
     next,
+    modelIssues,
     tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    expected: {
-      agentModelId: DatasetModelSlotExpectedState;
-      vlmModelId: DatasetModelSlotExpectedState;
-    };
-    next: { agentModelId?: string; vlmModelId?: string };
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<DatasetRepository['updateLanguageModelReferences']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
@@ -2322,12 +2329,121 @@ export class MongoDatasetRepository
         deleteTime: null,
         type: { $ne: DatasetTypeEnum.folder },
         agentModelId: toMongoCasMatch(expected.agentModelId),
-        vlmModelId: toMongoCasMatch(expected.vlmModelId)
+        vlmModelId: toMongoCasMatch(expected.vlmModelId),
+        ...(expected.vectorModelId && { vectorModelId: toMongoCasMatch(expected.vectorModelId) })
       },
-      { $set: updateSet },
+      modelIssuesUpdate(updateSet, DatasetModelIssueListWriteSchema.optional().parse(modelIssues)),
       txOpts
     );
     return modifiedCount === 1;
+  }
+
+  async listModelIssueCandidates({
+    teamId,
+    tx,
+    useReadReplica
+  }: Parameters<DatasetRepository['listModelIssueCandidates']>[0]): Promise<
+    DatasetModelIssueCandidateDTO[]
+  > {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const docs = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          deleteTime: null,
+          type: { $ne: DatasetTypeEnum.folder },
+          'modelIssues.0': { $exists: true }
+        },
+        {
+          _id: 1,
+          tmbId: 1,
+          name: 1,
+          avatar: 1,
+          type: 1,
+          parentId: 1,
+          inheritPermission: 1,
+          updateTime: 1,
+          apiDatasetServer: 1,
+          modelIssues: 1
+        },
+        readOpts
+      )
+      .sort({ updateTime: -1, _id: -1 })
+      .lean();
+    return this.parseList(docs, DatasetModelIssueCandidateReadSchema);
+  }
+
+  async findModelIssueScanPage({
+    teamId,
+    afterDatasetId,
+    modelIds,
+    existingOnly,
+    limit
+  }: Parameters<DatasetRepository['findModelIssueScanPage']>[0]): Promise<
+    DatasetModelIssueScanRowDTO[]
+  > {
+    const readOpts = this.readOpts({});
+    const rows = await this.model.collection
+      .find<Record<string, unknown>>(
+        {
+          // 在分页前排除无法按原始 BSON 归属写回的记录，避免解析后页长缩短导致漏扫。
+          _id: { $type: 'objectId', ...(afterDatasetId ? { $gt: this.oid(afterDatasetId) } : {}) },
+          teamId: {
+            $type: 'objectId',
+            $not: { $type: 'array' },
+            ...(teamId !== undefined ? { $eq: this.oid(teamId) } : {})
+          },
+          deleteTime: null,
+          type: { $ne: DatasetTypeEnum.folder },
+          ...(existingOnly
+            ? { 'modelIssues.0': { $exists: true }, 'modelIssues.modelId': { $in: modelIds } }
+            : buildDatasetModelReferenceFilter(modelIds))
+        },
+        {
+          projection: { ...MODEL_REFERENCE_PROJECTION, teamId: 1, modelIssues: 1 },
+          readPreference: readOpts.readPreference,
+          ...(!existingOnly ? { collation: { locale: 'en', strength: 2 } } : {})
+        }
+      )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .toArray();
+    return rows.flatMap((raw) => {
+      const slots = toModelReferenceSlotRow(raw);
+      if (!slots || !isValidEntityId(String(raw.teamId))) return [];
+      return [
+        {
+          ...slots,
+          teamId: String(raw.teamId),
+          modelIssues: DatasetModelIssueSchema.array().nullish().parse(raw.modelIssues) ?? undefined
+        }
+      ];
+    });
+  }
+
+  async updateModelIssuesIfCurrent({
+    expected,
+    handledModelIds,
+    issues,
+    existingOnly
+  }: Parameters<DatasetRepository['updateModelIssuesIfCurrent']>[0]): Promise<void> {
+    const txOpts = this.txOpts(undefined);
+    await this.model.collection.updateOne(
+      {
+        _id: this.oid(expected._id),
+        teamId: this.oid(expected.teamId),
+        deleteTime: null,
+        agentModelId: toMongoCasMatch(expected.agentModelIdCas),
+        vlmModelId: toMongoCasMatch(expected.vlmModelIdCas),
+        vectorModelId: toMongoCasMatch(expected.vectorModelIdCas)
+      },
+      buildModelIssueUpdatePipeline({
+        handledModelIds,
+        issues: DatasetModelIssueListWriteSchema.parse(issues),
+        existingOnly
+      }),
+      txOpts
+    );
   }
 
   async findActiveVectorData({
@@ -2466,6 +2582,7 @@ export class MongoDatasetRepository
       ...(parsed.vectorModelId !== undefined ? { vectorModelId: parsed.vectorModelId } : {}),
       ...(parsed.agentModelId !== undefined ? { agentModelId: parsed.agentModelId } : {}),
       ...(parsed.vlmModelId !== undefined ? { vlmModelId: parsed.vlmModelId } : {}),
+      ...(parsed.modelIssues?.length ? { modelIssues: parsed.modelIssues } : {}),
       ...(parsed.vectorModel !== undefined ? { vectorModel: parsed.vectorModel } : {}),
       ...(parsed.agentModel !== undefined ? { agentModel: parsed.agentModel } : {}),
       ...(parsed.vlmModel !== undefined ? { vlmModel: parsed.vlmModel } : {}),
@@ -2534,10 +2651,10 @@ export class MongoDatasetRepository
       flattenDottedUpdatePatch(parsed.apiDatasetServerPatch, 'apiDatasetServer', setFields);
     }
 
-    const updateDoc: Record<string, unknown> = {
-      $set: setFields,
-      ...(parsed.clearVlmModel ? { $unset: { vlmModelId: '', vlmModel: '' } } : {})
-    };
+    const modelUpdate = modelIssuesUpdate(setFields, parsed.modelIssues);
+    const updateDoc = parsed.clearVlmModel
+      ? { ...modelUpdate, $unset: { ...modelUpdate.$unset, vlmModelId: '', vlmModel: '' } }
+      : modelUpdate;
 
     const res = await this.model.updateOne({ _id: datasetOid }, updateDoc, {
       ...txOpts,

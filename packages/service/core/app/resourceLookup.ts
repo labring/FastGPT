@@ -9,9 +9,12 @@ import type {
   AppResourceType,
   AppSchemaType
 } from '@fastgpt/global/core/app/type';
+import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import { connectionMongo, Types } from '../../common/mongo';
+import { mergeMongoModelIssues } from '../../common/mongo/modelIssueUpdate';
 import { MongoApp } from './schema';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
 type MatchedPublishedApp = Pick<
@@ -37,11 +40,100 @@ type PublishedResourceGroup = {
   resources: PublishedAppResource[];
 };
 
-const publishedAppScope = (teamId: string) => ({
-  teamId,
+const publishedAppScope = (teamId?: string) => ({
+  ...(teamId !== undefined && { teamId }),
   deleteTime: null,
   publishedVersionId: { $exists: true, $ne: null }
 });
+
+const publishedModelAppScope = (teamId?: string) => ({
+  ...publishedAppScope(teamId),
+  type: { $in: [...AppTypeList, AppTypeEnum.workflowTool] }
+});
+
+const modelIssueScanProjection = {
+  _id: 1,
+  teamId: 1,
+  publishedVersionId: 1,
+  updateTime: 1,
+  modelIssues: 1
+} as const;
+
+type AppModelIssueScanRow = Pick<
+  AppSchemaType,
+  '_id' | 'teamId' | 'publishedVersionId' | 'updateTime'
+> & { modelIssues?: AppModelIssue[] };
+
+/** 从当前已发布应用按 _id 分页；恢复与升级只选中已有问题且命中模型 ID 的应用。 */
+export const findAppModelIssueScanPage = ({
+  teamId,
+  afterAppId,
+  existingModelIds,
+  limit
+}: {
+  teamId?: string;
+  afterAppId?: string;
+  existingModelIds?: readonly string[];
+  limit: number;
+}): Promise<AppModelIssueScanRow[]> =>
+  MongoApp.find(
+    {
+      ...publishedModelAppScope(teamId),
+      ...(afterAppId && { _id: { $gt: afterAppId } }),
+      ...(existingModelIds && {
+        'modelIssues.0': { $exists: true },
+        'modelIssues.modelId': { $in: existingModelIds }
+      })
+    },
+    modelIssueScanProjection
+  )
+    .sort({ _id: 1 })
+    .limit(limit)
+    .lean<AppModelIssueScanRow[]>();
+
+/** 原地资源更新可能保持发布指针，CAS 冲突时读取仍指向同一版本的应用重试。 */
+export const findAppModelIssueScanRow = ({
+  _id,
+  teamId,
+  publishedVersionId
+}: AppModelIssueScanRow): Promise<AppModelIssueScanRow | null> =>
+  MongoApp.findOne(
+    { ...publishedModelAppScope(teamId), _id, publishedVersionId },
+    modelIssueScanProjection
+  ).lean<AppModelIssueScanRow | null>();
+
+/** 只修改本批扫描负责的条目，以发版指针并在新增问题时以资源快照时间约束写入。 */
+export const updateAppModelIssuesIfCurrent = async ({
+  expected,
+  patch,
+  matchUpdateTime = false
+}: {
+  expected: AppModelIssueScanRow;
+  patch: {
+    handledModelIds: readonly string[];
+    issues: readonly AppModelIssue[];
+    existingOnly?: boolean;
+  };
+  matchUpdateTime?: boolean;
+}): Promise<boolean> => {
+  const { _id, teamId, publishedVersionId, updateTime } = expected;
+  if (!publishedVersionId) return false;
+
+  const filter = {
+    _id,
+    teamId,
+    deleteTime: null,
+    publishedVersionId,
+    ...(matchUpdateTime && {
+      updateTime: updateTime === undefined ? { $exists: false } : updateTime
+    })
+  };
+  const { matchedCount } = await mergeMongoModelIssues({
+    patch,
+    write: (update) => MongoApp.updateOne(filter, update)
+  });
+  return matchedCount === 1;
+};
 
 /** 扫描当前团队未软删 App 的索引键。调用方只使用非空发布指针。 */
 export const findTeamPublishedVersionPointerKeys = (teamId: string) => {
@@ -109,6 +201,50 @@ export const findPublishedAppVersionId = async ({
     { _id: 0, publishedVersionId: 1 }
   ).lean();
   return app?.publishedVersionId ? String(app.publishedVersionId) : undefined;
+};
+
+/** 补齐当前页应用的展示字段，版本名使用扫描命中时的发布指针。 */
+export const findPublishedAppListInfo = async (
+  teamId: string,
+  page: readonly Pick<AppSchemaType, '_id' | 'publishedVersionId'>[]
+) => {
+  const [apps, versionNames] = await Promise.all([
+    MongoApp.find(
+      { ...publishedAppScope(teamId), _id: { $in: page.map(({ _id }) => _id) } },
+      { _id: 1, name: 1, avatar: 1 }
+    ).lean(),
+    findPublishedAppVersionNames(page)
+  ]);
+  return apps.map(({ _id, name, avatar }) => ({
+    id: String(_id),
+    name,
+    avatar: avatar ?? undefined,
+    publishedVersionName: versionNames.get(String(_id))
+  }));
+};
+
+/** 批量读取已鉴权应用指向的发布版本名。历史未命名版本沿用版本历史的时间显示。 */
+export const findPublishedAppVersionNames = async (
+  apps: readonly Pick<AppSchemaType, '_id' | 'publishedVersionId'>[]
+): Promise<Map<string, string>> => {
+  const versionIdsByApp = new Map(
+    apps.flatMap(({ _id, publishedVersionId }) =>
+      publishedVersionId ? [[String(_id), String(publishedVersionId)] as const] : []
+    )
+  );
+  if (versionIdsByApp.size === 0) return new Map();
+
+  const versions = await injectRepo(AppVersionRepoToken).findListNamesByIds({
+    ids: [...versionIdsByApp.values()]
+  });
+  return new Map(
+    versions.flatMap(({ _id, appId, versionName, time }) => {
+      const id = String(appId);
+      return versionIdsByApp.get(id) === String(_id)
+        ? [[id, versionName || formatTime2YMDHM(time)]]
+        : [];
+    })
+  );
 };
 
 type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };

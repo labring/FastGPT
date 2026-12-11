@@ -15,6 +15,10 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import {
+  computeDatasetModelIssues,
+  createReferenceModelLookup
+} from '@fastgpt/service/core/ai/model/issue';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -113,7 +117,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   }
 
   // 2. 基础属性更新
-  const { dataset, tmbId, teamId, isRoot } = await authDataset({
+  const { dataset, tmbId, isRoot } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
@@ -125,7 +129,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
 
-  const modelHandle = await getTeamModelHandle({ teamId });
+  // Root 可以跨团队管理，模型目录和写入范围都以知识库归属为准。
+  const datasetTeamId = String(dataset.teamId);
+  const modelHandle = await getTeamModelHandle({ teamId: datasetTeamId });
   const chunkSettings = rawChunkSettings
     ? computedCollectionChunkSettings({
         ...rawChunkSettings,
@@ -162,7 +168,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   });
   const selectedModels = [agentModelData, vlmModelData].filter((model) => model !== undefined);
   await assertAuthModels({
-    actor: { teamId, tmbId, isRoot },
+    actor: { teamId: datasetTeamId, tmbId, isRoot },
     modelIds: selectedModels.map((model) => model.modelId),
     action: 'use',
     handle: modelHandle
@@ -323,9 +329,24 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       await delDatasetRelevantData({ datasets: [dataset], session }, { keepSynonyms: true });
     }
 
+    const nextModelSlots = {
+      agentModelId: agentModelData?.modelId ?? lockedDataset.agentModelId,
+      vlmModelId: clearVlmModel ? undefined : (vlmModelData?.modelId ?? lockedDataset.vlmModelId),
+      vectorModelId: lockedDataset.vectorModelId
+    };
+    const modelSlotsChanged =
+      lockedDataset.type !== DatasetTypeEnum.folder &&
+      (nextModelSlots.agentModelId !== lockedDataset.agentModelId ||
+        nextModelSlots.vlmModelId !== lockedDataset.vlmModelId);
     await datasetRepo.updateConfigById({
       id: String(id),
       data: {
+        ...(modelSlotsChanged && {
+          modelIssues: computeDatasetModelIssues(
+            nextModelSlots,
+            createReferenceModelLookup(modelHandle.getAllModels())
+          )
+        }),
         ...(name && { name }),
         ...(avatar && { avatar }),
         ...(agentModelData && { agentModelId: agentModelData.modelId }),
@@ -386,7 +407,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     void addAuditLogs(
       configAuditLogs.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
         tmbId,
-        teamId,
+        teamId: datasetTeamId,
         event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
         resources: [
           buildDatasetAuditResource({

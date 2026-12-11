@@ -1,9 +1,11 @@
-import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
-import { describe, expect, it, vi } from 'vitest';
+import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
+import { addModelTestModel, getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/createWithFiles';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -64,6 +66,43 @@ const seedTeamTempFile = (teamId: string, filename: string) => {
 };
 
 describe('create dataset with files VLM selection', () => {
+  it('stores issues for the initial model even when the dataset is created with a file', async () => {
+    const {
+      members: [owner]
+    } = await getFakeUsers(1);
+    await grantDatasetCreatePermission(owner);
+    const models = getCachedSystemModelHandle()!.getAllModels();
+    onTestFinished(() => setModelTestSnapshot({ models }));
+    const model = {
+      ...getModelTestDefaults().llm!,
+      modelId: String(new Types.ObjectId()),
+      model: 'create-with-files-deprecating-model',
+      isUpcomingDeprecation: true
+    };
+    addModelTestModel(model);
+    const { fileId } = seedTeamTempFile(owner.teamId, 'source.pdf');
+    const result = await Call<
+      CreateDatasetWithFilesBody,
+      Record<string, never>,
+      CreateDatasetWithFilesResponse
+    >(handler, {
+      auth: owner,
+      body: {
+        datasetParams: {
+          name: 'create-with-file-issue',
+          agentModelId: model.modelId,
+          vlmModelId: null
+        },
+        files: [{ name: 'source.pdf', fileId }]
+      }
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.code).toBe(200);
+    expect((await findDatasetRawDoc(result.data.datasetId))?.modelIssues).toEqual([
+      { modelId: model.modelId, slot: 'agent', status: 'upcoming_deprecation' }
+    ]);
+  });
+
   it.each([undefined, null, ''])(
     'preserves explicit opt-out instead of restoring the default (%s)',
     async (vlmModelId) => {

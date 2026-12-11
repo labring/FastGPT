@@ -1,6 +1,6 @@
 import type { AnyBulkWriteOperation, FilterQuery, UpdateQuery } from 'mongoose';
 import z from 'zod';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -16,12 +16,14 @@ import {
   AIModelDomainReadSchema,
   AIModelIdentifierReadSchema,
   AIModelIdentityReadSchema,
+  AIModelIssueScanReadSchema,
   AIModelScopeFilterSchema,
   AIModelSortOrderReadSchema,
   AIModelStatusSummaryReadSchema,
   AIModelSummaryReadSchema,
   BulkSyncSystemAIModelOperationSchema,
   CreateAIModelWriteSchema,
+  DeletedAIModelSummaryReadSchema,
   UpdateAIModelSortOrderItemWriteSchema,
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
@@ -30,6 +32,7 @@ import {
   type AIModelDomainDTO,
   type AIModelIdentifierDTO,
   type AIModelIdentityDTO,
+  type AIModelIssueScanDTO,
   type AIModelListSortBy,
   type AIModelRepository,
   type AIModelScopeFilter,
@@ -38,6 +41,7 @@ import {
   type AIModelSummaryDTO,
   type BulkSyncSystemAIModelOperation,
   type CreateAIModelWriteInput,
+  type DeletedAIModelSummaryDTO,
   type UpdateAIModelSortOrderItemWriteInput
 } from '../repo.type';
 import { aiModelMongoCollection, type AIModelMongoDoc } from './schema';
@@ -73,7 +77,9 @@ const AI_MODEL_DEFAULT_CHECK_PROJECTION = {
 const AI_MODEL_IDENTITY_PROJECTION = {
   _id: 1,
   model: 1,
-  type: 1
+  type: 1,
+  isActive: 1,
+  isUpcomingDeprecation: 1
 } as const;
 
 const AI_MODEL_SUMMARY_PROJECTION = {
@@ -88,7 +94,8 @@ const AI_MODEL_STATUS_SUMMARY_PROJECTION = {
   name: 1,
   model: 1,
   provider: 1,
-  isActive: 1
+  isActive: 1,
+  isUpcomingDeprecation: 1
 } as const;
 
 const AI_MODEL_SORT_ORDER_PROJECTION = {
@@ -178,13 +185,61 @@ export class MongoAIModelRepository
     scope: z.output<typeof AIModelScopeFilterSchema>
   ): FilterQuery<AIModelMongoDoc> {
     if (scope.scope === ModelScopeEnum.system) {
-      return { scope: ModelScopeEnum.system };
+      return { scope: ModelScopeEnum.system, deleteTime: null };
     }
     return {
       scope: ModelScopeEnum.team,
+      deleteTime: null,
       teamId: this.oid(scope.teamId),
       ...(scope.tmbId !== undefined ? { tmbId: this.oid(scope.tmbId) } : {})
     };
+  }
+
+  async listIssueScanModels(modelIds: readonly string[]): Promise<AIModelIssueScanDTO[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const rows: AIModelIssueScanDTO[] = [];
+    for (const chunk of this.chunkBatch(this.validUniqueOids(modelIds))) {
+      const docs = await this.model
+        .find(
+          { _id: buildEqOrInFilter(chunk) },
+          {
+            _id: 1,
+            type: 1,
+            isActive: 1,
+            isUpcomingDeprecation: 1,
+            deleteTime: 1,
+            scope: 1,
+            teamId: 1
+          },
+          { ...readOpts, readConcern: { level: 'majority' } }
+        )
+        .lean();
+      rows.push(...docs.map((doc) => this.parseRow(doc, AIModelIssueScanReadSchema)));
+    }
+    return rows;
+  }
+
+  async listDeletedSummaries({
+    teamId,
+    modelIds,
+    tx
+  }: Parameters<AIModelRepository['listDeletedSummaries']>[0]): Promise<
+    DeletedAIModelSummaryDTO[]
+  > {
+    const readOpts = this.readOpts({ tx });
+    const team = this.oid(EntityIdStringSchema.parse(teamId));
+    const docs = await this.model
+      .find(
+        {
+          ...(modelIds === undefined ? {} : { _id: { $in: this.validUniqueOids(modelIds) } }),
+          deleteTime: { $ne: null },
+          $or: [{ scope: ModelScopeEnum.system }, { scope: ModelScopeEnum.team, teamId: team }]
+        },
+        { _id: 1, name: 1, type: 1, scope: 1, provider: 1, deleteTime: 1 },
+        readOpts
+      )
+      .lean();
+    return docs.map((doc) => this.parseRow(doc, DeletedAIModelSummaryReadSchema));
   }
 
   private buildPersistableFields(
@@ -244,7 +299,11 @@ export class MongoAIModelRepository
   > {
     const readOpts = this.readOpts({ tx });
     const docs = await this.model
-      .find({ scope: ModelScopeEnum.system }, AI_MODEL_DEFAULT_CHECK_PROJECTION, readOpts)
+      .find(
+        { scope: ModelScopeEnum.system, deleteTime: null },
+        AI_MODEL_DEFAULT_CHECK_PROJECTION,
+        readOpts
+      )
       .lean();
     return docs.map((doc) => this.parseRow(doc, AIModelDefaultCheckReadSchema));
   }
@@ -252,7 +311,11 @@ export class MongoAIModelRepository
   async listSystemModelIdentities({ tx }: { tx?: DbSession } = {}): Promise<AIModelIdentityDTO[]> {
     const readOpts = this.readOpts({ tx });
     const docs = await this.model
-      .find({ scope: ModelScopeEnum.system }, AI_MODEL_IDENTITY_PROJECTION, readOpts)
+      .find(
+        { scope: ModelScopeEnum.system, deleteTime: null },
+        AI_MODEL_IDENTITY_PROJECTION,
+        readOpts
+      )
       .lean();
     return docs.map((doc) => this.parseRow(doc, AIModelIdentityReadSchema));
   }
@@ -431,7 +494,7 @@ export class MongoAIModelRepository
     for (const chunk of this.chunkBatch(oids)) {
       const docs = await this.model
         .find(
-          { _id: buildEqOrInFilter(chunk), scope: ModelScopeEnum.system },
+          { _id: buildEqOrInFilter(chunk), scope: ModelScopeEnum.system, deleteTime: null },
           AI_MODEL_DEPRECATION_CONFIG_PROJECTION,
           readOpts
         )
@@ -685,7 +748,11 @@ export class MongoAIModelRepository
           }
           bulkOps.push({
             updateOne: {
-              filter: { _id: this.oid(operation.modelId), scope: ModelScopeEnum.system },
+              filter: {
+                _id: this.oid(operation.modelId),
+                scope: ModelScopeEnum.system,
+                deleteTime: null
+              },
               update,
               upsert: false
             }
@@ -701,7 +768,7 @@ export class MongoAIModelRepository
         const insertId = this.oid(operation.data._id ?? createEntityId());
         bulkOps.push({
           updateOne: {
-            filter: { scope: ModelScopeEnum.system, model: operation.data.model },
+            filter: { scope: ModelScopeEnum.system, model: operation.data.model, deleteTime: null },
             update: {
               $set: fields,
               $setOnInsert: { _id: insertId }
@@ -725,7 +792,7 @@ export class MongoAIModelRepository
     }
   }
 
-  async deleteByIds({
+  async softDeleteByIds({
     modelIds,
     tx
   }: {
@@ -738,10 +805,16 @@ export class MongoAIModelRepository
       return 0;
     }
 
-    return this.deleteManyByInChunks({
-      values: oids,
-      buildFilter: (idFilter) => ({ _id: idFilter }),
-      txOpts
-    });
+    const deleteTime = new Date();
+    let deleted = 0;
+    for (const chunk of this.chunkBatch(oids)) {
+      const result = await this.model.updateMany(
+        { _id: buildEqOrInFilter(chunk), deleteTime: null },
+        { $set: { deleteTime, isActive: false, isUpcomingDeprecation: false } },
+        txOpts
+      );
+      deleted += result.modifiedCount;
+    }
+    return deleted;
   }
 }

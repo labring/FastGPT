@@ -1,23 +1,26 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  ReplaceableModelTypeSchema,
-  type ModelImpactItem
+import type {
+  ModelImpactItem,
+  ModelImpactResourcesQuery,
+  ModelImpactResourcesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { teamUsesAnyModel } from '@fastgpt/service/core/ai/model/references/orchestration';
 import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
 import {
+  findPublishedAppListInfo,
   findPublishedVersionModelResources,
   findTeamPublishedAppPointerPage,
   iterateTeamPublishedVersionIds
 } from '@fastgpt/service/core/app/resourceLookup';
 import {
+  findDatasetModelReferenceBasicInfoByIds,
   getDatasetReferenceId,
   getDatasetReferenceIds,
   iterateDatasetModelReferences
 } from '@fastgpt/service/core/dataset/entity';
-import { createReferenceModelLookup } from './reference';
+import { readTeamModelReplacementSources } from './sources';
 
 export type PublishedModelReplacementCandidate = {
   appId: string;
@@ -27,62 +30,52 @@ export type PublishedModelReplacementCandidate = {
 const versionBatchSize = 1000;
 const appScanPageSize = 500;
 
-type ImpactQuery = { teamId: string; modelIds?: string[] };
+type ImpactQuery = { teamId: string; modelIds: string[] };
 
 const prepareModelImpact = async ({ teamId, modelIds }: ImpactQuery) => {
   const handle = await getTeamModelHandle({ teamId });
-  const lookup = createReferenceModelLookup(handle.getAllModels());
-  const supportsReplacement = (id: string) => {
-    const model = lookup.byId.get(id);
-    return !model || ReplaceableModelTypeSchema.safeParse(model.type).success;
+  const ids = [...new Set(modelIds.map(normalizeEntityId))];
+  const sources = await readTeamModelReplacementSources({ teamId, handle, modelIds: ids });
+  const sourceById = new Map(sources.map((source) => [source.modelId, source]));
+  const requestedIds = ids.filter((id) => sourceById.has(id));
+  const matchesId = (id: string) => sourceById.has(id);
+  const matchesAppId = (id: string) => {
+    const source = sourceById.get(id);
+    return source !== undefined && source.type !== ModelTypeEnum.embedding;
   };
-  const requestedIds =
-    modelIds && new Set(modelIds.map(normalizeEntityId).filter(supportsReplacement));
-  const matchesId = (id: string) =>
-    requestedIds ? requestedIds.has(id) : lookup.isMissingModelId(id);
-  // 发布快照只记录模型 ID。目录缺失的引用计入失效，槽位类型在执行替换时判断。
-  const matchesAppId = (id: string) =>
-    matchesId(id) && lookup.byId.get(id)?.type !== ModelTypeEnum.embedding;
 
-  return { lookup, requestedIds, matchesId, matchesAppId };
+  return { sources, requestedIds, matchesId, matchesAppId };
 };
 
 /** 按当前发布版本的资源快照及知识库模型槽位流式统计受影响资源。 */
 export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuery) => {
-  const { lookup, requestedIds, matchesId, matchesAppId } = await prepareModelImpact({
+  const { sources, requestedIds, matchesId, matchesAppId } = await prepareModelImpact({
     teamId,
     modelIds
   });
-  if (requestedIds?.size === 0) {
+  if (requestedIds.length === 0) {
     return { items: [], appCount: 0, datasetCount: 0, embeddingDatasetCount: 0 };
   }
-  const requestedIdList = requestedIds && [...requestedIds];
-  const items = new Map<string, ModelImpactItem>();
-  const getItem = (modelId: string): ModelImpactItem => {
-    const cached = items.get(modelId);
-    if (cached) return cached;
-    const model = lookup.byId.get(modelId);
-    const item: ModelImpactItem = {
+  const items = new Map<string, ModelImpactItem>(
+    sources.map(({ modelId, isActive, isUpcomingDeprecation, scope, type, name }) => [
       modelId,
-      status: !model
-        ? 'invalid'
-        : !model.isActive
-          ? 'disabled'
-          : model.isUpcomingDeprecation
-            ? 'upcoming_deprecation'
-            : 'active',
-      source: model?.scope,
-      type: ReplaceableModelTypeSchema.safeParse(model?.type).data,
-      name: model?.name,
-      appCount: 0,
-      datasetCount: 0
-    };
-    items.set(modelId, item);
-    return item;
-  };
+      {
+        modelId,
+        status: !isActive ? 'disabled' : isUpcomingDeprecation ? 'upcoming_deprecation' : 'active',
+        source: scope,
+        type,
+        name,
+        appCount: 0,
+        datasetCount: 0
+      }
+    ])
+  );
   const count = (ids: Iterable<string>, field: 'appCount' | 'datasetCount') => {
     const matchingIds = new Set(ids);
-    for (const id of matchingIds) getItem(id)[field]++;
+    for (const id of matchingIds) {
+      const item = items.get(id);
+      if (item) item[field]++;
+    }
     return Number(matchingIds.size > 0);
   };
 
@@ -90,7 +83,7 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
   let embeddingDatasetCount = 0;
   for await (const dataset of iterateDatasetModelReferences({
     teamId,
-    modelIds: requestedIdList
+    modelIds: requestedIds
   })) {
     datasetCount += count(getDatasetReferenceIds(dataset).filter(matchesId), 'datasetCount');
     const embeddingId = getDatasetReferenceId(dataset.vectorModelId);
@@ -102,7 +95,7 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
     if (versionIds.length === 0) return;
     const resources = await findPublishedVersionModelResources({
       versionIds: [...new Set(versionIds)],
-      modelIds: requestedIdList
+      modelIds: requestedIds
     });
     for (const versionId of versionIds) {
       appCount += count(
@@ -124,12 +117,68 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
   await processVersionBatch(pendingVersionIds);
 
   return {
-    items: requestedIds
-      ? [...requestedIds].map((id) => items.get(id)).filter((item) => item !== undefined)
-      : [...items.values()],
+    items: requestedIds.flatMap((id) => {
+      const item = items.get(id);
+      return item && (item.appCount || item.datasetCount) ? [item] : [];
+    }),
     appCount,
     datasetCount,
     embeddingDatasetCount
+  };
+};
+
+/** 沿用影响汇总的判定条件，按资源 ID 排序并仅回表补齐当前页。 */
+export const getTeamModelImpactResources = async ({
+  teamId,
+  modelId,
+  resourceType,
+  offset,
+  pageSize
+}: Pick<ModelImpactResourcesQuery, 'modelId' | 'resourceType'> & {
+  teamId: string;
+  offset: number;
+  pageSize: number;
+}): Promise<ModelImpactResourcesResponse> => {
+  const sourceId = normalizeEntityId(modelId);
+  const modelIds = [sourceId];
+  const { requestedIds, matchesId, matchesAppId } = await prepareModelImpact({ teamId, modelIds });
+  if (requestedIds.length === 0 || (resourceType === 'app' && !matchesAppId(sourceId))) {
+    return { total: 0, list: [] };
+  }
+
+  const page: { _id: string; publishedVersionId?: string }[] = [];
+  let total = 0;
+  const count = (_id: string, publishedVersionId?: string) => {
+    if (total >= offset && page.length < pageSize) page.push({ _id, publishedVersionId });
+    total++;
+  };
+  if (resourceType === 'app') {
+    await forEachPublishedModelReplacementCandidatePage({
+      teamId,
+      modelIds,
+      matchesId: matchesAppId,
+      onPage: (apps) =>
+        apps.forEach(({ appId, publishedVersionId }) => count(appId, publishedVersionId))
+    });
+  } else {
+    for await (const dataset of iterateDatasetModelReferences({
+      teamId,
+      modelIds,
+      sortById: true
+    })) {
+      if (getDatasetReferenceIds(dataset).some(matchesId)) count(String(dataset._id));
+    }
+  }
+
+  if (page.length === 0) return { total, list: [] };
+  const ids = page.map(({ _id }) => _id);
+  const resources = await (resourceType === 'app'
+    ? findPublishedAppListInfo(teamId, page)
+    : findDatasetModelReferenceBasicInfoByIds(teamId, ids));
+  const byId = new Map(resources.map((resource) => [resource.id, resource]));
+  return {
+    total,
+    list: ids.map((id) => byId.get(id)).filter((resource) => resource !== undefined)
   };
 };
 
@@ -144,7 +193,7 @@ export const hasTeamModelImpact = async ({
   });
   const exists = await teamUsesAnyModel({
     teamId,
-    modelIds: requestedIds && [...requestedIds],
+    modelIds: requestedIds,
     matchesModelId: matchesId,
     matchesAppModelId: matchesAppId
   });
@@ -154,12 +203,14 @@ export const hasTeamModelImpact = async ({
 /** 按稳定 _id 游标分页读取候选发布应用，每页只加载当页版本的资源快照，避免整团队入内存。 */
 export const forEachPublishedModelReplacementCandidatePage = async ({
   teamId,
+  modelIds,
   matchesId,
   onPage
 }: {
   teamId: string;
+  modelIds: string[];
   matchesId: (modelId: string) => boolean;
-  onPage: (candidates: PublishedModelReplacementCandidate[]) => Promise<void>;
+  onPage: (candidates: PublishedModelReplacementCandidate[]) => Promise<void> | void;
 }) => {
   let lastAppId: string | undefined;
   for (;;) {
@@ -176,7 +227,7 @@ export const forEachPublishedModelReplacementCandidatePage = async ({
         apps.flatMap(({ publishedVersionId }) => (publishedVersionId ? [publishedVersionId] : []))
       )
     ];
-    const resources = await findPublishedVersionModelResources({ versionIds });
+    const resources = await findPublishedVersionModelResources({ versionIds, modelIds });
     const candidates = apps.flatMap(({ appId, publishedVersionId }) =>
       publishedVersionId &&
       getAppResourceModelIds(resources.get(publishedVersionId)).some(matchesId)

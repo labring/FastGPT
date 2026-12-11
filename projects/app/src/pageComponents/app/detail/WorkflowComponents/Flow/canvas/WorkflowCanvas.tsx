@@ -64,6 +64,7 @@ import {
 import { type CanvasNodeProps } from '@/web/core/workflow/editor/canvas/canvasTypes';
 import { useNode } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowModalValue } from '../panels/workflowPanelState';
+import WorkflowIssuesButton from '../panels/WorkflowIssuesButton';
 import { APP_DETAIL_PANEL_WIDTH_PX } from '../../../components/AppDetailPanelModal';
 
 // region nodeTypes Canvas node type registration
@@ -678,6 +679,7 @@ const WorkflowCanvas = () => {
           <ViewportObserver />
           {!!menu && <ContextMenu onAutoLayout={onAutoLayout} />}
           <FlowController />
+          <WorkflowIssuesButton />
           <HelperLines ref={helperLinesRef} />
         </ReactFlow>
       </Box>

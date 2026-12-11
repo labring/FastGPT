@@ -14,13 +14,26 @@ const createMigration = (id: string): SystemMigration => ({
 });
 
 describe('validateSystemMigrationRegistry', () => {
-  it('keeps the active system migration registry empty after removing retired 4.18.0 tasks', () => {
-    const tasks: readonly SystemMigration[] = systemMigrations;
-    expect(tasks).toEqual([]);
-    const plan = createSystemMigrationPlan(tasks);
-    expect(plan.startupMigrations).toEqual([]);
-    expect(plan.backgroundMigrations).toEqual([]);
-    expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
+  it('switches model indexes before startup and runs reference repair independently', () => {
+    const { startupMigrations, backgroundMigrations } = createSystemMigrationPlan(systemMigrations);
+    expect(
+      startupMigrations.find(({ id }) => id === '20261209_cleanup_mongo_indexes')
+    ).toMatchObject({
+      version: '4.19.0',
+      requiresLegacyMongo: true,
+      blockStartup: true
+    });
+    expect(
+      backgroundMigrations.find(
+        ({ id }) => id === '20261208_cleanup_invalid_models_and_init_issues'
+      )
+    ).toMatchObject({
+      version: '4.19.0',
+      independent: true,
+      blockStartup: false,
+      requiresLegacyMongo: true
+    });
+    expect(systemMigrations.map(({ id }) => id)).not.toContain('20261123_cleanup_mongo_indexes');
   });
 
   it('rejects delayed manual execution', () => {

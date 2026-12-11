@@ -8,6 +8,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
 import {
   AppVersionListItemReadSchema,
+  AppVersionListNameReadSchema,
   AppVersionNameReadSchema,
   AppVersionNameWriteSchema,
   AppVersionNodesReadSchema,
@@ -23,6 +24,7 @@ import {
   UpsertAutoSaveAppVersionWriteSchema,
   type AppVersionDTO,
   type AppVersionListItemDTO,
+  type AppVersionListNameDTO,
   type AppVersionNameDTO,
   type AppVersionNodesDTO,
   type AppVersionRepository,
@@ -437,6 +439,21 @@ export class MongoAppVersionRepository
       buildFilter: (idFilter) => ({ _id: idFilter }),
       projection: APP_VERSION_NAME_PROJECTION,
       readSchema: AppVersionNameReadSchema,
+      readOpts
+    });
+  }
+
+  findListNamesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: Parameters<AppVersionRepository['findListNamesByIds']>[0]): Promise<AppVersionListNameDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    return this.findManyByInChunks({
+      values: this.validUniqueOids(ids),
+      buildFilter: (idFilter) => ({ _id: idFilter }),
+      projection: { _id: 1, appId: 1, versionName: 1, time: 1 },
+      readSchema: AppVersionListNameReadSchema,
       readOpts
     });
   }

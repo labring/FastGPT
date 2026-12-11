@@ -1,3 +1,4 @@
+import { getDatasetRawCollection } from '@test/utils/datasetModelIssueFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import handler from '@/pages/api/core/dataset/training/rebuildEmbedding';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -124,6 +125,20 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
 
   it('should keep image index and enqueue only rebuild mode when the new embedding model supports images', async () => {
     const { root, dataset, collection } = await createDatasetContext();
+    await getDatasetRawCollection().updateOne(
+      { _id: new Types.ObjectId(dataset._id) },
+      {
+        $set: {
+          modelIssues: [
+            {
+              modelId: textOnlyEmbeddingModel.modelId,
+              slot: 'embedding',
+              status: 'upcoming_deprecation'
+            }
+          ]
+        }
+      }
+    );
     const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
@@ -173,6 +188,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     // 目录只在鉴权时读取一次，审计必须复用快照，不能额外发起主库版本查询。
     expect(getTeamModelHandleSpy).toHaveBeenCalledTimes(1);
     expect(String(updatedDataset?.vectorModelId)).toBe(visionEmbeddingModel.modelId);
+    expect(updatedDataset).not.toHaveProperty('modelIssues');
     expect(updatedCollection?.imageIndex).toBe(true);
     expect(updatedCollection?.training).toMatchObject({
       status: 'active',

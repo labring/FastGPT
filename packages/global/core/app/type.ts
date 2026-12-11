@@ -4,6 +4,7 @@ import { DatasetSearchModeEnum } from '../dataset/constants';
 import { DatasetTagFilterValueSchema } from '../dataset/search/tagFilter';
 import { rerankCandidateNumRange } from '../dataset/search/utils';
 import type { ReasoningEffort } from '../ai/llm/type';
+import type { AppModelIssue } from '../ai/model/issue';
 import type { AppPermission } from '../../support/permission/app/controller';
 import {
   ParentIdSchema,
@@ -292,7 +293,10 @@ export const AppSchemaTypeSchema = AppStorageSchemaTypeSchema.omit({ ancestorIds
 });
 export type AppSchemaType = z.infer<typeof AppSchemaTypeSchema>;
 /** Mongo storage also carries the folder-only path omitted from client-facing App schemas. */
-export type AppMongoSchemaType = AppSchemaType & Pick<AppStorageSchemaType, 'ancestorIds'>;
+export type AppMongoSchemaType = AppSchemaType &
+  Pick<AppStorageSchemaType, 'ancestorIds'> & {
+    modelIssues?: AppModelIssue[];
+  };
 
 export type AppListItemType = {
   _id: string;
@@ -352,6 +356,10 @@ export const ReferencedAppSchema = z
       example: referencedAppExample.updateTime,
       description: '应用更新时间'
     }),
+    publishedVersionName: z.string().optional().meta({
+      example: '客服上线版',
+      description: '引用资源的当前发布版本显示名称'
+    }),
     sourceMember: SourceMemberSchema.optional().meta({
       example: referencedAppExample.sourceMember,
       description: '创建者信息'
@@ -363,13 +371,17 @@ export type ReferencedApp = z.infer<typeof ReferencedAppSchema>;
 export const ReferencedAppsResponseSchema = z
   .object({
     list: z.array(ReferencedAppSchema).meta({ description: '当前用户有权限读取的引用应用' }),
+    total: IntSchema.nonnegative().optional().meta({
+      description: '启用分页时返回当前用户有权限读取的引用应用总数',
+      example: 120
+    }),
     hiddenApps: z
       .array(
         z.object({
           sourceMember: SourceMemberSchema.optional().meta({ description: '应用创建者信息' })
         })
       )
-      .meta({ description: '当前用户无权查看的引用应用创建者' }),
+      .meta({ description: '当前用户无权查看的引用应用创建者，启用分页时为空' }),
     hiddenCount: IntSchema.meta({
       description: '当前用户无权限查看的引用应用数量',
       example: 0
@@ -386,7 +398,7 @@ export type AppWithPermissionType = AppSchemaType & {
   permission: AppPermission;
 };
 
-/** 应用详情：元数据 + 当前草稿 Version 的 nodes/edges/chatConfig。 */
+/** 应用详情：元数据与打开版本的 nodes、edges 和 chatConfig。 */
 export type AppDetailType = AppSchemaType & {
   nodes: AppVersionSchemaType['nodes'];
   edges: AppVersionSchemaType['edges'];

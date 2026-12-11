@@ -25,13 +25,19 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/api';
 
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
-import type {
-  ModelImpactExistsResponse,
-  ModelImpactQuery,
-  ModelImpactSummaryResponse,
-  ModelReferenceSourcesResponse,
-  ReplaceModelReferencesBody,
-  ReplaceModelReferencesResponse
+import {
+  GetModelIssuesResponseSchema,
+  ModelImpactSummaryResponseSchema,
+  ModelReferenceSourcesResponseSchema,
+  type GetModelIssuesQuery,
+  type ModelImpactExistsResponse,
+  type ModelImpactQuery,
+  type ModelImpactResourcesQuery,
+  type ModelImpactResourcesResponse,
+  type ReplaceModelReferencesBody,
+  type ReplaceModelReferencesResponse,
+  type ReplacePersonalModelReferencesBody,
+  type ReplacePersonalModelReferencesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
 
 const coreModelPath = '/core/ai/model';
@@ -120,22 +126,43 @@ export const testDraftModel = (data: TestDraftModelBody) =>
   POST({ url: `${coreModelPath}/test`, data });
 
 export const getModelReferenceSources = () =>
-  GET<ModelReferenceSourcesResponse>({ url: `${referencesPath}/sources` });
+  GET<unknown>({ url: `${referencesPath}/sources` }).then((response) =>
+    ModelReferenceSourcesResponseSchema.parse(response)
+  );
 
-export const getInvalidModelImpactSummary = () =>
-  GET<ModelImpactSummaryResponse>({ url: `${referencesPath}/impact/summary/invalid` });
+/** 查询当前成员可替换的资源问题，状态筛选使用站内 API 的逗号分隔格式。 */
+export const getModelIssues = ({ statuses, ...params }: GetModelIssuesQuery) =>
+  GET<unknown>({
+    url: `${referencesPath}/issues`,
+    params: { ...params, ...(statuses && { statuses: statuses.join(',') }) }
+  }).then((response) => GetModelIssuesResponseSchema.parse(response));
+
+/** 应用发版和知识库索引切换可能超过通用请求超时。 */
+export const postReplacePersonalModelReferences = (data: ReplacePersonalModelReferencesBody) =>
+  POST<ReplacePersonalModelReferencesResponse>({
+    url: `${referencesPath}/replace/personal`,
+    data,
+    config: { timeout: 0 }
+  });
 
 // 显式序列化为逗号分隔，避免 Axios 默认写出 modelIds[]。
 export const getModelImpactSummary = ({ modelIds }: ModelImpactQuery) =>
-  GET<ModelImpactSummaryResponse>({
+  GET<unknown>({
     url: `${referencesPath}/impact/summary`,
     params: {
       modelIds: modelIds.join(',')
     }
-  });
+  }).then((response) => ModelImpactSummaryResponseSchema.parse(response));
 
-export const getInvalidModelImpactExists = () =>
-  GET<ModelImpactExistsResponse>({ url: `${referencesPath}/impact/exists/invalid` });
+export const getModelImpactResources = (
+  params: ModelImpactResourcesQuery,
+  cancelToken?: AbortController
+) =>
+  GET<ModelImpactResourcesResponse>({
+    url: `${referencesPath}/impact/resources`,
+    params,
+    config: { cancelToken }
+  });
 
 export const getModelImpactExists = ({ modelIds }: ModelImpactQuery) =>
   GET<ModelImpactExistsResponse>({

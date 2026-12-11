@@ -21,6 +21,7 @@ import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/e
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -29,11 +30,7 @@ const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 it.skipIf(!redisUrl)(
   'lists a terminal document index error and retries it through BullMQ',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    vi.mocked(bullMQ.getQueue).mockRestore();
-    vi.mocked(bullMQ.getWorker).mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
 
     let rejectEmbedding = true;
     const originalEmbedding = mockGetVectors.getMockImplementation();
@@ -149,7 +146,7 @@ it.skipIf(!redisUrl)(
       ).toBe(1);
     } finally {
       if (originalEmbedding) mockGetVectors.mockImplementation(originalEmbedding);
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );

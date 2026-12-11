@@ -349,6 +349,7 @@
   "publish_channel": "Yayın kanalı",
   "publish_channel.wecom.empty": "WeCom botunda yayınlamak için önce <a>özel alan adı bağla</a> ve alan adı doğrulamasını geç.",
   "publish_remove_debug_tool_tip": "Yerel hata ayıklama eklentisi var. Yayınlamadan önce kaldır",
+  "switched_to_published_version": "Yayındaki sürüme geçtiniz.",
   "publish_success": "Yayınlandı",
   "question_guide_tip": "Sohbet bittikten sonra senin için 3 yönlendirici soru üretilir.",
   "raw_params": "Ham parametreler",

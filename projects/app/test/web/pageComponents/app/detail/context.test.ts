@@ -22,19 +22,26 @@ import AppContextProvider, {
   type AppSaveHandler
 } from '@/pageComponents/app/detail/context';
 
-const mocks = vi.hoisted(() => ({
-  getAppDetailById: vi.fn(),
-  putAppById: vi.fn(),
-  delAppById: vi.fn(),
-  getAppLatestVersion: vi.fn(),
-  postPublishApp: vi.fn(),
-  toast: vi.fn(),
-  router: {
-    query: { appId: 'app-1', currentTab: 'appEdit' },
-    push: vi.fn(),
-    replace: vi.fn()
-  }
-}));
+const mocks = vi.hoisted(() => {
+  const query: { appId: string; currentTab: string; version?: string } = {
+    appId: 'app-1',
+    currentTab: 'appEdit'
+  };
+  return {
+    getAppDetailById: vi.fn(),
+    putAppById: vi.fn(),
+    delAppById: vi.fn(),
+    getAppLatestVersion: vi.fn(),
+    postPublishApp: vi.fn(),
+    toast: vi.fn(),
+    router: {
+      pathname: '/app/detail',
+      query,
+      push: vi.fn(),
+      replace: vi.fn()
+    }
+  };
+});
 
 vi.mock('@/web/core/app/api', () => ({
   delAppById: mocks.delAppById,
@@ -93,7 +100,13 @@ const createDeferred = <T>() => {
   return { promise, resolve, reject };
 };
 
-const renderProvider = async ({ hasWritePer }: { hasWritePer: boolean }) => {
+const renderProvider = async ({
+  hasWritePer,
+  openPublishedVersion = false
+}: {
+  hasWritePer: boolean;
+  openPublishedVersion?: boolean;
+}) => {
   const container = document.createElement('div');
   const root = createRoot(container);
   let onSaveApp: AppSaveHandler;
@@ -115,7 +128,13 @@ const renderProvider = async ({ hasWritePer }: { hasWritePer: boolean }) => {
   mocks.getAppLatestVersion.mockImplementation(() => new Promise(() => {}));
 
   const render = () =>
-    root.render(React.createElement(AppContextProvider, null, React.createElement(Capture)));
+    root.render(
+      React.createElement(
+        AppContextProvider,
+        { openPublishedVersion },
+        React.createElement(Capture)
+      )
+    );
 
   await act(async () => {
     render();
@@ -137,7 +156,7 @@ const switchApp = (render: () => void, appId = 'app-2') => {
   act(() => flushSync(render));
 };
 
-describe('AppContext save result', () => {
+describe('AppContextProvider', () => {
   beforeEach(() => {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', {
       url: 'https://example.test/app/detail?appId=app-1'
@@ -158,6 +177,59 @@ describe('AppContext save result', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('cleans the published entry URL only after loading it, without reloading the draft', async () => {
+    const response = createDeferred<{ _id: string; permission: { hasWritePer: boolean } }>();
+    mocks.getAppDetailById.mockReturnValueOnce(response.promise);
+    mocks.router.query = { appId: 'app-1', currentTab: 'publish', version: 'published' };
+    window.location.hash = '#section';
+
+    const root = createRoot(document.createElement('div'));
+    const render = () =>
+      root.render(React.createElement(AppContextProvider, { openPublishedVersion: true }));
+    try {
+      await act(async () => render());
+      expect(mocks.getAppDetailById).toHaveBeenCalledExactlyOnceWith('app-1', 'published');
+      expect(mocks.router.replace).not.toHaveBeenCalled();
+
+      await act(async () => response.resolve({ _id: 'app-1', permission: { hasWritePer: true } }));
+      const cleanedQuery = { appId: 'app-1', currentTab: 'publish' };
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith(
+        { pathname: '/app/detail', query: cleanedQuery, hash: '#section' },
+        undefined,
+        { shallow: true, scroll: false }
+      );
+
+      mocks.router.query = cleanedQuery;
+      await act(async () => render());
+      expect(mocks.getAppDetailById).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('keeps published sessions from replacing the cloud draft on auto-save', async () => {
+    const { root, getSaveApp } = await renderProvider({
+      hasWritePer: true,
+      openPublishedVersion: true
+    });
+    try {
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: false, autoSave: true })).toBe(false);
+      });
+      expect(mocks.postPublishApp).not.toHaveBeenCalled();
+
+      const publishData = { ...saveData, isPublish: true };
+      await act(async () => {
+        expect(await getSaveApp()(saveData)).toBe(true);
+        expect(await getSaveApp()(publishData)).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', saveData);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', publishData);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it('saves a different app independently and serializes saves when reopening the original app', async () => {

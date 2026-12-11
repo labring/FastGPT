@@ -55,12 +55,17 @@ const Header = () => {
     onClose: onCloseBackConfirm
   } = useDisclosure();
 
-  const { serializeWorkflowAndCheck: flowData2StoreDataAndCheck } = useWorkflowPersistence();
-
   const openWorkflowTest = useWorkflowModalValue((v) => v.openWorkflowTest);
   const { versions, switchVersion, switchCloudVersion } = useWorkflowHistory();
-  const { isSaved, leaveSaveSign, createSaveRequest, markSaved, discardLocalDraft } =
-    useWorkflowPersistence();
+  const {
+    isSaved,
+    leaveSaveSign,
+    createSaveRequest,
+    markSaved,
+    discardLocalDraft,
+    serializeWorkflowAndCheck: flowData2StoreDataAndCheck,
+    checkWorkflowForPublish
+  } = useWorkflowPersistence();
   const leaveSaveSignRef = leaveSaveSign;
 
   const activePanel = useWorkflowModalValue((v) => v.activePanel);
@@ -85,9 +90,7 @@ const Header = () => {
         {
           ...request.data,
           isPublish,
-          versionName,
-          //@ts-ignore
-          version: 'v2'
+          versionName
         },
         request
       );
@@ -128,7 +131,8 @@ const Header = () => {
           userSelect={'none'}
           h={['auto', '67px']}
           flexWrap={'wrap'}
-          position={'fixed'}
+          flexShrink={0}
+          position={currentTab === TabEnum.appEdit ? 'relative' : 'fixed'}
           top={0}
           left={0}
           right={0}
@@ -186,7 +190,8 @@ const Header = () => {
                 isLoading={loading}
                 isDisabled={showHistoryModal}
                 onClickSave={onClickSave}
-                checkData={async () => !!(await flowData2StoreDataAndCheck())}
+                checkPublish={checkWorkflowForPublish}
+                onEditIssues={() => openPanel('issues')}
               />
             </HStack>
           )}
@@ -205,6 +210,7 @@ const Header = () => {
     onClickSave,
     openPanel,
     closePanel,
+    checkWorkflowForPublish,
     flowData2StoreDataAndCheck,
     openWorkflowTest
   ]);

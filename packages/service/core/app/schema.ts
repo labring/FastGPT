@@ -1,4 +1,5 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { appReplaceableModelTypes, modelIssueStatuses } from '@fastgpt/global/core/ai/model/issue';
 import { defineIndex, Schema, getMongoModel } from '../../common/mongo';
 import type { AppMongoSchemaType } from '@fastgpt/global/core/app/type';
 import {
@@ -123,6 +124,17 @@ const AppSchema = new Schema(
       type: Schema.Types.ObjectId,
       ref: 'app_versions'
     },
+    modelIssues: {
+      type: [
+        {
+          _id: false,
+          modelId: { type: String, required: true },
+          status: { type: String, enum: modelIssueStatuses, required: true },
+          modelType: { type: String, enum: appReplaceableModelTypes }
+        }
+      ],
+      default: undefined
+    },
     inheritPermission: {
       type: Boolean,
       default: true
@@ -164,6 +176,13 @@ defineIndex(AppSchema, {
 
 defineIndex(AppSchema, {
   key: { teamId: 1, deleteTime: 1, publishedVersionId: 1 }
+});
+defineIndex(AppSchema, {
+  key: { teamId: 1, deleteTime: 1, type: 1, updateTime: -1 },
+  options: {
+    name: 'fg_app_model_issues',
+    partialFilterExpression: { 'modelIssues.0': { $exists: true } }
+  }
 });
 // 旧版本回滚仍会按 resourceRefs.skillIds 反查，兼容窗口结束后再登记为 deprecated。
 defineIndex(AppSchema, { key: { teamId: 1, deleteTime: 1, 'resourceRefs.skillIds': 1 } });

@@ -652,5 +652,6 @@
   "chat_agent_config_ready": "تم إنشاء الإعداد",
   "chat_agent_config_apply": "تطبيق الإعداد",
   "chat_agent_config_applied": "تم تطبيق الإعداد بنجاح",
-  "chat_agent_config_expired": "انتهت صلاحية الإعداد"
+  "chat_agent_config_expired": "انتهت صلاحية الإعداد",
+  "switched_to_published_version": "تم التبديل إلى الإصدار المنشور حاليًا."
 }

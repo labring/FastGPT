@@ -51,9 +51,11 @@ export const useWorkflowDraftLifecycle = ({
 }: UseWorkflowDraftLifecycleProps) => {
   const { t } = useTranslation();
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
-  const hasWritePermission = useContextSelector(
+  // 发布版会话中的隐式备份会占用已有草稿的存储位置。
+  const canSaveDraft = useContextSelector(
     AppContext,
-    (v) => v.appDetail._id === appId && v.appDetail.permission?.hasWritePer
+    (v) =>
+      !v.openPublishedVersion && v.appDetail._id === appId && v.appDetail.permission?.hasWritePer
   );
   const { userInfo } = useUserStore();
   const loginTmbId = userInfo?.team?.tmbId;
@@ -80,9 +82,8 @@ export const useWorkflowDraftLifecycle = ({
     writtenDraftRef.current = undefined;
   }, [appId, loginTmbId, writtenDraftRef]);
   const saveAuthExpiredDraft = useCallback(
-    () =>
-      hasWritePermission && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
-    [allowLoginRestore, hasWritePermission, isDirty, serializeWorkflow, writeLocalDraft]
+    () => canSaveDraft && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
+    [allowLoginRestore, canSaveDraft, isDirty, serializeWorkflow, writeLocalDraft]
   );
 
   const {
@@ -98,7 +99,7 @@ export const useWorkflowDraftLifecycle = ({
   /** 先为旧应用落盘，再提交远端；路由切换可能已令旧应用的保存队列失效。 */
   const autoSaveFn = useCallback(
     async ({ fromBeforeUnload = false } = {}) => {
-      if (!isDirty() || !leaveSaveSign.current || !hasWritePermission) return;
+      if (!isDirty() || !leaveSaveSign.current || !canSaveDraft) return;
 
       const request = createSaveRequest(appId);
       const localDraft = writeLocalDraft(request?.data ?? serializeWorkflow());
@@ -132,8 +133,8 @@ export const useWorkflowDraftLifecycle = ({
     },
     [
       appId,
+      canSaveDraft,
       createSaveRequest,
-      hasWritePermission,
       isDirty,
       leaveSaveSign,
       onSaveApp,

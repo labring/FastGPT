@@ -6,7 +6,7 @@ import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { getStaticModelReference } from './reference';
+import { getStaticModelReference } from '@fastgpt/service/core/ai/model/issue';
 
 export type ModelReplacement = {
   source: ModelReferenceType;

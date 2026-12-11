@@ -7,9 +7,7 @@ import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingE
 import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
@@ -106,11 +104,7 @@ const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 it.skipIf(!redisUrl).each(['link', 'file'] as const)(
   'parses and indexes a %s through one document job',
   async (source) => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
-    if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
     const rawText = 'The document contains searchable text for the team.';
     const read = vi
       .spyOn(datasetRead, 'readDatasetSourceRawText')
@@ -172,7 +166,7 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
       expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
     } finally {
       read.mockRestore();
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );
@@ -180,11 +174,7 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
 it.skipIf(!redisUrl)(
   'keeps an exhausted parse error and indexes data appended during parsing',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
-    if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
     const parsing = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const read = vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockImplementation(async () => {
@@ -256,7 +246,7 @@ it.skipIf(!redisUrl)(
     } finally {
       release.resolve();
       read.mockRestore();
-      await closeRedisRuntime();
+      await redis.close();
     }
   },
   15_000
