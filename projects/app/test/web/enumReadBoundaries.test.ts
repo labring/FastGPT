@@ -47,6 +47,10 @@ import {
   getUserUsages
 } from '@/web/support/wallet/usage/api';
 import { getUsers } from '@/web/admin/user/api';
+import {
+  postListModelDeprecationFailures,
+  postListModelDeprecationInforms
+} from '@/web/admin/system/inform/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
 import { getTeamList } from '@/web/support/user/team/api';
@@ -574,5 +578,71 @@ describe('frontend HTTP read boundary enum normalization', () => {
     ]);
     const teams = await getTeamList('active');
     expect(teams[0]?.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'plan-1',
+          models: ['m-1'],
+          plannedDeprecationAt: '2026-12-31T23:59:00+08:00',
+          createdAt: '2026-10-29T00:00:00.000Z',
+          runs: [
+            {
+              runIndex: 0,
+              kind: 'future_kind',
+              status: 'paused_v2',
+              channels: ['inApp', 'webhook'],
+              failureCount: 0
+            }
+          ]
+        }
+      ]
+    });
+    const deprecationInforms = await postListModelDeprecationInforms({ pageNum: 1, pageSize: 20 });
+    expect(deprecationInforms.list[0]?.runs[0]).toMatchObject({
+      kind: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE,
+      channels: ['inApp', UNKNOWN_ENUM_VALUE]
+    });
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(postListModelDeprecationInforms({ pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'fail-1',
+          runIndex: 0,
+          teamId: 't-1',
+          channel: 'webhook',
+          targetId: 'target-1',
+          errorSummary: 'failed',
+          failedAt: '2026-10-30T00:01:00.000Z',
+          status: 'archived_v2'
+        }
+      ]
+    });
+    const deprecationFailures = await postListModelDeprecationFailures({
+      campaignId: 'plan-1',
+      runIndex: 0,
+      pageNum: 1,
+      pageSize: 20
+    });
+    expect(deprecationFailures.list[0]).toMatchObject({
+      channel: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE
+    });
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(
+      postListModelDeprecationFailures({
+        campaignId: 'plan-1',
+        runIndex: 0,
+        pageNum: 1,
+        pageSize: 20
+      })
+    ).rejects.toThrow(TypeError);
   });
 });
