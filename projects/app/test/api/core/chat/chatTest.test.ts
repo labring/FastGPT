@@ -1,3 +1,5 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -15,7 +17,12 @@ const mocks = vi.hoisted(() => ({
   dispatchWorkFlow: vi.fn(),
   getIpFromRequest: vi.fn(),
   prepareAppWorkflowResources: vi.fn(),
-  sseErrRes: vi.fn()
+  sseErrRes: vi.fn(),
+  chatRepoOverrides: {
+    findVariablesBySourceChatId: vi.fn<ChatRepository['findVariablesBySourceChatId']>(
+      async () => null
+    )
+  } satisfies Partial<ChatRepository>
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -79,9 +86,17 @@ vi.mock('@fastgpt/service/core/chat/controller', () => ({
   getChatItems: vi.fn().mockResolvedValue({ histories: [] })
 }));
 
-vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
-  MongoChat: { findOne: vi.fn().mockResolvedValue(null) }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatRepository',
+    overrides: mocks.chatRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
   failChatRound: vi.fn(),

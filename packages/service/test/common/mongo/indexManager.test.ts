@@ -10,7 +10,6 @@ import {
 import type { DeprecatedMongoIndexDefinition } from '@fastgpt/service/common/mongo/schemaIndexes';
 import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
 const logger = {
@@ -294,20 +293,21 @@ describe('MongoIndexManager.syncModelIndexes', () => {
   });
 
   it('keeps legacy share, current cursor, and customer indexes additive-only while excluding retired chat indexes from schema', async () => {
+    const chatCollection = coreMongoCollections.find((item) => item.name === 'chats');
+    expect(chatCollection).toBeDefined();
+    const chatSchema = chatCollection!.schema;
     const schema = new Schema({}, { autoIndex: false });
-    const [key, options] = MongoChat.schema.indexes().find(([key]) => 'publishSource.id' in key)!;
+    const [key, options] = chatSchema.indexes().find(([key]) => 'publishSource.id' in key)!;
     defineIndex(schema, { key, options });
-    const [legacyKey, legacyOptions] = MongoChat.schema
-      .indexes()
-      .find(([key]) => 'shareId' in key)!;
+    const [legacyKey, legacyOptions] = chatSchema.indexes().find(([key]) => 'shareId' in key)!;
     defineIndex(schema, { key: legacyKey, options: legacyOptions });
-    const [cursorLogKey, cursorLogOptions] = MongoChat.schema
+    const [cursorLogKey, cursorLogOptions] = chatSchema
       .indexes()
       .find(
         ([key]) => JSON.stringify(key) === JSON.stringify({ appId: 1, updateTime: -1, _id: -1 })
       )!;
     defineIndex(schema, { key: cursorLogKey, options: cursorLogOptions });
-    expect(getSchemaDeprecatedMongoIndexes(MongoChat.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(chatSchema)).toEqual([]);
     const model = createModel({ schema, prefix: 'ChatLeaseIndex' });
     await model.collection.createIndex(
       { shareId: 1, outLinkUid: 1, updateTime: -1 },
@@ -338,12 +338,12 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     );
     expect(indexNames).toContain('customer_chat_index');
     expect(indexNames).toContain('customer_share_index');
-    expect(MongoChat.schema.path('shareId')).toBeDefined();
-    expect(MongoChat.schema.indexes().some(([key]) => 'shareId' in key)).toBe(true);
-    expect(MongoChat.schema.path('chatGenerateStatus')).toBeUndefined();
-    expect(MongoChat.schema.indexes().some(([key]) => 'chatGenerateStatus' in key)).toBe(false);
+    expect(chatSchema.path('shareId')).toBeDefined();
+    expect(chatSchema.indexes().some(([key]) => 'shareId' in key)).toBe(true);
+    expect(chatSchema.path('chatGenerateStatus')).toBeUndefined();
+    expect(chatSchema.indexes().some(([key]) => 'chatGenerateStatus' in key)).toBe(false);
     expect(
-      MongoChat.schema
+      chatSchema
         .indexes()
         .some(([key]) => JSON.stringify(key) === JSON.stringify({ appId: 1, updateTime: -1 }))
     ).toBe(false);

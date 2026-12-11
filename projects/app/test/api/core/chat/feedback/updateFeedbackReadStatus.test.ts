@@ -17,7 +17,7 @@ import {
   insertChatItemDocs,
   updateOneChatItemDoc
 } from '@test/utils/chatItemFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -45,7 +45,7 @@ describe('updateFeedbackReadStatus api test', () => {
     dataId = getNanoid();
 
     // Create chat
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,

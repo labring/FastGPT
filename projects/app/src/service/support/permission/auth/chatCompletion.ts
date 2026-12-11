@@ -3,13 +3,13 @@ import { resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
 import type { NextApiRequest } from 'next';
 import type { AuthResponseType } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import {
   AuthUserTypeEnum,
   ReadPermissionVal,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -117,10 +117,11 @@ export const authChatCompletionHeaderRequest = async ({
 
   appId = String(app._id);
   const chat = chatId
-    ? await MongoChat.findOne({
-        ...buildChatSourceQuery({ sourceType: ChatSourceTypeEnum.app, sourceId: appId }),
+    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
         chatId
-      }).lean()
+      })
     : null;
 
   if (

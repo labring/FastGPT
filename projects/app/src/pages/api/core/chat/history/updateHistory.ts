@@ -1,6 +1,7 @@
 import type { NextApiResponse } from 'next';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { UpdateHistoryBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -40,15 +41,16 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
   });
   if (!match) return Promise.reject(ChatErrEnum.unAuthChat);
 
-  await MongoChat.updateOne(
-    { ...match, chatId },
-    {
-      updateTime: new Date(),
-      ...(title !== undefined && { title }),
-      ...(customTitle !== undefined && { customTitle }),
-      ...(top !== undefined && { top })
+  await injectRepo(ChatRepoToken).updateHistoryFields({
+    scope: match,
+    chatId,
+    data: {
+      ...(title !== undefined ? { title } : {}),
+      ...(customTitle !== undefined ? { customTitle } : {}),
+      ...(top !== undefined ? { top } : {}),
+      updateTime: new Date()
     }
-  );
+  });
 }
 
 export default NextAPI(handler);

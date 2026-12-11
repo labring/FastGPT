@@ -1,14 +1,13 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSource';
-import { MongoChat } from './chatSchema';
 import { axiosWithoutSSRF } from '../../common/api/axios';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { serviceEnv } from '../../env';
 import { getChatItemResponseData } from './nodeResponseStorage';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { buildChatSourceQuery } from './source';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.RECORD);
 
@@ -88,10 +87,11 @@ const pushChatLogInternal = async ({
       return;
     }
 
-    const chat = await MongoChat.findOne({
-      ...buildChatSourceQuery({ sourceType: ChatSourceTypeEnum.app, sourceId: appId }),
+    const chat = await injectRepo(ChatRepoToken).findLogPushBySourceChatId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
       chatId
-    }).lean();
+    });
 
     if (!chat) {
       return;
@@ -99,7 +99,7 @@ const pushChatLogInternal = async ({
 
     const metadataString = JSON.stringify(metadata ?? {});
 
-    const uid = chat.outLinkUid || chat.tmbId;
+    const uid = chat.outLinkUid || chat.tmbId || '';
     const humanValues = chatItemHuman.value as UserChatItemType['value'];
     const aiValues = chatItemAi.value as AIChatItemType['value'];
     // Pop last two items
@@ -169,7 +169,7 @@ ${JSON.stringify(item.interactive, null, 2)}
     const sourceIdPrefix = serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX;
 
     const chatLog: ChatLog = {
-      title: chat.title,
+      title: chat.title ?? '',
       feedback: (() => {
         if (chatItemAi.userGoodFeedback) {
           return 'like';

@@ -1,3 +1,5 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { apiI18n } from '@/service/middleware/i18n';
 import {
   getChatGenerationLeaseState,
@@ -23,7 +25,6 @@ import {
   StreamResumeUnavailableReasonEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import handler from '@/pages/api/core/chat/resume';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
@@ -45,12 +46,23 @@ vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
   getChatGenerationLeaseState: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
-  MongoChat: {
-    findOne: vi.fn(),
-    updateOne: vi.fn()
-  }
+const chatMocks = vi.hoisted(() => ({
+  existsByScope: vi.fn<ChatRepository['existsByScope']>(),
+  markAsRead: vi.fn<ChatRepository['markAsRead']>(),
+  overrides: {} as Partial<ChatRepository>
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatRepository',
+    overrides: chatMocks.overrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: {
@@ -85,10 +97,6 @@ const chatId = 'chat-test';
 const appSource = {
   sourceType: ChatSourceTypeEnum.app,
   sourceId: appId
-};
-const appChatQuery = {
-  appId,
-  $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
 };
 const keyOfStream = `stream:resume:data:${teamId}:${ChatSourceTypeEnum.app}:${appId}:${chatId}`;
 const rawKeyOfStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
@@ -243,6 +251,8 @@ const invokeStreamingHandler = async (
 describe('stream resume api', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    chatMocks.overrides.existsByScope = chatMocks.existsByScope;
+    chatMocks.overrides.markAsRead = chatMocks.markAsRead;
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.done]])
     );
@@ -274,12 +284,7 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.generating]])
     );
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.generating
-      })
-    );
+    chatMocks.existsByScope.mockResolvedValue(true);
 
     const historyItems = Array.from({ length: 51 }, (_, index) =>
       createStreamEntry(`${index + 1}-0`, `event: message\ndata: history-${index + 1}\n\n`)
@@ -355,12 +360,7 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.generating]])
     );
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.generating
-      })
-    );
+    chatMocks.existsByScope.mockResolvedValue(true);
     vi.mocked(authChatTargetCrud).mockResolvedValue({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
@@ -410,14 +410,8 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses)
       .mockResolvedValue(new Map([[chatId, ChatGenerateStatusEnum.done]]))
       .mockResolvedValueOnce(new Map([[chatId, ChatGenerateStatusEnum.generating]]));
-    // Mongo 旧字段仍为 generating，也不能阻止恢复连接结束。
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.generating
-      })
-    );
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [],
       total: 0,
@@ -445,8 +439,8 @@ describe('stream resume api', () => {
     const read = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'getTokens')
       .mockRejectedValue(new Error('Redis lease read unavailable'));
-    vi.mocked(MongoChat.findOne).mockReturnValue(createFindOneResult({ hasBeenRead: false }));
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [],
       total: 0,
@@ -469,13 +463,8 @@ describe('stream resume api', () => {
   });
 
   it('should mark completed chat as read and skip stream recovery', async () => {
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.done
-      })
-    );
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [
         {
@@ -536,10 +525,10 @@ describe('stream resume api', () => {
       raw: undefined
     });
 
-    expect(MongoChat.updateOne).toHaveBeenCalledWith(
-      { ...appChatQuery, chatId },
-      { $set: { hasBeenRead: true } }
-    );
+    expect(chatMocks.markAsRead).toHaveBeenCalledWith({
+      ...appSource,
+      chatId
+    });
     expect(getChatItems).toHaveBeenCalledWith({
       ...appSource,
       chatId,
@@ -556,12 +545,7 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.generating]])
     );
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.generating
-      })
-    );
+    chatMocks.existsByScope.mockResolvedValue(true);
 
     const redis = getRedisRuntime().getCommandConnection() as any;
     redis.call = vi.fn();
@@ -589,13 +573,8 @@ describe('stream resume api', () => {
   });
 
   it('should push completed chat records through sse when the client requested event stream', async () => {
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.done
-      })
-    );
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [
         {
@@ -697,10 +676,8 @@ describe('stream resume api', () => {
       vi.mocked(getChatGenerationStatuses).mockImplementation(
         async () => new Map([[chatId, leaseStates.shift() ?? ChatGenerateStatusEnum.done]])
       );
-      vi.mocked(MongoChat.findOne).mockImplementation(() =>
-        createFindOneResult(chatStates.shift())
-      );
-      vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+      chatMocks.existsByScope.mockImplementation(async () => Boolean(chatStates.shift()));
+      chatMocks.markAsRead.mockResolvedValue(true);
       vi.mocked(getChatItems).mockResolvedValue({
         histories: [
           {
@@ -792,10 +769,10 @@ describe('stream resume api', () => {
           hasMoreNext: false
         }
       });
-      expect(MongoChat.updateOne).toHaveBeenCalledWith(
-        { ...appChatQuery, chatId },
-        { $set: { hasBeenRead: true } }
-      );
+      expect(chatMocks.markAsRead).toHaveBeenCalledWith({
+        ...appSource,
+        chatId
+      });
       expect(redis.call).not.toHaveBeenCalled();
       expect(redis.duplicate).not.toHaveBeenCalled();
       expect(res.end).toHaveBeenCalledTimes(1);
@@ -810,12 +787,7 @@ describe('stream resume api', () => {
     );
     vi.useFakeTimers();
     try {
-      vi.mocked(MongoChat.findOne).mockImplementation(() =>
-        createFindOneResult({
-          hasBeenRead: false,
-          chatGenerateStatus: ChatGenerateStatusEnum.generating
-        })
-      );
+      chatMocks.existsByScope.mockResolvedValue(true);
 
       const redis = getRedisRuntime().getCommandConnection() as any;
       const usedMemory = Math.ceil(getStreamResumeRedisMaxmemoryRatio() * 100) + 1;
@@ -861,7 +833,7 @@ describe('stream resume api', () => {
         chunks.some((chunk) => chunk.startsWith(`event: ${StreamResumeCompletedEvent}\n`))
       ).toBe(false);
       expect(chunks[chunks.length - 1]).toBe('event: done\ndata: [DONE]\n\n');
-      expect(MongoChat.updateOne).not.toHaveBeenCalled();
+      expect(chatMocks.markAsRead).not.toHaveBeenCalled();
       expect(getChatItems).not.toHaveBeenCalled();
       expect(redis.call).not.toHaveBeenCalled();
       expect(redis.duplicate).not.toHaveBeenCalled();
@@ -872,13 +844,8 @@ describe('stream resume api', () => {
   });
 
   it('should forward share-only auth params to authChatTargetCrud when resuming a shared chat', async () => {
-    vi.mocked(MongoChat.findOne).mockReturnValue(
-      createFindOneResult({
-        hasBeenRead: false,
-        chatGenerateStatus: ChatGenerateStatusEnum.done
-      })
-    );
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [],
       total: 0,
@@ -941,10 +908,8 @@ describe('stream resume api', () => {
         ]
       }
     ];
-    vi.mocked(MongoChat.findOne).mockImplementation(() =>
-      createFindOneResult({ hasBeenRead: false, chatGenerateStatus: ChatGenerateStatusEnum.done })
-    );
-    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockImplementation(
       async () =>
         ({ histories: buildHistories(), total: 2, hasMorePrev: false, hasMoreNext: false }) as any
@@ -1001,7 +966,8 @@ describe('stream resume api', () => {
     vi.mocked(MongoApp.findById).mockReturnValue(
       createFindOneResult({ type: AppTypeEnum.workflowTool })
     );
-    vi.mocked(MongoChat.findOne).mockReturnValue(createFindOneResult({ hasBeenRead: false }));
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
     vi.mocked(getChatItems).mockResolvedValue({
       histories: [
         {
@@ -1079,9 +1045,7 @@ describe('stream resume api', () => {
       vi.mocked(getChatGenerationLeaseState).mockImplementation(
         actualLease.getChatGenerationLeaseState
       );
-      vi.mocked(MongoChat.findOne).mockImplementation(() =>
-        createFindOneResult({ hasBeenRead: false })
-      );
+      chatMocks.existsByScope.mockResolvedValue(true);
 
       const redis = getRedisRuntime().getCommandConnection() as any;
       const blockingRedis = {
@@ -1140,7 +1104,7 @@ describe('stream resume api', () => {
       };
 
       const mockPersistedAi = (dataId: string, content: string) => {
-        vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+        chatMocks.markAsRead.mockResolvedValue(true);
         vi.mocked(getChatItems).mockResolvedValue({
           histories: [
             {
@@ -1434,6 +1398,8 @@ describe('stream resume api', () => {
 describe('stream resume helpers', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    chatMocks.overrides.existsByScope = chatMocks.existsByScope;
+    chatMocks.overrides.markAsRead = chatMocks.markAsRead;
 
     const redis = getRedisRuntime().getCommandConnection() as any;
     await redis.flushdb();

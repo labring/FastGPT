@@ -16,7 +16,7 @@ import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { countChatDocs, findOneChatDoc, insertRawChatDocs } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
@@ -123,7 +123,7 @@ describe.each([
           runningUserInfo: expect.objectContaining({ tmbId: expect.anything() })
         })
       );
-      const chat = await MongoChat.findOne({ appId, chatId: 'identity-chat' }).lean();
+      const chat = await findOneChatDoc({ appId, chatId: 'identity-chat' });
       expect(String(chat?.tmbId)).toBe(auth.tmbId);
       expect(chat?.outLinkUid).toBe(customUid);
     }
@@ -143,7 +143,7 @@ describe.each([
     expect(jsonRes).not.toHaveBeenCalled();
     expect(sseErrRes).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).toHaveBeenCalledWith(expect.objectContaining({ uid: proxyId }));
-    const chat = await MongoChat.findOne({ appId, chatId: 'proxy-chat' }).lean();
+    const chat = await findOneChatDoc({ appId, chatId: 'proxy-chat' });
     expect(String(chat?.tmbId)).toBe(proxyId);
     expect(chat?.outLinkUid).toBeUndefined();
   });
@@ -166,7 +166,7 @@ describe.each([
       cause: { issues: [expect.objectContaining({ code: 'invalid_union' })] }
     });
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(await MongoChat.countDocuments()).toBe(0);
+    expect(await countChatDocs()).toBe(0);
   });
 
   it.each(['missing', 'type-only', 'id-only', 'same', 'other-channel', 'other-user'] as const)(
@@ -193,17 +193,19 @@ describe.each([
         };
       })();
       // 历史来源可缺 type/id；原生写入保留该形态，会话不再存储 shareId。
-      await MongoChat.collection.insertOne({
-        teamId: new Types.ObjectId(auth.teamId),
-        tmbId: new Types.ObjectId(auth.tmbId),
-        appId: new Types.ObjectId(appId),
-        sourceType: 'app',
-        chatId: 'share-chat',
-        source: 'share',
-        outLinkUid: 'u1',
-        ...(publishSource ? { publishSource } : {})
-      });
-      const before = await MongoChat.findOne({ appId, chatId: 'share-chat' }).lean();
+      await insertRawChatDocs([
+        {
+          teamId: new Types.ObjectId(auth.teamId),
+          tmbId: new Types.ObjectId(auth.tmbId),
+          appId: new Types.ObjectId(appId),
+          sourceType: 'app',
+          chatId: 'share-chat',
+          source: 'share',
+          outLinkUid: 'u1',
+          ...(publishSource ? { publishSource } : {})
+        }
+      ]);
+      const before = await findOneChatDoc({ appId, chatId: 'share-chat' });
       await Call(handler, {
         headers: {},
         body: {
@@ -215,7 +217,7 @@ describe.each([
           messages: [{ role: 'user', content: 'hi' }]
         }
       });
-      const after = await MongoChat.findOne({ appId, chatId: 'share-chat' }).lean();
+      const after = await findOneChatDoc({ appId, chatId: 'share-chat' });
       if (scenario === 'other-channel' || scenario === 'other-user') {
         expect(jsonRes).toHaveBeenCalledWith(
           expect.anything(),

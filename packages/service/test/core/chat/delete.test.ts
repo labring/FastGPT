@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
@@ -11,7 +14,14 @@ import {
   deleteChatResourcesBySource,
   softDeleteChatItems
 } from '@fastgpt/service/core/chat/delete';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import {
+  clearChatCollection,
+  countChatDocs,
+  insertChatDoc,
+  insertChatDocs,
+  updateChatDocs,
+  updateOneChatDoc
+} from '@test/utils/chatFixture';
 import {
   countChatItemDocs,
   findChatItemDocById,
@@ -29,6 +39,7 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 
+const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -36,8 +47,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withChat = createDalRepoContainerMock({
     actual,
+    tokenName: 'ChatRepository',
+    overrides: chatRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withChat,
     tokenName: 'ChatItemRepository',
     overrides: chatItemRepoOverrides
   });
@@ -45,6 +61,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 describe('softDeleteChatItems', () => {
   afterEach(() => {
+    resetDalRepoOverrides(chatRepoOverrides);
     resetDalRepoOverrides(chatItemRepoOverrides);
   });
   const makeAskPrompt = (toolCallId: string) => ({
@@ -354,7 +371,7 @@ const createChatTree = async ({
   const tmbId = '65f000000000000000000002';
   const chatSource = { sourceType };
 
-  await MongoChat.create({
+  await insertChatDoc({
     ...chatSource,
     teamId,
     tmbId,
@@ -386,7 +403,7 @@ const createChatTree = async ({
 
   if (legacy) {
     await Promise.all([
-      MongoChat.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
+      updateChatDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
       updateChatItemDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
       updateChatItemResponseDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
     ]);
@@ -398,8 +415,13 @@ const createChatTree = async ({
 describe('deleteChatResourcesBySource', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(chatRepoOverrides);
     mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue(undefined);
     mocks.scheduleChatFilesDeletionByPrefixes.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(chatRepoOverrides);
   });
 
   it('deletes app legacy and source-aware chat resources by source including checkpoints', async () => {
@@ -436,12 +458,20 @@ describe('deleteChatResourcesBySource', () => {
       ]
     });
 
-    await deleteChatResourcesBySource({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId
-    });
+    const realChatRepo = injectRepo(ChatRepoToken);
+    const listSpy = vi.fn(realChatRepo.listAccessRecordsBySource.bind(realChatRepo));
+    chatRepoOverrides.listAccessRecordsBySource = listSpy;
+    try {
+      await deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId
+      });
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+    }
 
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     expect(
@@ -471,7 +501,7 @@ describe('deleteChatResourcesBySource', () => {
       chatIds: []
     });
 
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(1);
+    expect(await countChatDocs({ appId: sourceId })).toBe(1);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(1);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(1);
     expect(mocks.scheduleChatFilesDeletionByPrefix).not.toHaveBeenCalled();
@@ -490,7 +520,7 @@ describe('deleteChatResourcesBySource', () => {
       chatIds: [chatId]
     });
 
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledWith({
@@ -512,7 +542,9 @@ describe('deleteChatResourcesBySource', () => {
       sourceType: ChatSourceTypeEnum.workflowBuilder,
       sourceId
     });
-    const query = vi.spyOn(MongoChat, 'find');
+    const realChatRepo = injectRepo(ChatRepoToken);
+    const listSpy = vi.fn(realChatRepo.listAccessRecordsBySource.bind(realChatRepo));
+    chatRepoOverrides.listAccessRecordsBySource = listSpy;
     try {
       await deleteChatResourcesBySource({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
@@ -520,11 +552,11 @@ describe('deleteChatResourcesBySource', () => {
         chatIds: [chatId, chatId, 'missing'],
         scope: { teamId, tmbId }
       });
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(listSpy).toHaveBeenCalledTimes(1);
     } finally {
-      query.mockRestore();
+      resetDalRepoOverrides(chatRepoOverrides);
     }
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
     // response 记录没有 tmbId 字段，不能把成员过滤条件直接复制给子表。
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
@@ -546,7 +578,7 @@ describe('deleteChatResourcesBySource', () => {
     const teamId = '65f000000000000000000001';
     const tmbId = '65f000000000000000000002';
     const chatIds = Array.from({ length: 105 }, (_, i) => `batch-chat-${i}`);
-    await MongoChat.insertMany(
+    await insertChatDocs(
       chatIds.map((chatId) => ({
         sourceType: ChatSourceTypeEnum.app,
         teamId,
@@ -565,7 +597,7 @@ describe('deleteChatResourcesBySource', () => {
       scope: { teamId, tmbId }
     });
 
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledTimes(2);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[0]?.[0]?.items).toHaveLength(100);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[1]?.[0]?.items).toHaveLength(5);
@@ -590,7 +622,7 @@ describe('deleteChatResourcesBySource', () => {
       })
     ).rejects.toThrow('outbox write failed');
 
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(1);
+    expect(await countChatDocs({ appId: sourceId })).toBe(1);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(1);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(1);
   });
@@ -605,9 +637,9 @@ describe('deleteChatResourcesBySource', () => {
       sourceType: ChatSourceTypeEnum.workflowBuilder,
       sourceId
     });
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { appId: sourceId, chatId: second.chatId },
-      { tmbId: '65f000000000000000000009' }
+      { $set: { tmbId: '65f000000000000000000009' } }
     );
     await expect(
       deleteChatResourcesBySource({
@@ -617,7 +649,7 @@ describe('deleteChatResourcesBySource', () => {
         scope: { teamId: first.teamId, tmbId: first.tmbId }
       })
     ).rejects.toBe(ChatErrEnum.unAuthChat);
-    expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(2);
+    expect(await countChatDocs({ appId: sourceId })).toBe(2);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(2);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(2);
     expect(mocks.scheduleChatFilesDeletionByPrefix).not.toHaveBeenCalled();
@@ -630,7 +662,7 @@ describe('deleteChatResourcesBySource', () => {
       sourceType: ChatSourceTypeEnum.workflowBuilder,
       sourceId
     });
-    await MongoChat.deleteOne({ appId: sourceId, chatId });
+    await clearChatCollection({ appId: sourceId, chatId });
     await deleteChatResourcesBySource({
       sourceType: ChatSourceTypeEnum.workflowBuilder,
       sourceId,
@@ -649,7 +681,7 @@ describe('deleteChatResourcesBySource', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId
     });
-    await MongoChat.deleteOne({ appId: sourceId, chatId });
+    await clearChatCollection({ appId: sourceId, chatId });
     await deleteChatResourcesBySource({
       sourceType: ChatSourceTypeEnum.app,
       sourceId,
@@ -659,5 +691,68 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     expect(mocks.scheduleChatFilesDeletionByPrefix).not.toHaveBeenCalled();
+  });
+
+  it('handles legacy chats without tmbId by resource scope and fails closed when member scope or corrupted rows appear', async () => {
+    const sourceId = '65f000000000000000000016';
+    const teamId = '65f000000000000000000001';
+    const chatId = getNanoid();
+    await insertChatDoc({
+      sourceType: ChatSourceTypeEnum.app,
+      teamId,
+      appId: sourceId,
+      chatId,
+      source: ChatSourceEnum.online,
+      title: 'legacy-no-tmb'
+    });
+    await insertChatItemDoc({
+      sourceType: ChatSourceTypeEnum.app,
+      teamId,
+      tmbId: '65f000000000000000000002',
+      appId: sourceId,
+      chatId,
+      dataId: getNanoid(),
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'legacy answer' } }]
+    });
+
+    await expect(
+      deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatIds: [chatId],
+        scope: { teamId, tmbId: '65f000000000000000000002' }
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+    expect(await countChatDocs({ appId: sourceId })).toBe(1);
+
+    await deleteChatResourcesBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatIds: [chatId],
+      scope: { teamId }
+    });
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
+
+    await insertChatDoc({
+      sourceType: ChatSourceTypeEnum.app,
+      teamId,
+      appId: sourceId,
+      chatId: 'corrupted-access-row',
+      source: ChatSourceEnum.online
+    });
+    await updateChatDocs(
+      { appId: sourceId, chatId: 'corrupted-access-row' },
+      { $unset: { teamId: '' } }
+    );
+    await expect(
+      deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        scope: { teamId }
+      })
+    ).rejects.toThrow();
+    expect(await countChatDocs({ appId: sourceId })).toBe(1);
   });
 });

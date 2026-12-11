@@ -7,7 +7,12 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import {
+  countChatDocs,
+  findChatDocs,
+  insertChatDoc,
+  updateChatDocs
+} from '@test/utils/chatFixture';
 import {
   countChatItemDocs,
   findChatItemDocs,
@@ -76,7 +81,7 @@ const createChatTree = async ({
   legacy?: boolean;
 }) => {
   const fields = { sourceType, appId: sourceId, chatId, teamId };
-  await MongoChat.create({ ...fields, tmbId, source: ChatSourceEnum.online, title: chatId });
+  await insertChatDoc({ ...fields, tmbId, source: ChatSourceEnum.online, title: chatId });
   await insertChatItemDoc({
     ...fields,
     tmbId,
@@ -93,7 +98,7 @@ const createChatTree = async ({
   ]);
   if (legacy) {
     await Promise.all([
-      MongoChat.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
+      updateChatDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
       updateChatItemDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } }),
       updateChatItemResponseDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
     ]);
@@ -157,7 +162,7 @@ describe('deleteAppDataProcessor', () => {
       expect(await chatInputGuideService.countTotal({ appId: otherId })).toBe(1);
 
       const remaining = await Promise.all([
-        MongoChat.find({}, 'chatId').lean(),
+        findChatDocs({}, { projection: { chatId: 1 } }),
         findChatItemDocs({}),
         findChatItemResponseDocs({})
       ]);
@@ -227,7 +232,7 @@ describe('deleteAppDataProcessor', () => {
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
       expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
-      expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
+      expect(await countChatDocs({ appId: sourceId })).toBe(0);
       expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
       expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     }

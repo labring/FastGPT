@@ -1,3 +1,5 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -12,8 +14,9 @@ const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
   authSkill: vi.fn(),
   getAppLatestVersion: vi.fn(),
-  findChat: vi.fn(),
-  updateChat: vi.fn()
+  findChat: vi.fn<ChatRepository['findInitDetailBySourceChatId']>(),
+  updateChat: vi.fn<ChatRepository['markAsRead']>(),
+  chatRepoOverrides: {} as Partial<ChatRepository>
 }));
 
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
@@ -34,12 +37,17 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
 
-vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
-  MongoChat: {
-    findOne: (...args: unknown[]) => ({ lean: () => mocks.findChat(...args) }),
-    updateOne: mocks.updateChat
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatRepository',
+    overrides: mocks.chatRepoOverrides
+  });
+});
 
 import handler from '@/pages/api/core/chat/init';
 
@@ -48,6 +56,8 @@ describe('chat init API', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.chatRepoOverrides.findInitDetailBySourceChatId = mocks.findChat;
+    mocks.chatRepoOverrides.markAsRead = mocks.updateChat;
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(new Map());
     mocks.authApp.mockResolvedValue({
       appId,
@@ -92,15 +102,18 @@ describe('chat init API', () => {
     expect(getChatGenerationStatuses).toHaveBeenCalledWith(
       expect.objectContaining({ sourceId: appId, sourceType: ChatSourceTypeEnum.app })
     );
-    expect(mocks.findChat).toHaveBeenCalledWith(expect.objectContaining({ appId }));
+    expect(mocks.findChat).toHaveBeenCalledWith(expect.objectContaining({ sourceId: appId }));
   });
 
   it('initializes workflow builder chat with app write permission and isolated source', async () => {
     mocks.findChat.mockResolvedValue({
+      _id: 'chat-doc-1',
+      chatId: 'chat-1',
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
       teamId: '65f000000000000000000001',
       tmbId: 'member-1',
       title: 'Builder chat',
-      chatGenerateStatus: ChatGenerateStatusEnum.done,
       hasBeenRead: true
     });
 
@@ -132,7 +145,7 @@ describe('chat init API', () => {
       })
     );
     expect(mocks.findChat).toHaveBeenCalledWith({
-      appId,
+      sourceId: appId,
       sourceType: ChatSourceTypeEnum.workflowBuilder,
       chatId: 'chat-1'
     });
@@ -140,6 +153,10 @@ describe('chat init API', () => {
 
   it('rejects workflow builder chat owned by another member', async () => {
     mocks.findChat.mockResolvedValue({
+      _id: 'chat-doc-1',
+      chatId: 'chat-1',
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
       teamId: '65f000000000000000000001',
       tmbId: 'other-member'
     });
@@ -157,6 +174,10 @@ describe('chat init API', () => {
 
   it('uses the custom title and marks a completed unread conversation once', async () => {
     mocks.findChat.mockResolvedValue({
+      _id: 'chat-doc-1',
+      chatId: 'chat-1',
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
       teamId: '65f000000000000000000001',
       tmbId: 'member-1',
       title: 'Generated',
@@ -171,16 +192,15 @@ describe('chat init API', () => {
       hasBeenRead: true,
       chatGenerateStatus: ChatGenerateStatusEnum.done
     });
-    expect(mocks.updateChat).toHaveBeenCalledExactlyOnceWith(
-      {
-        sourceType: ChatSourceTypeEnum.workflowBuilder,
-        appId,
+    expect(mocks.updateChat).toHaveBeenCalledExactlyOnceWith({
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
+      chatId: 'chat-1',
+      scope: {
         teamId: '65f000000000000000000001',
-        tmbId: 'member-1',
-        chatId: 'chat-1'
-      },
-      { $set: { hasBeenRead: true } }
-    );
+        tmbId: 'member-1'
+      }
+    });
     expect(mocks.authApp).toHaveBeenCalledTimes(1);
   });
 
@@ -189,10 +209,13 @@ describe('chat init API', () => {
       new Map([['chat-1', ChatGenerateStatusEnum.generating]])
     );
     mocks.findChat.mockResolvedValue({
+      _id: 'chat-doc-1',
+      chatId: 'chat-1',
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
       teamId: '65f000000000000000000001',
       tmbId: 'member-1',
-      hasBeenRead: false,
-      chatGenerateStatus: ChatGenerateStatusEnum.generating
+      hasBeenRead: false
     });
     const result = await handler({
       query: { appId, sourceType: ChatSourceTypeEnum.workflowBuilder, chatId: 'chat-1' }
@@ -218,6 +241,10 @@ describe('chat init API', () => {
 
   it('preserves ordinary App log-reader access and published configuration', async () => {
     mocks.findChat.mockResolvedValue({
+      _id: 'chat-doc-1',
+      chatId: 'log-chat',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
       teamId: '65f000000000000000000001',
       tmbId: 'other-member',
       customTitle: 'Log title',

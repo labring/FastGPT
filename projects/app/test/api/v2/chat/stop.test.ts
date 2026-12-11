@@ -12,7 +12,7 @@ import type {
   StopV2ChatResponse
 } from '@fastgpt/global/openapi/core/chat/controler/api';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -41,14 +41,13 @@ describe('v2 chat stop skill edit target', () => {
   });
 
   it('should set workflow stop key with skill edit source target', async () => {
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.skillEdit,
       appId: skillId,
       chatId,
-      source: ChatSourceEnum.test,
-      chatGenerateStatus: ChatGenerateStatusEnum.done
+      source: ChatSourceEnum.test
     });
 
     const res = await Call<StopV2ChatParams, any, StopV2ChatResponse>(handler, {
@@ -73,14 +72,13 @@ describe('v2 chat stop skill edit target', () => {
   });
 
   it('should return immediately without waiting for a generating chat to finish', async () => {
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.skillEdit,
       appId: skillId,
       chatId,
-      source: ChatSourceEnum.test,
-      chatGenerateStatus: ChatGenerateStatusEnum.generating
+      source: ChatSourceEnum.test
     });
 
     const lease = await tryStartChatGenerationLease({

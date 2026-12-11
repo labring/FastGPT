@@ -33,7 +33,12 @@ import {
   insertChatItemDoc,
   insertChatItemDocs
 } from '@test/utils/chatItemFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import {
+  countChatDocs,
+  findOneChatDoc,
+  insertChatDoc,
+  updateOneChatDoc
+} from '@test/utils/chatFixture';
 import {
   ChatSourceEnum,
   ChatFileTypeEnum,
@@ -200,7 +205,7 @@ describe('prepare chat round', () => {
         shouldPersistChatRound: false,
         shouldFinalizePreparedRound: false
       });
-      expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
+      expect(await countChatDocs({ appId: testAppId })).toBe(0);
       expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
     } finally {
       await result.releaseGenerationLease?.();
@@ -273,7 +278,7 @@ describe('prepare chat round', () => {
   it('aborts entry moderation on stop without persisting unmoderated input, releases lease, and preserves existing chat history', async () => {
     const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
     const chatId = 'stop-during-entry-moderation-chat';
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId,
       teamId: testTeamId,
@@ -373,7 +378,7 @@ describe('prepare chat round', () => {
       expect(persistedItems.every((item) => item.dataId === 'round-1')).toBe(true);
       expect(JSON.stringify(persistedItems)).not.toContain('unmoderated draft text');
 
-      const persistedChat = await MongoChat.findOne({ appId: testAppId, chatId }).lean();
+      const persistedChat = await findOneChatDoc({ appId: testAppId, chatId });
       expect(persistedChat?.title).toBe('Existing Topic');
       expect(persistedChat?.variables).toEqual({ customer: 'alice' });
     } finally {
@@ -415,7 +420,7 @@ describe('prepare chat round', () => {
       },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -434,7 +439,7 @@ describe('prepare chat round', () => {
     try {
       await expect(preChatRound(params)).rejects.toBe(ChatErrEnum.chatIsGenerating);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean();
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
       expect(chat?.sourceName).toBe('original-source-name');
       expect(chat?.updateTime?.getTime()).toBe(originalUpdateTime.getTime());
       expect(chat).not.toHaveProperty('chatGenerateStatus');
@@ -500,7 +505,7 @@ describe('prepare chat round', () => {
       }
       const prepared = await preChatRound(params);
       try {
-        const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean();
+        const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
         expect(String(chat?.publishSource?.id)).toBe(testAppId);
         expect(chat?.sourceName).toBe('本次渠道');
         expect(prepared.responseChatItemId).toBe(
@@ -520,8 +525,7 @@ describe('prepare chat round', () => {
         });
         expect(
           String(
-            (await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean())
-              ?.publishSource?.id
+            (await findOneChatDoc({ appId: testAppId, chatId: params.chatId }))?.publishSource?.id
           )
         ).toBe(testAppId);
       } finally {
@@ -568,7 +572,7 @@ describe('prepare chat round', () => {
       const prepared = await preChatRound(params);
       expect(prepared.shouldPersistChatRound).toBe(true);
       expect(prepared.shouldFinalizePreparedRound).toBe(true);
-      expect(await MongoChat.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(1);
+      expect(await countChatDocs({ appId: testAppId, chatId: params.chatId })).toBe(1);
       const items = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(items.map((item) => item.obj).sort()).toEqual(
         [ChatRoleEnum.Human, ChatRoleEnum.AI].sort()
@@ -584,7 +588,7 @@ describe('prepare chat round', () => {
       { chatId: 'legacy-status-chat', responseChatItemId: 'legacy-new-round' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    const chat = await MongoChat.create({
+    const chat = await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -593,7 +597,7 @@ describe('prepare chat round', () => {
       source: params.source,
       title: 'Existing title'
     });
-    await MongoChat.collection.updateOne({ _id: chat._id }, { $set: { chatGenerateStatus: 0 } });
+    await updateOneChatDoc({ _id: chat._id }, { $set: { chatGenerateStatus: 0 } });
     const prepared = await preChatRound(params);
     try {
       expect(prepared.shouldFinalizePreparedRound).toBe(true);
@@ -642,7 +646,7 @@ describe('prepare chat round', () => {
       })
     ).rejects.toThrow('Chat dataId already exists: duplicated-ai-data-id');
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).toBeNull();
 
     // 准备失败必须释放 Redis 租约，使同一会话可以立即重试。
@@ -659,7 +663,7 @@ describe('prepare chat round', () => {
       { responseChatItemId: 'client-new-data-id' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -790,7 +794,7 @@ describe('prepare chat round', () => {
             };
       const base = { appId: testAppId, teamId: testTeamId, tmbId: testTmbId };
 
-      await MongoChat.create({
+      await insertChatDoc({
         ...base,
         chatId,
         sourceType: ChatSourceTypeEnum.app,
@@ -922,7 +926,7 @@ describe('prepare chat round', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await MongoChat.create({
+      await insertChatDoc({
         appId: testAppId,
         chatId: params.chatId,
         teamId: testTeamId,
@@ -1083,7 +1087,7 @@ describe('prepare chat round', () => {
       `Interactive continue chat item not found: ${params.chatId}`
     );
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).toBeNull();
     const statuses = await getChatGenerationStatuses({
       sourceType: params.sourceType,
@@ -1118,7 +1122,7 @@ describe('prepare chat round', () => {
     expect(params.userContent.dataId).toBeDefined();
     expect(params.userContent.dataId).toBe(responseChatItemId);
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).not.toHaveProperty('chatGenerateStatus');
     expect(chat?.hasBeenRead).toBe(false);
 
@@ -1140,7 +1144,7 @@ describe('prepare chat round', () => {
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
 
-    await MongoChat.create({
+    await insertChatDoc({
       chatId: params.chatId,
       appId: testAppId,
       teamId: testTeamId,
@@ -1180,7 +1184,7 @@ describe('prepare chat round', () => {
 
     expect(result.shouldGenerateTitle).toBe(false);
     expect(params.userContent.dataId).toBeUndefined();
-    expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
+    expect(await countChatDocs({ appId: testAppId })).toBe(0);
     expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
   });
 

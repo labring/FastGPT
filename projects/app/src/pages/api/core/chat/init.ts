@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
@@ -8,7 +10,6 @@ import {
   InitChatResponseSchema,
   type InitChatResponseType
 } from '@fastgpt/global/openapi/core/chat/controler/api';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { presignVariablesFileUrls } from '@fastgpt/service/core/chat/utils';
@@ -18,7 +19,6 @@ import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { getChatSourceConfig } from '@fastgpt/service/core/chat/config';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -63,10 +63,12 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
     });
     const chatGenerateStatus = generationStatuses.get(chatId) ?? ChatGenerateStatusEnum.done;
     if (chat?.hasBeenRead === false && chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
-      await MongoChat.updateOne(
-        { ...buildChatSourceQuery({ sourceType, sourceId }), ...auth.scope, chatId },
-        { $set: { hasBeenRead: true } }
-      );
+      await injectRepo(ChatRepoToken).markAsRead({
+        sourceType,
+        sourceId,
+        chatId: chat.chatId,
+        scope: auth.scope
+      });
       chat.hasBeenRead = true;
     }
 

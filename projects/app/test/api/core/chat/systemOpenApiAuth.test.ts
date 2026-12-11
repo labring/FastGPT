@@ -24,7 +24,7 @@ import type {
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { getUser } from '@test/datas/users';
@@ -69,7 +69,7 @@ describe('system openapi chat auth', () => {
     firstDataId = getNanoid();
     secondDataId = getNanoid();
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -77,7 +77,6 @@ describe('system openapi chat auth', () => {
       chatId,
       source: ChatSourceEnum.api,
       title: 'System OpenAPI Chat',
-      chatGenerateStatus: ChatGenerateStatusEnum.generating,
       hasBeenRead: false
     });
 
@@ -152,7 +151,7 @@ describe('system openapi chat auth', () => {
       }
     });
     expect(markReadRes.code).toBe(200);
-    expect((await MongoChat.findOne({ appId, chatId }).lean())?.hasBeenRead).toBe(true);
+    expect((await findOneChatDoc({ appId, chatId }))?.hasBeenRead).toBe(true);
 
     const paginationRes = await Call<GetPaginationRecordsBodyType>(getPaginationRecordsHandler, {
       auth,

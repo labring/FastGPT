@@ -12,7 +12,7 @@ import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/templa
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
-type RuntimeValue = string | number | boolean | object | null | undefined;
+type RuntimeValue = unknown;
 type RuntimeVariableMap = Record<string, RuntimeValue>;
 type WorkflowToolInputRecord = Record<string, unknown> & {
   renderTypeList?: unknown[];

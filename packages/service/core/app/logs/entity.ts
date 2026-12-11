@@ -1,56 +1,24 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type {
+  ChatAppLogExportRowDTO,
+  ChatAppLogFilter,
+  ChatAppLogSort
+} from '@fastgpt/dal/db/repos/chat/repo.type';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemAppLogExportStatsDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
-import { MongoChat } from '../../chat/chatSchema';
 import type { Types } from '../../../common/mongo';
-import { readFromSecondary } from '../../../common/mongo/utils';
 import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { FilterQuery } from 'mongoose';
-import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';
-
-const APP_CHAT_LOG_BASE_PROJECTION = {
-  _id: 1,
-  chatId: 1,
-  title: 1,
-  customTitle: 1,
-  source: 1,
-  sourceName: 1,
-  publishSource: 1,
-  updateTime: 1,
-  createTime: 1,
-  errorCount: 1,
-  outLinkUid: 1,
-  tmbId: 1,
-  'metadata.originIp': 1
-} as const;
 
 /** 计算单条日志的平均响应耗时（秒）。 */
 export const computeAverageResponseTime = (totalResponseTime = 0, aiMessageCount = 0): number =>
   aiMessageCount > 0 ? totalResponseTime / aiMessageCount : 0;
 
-export type AppChatLogExportDoc = Pick<
-  ChatSchemaType,
-  | '_id'
-  | 'chatId'
-  | 'title'
-  | 'customTitle'
-  | 'source'
-  | 'sourceName'
-  | 'publishSource'
-  | 'updateTime'
-  | 'createTime'
-  | 'errorCount'
-  | 'outLinkUid'
-  | 'tmbId'
-> & {
-  appVersionId?: string | Types.ObjectId;
-  variables?: Record<string, any>;
-  metadata?: { originIp?: unknown };
-};
+export type AppChatLogExportDoc = ChatAppLogExportRowDTO;
 
 export type ExportChatItemBatchStats = ChatItemAppLogExportStatsDTO;
 
@@ -224,25 +192,20 @@ export const createAppChatLogExportCursor = ({
   limit = 50000,
   batchSize = 1000
 }: {
-  filter: FilterQuery<ChatSchemaType>;
+  filter: ChatAppLogFilter;
   needVersionName: boolean;
   needVariables: boolean;
   limit?: number;
   batchSize?: number;
 }) =>
-  MongoChat.find(
+  injectRepo(ChatRepoToken).openAppLogExportStream({
     filter,
-    {
-      ...APP_CHAT_LOG_BASE_PROJECTION,
-      ...(needVariables ? { variables: 1 } : {}),
-      ...(needVersionName ? { appVersionId: 1 } : {})
-    },
-    readFromSecondary
-  )
-    .sort({ updateTime: -1 })
-    .limit(limit)
-    .lean<AppChatLogExportDoc>()
-    .cursor({ batchSize });
+    needVersionName,
+    needVariables,
+    limit,
+    batchSize,
+    useReadReplica: true
+  });
 
 /** 聚合一页应用日志原始行，统计消息、反馈、积分和版本展示数据。 */
 export const findAppChatLogPage = async ({
@@ -253,23 +216,18 @@ export const findAppChatLogPage = async ({
   limit
 }: {
   appId: string;
-  filter: FilterQuery<ChatSchemaType>;
-  sort: Record<string, 1 | -1>;
+  filter: ChatAppLogFilter;
+  sort: ChatAppLogSort;
   skip: number;
   limit: number;
 }) => {
-  const chats = await MongoChat.find(
+  const chats = await injectRepo(ChatRepoToken).listAppLogsPage({
     filter,
-    {
-      ...APP_CHAT_LOG_BASE_PROJECTION,
-      appVersionId: 1
-    },
-    readFromSecondary
-  )
-    .sort(sort)
-    .skip(skip)
-    .limit(limit)
-    .lean();
+    sort,
+    skip,
+    limit,
+    useReadReplica: true
+  });
 
   if (chats.length === 0) return [];
 
@@ -289,18 +247,16 @@ export const findAppChatLogPage = async ({
     );
     const totalPoints =
       (itemStats?.totalPointsFromChatItem ?? 0) + (responsePointsMap.get(chat.chatId) ?? 0);
-    const versionName = chat.appVersionId
-      ? (versionNameMap.get(String(chat.appVersionId)) ?? null)
-      : null;
+    const versionName = chat.appVersionId ? (versionNameMap.get(chat.appVersionId) ?? null) : null;
 
     return {
-      _id: String(chat._id),
+      _id: chat._id,
       chatId: chat.chatId,
       title: chat.title,
       customTitle: chat.customTitle,
       source: chat.source,
       sourceName: chat.sourceName,
-      publishSource: chat.publishSource,
+      publishSource: chat.publishSource ?? undefined,
       updateTime: chat.updateTime,
       createTime: chat.createTime,
       messageCount: itemStats?.messageCount ?? 0,
@@ -312,13 +268,13 @@ export const findAppChatLogPage = async ({
       errorCount: chat.errorCount ?? 0,
       totalPoints,
       outLinkUid: chat.outLinkUid,
-      tmbId: chat.tmbId === null || chat.tmbId === undefined ? null : String(chat.tmbId),
+      tmbId: chat.tmbId ?? null,
       versionName,
-      region: normalizeOriginIp(chat.metadata?.originIp)
+      region: normalizeOriginIp(chat.originIp)
     };
   });
 };
 
 /** 统计当前筛选条件下的日志总数。 */
-export const countAppChatLogs = (filter: FilterQuery<ChatSchemaType>) =>
-  MongoChat.countDocuments(filter, { ...readFromSecondary });
+export const countAppChatLogs = (filter: ChatAppLogFilter) =>
+  injectRepo(ChatRepoToken).countAppLogs({ filter, useReadReplica: true });

@@ -36,13 +36,13 @@ import {
   getWorkflowFileLimits
 } from '../../../core/workflow/utils/fileLimits';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
-import { MongoChat } from '../../../core/chat/chatSchema';
-import { buildChatSourceQuery, type ChatSourceParams } from '../../../core/chat/source';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { ChatSourceParams } from '../../../core/chat/source';
 import { getRunningUserInfoByTmbId, getUserIdByTmbId } from '../../../support/user/team/utils';
 import { addOutLinkUsage } from '../../../support/outLink/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { authOutLinkLimit } from './auth';
 import { assertTeamFrequencyLimit, LimitTypeEnum } from '../../../common/api/frequencyLimit';
@@ -89,24 +89,28 @@ export const resetChat = ({
 }: ChatSourceParams & { chatId: string }) => {
   const newChatId = getNanoid(26);
   const resolvedSourceId = String(sourceId);
-  const chatSourceQuery = buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId });
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  return mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    await MongoChat.updateOne(
-      { ...chatSourceQuery, chatId },
-      { $set: { chatId: newChatId } },
-      { session }
-    );
-    await chatItemRepo.reassignChatId({
-      sourceType,
-      sourceId: resolvedSourceId,
-      fromChatId: chatId,
-      toChatId: newChatId,
-      tx
-    });
-  });
+  return runInTransaction(
+    async (tx) => {
+      await chatRepo.reassignChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        fromChatId: chatId,
+        toChatId: newChatId,
+        tx
+      });
+      await chatItemRepo.reassignChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        fromChatId: chatId,
+        toChatId: newChatId,
+        tx
+      });
+    },
+    { repos: [ChatRepoToken, ChatItemRepoToken] }
+  );
 };
 
 const logResponderFailure = ({
@@ -345,10 +349,11 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         limit: getMaxHistoryLimitFromNodes(nodes),
         field: `obj value`
       }),
-      MongoChat.findOne(
-        { ...buildChatSourceQuery(chatSource), chatId },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        sourceId: String(chatSource.sourceId),
+        chatId
+      })
     ]);
 
     // Ignore provider retries before consuming limits or starting platform output.

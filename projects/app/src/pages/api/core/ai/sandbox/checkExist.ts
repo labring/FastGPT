@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { authSandboxSession } from '@/service/core/sandbox/auth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -36,6 +37,9 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
       exists: false,
       unavailableReason: availability.reason
     });
+  }
+  if (!uid) {
+    throw ChatErrEnum.unAuthChat;
   }
 
   const sandboxQuery = buildSandboxClientQueryFromChatSource({

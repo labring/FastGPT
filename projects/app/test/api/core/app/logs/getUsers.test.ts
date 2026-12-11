@@ -5,7 +5,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -195,7 +195,7 @@ describe('getUsers API', () => {
       ],
       now
     );
-    await MongoChat.create({
+    await insertChatDoc({
       chatId: 'protected-share-chat',
       appId: testAppId,
       teamId: testTeamId,

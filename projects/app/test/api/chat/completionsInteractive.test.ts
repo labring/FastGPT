@@ -13,7 +13,7 @@ import {
   workflowCheckpointService
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { getUser } from '@test/datas/users';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -221,7 +221,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
     '$version reconciles TTL-expired DB status=pending cards before dispatchWorkFlow with 0 extra checkpoint queries',
     async ({ url, getHandler }) => {
       const chatId = `ttl-expired-${getNanoid(8)}`;
-      await MongoChat.create({
+      await insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -275,7 +275,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
 
   it('auto-resumes active checkpoint on OpenAI multi-turn messages and rejects explicit expired interruptId before dispatch', async () => {
     const chatId = `openai-multiturn-${getNanoid(8)}`;
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
