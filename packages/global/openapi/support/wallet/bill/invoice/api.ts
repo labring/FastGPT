@@ -2,7 +2,10 @@ import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { NumSchema } from '../../../../../common/zod';
 import { InvoiceStatusEnum } from '../../../../../support/wallet/bill/invoice/constants';
-import { InvoiceStatusReadSchema } from '../../../../../support/wallet/bill/invoice/type';
+import {
+  InvoiceStatusReadSchema,
+  TeamInvoiceHeaderInputSchema
+} from '../../../../../support/wallet/bill/invoice/type';
 import { BillTypeEnum } from '../../../../../support/wallet/bill/constants';
 import { BillTypeReadSchema } from '../../../../../support/wallet/bill/type';
 import { PaginationResponseSchema, PaginationSchema } from '../../../../api';
@@ -15,51 +18,53 @@ import { PaginationResponseSchema, PaginationSchema } from '../../../../api';
  * Tags: ['发票管理']
  * ============================================================================ */
 
-export const InvoiceSubmitBodySchema = z
-  .object({
-    amount: NumSchema.nonnegative().meta({ example: 9900, description: '开票金额' }),
-    billIdList: z
-      .array(ObjectIdSchema)
-      .min(1)
-      .meta({
-        example: ['68ee0bd23d17260b7829b137'],
-        description: '需要开票的订单 ID 列表'
-      }),
-    teamName: z
-      .string()
-      .trim()
-      .min(1)
-      .meta({ example: '示例科技有限公司', description: '团队名称' }),
-    unifiedCreditCode: z.string().trim().min(1).meta({
-      example: '91110000MA1234567X',
-      description: '统一社会信用代码'
+export const InvoiceSubmitBodySchema = TeamInvoiceHeaderInputSchema.extend({
+  amount: NumSchema.nonnegative().meta({ example: 9900, description: '开票金额' }),
+  billIdList: z
+    .array(ObjectIdSchema)
+    .min(1)
+    .meta({
+      example: ['68ee0bd23d17260b7829b137'],
+      description: '需要开票的订单 ID 列表'
     }),
-    companyAddress: z
-      .string()
-      .optional()
-      .meta({ example: '北京市朝阳区示例路 1 号', description: '公司地址' }),
-    companyPhone: z.string().optional().meta({ example: '010-12345678', description: '公司电话' }),
-    bankName: z.string().optional().meta({ example: '示例银行', description: '开户银行' }),
-    bankAccount: z
-      .string()
-      .optional()
-      .meta({ example: '6222000000000000000', description: '银行账号' }),
-    needSpecialInvoice: z.boolean().meta({ example: false, description: '是否需要增值税专用发票' }),
-    contactPhone: z
-      .string()
-      .nullish()
-      .transform((val) => (val?.trim() ? val.trim() : undefined))
-      .meta({
-        type: 'string',
-        example: '13800138000',
-        description: '联系人电话'
-      }),
-    emailAddress: z
-      .string()
-      .email()
-      .meta({ example: 'billing@example.com', description: '发票接收邮箱' })
+  teamName: TeamInvoiceHeaderInputSchema.shape.teamName.meta({
+    example: '示例科技有限公司',
+    description: '团队名称'
+  }),
+  unifiedCreditCode: TeamInvoiceHeaderInputSchema.shape.unifiedCreditCode.meta({
+    example: '91110000MA1234567X',
+    description: '统一社会信用代码'
+  }),
+  companyAddress: TeamInvoiceHeaderInputSchema.shape.companyAddress.meta({
+    example: '北京市朝阳区示例路 1 号',
+    description: '公司地址'
+  }),
+  companyPhone: TeamInvoiceHeaderInputSchema.shape.companyPhone.meta({
+    example: '010-12345678',
+    description: '公司电话'
+  }),
+  bankName: TeamInvoiceHeaderInputSchema.shape.bankName.meta({
+    example: '示例银行',
+    description: '开户银行'
+  }),
+  bankAccount: TeamInvoiceHeaderInputSchema.shape.bankAccount.meta({
+    example: '6222000000000000000',
+    description: '银行账号'
+  }),
+  needSpecialInvoice: TeamInvoiceHeaderInputSchema.shape.needSpecialInvoice.meta({
+    example: false,
+    description: '是否需要增值税专用发票'
+  }),
+  contactPhone: TeamInvoiceHeaderInputSchema.shape.contactPhone.meta({
+    type: 'string',
+    example: '13800138000',
+    description: '联系人电话'
+  }),
+  emailAddress: TeamInvoiceHeaderInputSchema.shape.emailAddress.meta({
+    example: 'billing@example.com',
+    description: '发票接收邮箱'
   })
-  .meta({ description: '开票申请参数' });
+}).meta({ description: '开票申请参数' });
 export type InvoiceSubmitBodyType = z.infer<typeof InvoiceSubmitBodySchema>;
 
 export const InvoiceRecordsBodySchema = PaginationSchema.meta({

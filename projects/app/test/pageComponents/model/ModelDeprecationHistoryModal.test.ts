@@ -47,7 +47,9 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
     }
   };
 });
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  ModelDeprecationInformChannelEnum,
   ModelDeprecationInformRunKindEnum,
   ModelDeprecationInformRunStatusEnum
 } from '@fastgpt/global/support/user/inform/constants';
@@ -138,6 +140,83 @@ describe('history recovery', () => {
     mocks.buttons[0]();
     expect(mocks.recover).toHaveBeenCalledWith({ campaignId: 'plan', runIndex: 1 });
     expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
+  it('renders unknown cross-version run status and channel safely and disables plan-level actions when any run has unknown enums', () => {
+    mocks.buttons.length = 0;
+    const unknownRunHtml = renderToStaticMarkup(
+      renderHistoryRow([
+        {
+          runIndex: 0,
+          kind: UNKNOWN_ENUM_VALUE,
+          scheduledAt: '2026-01-01T00:00:00.000Z',
+          channels: [ModelDeprecationInformChannelEnum.inApp, UNKNOWN_ENUM_VALUE],
+          status: UNKNOWN_ENUM_VALUE,
+          failureCount: 0
+        }
+      ])
+    );
+    expect(unknownRunHtml).toContain('common:UnKnow');
+    expect(unknownRunHtml).not.toContain('config_model:model_deprecation.terminate');
+    expect(mocks.buttons).toHaveLength(0);
+
+    // 1. 已排期轮次含未知渠道：隐藏终止按钮
+    const scheduledUnknownChannelHtml = renderToStaticMarkup(
+      renderHistoryRow([
+        {
+          runIndex: 0,
+          kind: ModelDeprecationInformRunKindEnum.delivery,
+          scheduledAt: '2026-01-01T00:00:00.000Z',
+          channels: [ModelDeprecationInformChannelEnum.inApp, UNKNOWN_ENUM_VALUE],
+          status: ModelDeprecationInformRunStatusEnum.scheduled,
+          failureCount: 0
+        }
+      ])
+    );
+    expect(scheduledUnknownChannelHtml).not.toContain('config_model:model_deprecation.terminate');
+    expect(scheduledUnknownChannelHtml).toContain('common:UnKnow');
+
+    // 2. 已完成且有失败记录的轮次含未知渠道：隐藏重发按钮，但保留失败计数查看入口
+    mocks.buttons.length = 0;
+    const completedUnknownChannelHtml = renderToStaticMarkup(
+      renderHistoryRow([
+        {
+          runIndex: 0,
+          kind: ModelDeprecationInformRunKindEnum.delivery,
+          scheduledAt: '2026-01-01T00:00:00.000Z',
+          channels: [ModelDeprecationInformChannelEnum.email, UNKNOWN_ENUM_VALUE],
+          status: ModelDeprecationInformRunStatusEnum.completed,
+          failureCount: 2
+        }
+      ])
+    );
+    expect(completedUnknownChannelHtml).toContain('config_model:model_deprecation.failure_count:2');
+    expect(mocks.buttons).toHaveLength(0);
+
+    // 3. 计划中另一轮次含未知类型：当前失败轮次同样隐藏恢复按钮（Pro findById 会整份计划严格校验）
+    mocks.buttons.length = 0;
+    const siblingUnknownKindHtml = renderToStaticMarkup(
+      renderHistoryRow([
+        {
+          runIndex: 0,
+          kind: UNKNOWN_ENUM_VALUE,
+          scheduledAt: '2026-01-01T00:00:00.000Z',
+          channels: [ModelDeprecationInformChannelEnum.inApp],
+          status: ModelDeprecationInformRunStatusEnum.completed,
+          failureCount: 0
+        },
+        {
+          runIndex: 1,
+          kind: ModelDeprecationInformRunKindEnum.delivery,
+          scheduledAt: '2026-01-02T00:00:00.000Z',
+          channels: [ModelDeprecationInformChannelEnum.email],
+          status: ModelDeprecationInformRunStatusEnum.failed,
+          failureCount: 1
+        }
+      ])
+    );
+    expect(siblingUnknownKindHtml).toContain('config_model:model_deprecation.failure_count:1');
+    expect(mocks.buttons).toHaveLength(0);
   });
 });
 

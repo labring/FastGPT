@@ -1,6 +1,14 @@
-import { fallbackEnum } from '../../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { InformLevelEnum, type SendInformTemplateCodeEnum } from './constants';
 
+const INFORM_LEVEL_VALUES = Object.values(InformLevelEnum) as [
+  `${InformLevelEnum}`,
+  ...`${InformLevelEnum}`[]
+];
+
+export const InformLevelWriteSchema = strictEnum(INFORM_LEVEL_VALUES, {
+  reason: '用户通知等级写入路径不可静默降级'
+});
 export const InformLevelReadSchema = fallbackEnum(InformLevelEnum);
 
 export type SendInformProps = {
