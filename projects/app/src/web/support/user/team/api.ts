@@ -1,4 +1,6 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeTeamTmbRead } from './readBoundary';
 import type {
   CollaboratorListType,
   DeletePermissionQuery,
@@ -22,17 +24,48 @@ import type {
   SwitchTeamResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
+import { InvitationUsedTimesLimitReadSchema } from '@fastgpt/global/support/user/team/invitationLink/type';
 import type {
   CreateInvitationLinkBodyType,
   GetInvitationLinkInfoResponseType,
   GetInvitationLinkListResponseType
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import type { DeleteTeamMemberQueryType } from '@fastgpt/global/openapi/support/user/team/member/api';
+import {
+  GroupMemberRoleReadSchema,
+  type GroupMemberRoleReadType
+} from '@fastgpt/global/support/permission/memberGroup/type';
+import {
+  TeamMemberListStatusReadSchema,
+  type DeleteTeamMemberQueryType,
+  type TeamMemberListStatusReadType
+} from '@fastgpt/global/openapi/support/user/team/member/api';
+
+/** 前端成员分页读边界条目类型：状态与群组角色字段宽化为含 `'unknown'` 的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
+export type TeamMemberReadItemType<
+  Options extends {
+    withPermission?: boolean;
+    withOrgs?: boolean;
+    withGroupRole?: boolean;
+  } = { withPermission: true; withOrgs: true; withGroupRole: false }
+> = Omit<TeamMemberItemType<Options>, 'status' | 'groupRole'> & {
+  status: TeamMemberListStatusReadType;
+} & (Options['withGroupRole'] extends true
+    ? {
+        groupRole?: GroupMemberRoleReadType;
+      }
+    : unknown);
 
 /* --------------- team  ---------------- */
-export const getTeamList = (status: `${TeamMemberSchema['status']}`) =>
-  GET<TeamTmbItemType[]>({ url: `/proApi/support/user/team/list`, params: { status } });
+export const getTeamList = async (
+  status: `${TeamMemberSchema['status']}`
+): Promise<TeamTmbItemType[]> => {
+  const response = await GET<TeamTmbItemType[]>({
+    url: `/proApi/support/user/team/list`,
+    params: { status }
+  });
+  return normalizeArrayResponse(response, (item) => normalizeTeamTmbRead(item, 'team'));
+};
 export const postCreateTeam = (data: CreateTeamProps) =>
   POST<string>({ url: `/proApi/support/user/team/create`, data });
 export const putUpdateTeam = (data: UpdateTeamProps) =>
@@ -43,7 +76,7 @@ export const putTransferTeamOwnership = (userId: string) =>
   PUT({ url: `/proApi/support/user/team/changeOwner`, data: { userId } });
 
 /* --------------- team member ---------------- */
-export const getTeamMembers = (
+export const getTeamMembers = async (
   props: PaginationProps<{
     status?: `${TeamMemberSchema['status']}` | 'inactive';
     statuses?: `${TeamMemberSchema['status']}`[];
@@ -56,14 +89,29 @@ export const getTeamMembers = (
     currentFirst?: boolean;
   }>,
   cancelToken?: AbortController
-) =>
-  POST<PaginationResponse<TeamMemberItemType>>({
+): Promise<PaginationResponse<TeamMemberReadItemType>> => {
+  const response = await POST<
+    PaginationResponse<
+      TeamMemberReadItemType<{ withPermission: true; withOrgs: true; withGroupRole: true }>
+    >
+  >({
     url: `/proApi/support/user/team/member/list`,
     data: props,
     config: {
       cancelToken
     }
   });
+  return normalizeListResponse(response, (item) => {
+    const groupRole =
+      item.groupRole !== undefined ? GroupMemberRoleReadSchema.parse(item.groupRole) : undefined;
+    const { groupRole: _rawGroupRole, ...rest } = item;
+    return {
+      ...rest,
+      status: TeamMemberListStatusReadSchema.parse(item.status),
+      ...(groupRole !== undefined ? { groupRole } : {})
+    };
+  });
+};
 export const getTeamMemberCount = () =>
   GET<{ count: number }>({ url: `/proApi/support/user/team/member/count` });
 
@@ -108,8 +156,17 @@ export const delLeaveTeam = (transferTmbId: string) =>
 export const postCreateInvitationLink = (data: CreateInvitationLinkBodyType) =>
   POST<string>({ url: `/proApi/support/user/team/invitationLink/create`, data });
 
-export const getInvitationLinkList = () =>
-  GET<GetInvitationLinkListResponseType>({ url: `/proApi/support/user/team/invitationLink/list` });
+export const getInvitationLinkList = async (): Promise<GetInvitationLinkListResponseType> => {
+  const response = await GET<GetInvitationLinkListResponseType>({
+    url: `/proApi/support/user/team/invitationLink/list`
+  });
+  return normalizeArrayResponse(response, (item) => ({
+    ...item,
+    ...(item.usedTimesLimit !== undefined
+      ? { usedTimesLimit: InvitationUsedTimesLimitReadSchema.parse(item.usedTimesLimit) }
+      : {})
+  }));
+};
 
 export const postAcceptInvitationWithMemberName = (data: { linkId: string; memberName: string }) =>
   POST<{ teamId: string; tmbId: string }>({

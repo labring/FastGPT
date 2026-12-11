@@ -2,7 +2,28 @@ import { browserSession } from '@fastgpt/web/common/auth/session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/web/support/user/api';
 import { GET, POST } from '@/web/common/api/request';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
+import { OAuthEnum } from '@fastgpt/global/support/user/constant';
+
+const createMockUser = (teamOverrides: Record<string, unknown> = {}) => ({
+  _id: '68ad85a7463006c963799a05',
+  username: 'test@test.com',
+  team: {
+    teamId: '68ad85a7463006c963799a06',
+    tmbId: '68ad85a7463006c963799a07',
+    role: 'owner',
+    status: TeamMemberStatusEnum.active,
+    ...teamOverrides
+  }
+});
+
+const createMockLoginSuccess = (teamOverrides: Record<string, unknown> = {}) => ({
+  user: createMockUser(teamOverrides),
+  token: 'token-1',
+  session: { sessionId: 's1' }
+});
 
 vi.mock('@/web/common/api/request', () => ({
   GET: vi.fn(),
@@ -16,16 +37,15 @@ beforeEach(() => {
 
 describe('user api', () => {
   it.each([
-    [VerificationCodeTypeEnum.login, 'login'],
-    [VerificationCodeTypeEnum.findPassword, 'forgetPassword'],
-    [VerificationCodeTypeEnum.bindNotification, 'bindNotification']
-  ] as const)('should send %s auth code through the shared endpoint', async (type, purpose) => {
+    { type: VerificationCodeTypeEnum.login, purpose: 'login' },
+    { type: VerificationCodeTypeEnum.findPassword, purpose: 'forgetPassword' },
+    { type: VerificationCodeTypeEnum.bindNotification, purpose: 'bindNotification' }
+  ] as const)('should send $type auth code through the shared endpoint', async (caseItem) => {
     const data = {
       username: 'test@test.com',
-      type,
-      purpose,
+      ...caseItem,
       captcha: 'captcha123',
-      lang: 'zh-CN'
+      lang: 'zh-CN' as const
     };
     await api.sendAuthCode(data);
     expect(POST).toHaveBeenCalledWith({
@@ -54,32 +74,56 @@ describe('user api', () => {
     }
   });
 
-  it('should get token login', async () => {
-    await api.getTokenLogin();
+  it('should get token login and normalize team role/status', async () => {
+    vi.mocked(GET).mockResolvedValueOnce(
+      createMockUser({ role: 'future_role', status: 'future_status' })
+    );
+    const user = await api.getTokenLogin();
+    expect(user.team.role).toBeUndefined();
+    expect(user.team.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    await expect(api.getTokenLogin()).rejects.toThrow('common:core.chat.error.data_error');
   });
 
-  it('should oauth login', async () => {
-    await api.oauthLogin({
-      type: 'github',
+  it('should oauth login and normalize team role/status', async () => {
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: null, status: 'future_status' })
+    );
+    const res = await api.oauthLogin({
+      type: OAuthEnum.github,
       callbackUrl: 'https://fastgpt.example.com/login/provider',
       props: { code: 'code123' }
     });
+    expect(res.user.team.role).toBeNull();
+    expect(res.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('should fast login', async () => {
+  it('should fast login and normalize team role/status', async () => {
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
     const params = {
-      token: 'token123'
+      token: 'token123',
+      code: 'code123'
     };
-    await api.postFastLogin(params);
+    const res = await api.postFastLogin(params);
+    expect(res.user.team.role).toBeUndefined();
+    expect(res.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('should find password', async () => {
+  it('should find password and normalize team role/status', async () => {
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
     const data = {
       username: 'test@test.com',
       code: '123456',
       password: 'newpassword'
     };
-    await api.postFindPassword(data);
+    const res = await api.postFindPassword(data);
+    expect(res.user.team.role).toBeUndefined();
+    expect(res.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
   it('should check password expired', async () => {
@@ -102,24 +146,53 @@ describe('user api', () => {
     await api.updateContact(data);
   });
 
-  it('should login', async () => {
+  it('should login and preserve verificationRequired while normalizing login success', async () => {
     const data = {
       username: 'test@test.com',
-      password: 'password123'
+      password: 'password123',
+      code: '123456',
+      language: 'zh-CN' as const
     };
-    await api.postLogin(data);
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
+    const successRes = await api.postLogin(data);
+    expect('user' in successRes && successRes.user.team.role).toBeUndefined();
+    expect('user' in successRes && successRes.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    vi.mocked(POST).mockResolvedValueOnce({
+      status: 'verificationRequired',
+      challenge: 'c1',
+      method: 'code',
+      channel: 'email',
+      maskedTarget: 'te***@test.com',
+      expiredAt: '2026-01-02T00:05:00.000Z'
+    });
+    const challengeRes = await api.postLogin(data);
+    expect('status' in challengeRes && challengeRes.status).toBe('verificationRequired');
   });
 
   it('should login by verification code without requiring optional language', async () => {
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
     const data = {
       username: 'test@test.com',
       code: '123456'
     };
-    await api.postLoginByCode(data);
+    const res = await api.postLoginByCode(data);
     expect(POST).toHaveBeenCalledWith({
       url: '/proApi/support/user/account/session/login/code',
       data
     });
+    expect(res.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
+    const verifyRes = await api.verifyLoginVerificationCode({ challenge: 'c1', code: '123456' });
+    expect(verifyRes.user.team.role).toBeUndefined();
+    expect(verifyRes.user.team.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
   it('should logout', async () => {
@@ -138,16 +211,28 @@ describe('user api', () => {
     await api.getWXLoginQR();
   });
 
-  it('should get WX login result', async () => {
+  it('should get WX login result and preserve pending/expired while normalizing login success', async () => {
     const params = {
       code: 'code123'
     };
-    await api.getWXLoginResult(params);
+    vi.mocked(POST).mockResolvedValueOnce(null);
+    await expect(api.getWXLoginResult(params)).resolves.toBeNull();
     expect(POST).toHaveBeenCalledWith({
       url: '/proApi/support/user/account/session/login/wx/getResult',
       data: params,
       config: { maxQuantity: 1 }
     });
+
+    vi.mocked(POST).mockResolvedValueOnce({ expired: true });
+    await expect(api.getWXLoginResult(params)).resolves.toEqual({ expired: true });
+
+    vi.mocked(POST).mockResolvedValueOnce(
+      createMockLoginSuccess({ role: 'future_role', status: 'future_status' })
+    );
+    const successRes = await api.getWXLoginResult(params);
+    expect(successRes && 'user' in successRes && successRes.user.team.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
   });
 
   it('gets the rotation captcha from the shared endpoint', async () => {
@@ -168,8 +253,16 @@ describe('user api', () => {
     expect(POST).toHaveBeenCalledWith({ url: '/proApi/support/user/team/sync' });
   });
 
-  it('should aggregate search members, orgs and groups', async () => {
-    await api.getSearchMembersOrgsGroups('test', {
+  it('should aggregate search members, orgs and groups and normalize member statuses', async () => {
+    vi.mocked(GET).mockResolvedValueOnce({
+      members: [
+        { tmbId: 'm1', memberName: 'Legacy' },
+        { tmbId: 'm2', memberName: 'Suspended', status: 'future_status' }
+      ],
+      orgs: [],
+      groups: []
+    });
+    const res = await api.getSearchMembersOrgsGroups('test', {
       members: true,
       orgs: true,
       groups: true
@@ -179,5 +272,11 @@ describe('user api', () => {
       params: { searchKey: 'test', members: true, orgs: true, groups: true },
       config: { maxQuantity: 1 }
     });
+    expect(res.members.map((item) => item.status)).toEqual(['active', 'unknown']);
+
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    await expect(api.getSearchMembersOrgsGroups('test')).rejects.toThrow(
+      'common:core.chat.error.data_error'
+    );
   });
 });

@@ -8,8 +8,25 @@ import {
   ShortAuthStringSchema
 } from '../../../../support/user/account/verification/type';
 import { TeamMemberRoleEnum, TeamMemberStatusEnum } from '../../../../support/user/team/constant';
-import { OpenaiAccountSchema, TeamTmbItemSchema } from '../../../../support/user/team/type';
+import {
+  OpenaiAccountSchema,
+  TeamMemberRoleReadSchema,
+  TeamMemberStatusReadSchema,
+  TeamMemberStatusWriteSchema,
+  TeamTmbItemSchema
+} from '../../../../support/user/team/type';
 import { ClientTeamPlanStatusSchema, TeamSubSchema } from '../../../../support/wallet/sub/type';
+
+/** 聚合搜索成员状态读契约：历史缺失值回落为 active，显式未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
+export const SearchMemberStatusReadSchema = z
+  .preprocess(
+    (value) => (value === undefined ? TeamMemberStatusEnum.active : value),
+    TeamMemberStatusReadSchema
+  )
+  .meta({
+    example: TeamMemberStatusEnum.active,
+    description: '成员状态；历史数据缺失时按 active 返回，显式未知状态回退为 unknown'
+  });
 
 /* ============================================================================
  * API: 聚合搜索团队成员、组织和用户组
@@ -74,10 +91,7 @@ const SearchMemberSchema = z
       example: 'https://example.com/avatar.png',
       description: '成员头像'
     }),
-    status: z.enum(TeamMemberStatusEnum).default(TeamMemberStatusEnum.active).meta({
-      example: TeamMemberStatusEnum.active,
-      description: '成员状态；历史数据缺失时按 active 返回'
-    }),
+    status: SearchMemberStatusReadSchema,
     role: z.string().optional().meta({
       example: 'owner',
       description: '成员角色'
@@ -220,7 +234,7 @@ export type UserSyncResponseType = z.infer<typeof UserSyncResponseSchema>;
 
 export const GetTeamListQuerySchema = z
   .object({
-    status: z.enum(TeamMemberStatusEnum).optional().meta({
+    status: TeamMemberStatusWriteSchema.optional().meta({
       example: TeamMemberStatusEnum.active,
       description: '团队成员状态筛选；不传时返回当前用户加入的全部团队'
     })
@@ -266,11 +280,11 @@ export const TeamListItemSchema = z
       example: '68ad85a7463006c963799a07',
       description: '团队成员 ID'
     }),
-    role: z.enum(TeamMemberRoleEnum).nullish().meta({
+    role: TeamMemberRoleReadSchema.meta({
       example: TeamMemberRoleEnum.owner,
       description: '团队成员角色；历史数据可能未设置该废弃字段'
     }),
-    status: z.enum(TeamMemberStatusEnum).meta({
+    status: TeamMemberStatusReadSchema.meta({
       example: TeamMemberStatusEnum.active,
       description: '团队成员状态'
     }),

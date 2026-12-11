@@ -1,5 +1,5 @@
 import Path from '@/components/common/folder/Path';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import { getGroupList } from '@/web/support/user/team/group/api';
 import useOrg from '@/web/support/user/team/org/hooks/useOrg';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -10,7 +10,6 @@ import {
   DEFAULT_USER_AVATAR
 } from '@fastgpt/global/common/system/constants';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import MyAvatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
@@ -101,7 +100,7 @@ function MemberModal({
   const [editCollaborators, setCollaboratorList] = useState<CollaboratorItemDetailType[]>([]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync editable draft list when modal collaborator props refresh
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 上游协作者列表更新时同步重置本地编辑态
     setCollaboratorList(collaboratorDetailList);
   }, [collaboratorDetailList]);
 
@@ -506,7 +505,7 @@ const RenderMemberList = ({
   editCollaborators,
   defaultRole
 }: {
-  members: Array<Omit<TeamMemberItemType, 'permission'> & { permission: Permission }>;
+  members: Array<Omit<TeamMemberReadItemType, 'permission'> & { permission: Permission }>;
   setCollaboratorList: React.Dispatch<React.SetStateAction<CollaboratorItemDetailType[]>>;
   editCollaborators: CollaboratorItemDetailType[];
   defaultRole: RoleValueType;

@@ -129,7 +129,7 @@ const InviteModal = ({ onClose }: { onClose: () => void }) => {
                       <Td>
                         {item.usedTimesLimit === -1
                           ? t('account_team:unlimited')
-                          : item.usedTimesLimit}
+                          : (item.usedTimesLimit ?? t('common:UnKnow'))}
                       </Td>
                       <Td>
                         {item.members.length > 0 && (

@@ -5,7 +5,7 @@ import { LanguageSchema, type LangEnum } from '../../common/i18n/type';
 import { TeamPermission } from '../permission/user/controller';
 import { UserStatusEnum } from './constant';
 import { TeamMemberStatusEnum } from './team/constant';
-import { TeamTmbItemSchema } from './team/type';
+import { TeamMemberStatusReadSchema, TeamTmbItemSchema } from './team/type';
 import type { FastGPTSemType } from '../marketing/type';
 
 export const UserTagsSchema = z.enum(['wecom']);
@@ -54,9 +54,10 @@ export type UserType = z.infer<typeof UserSchema>;
 export const SourceMemberSchema = z.object({
   name: z.string().meta({ example: '张三', description: '成员名称' }),
   avatar: z.string().nullish().meta({ description: '成员头像' }),
-  status: z
-    .enum(TeamMemberStatusEnum)
-    .meta({ example: TeamMemberStatusEnum.active, description: '成员状态' })
+  status: TeamMemberStatusReadSchema.meta({
+    example: TeamMemberStatusEnum.active,
+    description: '成员状态'
+  })
 });
 export type SourceMemberType = z.infer<typeof SourceMemberSchema>;
 

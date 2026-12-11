@@ -285,7 +285,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     } | null;
     /** 按 tmbId 解析的鉴权成员信息，仅用于展示 */
     authMember?: {
@@ -294,7 +294,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     } | null;
     /** 版本名称 */
     versionName?: string | null;
@@ -467,7 +467,10 @@ export type ChatCompletionsV2Req = {
             name: string;
           };
         }>;
-        /** 交互式响应（FastGPT 自定义扩展） */
+        /**
+         * 已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段
+         * @deprecated
+         */
         interactive?: Record<string, unknown>;
         audio?: {
           id: string;
@@ -532,6 +535,10 @@ export type ChatCompletionsV2Req = {
   retainDatasetCite?: boolean;
   /** 是否显示技能引用 */
   showSkillReferences?: boolean;
+  /** 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝 */
+  interruptId?: string;
+  /** 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行） */
+  interruptAction?: 'cancel';
   /** API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段 */
   customUid?: string;
   authProxy?:
@@ -568,7 +575,7 @@ export type ChatCompletionsV2Res = {
     message: {
       /** 消息角色 */
       role: 'assistant';
-      /** 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段 */
+      /** 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段 */
       content: string | Array<Record<string, unknown>>;
       /** 思考过程内容（仅推理模型有） */
       reasoning_content?: string;
@@ -4248,13 +4255,13 @@ export type ChatRecordsGetResponseDataRes = Array<{
   /** 节点内容审核拦截记录（仅应用写权限可见） */
   moderationRecords?: Array<{
     /** 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户) */
-    stage: 'entry' | 'model_input' | 'output';
+    stage: 'entry' | 'model_input' | 'output' | 'unknown';
     /** 具体被审字段 */
     targetField?: string;
     /** 裁决结果 */
-    verdict: 'pass' | 'suspected' | 'block' | 'error';
+    verdict: 'pass' | 'suspected' | 'block' | 'error' | 'unknown';
     /** 执行动作 */
-    actionTaken: 'pass' | 'block' | 'replace';
+    actionTaken: 'pass' | 'block' | 'replace' | 'unknown';
     hits?: Array<{
       label: string;
       providerLabel?: string;
@@ -4323,7 +4330,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
-        /** 更新时间 */
+        /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
         updateTime: string;
         /** 来源名称 */
         sourceName: string;
@@ -4346,7 +4353,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
-        /** 评分列表 */
+        /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
           type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4355,6 +4362,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           /** 索引 */
           index: number;
         }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4375,7 +4384,9 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 评分列表 */
+        /** 检索排名 */
+        retrievalRank?: number;
+        /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
           type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4384,8 +4395,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           /** 索引 */
           index: number;
         }>;
-        /** 检索排名 */
-        retrievalRank?: number;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
       }
   >;
   /** 思考文本 */
@@ -4445,7 +4456,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
-        /** 更新时间 */
+        /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
         updateTime: string;
         /** 来源名称 */
         sourceName: string;
@@ -4468,7 +4479,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
-        /** 评分列表 */
+        /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
           type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4477,6 +4488,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           /** 索引 */
           index: number;
         }>;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4497,7 +4510,9 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 评分列表 */
+        /** 检索排名 */
+        retrievalRank?: number;
+        /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
           type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4506,8 +4521,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           /** 索引 */
           index: number;
         }>;
-        /** 检索排名 */
-        retrievalRank?: number;
+        /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+        legacyScore?: number;
       }
   >;
   concatLength?: number;
@@ -4824,7 +4839,7 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
               updateTime: string;
               /** 来源名称 */
               sourceName: string;
@@ -4847,7 +4862,7 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4856,6 +4871,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -4876,7 +4893,9 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
+              /** 检索排名 */
+              retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4885,8 +4904,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
-              /** 检索排名 */
-              retrievalRank?: number;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -4937,7 +4956,7 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
               updateTime: string;
               /** 来源名称 */
               sourceName: string;
@@ -4960,7 +4979,7 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4969,6 +4988,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -4989,7 +5010,9 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
+              /** 检索排名 */
+              retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -4998,8 +5021,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
-              /** 检索排名 */
-              retrievalRank?: number;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -5198,68 +5221,6 @@ export type ChatRecordsListByAnchorRes = {
           }> | null;
           interactive?:
             | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
                 type: 'userSelect';
                 params: {
                   description: string;
@@ -5269,70 +5230,20 @@ export type ChatRecordsListByAnchorRes = {
                   }>;
                   userSelectedVal?: string;
                 };
+                /** 服务端签发的不透明交互 ID */
+                interruptId: string;
+                /** 续跑模式：submit 原位合并 / query 新建轮次 */
+                continuationMode: 'submit' | 'query';
+                /** 卡片展示状态 */
+                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
+                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
+                sourceNodeId?: string;
+                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
+                parentToolCallId?: string;
+                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
+                pendingInterruptCount?: number;
               }
             | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
                 type: 'userInput';
                 params: {
                   description: string;
@@ -5425,425 +5336,39 @@ export type ChatRecordsListByAnchorRes = {
                   }>;
                   submitted?: boolean;
                 };
+                /** 服务端签发的不透明交互 ID */
+                interruptId: string;
+                /** 续跑模式：submit 原位合并 / query 新建轮次 */
+                continuationMode: 'submit' | 'query';
+                /** 卡片展示状态 */
+                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
+                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
+                sourceNodeId?: string;
+                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
+                parentToolCallId?: string;
+                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
+                pendingInterruptCount?: number;
               }
             | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
-                type: 'childrenInteractive';
-                params: {
-                  /** 子工作流交互响应 */
-                  childrenResponse: Record<string, unknown>;
-                };
-              }
-            | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
-                type: 'toolChildrenInteractive';
-                params: {
-                  /** 父模型的原始工具调用 ID，子流程续跑结果回填到此调用 */
-                  toolCallId: string;
-                  /** 子工作流交互响应 */
-                  childrenResponse: Record<string, unknown>;
-                };
-              }
-            | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
-                type: 'loopInteractive';
-                params: {
-                  /** 各轮响应 */
-                  loopResult: unknown[];
-                  /** 子工作流交互响应 */
-                  childrenResponse: Record<string, unknown>;
-                  currentIndex: number;
-                };
-              }
-            | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
-                type: 'loopRunInteractive';
-                params: {
-                  /** 各轮快照 */
-                  loopHistory: Array<Record<string, unknown>>;
-                  /** 子工作流交互响应 */
-                  childrenResponse: Record<string, unknown>;
-                  iteration: number;
-                  /** 待执行轮次的摘要 */
-                  pendingIterationSummary?: Record<string, unknown>;
-                };
-              }
-            | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
                 type: 'paymentPause';
                 params: {
                   description?: string;
                   continue?: boolean;
                 };
+                /** 服务端签发的不透明交互 ID */
+                interruptId: string;
+                /** 续跑模式：submit 原位合并 / query 新建轮次 */
+                continuationMode: 'submit' | 'query';
+                /** 卡片展示状态 */
+                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
+                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
+                sourceNodeId?: string;
+                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
+                parentToolCallId?: string;
+                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
+                pendingInterruptCount?: number;
               }
             | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
                 type: 'agentAsk';
                 params: {
                   /** 模型返回的原始 tool call ID */
@@ -5851,70 +5376,20 @@ export type ChatRecordsListByAnchorRes = {
                   /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
                   arguments: string;
                 };
+                /** 服务端签发的不透明交互 ID */
+                interruptId: string;
+                /** 续跑模式：submit 原位合并 / query 新建轮次 */
+                continuationMode: 'submit' | 'query';
+                /** 卡片展示状态 */
+                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
+                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
+                sourceNodeId?: string;
+                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
+                parentToolCallId?: string;
+                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
+                pendingInterruptCount?: number;
               }
             | {
-                entryNodeIds: string[];
-                interactiveId?: string;
-                nodeResponseId?: string;
-                memoryEdges: Array<{
-                  /** 连线起点节点 ID */
-                  source: string;
-                  /** 连线起点输出桩 ID */
-                  sourceHandle: string;
-                  /** 连线终点节点 ID */
-                  target: string;
-                  /** 连线终点输入桩 ID */
-                  targetHandle: string;
-                  status: 'waiting' | 'active' | 'skipped';
-                }>;
-                nodeOutputs: Array<{
-                  nodeId: string;
-                  /** 节点输出键名，用于被下游节点引用 */
-                  key:
-                    | 'userChatInput'
-                    | 'history'
-                    | 'answerText'
-                    | 'reasoningText'
-                    | 'success'
-                    | 'failed'
-                    | 'system_text'
-                    | 'system_addOutputParam'
-                    | 'system_rawResponse'
-                    | 'system_error'
-                    | 'system_error_text'
-                    | 'error'
-                    | 'userFiles'
-                    | 'quoteQA'
-                    | 'cqResult'
-                    | 'fields'
-                    | 'system_resultTrue'
-                    | 'system_resultFalse'
-                    | 'selectedTools'
-                    | 'httpRawResponse'
-                    | 'system_httpRawError'
-                    | 'pluginStart'
-                    | 'ifElseResult'
-                    | 'selectResult'
-                    | 'loopArray'
-                    | 'loopStartInput'
-                    | 'loopStartIndex'
-                    | 'parallelSuccessResults'
-                    | 'parallelFullResults'
-                    | 'parallelStatus'
-                    | 'currentIndex'
-                    | 'currentItem'
-                    | 'currentIteration'
-                    | 'formInputResult'
-                    | 'fileTitle'
-                    | string;
-                  /** 节点输出值 */
-                  value: unknown;
-                }>;
-                skipNodeQueue?: Array<{
-                  id: string;
-                  skippedNodeIdList: string[];
-                }>;
-                usageId?: string;
                 type: 'workflowBuilderPreview';
                 params: {
                   /** 模型返回的原始 tool call ID */
@@ -5922,6 +5397,18 @@ export type ChatRecordsListByAnchorRes = {
                   /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
                   arguments: string;
                 };
+                /** 服务端签发的不透明交互 ID */
+                interruptId: string;
+                /** 续跑模式：submit 原位合并 / query 新建轮次 */
+                continuationMode: 'submit' | 'query';
+                /** 卡片展示状态 */
+                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
+                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
+                sourceNodeId?: string;
+                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
+                parentToolCallId?: string;
+                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
+                pendingInterruptCount?: number;
               };
           plan?: {
             planId: string;
@@ -5941,6 +5428,10 @@ export type ChatRecordsListByAnchorRes = {
               note?: string | null;
             }>;
           } | null;
+          /**
+           * 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+           * @deprecated
+           */
           planStatus?: {
             /** 计划状态：generating 生成计划中，updating 更新计划中 */
             status: 'generating' | 'updating';
@@ -6074,13 +5565,13 @@ export type ChatRecordsListByAnchorRes = {
           /** 节点内容审核拦截记录（仅应用写权限可见） */
           moderationRecords?: Array<{
             /** 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户) */
-            stage: 'entry' | 'model_input' | 'output';
+            stage: 'entry' | 'model_input' | 'output' | 'unknown';
             /** 具体被审字段 */
             targetField?: string;
             /** 裁决结果 */
-            verdict: 'pass' | 'suspected' | 'block' | 'error';
+            verdict: 'pass' | 'suspected' | 'block' | 'error' | 'unknown';
             /** 执行动作 */
-            actionTaken: 'pass' | 'block' | 'replace';
+            actionTaken: 'pass' | 'block' | 'replace' | 'unknown';
             hits?: Array<{
               label: string;
               providerLabel?: string;
@@ -6149,7 +5640,7 @@ export type ChatRecordsListByAnchorRes = {
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
-                /** 更新时间 */
+                /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
                 updateTime: string;
                 /** 来源名称 */
                 sourceName: string;
@@ -6172,7 +5663,7 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
-                /** 评分列表 */
+                /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
                   type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6181,6 +5672,8 @@ export type ChatRecordsListByAnchorRes = {
                   /** 索引 */
                   index: number;
                 }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -6201,7 +5694,9 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 评分列表 */
+                /** 检索排名 */
+                retrievalRank?: number;
+                /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
                   type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6210,8 +5705,8 @@ export type ChatRecordsListByAnchorRes = {
                   /** 索引 */
                   index: number;
                 }>;
-                /** 检索排名 */
-                retrievalRank?: number;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
               }
           >;
           /** 思考文本 */
@@ -6271,7 +5766,7 @@ export type ChatRecordsListByAnchorRes = {
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
-                /** 更新时间 */
+                /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
                 updateTime: string;
                 /** 来源名称 */
                 sourceName: string;
@@ -6294,7 +5789,7 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
-                /** 评分列表 */
+                /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
                   type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6303,6 +5798,8 @@ export type ChatRecordsListByAnchorRes = {
                   /** 索引 */
                   index: number;
                 }>;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -6323,7 +5820,9 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 评分列表 */
+                /** 检索排名 */
+                retrievalRank?: number;
+                /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
                   type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6332,8 +5831,8 @@ export type ChatRecordsListByAnchorRes = {
                   /** 索引 */
                   index: number;
                 }>;
-                /** 检索排名 */
-                retrievalRank?: number;
+                /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+                legacyScore?: number;
               }
           >;
           concatLength?: number;
@@ -6519,7 +6018,7 @@ export type ChatRecordsListByAnchorRes = {
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
-              /** 更新时间 */
+              /** 更新时间（历史记录缺失时在 SDK 响应边界归一化为空字符串） */
               updateTime: string;
               /** 来源名称 */
               sourceName: string;
@@ -6542,7 +6041,7 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6551,6 +6050,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -6571,7 +6072,9 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 评分列表 */
+              /** 检索排名 */
+              retrievalRank?: number;
+              /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
                 type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
@@ -6580,8 +6083,8 @@ export type ChatRecordsListByAnchorRes = {
                 /** 索引 */
                 index: number;
               }>;
-              /** 检索排名 */
-              retrievalRank?: number;
+              /** 历史标量评分（当服务端返回历史数值型 score 时填充，此时 score 为空数组） */
+              legacyScore?: number;
             }
         >;
         toolCiteLinks?: Array<{
@@ -8327,7 +7830,7 @@ export type DatasetsListRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
     };
   }>;
 };
@@ -8733,7 +8236,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8802,7 +8305,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8850,7 +8353,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8892,7 +8395,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8946,7 +8449,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden' | 'waiting' | 'unknown';
           };
           /** 模型图标 */
           avatar?: string;

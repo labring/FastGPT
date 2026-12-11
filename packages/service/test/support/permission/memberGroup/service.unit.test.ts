@@ -42,6 +42,7 @@ const createStubGroupMemberRepo = (
   findByGroupAndTmb: vi.fn(),
   listByTmb: vi.fn(),
   listByGroupIds: vi.fn(),
+  listDisplayByGroupId: vi.fn(),
   create: vi.fn(),
   replaceByGroup: vi.fn(),
   transferOwner: vi.fn(),

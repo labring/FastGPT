@@ -11,9 +11,8 @@ import React, { useState } from 'react';
 import { type OrgListItemType } from '@fastgpt/global/support/user/team/org/type';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import MemberItemCard from '@/components/support/permission/MemberManager/MemberItemCard';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import TeamMemberEditLoader from '../TeamMemberEditLoader';
 
 export type GroupFormType = {
@@ -31,7 +30,7 @@ type SelectedOrgMemberType = {
 
 type OrgMemberManageContentProps = {
   currentOrg: OrgListItemType;
-  initialMembers: TeamMemberItemType[];
+  initialMembers: TeamMemberReadItemType[];
   refetchOrgs: () => void;
   onClose: () => void;
 };

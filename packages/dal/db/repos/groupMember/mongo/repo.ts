@@ -1,17 +1,20 @@
 import type { FilterQuery } from 'mongoose';
 import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
-import { DbConfigurationError } from '../../../errors';
+import { DbConfigurationError, DbError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateGroupMemberWriteSchema,
+  GROUP_MEMBER_ROLE_VALUES,
+  GroupMemberDisplayReadSchema,
   GroupMemberReadSchema,
   GroupMemberRoleSchema,
   ReplaceGroupMemberItemWriteSchema,
   type CreateGroupMemberWriteInput,
+  type GroupMemberDisplayDTO,
   type GroupMemberDTO,
   type GroupMemberRepository,
   type GroupMemberRoleValue,
@@ -155,6 +158,27 @@ export class MongoGroupMemberRepository
     return parsedRows;
   }
 
+  async listDisplayByGroupId({
+    groupId,
+    tx,
+    useReadReplica
+  }: { groupId: string } & DbReadOptions): Promise<GroupMemberDisplayDTO[]> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const groupOid = this.tryOid(groupId);
+    if (groupOid === null) {
+      return [];
+    }
+
+    const docs = await this.model
+      .find({ groupId: groupOid }, GROUP_MEMBER_PROJECTION, readOpts)
+      .lean();
+    return this.parseList(docs, GroupMemberDisplayReadSchema);
+  }
+
   async create({
     data,
     tx
@@ -191,6 +215,24 @@ export class MongoGroupMemberRepository
     const normalizedGroupId = EntityIdStringSchema.parse(groupId);
     const parsedMembers = members.map((item) => ReplaceGroupMemberItemWriteSchema.parse(item));
     const groupOid = this.oid(normalizedGroupId);
+
+    // 滚动升级期间若群组内存在旧实例不识别的跨版本角色，禁止全量删库重建，避免静默删除未识别角色的成员关系。
+    const unsupportedRoleRow = await this.model
+      .findOne(
+        {
+          groupId: groupOid,
+          role: { $nin: [...GROUP_MEMBER_ROLE_VALUES, null] }
+        },
+        { _id: 1 },
+        txOpts
+      )
+      .lean();
+    if (unsupportedRoleRow) {
+      throw new DbError({
+        code: 'DB_OPERATION_FAILED',
+        message: 'Group contains unsupported member role; full member replacement is blocked'
+      });
+    }
 
     await this.deleteManyCount({ groupId: groupOid }, txOpts);
     if (parsedMembers.length === 0) {

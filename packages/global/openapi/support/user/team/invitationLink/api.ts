@@ -1,5 +1,10 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
+import { strictEnum } from '../../../../../common/zod/enum';
+import {
+  InvitationUsedTimesLimitReadSchema,
+  InvitationUsedTimesLimitWriteSchema
+} from '../../../../../support/user/team/invitationLink/type';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 
 const InvitationLinkIdSchema = z.string().min(1).meta({
@@ -7,10 +12,17 @@ const InvitationLinkIdSchema = z.string().min(1).meta({
   description: '邀请链接 ID'
 });
 
-const InvitationLinkExpiresSchema = z.enum(['30m', '7d', '1y']).meta({
+const InvitationLinkExpiresWriteSchema = strictEnum(['30m', '7d', '1y'], {
+  reason: '创建邀请链接有效期写路径入参不可静默降级'
+}).meta({
   example: '7d',
   description: '邀请链接有效期：30 分钟、7 天或 1 年'
 });
+
+const usedTimesLimitMeta = {
+  example: 1,
+  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
+} as const;
 
 const InvitationLinkMemberSchema = z
   .object({
@@ -33,13 +45,7 @@ const InvitationLinkBaseShape = {
     example: '68ad85a7463006c963799a06',
     description: '所属团队 ID'
   }),
-  usedTimesLimit: z
-    .union([z.literal(1), z.literal(-1)])
-    .optional()
-    .meta({
-      example: 1,
-      description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-    }),
+  usedTimesLimit: InvitationUsedTimesLimitReadSchema.meta(usedTimesLimitMeta),
   forbidden: z.boolean().optional().meta({ description: '是否已禁用邀请链接' }),
   expires: z.coerce.date().meta({
     example: '2026-08-26T00:00:00.000Z',
@@ -90,11 +96,8 @@ export const CreateInvitationLinkBodySchema = z
       example: '邀请新成员加入 FastGPT 团队',
       description: '邀请链接描述'
     }),
-    expires: InvitationLinkExpiresSchema,
-    usedTimesLimit: z.union([z.literal(1), z.literal(-1)]).meta({
-      example: 1,
-      description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-    })
+    expires: InvitationLinkExpiresWriteSchema,
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.meta(usedTimesLimitMeta)
   })
   .meta({
     example: {
@@ -141,6 +144,8 @@ export type GetInvitationLinkInfoQueryType = z.infer<typeof GetInvitationLinkInf
 export const GetInvitationLinkInfoResponseSchema = z
   .object({
     ...InvitationLinkBaseShape,
+    // 接受邀请入口对未知次数限制 fail-closed（兼容历史缺省 undefined），避免旧实例放行无法执行的次数策略。
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.optional().meta(usedTimesLimitMeta),
     members: z.array(ObjectIdSchema).meta({ description: '已通过邀请链接加入的成员 ID 列表' }),
     teamAvatar: z.string().nullish().meta({ description: '团队头像' }),
     teamName: z.string().meta({ description: '团队名称' }),

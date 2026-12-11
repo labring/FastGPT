@@ -11,6 +11,7 @@ import {
   getUsageSourceLabel,
   UsageSourceEnum
 } from '@fastgpt/global/support/wallet/usage/constants';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 
 const mocks = vi.hoisted(() => ({
   GET: vi.fn(),
@@ -178,8 +179,22 @@ describe('frontend HTTP read boundary helpers', () => {
     mocks.POST.mockResolvedValueOnce({
       total: 2,
       list: [
-        { id: 'u1', source: UsageSourceEnum.fastgpt, appName: 'A', totalPoints: 1, list: [] },
-        { id: 'u2', source: 'future_channel', appName: 'B', totalPoints: 2, list: [] }
+        {
+          id: 'u1',
+          source: UsageSourceEnum.fastgpt,
+          appName: 'A',
+          totalPoints: 1,
+          list: [],
+          sourceMember: { name: 'Alice', avatar: '', status: TeamMemberStatusEnum.active }
+        },
+        {
+          id: 'u2',
+          source: 'future_channel',
+          appName: 'B',
+          totalPoints: 2,
+          list: [],
+          sourceMember: { name: 'Bob', avatar: '', status: 'future_status' }
+        }
       ]
     });
 
@@ -191,6 +206,10 @@ describe('frontend HTTP read boundary helpers', () => {
     });
     expect(res.list.map((item) => item.source)).toEqual([
       UsageSourceEnum.fastgpt,
+      UNKNOWN_ENUM_VALUE
+    ]);
+    expect(res.list.map((item) => item.sourceMember.status)).toEqual([
+      TeamMemberStatusEnum.active,
       UNKNOWN_ENUM_VALUE
     ]);
 

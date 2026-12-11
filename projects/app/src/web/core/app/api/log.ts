@@ -4,6 +4,7 @@ import {
   normalizeArrayResponse,
   normalizeListResponse
 } from '@/web/common/api/readBoundary';
+import { normalizeOptionalSourceMember } from '@/web/support/user/team/readBoundary';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import type {
   getLogKeysQuery,
@@ -49,6 +50,16 @@ export const searchAppChatLogs = async (
   return normalizeListResponse(response, (item) => ({
     ...item,
     source: ChatSourceReadSchema.parse(item.source),
+    ...(item.sourceMember !== undefined
+      ? {
+          sourceMember: normalizeOptionalSourceMember(item.sourceMember, 'app log sourceMember')
+        }
+      : {}),
+    ...(item.authMember !== undefined
+      ? {
+          authMember: normalizeOptionalSourceMember(item.authMember, 'app log authMember')
+        }
+      : {}),
     ...(item.publishSource !== undefined
       ? {
           publishSource: {

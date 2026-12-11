@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  canEnterEnterpriseAuthAmountStep,
   canManageEnterpriseAuth,
+  canOpenEnterpriseAuthAmountStep,
+  isEnterpriseAuthUnknownStatus,
+  isEnterpriseAuthVerifiedStatus,
   shouldShowEnterpriseAuthContactBusinessModal,
   shouldShowEnterpriseAuthAmountError
 } from '../../../../../src/pageComponents/account/team/EnterpriseAuth/utils';
-import { TeamEnterpriseAuthTaskStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
+import {
+  TeamEnterpriseAuthStatusEnum,
+  TeamEnterpriseAuthTaskStatusEnum
+} from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
 
 describe('shouldShowEnterpriseAuthAmountError', () => {
   it('历史 amount_failed 任务重新进入时不展示金额错误', () => {
@@ -89,6 +97,55 @@ describe('shouldShowEnterpriseAuthContactBusinessModal', () => {
       shouldShowEnterpriseAuthContactBusinessModal({
         hasRemainingAuthTimes: false,
         hasCurrentTask: true
+      })
+    ).toBe(false);
+  });
+
+  it('跨版本未知企业认证状态或任务状态均按 fail-closed 拦截', () => {
+    expect(
+      isEnterpriseAuthUnknownStatus({
+        status: UNKNOWN_ENUM_VALUE,
+        taskStatus: TeamEnterpriseAuthTaskStatusEnum.pending_amount
+      })
+    ).toBe(true);
+    expect(
+      isEnterpriseAuthUnknownStatus({
+        status: TeamEnterpriseAuthStatusEnum.verifying,
+        taskStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(true);
+    expect(
+      isEnterpriseAuthUnknownStatus({
+        status: TeamEnterpriseAuthStatusEnum.unverified
+      })
+    ).toBe(false);
+    expect(canOpenEnterpriseAuthAmountStep(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: UNKNOWN_ENUM_VALUE,
+        taskStatus: TeamEnterpriseAuthTaskStatusEnum.pending_amount
+      })
+    ).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: TeamEnterpriseAuthStatusEnum.verifying,
+        taskStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(false);
+    expect(
+      canEnterEnterpriseAuthAmountStep({
+        status: TeamEnterpriseAuthStatusEnum.verifying,
+        taskStatus: TeamEnterpriseAuthTaskStatusEnum.pending_amount
+      })
+    ).toBe(true);
+    expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verified)).toBe(true);
+    expect(isEnterpriseAuthVerifiedStatus(TeamEnterpriseAuthStatusEnum.verifying)).toBe(false);
+    expect(isEnterpriseAuthVerifiedStatus(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isEnterpriseAuthVerifiedStatus(undefined)).toBe(false);
+    expect(
+      shouldShowEnterpriseAuthAmountError({
+        taskStatus: UNKNOWN_ENUM_VALUE,
+        showCurrentSubmitError: true
       })
     ).toBe(false);
   });

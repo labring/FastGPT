@@ -1,5 +1,6 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   CreateApiKeyBodyType,
   CreateApiKeyResponseType,
@@ -57,6 +58,9 @@ export const getOpenApiKeys = (params?: GetApiKeyListQueryType) => {
   }).then((res) =>
     normalizeArrayResponse(res, (item) => ({
       ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'openapi sourceMember') }
+        : {}),
       tags: item.tags === undefined ? [] : normalizeArrayResponse(item.tags, normalizeOpenApiTag)
     }))
   );
