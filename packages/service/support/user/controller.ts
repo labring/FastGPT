@@ -34,7 +34,7 @@ export async function getUsernameMap(
 /**
  * 服务端内部用户详情读取契约：
  * - 如实保留持久化不可识别状态（`UNKNOWN_ENUM_VALUE`）与原始语言字符串，避免通过类型断言掩盖未知分支；
- * - 对外接口出口须经过 `OpenAPIUserSchema.parse` / `LoginSuccessResponseSchema.parse` 等边界校验。
+ * - 对外接口维持各自既有响应边界校验（如 `OpenAPIUserSchema.parse`）或透传语义，不在已提交会话副作用后追加校验。
  */
 export type UserDetailType = Omit<UserType, 'status' | 'language'> & {
   status: UserStatusEnum | typeof UNKNOWN_ENUM_VALUE;
@@ -103,14 +103,14 @@ export async function getUserDetail({
   return {
     _id: user._id,
     username: user.username,
-    // 仅在持久化 status 缺省时对齐旧 Mongoose 默认 'active'；显式 null/未知枚举如实返回 UNKNOWN_ENUM_VALUE，交由外层 OpenAPI UserSchema 边界校验。
+    // 仅在持久化 status 缺省时对齐旧 Mongoose 默认 'active'；显式 null/未知枚举如实返回 UNKNOWN_ENUM_VALUE，由外层接口维持既有边界校验或透传语义。
     status: user.status === undefined ? UserStatusEnum.active : user.status,
     avatar: tmb.avatar,
     timezone: user.timezone ?? 'Asia/Shanghai',
     team,
     permission,
     contact: user.contact,
-    // 如实透传持久化原始语言字符串，由外层 OpenAPI UserSchema / LangEnum 契约统一兜底回退，保持与旧 Mongoose 一致。
+    // 如实透传持久化原始语言字符串，由外层接口维持既有边界校验或透传语义，保持与旧 Mongoose 一致。
     language: user.language ?? LangEnum.zh_CN,
     tags: user.tags ?? [],
     ...(accountCancellation

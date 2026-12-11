@@ -1,9 +1,8 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   LoginByPasswordBodySchema,
-  LoginSuccessResponseSchema,
   type LoginByPasswordBodyType,
-  type LoginByPasswordResponseType
+  type LoginVerificationRequiredResponseType
 } from '@fastgpt/global/openapi/support/user/account/login/api';
 import { passwordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -24,6 +23,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 
+type LoginByPasswordHandlerResponse =
+  | Awaited<ReturnType<typeof finishPasswordLogin>>
+  | LoginVerificationRequiredResponseType;
+
 /**
  * 验证密码和预登录码后，按开关及账号联系方式决定直接登录或创建二次验证 Challenge。
  * Challenge 阶段只消费预登录材料，不创建 Session、Cookie 或登录成功副作用。
@@ -31,7 +34,7 @@ import { withUserLock } from '@fastgpt/service/support/user/lock';
 async function handler(
   req: ApiRequestProps<LoginByPasswordBodyType>,
   res: ApiResponseType
-): Promise<LoginByPasswordResponseType> {
+): Promise<LoginByPasswordHandlerResponse> {
   const { username, password, code, language, fastgpt_sem } = parseApiInput({
     req,
     bodySchema: LoginByPasswordBodySchema
@@ -88,14 +91,12 @@ async function handler(
     return loginResult;
   }
 
-  return LoginSuccessResponseSchema.parse(
-    await finishPasswordLogin({
-      ...loginResult,
-      username,
-      req,
-      res
-    })
-  );
+  return finishPasswordLogin({
+    ...loginResult,
+    username,
+    req,
+    res
+  });
 }
 
 export default NextAPI(handler);
