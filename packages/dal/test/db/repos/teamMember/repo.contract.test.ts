@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
@@ -341,12 +342,12 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         _id: dirtyTmbId,
         name: undefined,
         avatar: undefined,
-        status: undefined
+        status: UNKNOWN_ENUM_VALUE
       });
       const [legacyFull] = await repo.listByIds({ ids: [legacyFallbackTmbId], teamId });
       expect(legacyFull?.name).toBe('Member');
       expect(legacyFull?.role).toBeUndefined();
-      expect(legacyFull?.status).toBeUndefined();
+      expect(legacyFull?.status).toBe(UNKNOWN_ENUM_VALUE);
       expect('nameSortKey' in (legacyFull ?? {})).toBe(false);
       expect('defaultTeam' in (legacyFull ?? {})).toBe(false);
 
@@ -486,11 +487,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         ])
       );
 
-      // 确认业务枚举读模型 listByTeam 仍保持将未知 status / 非 enum role 折叠为 undefined
+      // 确认业务枚举读模型 listByTeam 保留未知 status 为 'unknown'（不折叠为 undefined 避免下游误判为缺省 active），非 enum role 降级为 undefined
       const standardList = await repo.listByTeam({ teamId: adminInspectTeamId });
       const unknownInStandard = standardList.find((m) => m._id === adminUnknownTmbId);
       const waitingInStandard = standardList.find((m) => m._id === adminWaitingTmbId);
-      expect(unknownInStandard?.status).toBeUndefined();
+      expect(unknownInStandard?.status).toBe(UNKNOWN_ENUM_VALUE);
       expect(unknownInStandard?.role).toBeUndefined();
       expect(waitingInStandard?.role).toBeUndefined();
       expect(waitingInStandard?.status).toBe(LEGACY_TEAM_MEMBER_WAITING_STATUS);

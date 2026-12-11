@@ -1,6 +1,11 @@
 import type { FilterQuery } from 'mongoose';
+import type z from 'zod';
 import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import {
+  GROUP_MEMBER_ROLE_VALUES,
+  GroupMemberRoleWriteSchema
+} from '@fastgpt/global/support/permission/memberGroup/type';
 import { DbConfigurationError, DbError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
@@ -8,10 +13,8 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateGroupMemberWriteSchema,
-  GROUP_MEMBER_ROLE_VALUES,
   GroupMemberDisplayReadSchema,
   GroupMemberReadSchema,
-  GroupMemberRoleSchema,
   ReplaceGroupMemberItemWriteSchema,
   type CreateGroupMemberWriteInput,
   type GroupMemberDisplayDTO,
@@ -42,12 +45,17 @@ export class MongoGroupMemberRepository
     });
   }
 
-  async findByGroupAndTmb({
+  private async findOneByGroupAndTmbWithSchema<TSchema extends z.ZodTypeAny>({
     groupId,
     tmbId,
+    readSchema,
     tx,
     useReadReplica
-  }: { groupId: string; tmbId: string } & DbReadOptions): Promise<GroupMemberDTO | null> {
+  }: {
+    groupId: string;
+    tmbId: string;
+    readSchema: TSchema;
+  } & DbReadOptions): Promise<z.output<TSchema> | null> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -62,7 +70,72 @@ export class MongoGroupMemberRepository
     const doc = await this.model
       .findOne({ groupId: groupOid, tmbId: tmbOid }, GROUP_MEMBER_PROJECTION, readOpts)
       .lean();
-    return this.parseNullable(doc);
+    return this.parseNullable(doc, readSchema);
+  }
+
+  private async listByGroupIdsWithSchema<TSchema extends z.ZodTypeAny>({
+    groupIds,
+    tmbIds,
+    readSchema,
+    tx,
+    useReadReplica
+  }: {
+    groupIds: readonly string[];
+    tmbIds?: readonly string[];
+    readSchema: TSchema;
+  } & DbReadOptions): Promise<z.output<TSchema>[]> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const groupOids = this.validUniqueOids(groupIds);
+    if (groupOids.length === 0) {
+      return [];
+    }
+
+    if (tmbIds === undefined) {
+      return this.findManyByInChunks({
+        values: groupOids,
+        buildFilter: (groupIdFilter) => ({ groupId: groupIdFilter }),
+        projection: GROUP_MEMBER_PROJECTION,
+        readOpts,
+        readSchema
+      });
+    }
+
+    const tmbOids = this.validUniqueOids(tmbIds);
+    if (tmbOids.length === 0) {
+      return [];
+    }
+
+    const parsedRows: z.output<TSchema>[] = [];
+    for (const groupChunk of this.chunkBatch(groupOids)) {
+      const groupIdFilter = buildEqOrInFilter(groupChunk);
+      const chunkRows = await this.findManyByInChunks({
+        values: tmbOids,
+        buildFilter: (tmbIdFilter) => ({
+          groupId: groupIdFilter,
+          tmbId: tmbIdFilter
+        }),
+        projection: GROUP_MEMBER_PROJECTION,
+        readOpts,
+        readSchema
+      });
+      for (const row of chunkRows) {
+        parsedRows.push(row);
+      }
+    }
+    return parsedRows;
+  }
+
+  async findByGroupAndTmb(
+    params: { groupId: string; tmbId: string } & DbReadOptions
+  ): Promise<GroupMemberDTO | null> {
+    return this.findOneByGroupAndTmbWithSchema({
+      ...params,
+      readSchema: GroupMemberReadSchema
+    });
   }
 
   async listByTmb({
@@ -91,7 +164,7 @@ export class MongoGroupMemberRepository
 
     if (roles !== undefined) {
       const uniqueRoles = Array.from(
-        new Set(roles.map((role) => GroupMemberRoleSchema.parse(role)))
+        new Set(roles.map((role) => GroupMemberRoleWriteSchema.parse(role)))
       );
       if (uniqueRoles.length === 0) {
         return [];
@@ -106,56 +179,40 @@ export class MongoGroupMemberRepository
     return this.parseList(docs);
   }
 
-  async listByGroupIds({
+  async listByGroupIds(
+    params: {
+      groupIds: readonly string[];
+      tmbIds?: readonly string[];
+    } & DbReadOptions
+  ): Promise<GroupMemberDTO[]> {
+    return this.listByGroupIdsWithSchema({
+      ...params,
+      readSchema: GroupMemberReadSchema
+    });
+  }
+
+  async findDisplayByGroupAndTmb(
+    params: { groupId: string; tmbId: string } & DbReadOptions
+  ): Promise<GroupMemberDisplayDTO | null> {
+    return this.findOneByGroupAndTmbWithSchema({
+      ...params,
+      readSchema: GroupMemberDisplayReadSchema
+    });
+  }
+
+  async listDisplayByGroupIds({
     groupIds,
-    tmbIds,
     tx,
     useReadReplica
   }: {
     groupIds: readonly string[];
-    tmbIds?: readonly string[];
-  } & DbReadOptions): Promise<GroupMemberDTO[]> {
-    const readOpts = this.readOpts({
+  } & DbReadOptions): Promise<GroupMemberDisplayDTO[]> {
+    return this.listByGroupIdsWithSchema({
+      groupIds,
       tx,
       useReadReplica,
-      forcePrimary: useReadReplica === false
+      readSchema: GroupMemberDisplayReadSchema
     });
-    const groupOids = this.validUniqueOids(groupIds);
-    if (groupOids.length === 0) {
-      return [];
-    }
-
-    if (tmbIds === undefined) {
-      return this.findManyByInChunks({
-        values: groupOids,
-        buildFilter: (groupIdFilter) => ({ groupId: groupIdFilter }),
-        projection: GROUP_MEMBER_PROJECTION,
-        readOpts
-      });
-    }
-
-    const tmbOids = this.validUniqueOids(tmbIds);
-    if (tmbOids.length === 0) {
-      return [];
-    }
-
-    const parsedRows: GroupMemberDTO[] = [];
-    for (const groupChunk of this.chunkBatch(groupOids)) {
-      const groupIdFilter = buildEqOrInFilter(groupChunk);
-      const chunkRows = await this.findManyByInChunks({
-        values: tmbOids,
-        buildFilter: (tmbIdFilter) => ({
-          groupId: groupIdFilter,
-          tmbId: tmbIdFilter
-        }),
-        projection: GROUP_MEMBER_PROJECTION,
-        readOpts
-      });
-      for (const row of chunkRows) {
-        parsedRows.push(row);
-      }
-    }
-    return parsedRows;
   }
 
   async listDisplayByGroupId({
@@ -163,20 +220,11 @@ export class MongoGroupMemberRepository
     tx,
     useReadReplica
   }: { groupId: string } & DbReadOptions): Promise<GroupMemberDisplayDTO[]> {
-    const readOpts = this.readOpts({
+    return this.listDisplayByGroupIds({
+      groupIds: [groupId],
       tx,
-      useReadReplica,
-      forcePrimary: useReadReplica === false
+      useReadReplica
     });
-    const groupOid = this.tryOid(groupId);
-    if (groupOid === null) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find({ groupId: groupOid }, GROUP_MEMBER_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(docs, GroupMemberDisplayReadSchema);
   }
 
   async create({

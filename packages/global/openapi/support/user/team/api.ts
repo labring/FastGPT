@@ -92,7 +92,7 @@ const SearchMemberSchema = z
       description: '成员头像'
     }),
     status: SearchMemberStatusReadSchema,
-    role: z.string().optional().meta({
+    role: TeamMemberRoleReadSchema.meta({
       example: 'owner',
       description: '成员角色'
     }),

@@ -12,7 +12,6 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { LEGACY_TEAM_MEMBER_WAITING_STATUS } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { MongoTeam } from '../../../user/team/teamSchema';
 import { getTeamMemberMap } from '../../../user/team/utils';
 import { formatSourceMember } from '../../../user/utils';
@@ -247,7 +246,7 @@ export const getUsageFilterOptions = async ({
         ...formatSourceMember({
           name: item.name,
           avatar: item.avatar,
-          status: item.status === LEGACY_TEAM_MEMBER_WAITING_STATUS ? undefined : item.status
+          status: item.status
         })
       }))
     };
