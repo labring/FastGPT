@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
-import { UserCollectionName } from '@fastgpt/global/support/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 
-const getUsersCollection = () => connectionMongo.connection.collection(UserCollectionName);
+const getUsersCollection = () => connectionMongo.connection.collection('users');
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput

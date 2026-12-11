@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
-import { UserCollectionName, UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { assertPasswordLoginUser } from '@fastgpt/service/support/user/account/login/service';
 
@@ -14,7 +14,7 @@ describe('assertPasswordLoginUser', () => {
     for (const userId of createdUserIds.splice(0)) {
       await userAccountRepo.deleteByUserId({ userId });
       await connectionMongo.connection
-        .collection(UserCollectionName)
+        .collection('users')
         .deleteOne({ _id: new Types.ObjectId(userId) });
     }
   });

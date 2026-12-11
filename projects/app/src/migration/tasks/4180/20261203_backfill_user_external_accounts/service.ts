@@ -7,12 +7,11 @@ import type {
 } from '@fastgpt/dal/db/repos/userAccount/repo.type';
 import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { resolveAccountKindByUsername } from '@fastgpt/global/support/user/account/verification/utils';
-import { UserCollectionName } from '@fastgpt/global/support/user/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 
-const getUsersCollection = () => connectionMongo.connection.collection(UserCollectionName);
+const getUsersCollection = () => connectionMongo.connection.collection('users');
 export type BackfillEnvironmentFlags = {
   hasSso: boolean;
   hasSaasWecom: boolean;
