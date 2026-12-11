@@ -484,17 +484,6 @@ const normalizeLegacyCollectionPair = (raw: unknown[]): AuditResourceType[] | un
   return merged ? [merged] : [];
 };
 
-export const normalizeStoredAuditResources = (raw: unknown): AuditResourceType[] | undefined => {
-  if (!Array.isArray(raw)) return undefined;
-
-  const legacyCollectionPair = normalizeLegacyCollectionPair(raw);
-  if (legacyCollectionPair) return legacyCollectionPair;
-
-  return raw
-    .map((item) => normalizeStoredAuditResource(item))
-    .filter((item): item is AuditResourceType => item !== undefined);
-};
-
 /**
  * 规范化列表展示用的资源数组：先按持久化快照校验，再单独校验可选 `currentType`，
  * 遇到未识别的导航枚举时仅忽略 `currentType`；遇到未识别的跨版本资源类型时回退为 `unknown` 并保留快照名称与 ID。

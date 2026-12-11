@@ -97,9 +97,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
           name: 'GPT',
           model: 'gpt-5',
           provider: 'OpenAI',
-          type: 'llm',
+          type: 'future_modality',
           status: 'degraded',
-          latest: { status: 'degraded', attempts: 1 },
+          latest: { type: 'future_modality', status: 'degraded', attempts: 1 },
           points: [
             { status: 'green', totalChecks: 1, failedChecks: 0 },
             { status: 'degraded', totalChecks: 1, failedChecks: 0 }
@@ -111,7 +111,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
 
     const statusRes = await getModelStatus();
+    expect(statusRes.models.map((m) => m.type)).toEqual(['llm', UNKNOWN_ENUM_VALUE]);
     expect(statusRes.models.map((m) => m.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.models[1]?.latest?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(statusRes.models[1]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(statusRes.models[1]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
     expect(statusRes.summary).toEqual({
@@ -125,9 +127,10 @@ describe('frontend HTTP read boundary enum normalization', () => {
     mocks.post.mockResolvedValueOnce({
       skipped: false,
       startedAt: '2026-01-01T00:00:00.000Z',
-      records: [{ modelId: 'm1', status: 'future_state' }]
+      records: [{ modelId: 'm1', type: 'future_modality', status: 'future_state' }]
     });
     const probeRes = await postModelStatusProbe();
+    expect(probeRes.records[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(probeRes.records[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
