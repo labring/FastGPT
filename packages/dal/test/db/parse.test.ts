@@ -4,6 +4,9 @@ import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/en
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import {
+  NullableDisplayStringSchema,
+  OptionalDisplayStringSchema,
+  OptionalEntityIdSchema,
   PersistedBinarySchema,
   PersistedDateSchema,
   clampQueryLimit,
@@ -200,5 +203,24 @@ describe('@fastgpt/dal/db row parsers', () => {
     });
     expect(Object.hasOwn(cleaned, 'keptNull')).toBe(true);
     expect(Object.hasOwn(cleaned, 'dropped')).toBe(false);
+  });
+
+  it('normalizes optional/nullable display strings and optional entity IDs with legacy tolerance', () => {
+    expect(OptionalDisplayStringSchema.parse('alpha')).toBe('alpha');
+    expect(OptionalDisplayStringSchema.parse('')).toBe('');
+    expect(OptionalDisplayStringSchema.parse(null)).toBeUndefined();
+    expect(OptionalDisplayStringSchema.parse(undefined)).toBeUndefined();
+    expect(OptionalDisplayStringSchema.parse(12345)).toBeUndefined();
+
+    expect(NullableDisplayStringSchema.parse('notify@example.com')).toBe('notify@example.com');
+    expect(NullableDisplayStringSchema.parse(null)).toBeNull();
+    expect(NullableDisplayStringSchema.parse(undefined)).toBeUndefined();
+    expect(NullableDisplayStringSchema.parse({ bad: true })).toBeUndefined();
+
+    const validId = createEntityId().toUpperCase();
+    expect(OptionalEntityIdSchema.parse(validId)).toBe(validId.toLowerCase());
+    expect(OptionalEntityIdSchema.parse('invalid-id')).toBeUndefined();
+    expect(OptionalEntityIdSchema.parse(null)).toBeUndefined();
+    expect(OptionalEntityIdSchema.parse(undefined)).toBeUndefined();
   });
 });

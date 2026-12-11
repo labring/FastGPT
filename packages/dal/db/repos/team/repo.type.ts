@@ -3,35 +3,19 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import {
+  NullableDisplayStringSchema,
+  omitUndefinedFields,
+  OptionalDisplayStringSchema,
+  OptionalEntityIdSchema,
+  PersistedDateSchema
+} from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 管理端团队分页默认每页条数。 */
 export const DEFAULT_TEAM_PAGE_LIMIT = 20;
 /** 管理端团队分页单页条数上限（对齐 OpenAPI `PaginationPageSizeLimit`）。 */
 export const MAX_TEAM_PAGE_LIMIT = PaginationPageSizeLimit;
-
-const optionalDisplayStringSchema = z
-  .unknown()
-  .optional()
-  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
-
-/** 保留 `string` 与显式 `null`（如 `notificationAccount: null` 透传），历史非字符串/缺失归约为 `undefined`。 */
-const nullableDisplayStringSchema = z
-  .unknown()
-  .optional()
-  .transform((value): string | null | undefined => {
-    if (value === null) return null;
-    return typeof value === 'string' ? value : undefined;
-  });
-
-const optionalEntityIdSchema = z
-  .unknown()
-  .optional()
-  .transform((value): string | undefined => {
-    const parsed = EntityIdSchema.safeParse(value);
-    return parsed.success ? parsed.data : undefined;
-  });
 
 const tolerantOpenaiAccountSchema = z
   .unknown()
@@ -100,13 +84,13 @@ const tolerantTeamMetaSchema = z
 const TeamBaseReadSchema = z.object({
   _id: EntityIdSchema,
   name: z.string(),
-  ownerId: optionalEntityIdSchema,
-  avatar: optionalDisplayStringSchema,
+  ownerId: OptionalEntityIdSchema,
+  avatar: OptionalDisplayStringSchema,
   createTime: optionalNullToUndefined(PersistedDateSchema),
   balance: optionalNullToUndefined(z.number()),
   openaiAccount: tolerantOpenaiAccountSchema,
   externalWorkflowVariables: tolerantExternalWorkflowVariablesSchema,
-  notificationAccount: nullableDisplayStringSchema,
+  notificationAccount: NullableDisplayStringSchema,
   meta: tolerantTeamMetaSchema,
   deleteTime: optionalNullToUndefined(PersistedDateSchema)
 });
@@ -167,8 +151,8 @@ export type TeamAvatarDTO = z.infer<typeof TeamAvatarReadSchema>;
  */
 export const TeamAuditDisplayReadSchema = z.object({
   _id: EntityIdSchema,
-  name: optionalDisplayStringSchema,
-  avatar: optionalDisplayStringSchema
+  name: OptionalDisplayStringSchema,
+  avatar: OptionalDisplayStringSchema
 });
 export type TeamAuditDisplayDTO = z.infer<typeof TeamAuditDisplayReadSchema>;
 
@@ -293,8 +277,6 @@ export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWrit
 export type TeamRepository = {
   create: (params: { data: CreateTeamWriteInput } & DbWriteOptions) => Promise<TeamDTO>;
 
-  existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
-
   existsActiveById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
 
   findById: (params: { id: string } & DbReadOptions) => Promise<TeamDTO | null>;
@@ -378,8 +360,6 @@ export type TeamRepository = {
   listActiveNamesByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<TeamNameDTO[]>;
 
   listByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamDTO[]>;
-
-  listActiveByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamDTO[]>;
 
   listNamesByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamNameDTO[]>;
 

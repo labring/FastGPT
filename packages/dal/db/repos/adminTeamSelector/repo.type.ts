@@ -1,17 +1,13 @@
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { OptionalDisplayStringSchema } from '../../parse';
 import type { DbReadOptions } from '../../types';
-
-const optionalDisplayStringSchema = z
-  .unknown()
-  .optional()
-  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
 
 /** 管理员跨团队选择器最近切换团队窄 Read Schema。 */
 export const AdminTeamSelectorSwitchedTeamReadSchema = z.object({
   _id: EntityIdSchema,
   name: z.string(),
-  avatar: optionalDisplayStringSchema
+  avatar: OptionalDisplayStringSchema
 });
 export type AdminTeamSelectorSwitchedTeamDTO = z.infer<
   typeof AdminTeamSelectorSwitchedTeamReadSchema

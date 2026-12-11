@@ -114,9 +114,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       })
     ).rejects.toThrow(DbUniqueConflictError);
 
-    expect(await repo.existsById({ id: teamId.toUpperCase() })).toBe(true);
-    expect(await repo.existsById({ id: 'invalid-id' })).toBe(false);
-    expect(await repo.existsActiveById({ id: teamId })).toBe(true);
+    expect(await repo.existsActiveById({ id: teamId.toUpperCase() })).toBe(true);
+    expect(await repo.existsActiveById({ id: 'invalid-id' })).toBe(false);
 
     expect(await repo.findById({ id: teamId })).toMatchObject({
       _id: teamId,
@@ -217,7 +216,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         deleteTime: new Date('2026-04-01T00:00:00.000Z')
       }
     });
-    expect(await repo.existsById({ id: deletedTeam._id })).toBe(true);
+    expect(await repo.findById({ id: deletedTeam._id })).not.toBeNull();
     expect(await repo.existsActiveById({ id: deletedTeam._id })).toBe(false);
     expect(await repo.findNameById({ id: deletedTeam._id })).toEqual({
       _id: deletedTeam._id,
@@ -420,7 +419,6 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       t1,
       tDeleted
     ]);
-    expect((await repo.listActiveByIds({ ids: mixedIds })).map((d) => d._id)).toEqual([t1]);
     expect((await repo.listNamesByIds({ ids: mixedIds })).map((d) => d._id).sort()).toEqual([
       t1,
       tDeleted
@@ -598,7 +596,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     expect(await repo.markDeletedById({ id: team._id, deleteTime: deleteAt })).toBe(true);
     expect(await repo.existsActiveById({ id: team._id })).toBe(false);
     expect(await repo.deleteById({ id: team._id })).toBe(true);
-    expect(await repo.existsById({ id: team._id })).toBe(false);
+    expect(await repo.findById({ id: team._id })).toBeNull();
 
     // 事务提交与回滚
     const committed = await runInTransaction(
@@ -609,7 +607,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         }),
       { repos: [TeamRepoToken] }
     );
-    expect(await repo.existsById({ id: committed._id })).toBe(true);
+    expect(await repo.findById({ id: committed._id })).not.toBeNull();
 
     let rolledBackId = '';
     await expect(
@@ -625,7 +623,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         { repos: [TeamRepoToken] }
       )
     ).rejects.toThrow('force rollback');
-    expect(await repo.existsById({ id: rolledBackId })).toBe(false);
+    expect(await repo.findById({ id: rolledBackId })).toBeNull();
   });
 });
 

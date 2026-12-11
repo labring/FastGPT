@@ -4,7 +4,12 @@ import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
-import { clampQueryLimit, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  omitUndefinedFields,
+  PersistedDateSchema
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
@@ -78,8 +83,6 @@ const ACTIVE_TEAM_FILTER: FilterQuery<TeamMongoDoc> = {
   $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }]
 };
 
-const normalizeAdminTeamRow = (doc: unknown) => normalizeMongoNumericFields(doc, ['balance']);
-
 const normalizeTeamDoc = (doc: unknown) => normalizeMongoNumericFields(doc, ['balance']);
 
 /** `teams` 领域仓储的 MongoDB 实现（Phase 1A Mongo 先行收口）。 */
@@ -152,17 +155,6 @@ export class MongoTeamRepository
     } catch (error) {
       this.mapWecomCorpIdConflict(error);
     }
-  }
-
-  async existsById({ id, tx, useReadReplica }: { id: string } & DbReadOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const idOid = this.tryOid(id);
-    if (idOid === null) {
-      return false;
-    }
-
-    const doc = await this.model.findOne({ _id: idOid }, TEAM_ID_PROJECTION, readOpts).lean();
-    return doc !== null;
   }
 
   async existsActiveById({
@@ -671,36 +663,6 @@ export class MongoTeamRepository
     return parsed;
   }
 
-  async listActiveByIds({
-    ids,
-    tx,
-    useReadReplica
-  }: { ids: readonly string[] } & DbReadOptions): Promise<TeamDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const oids = this.validUniqueOids(ids);
-    if (oids.length === 0) {
-      return [];
-    }
-
-    const parsed: TeamDTO[] = [];
-    for (const chunk of this.chunkBatch(oids)) {
-      const docs = await this.model
-        .find(
-          {
-            _id: buildEqOrInFilter(chunk),
-            deleteTime: null
-          },
-          undefined,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(docs.map(normalizeTeamDoc), TeamReadSchema)) {
-        parsed.push(row);
-      }
-    }
-    return parsed;
-  }
-
   async listNamesByIds({
     ids,
     tx,
@@ -852,7 +814,7 @@ export class MongoTeamRepository
         : {})
     };
 
-    const safeOffset = Math.max(0, Math.trunc(offset));
+    const safeOffset = clampQueryOffset(offset);
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: DEFAULT_TEAM_PAGE_LIMIT,
       maxLimit: MAX_TEAM_PAGE_LIMIT
@@ -874,7 +836,7 @@ export class MongoTeamRepository
 
     return {
       total,
-      list: this.parseList(docs.map(normalizeAdminTeamRow), TeamAdminPageItemReadSchema)
+      list: this.parseList(docs.map(normalizeTeamDoc), TeamAdminPageItemReadSchema)
     };
   }
 
