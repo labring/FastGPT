@@ -7,11 +7,12 @@ import type {
 } from '@fastgpt/dal/db/repos/userAccount/repo.type';
 import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { resolveAccountKindByUsername } from '@fastgpt/global/support/user/account/verification/utils';
-import { Types } from '@fastgpt/service/common/mongo';
+import { UserCollectionName } from '@fastgpt/global/support/user/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 
+const getUsersCollection = () => connectionMongo.connection.collection(UserCollectionName);
 export type BackfillEnvironmentFlags = {
   hasSso: boolean;
   hasSaasWecom: boolean;
@@ -128,13 +129,13 @@ export const readUserExternalAccountBackfillBounds = async (): Promise<{
   endId: string | null;
   total: number;
 }> => {
-  const last = await MongoUser.collection.findOne(
+  const last = await getUsersCollection().findOne(
     {},
     { projection: { _id: 1 }, sort: { _id: -1 } }
   );
   const endId = last ? String(last._id) : null;
   const total = endId
-    ? await MongoUser.collection.countDocuments({ _id: { $lte: new Types.ObjectId(endId) } })
+    ? await getUsersCollection().countDocuments({ _id: { $lte: new Types.ObjectId(endId) } })
     : 0;
   return { endId, total };
 };
@@ -149,7 +150,7 @@ export const readUserExternalAccountBackfillBatchIds = async ({
   lastId: string | null;
   limit: number;
 }): Promise<string[]> => {
-  const records = await MongoUser.collection
+  const records = await getUsersCollection()
     .find(
       {
         _id: {
@@ -185,7 +186,7 @@ export const backfillUserExternalAccountsBatch = async ({
     return { backfilledCount: 0, skippedAmbiguousWecomCount: 0, failures };
   }
 
-  const users = await MongoUser.collection
+  const users = await getUsersCollection()
     .find(
       { _id: { $in: ids.map((id) => new Types.ObjectId(id)) } },
       { projection: { _id: 1, username: 1 } }
@@ -290,7 +291,7 @@ export const readUserExternalAccountsValidationBatch = async ({
   hasSso: boolean;
   hasSaasWecom: boolean;
 }) => {
-  const records = await MongoUser.collection
+  const records = await getUsersCollection()
     .find(
       {
         _id: {
