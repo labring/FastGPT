@@ -13,6 +13,7 @@ import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -30,9 +31,8 @@ import { insertAIModelRawDoc } from '@test/utils/aiModelFixture';
 import * as catalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { getTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/controllers';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getUser } from '@test/datas/users';
 import type { MockReqType } from '@test/mocks/request';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -98,10 +98,12 @@ describe('GET /api/core/ai/model/references/issues', () => {
     expect(personalAcl).not.toHaveBeenCalled();
     expect(inheritedAcl).not.toHaveBeenCalled();
     expect(handle).not.toHaveBeenCalled();
-    await MongoTeamMember.updateOne(
-      { _id: member.tmbId },
-      { status: TeamMemberStatusEnum.forbidden }
-    );
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: member.tmbId,
+      userId: member.userId,
+      status: TeamMemberStatusEnum.forbidden,
+      updateTime: new Date()
+    });
     expect((await callIssues(request)).error).toBe(TeamErrEnum.unAuthTeam);
   });
 
@@ -425,7 +427,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
       datasetId: ordinary._id,
       collectionId: createEntityId()
     };
-    await MongoDatasetData.create([
+    await insertDatasetDataDocs([
       { ...chunk, q: 'First' },
       { ...chunk, chunkIndex: 1, q: 'Second' }
     ]);
