@@ -161,7 +161,7 @@ export async function getRunningUserInfoByTmbId(tmbId: string) {
 
   return {
     username: user.username,
-    teamName: team.name,
+    teamName: team.name ?? '',
     memberName: tmb.name,
     contact: user.contact || '',
     teamId: tmb.teamId,

@@ -188,12 +188,12 @@ export const TeamOwnerNameReadSchema = TeamBaseReadSchema.pick({
 });
 export type TeamOwnerNameDTO = z.infer<typeof TeamOwnerNameReadSchema>;
 
-/** 工作流运行时外部 AI/全局变量配置窄 Read Schema（仅投影 `_id`/`name`/`openaiAccount`/`externalWorkflowVariables`）。 */
-export const TeamExternalProviderReadSchema = TeamBaseReadSchema.pick({
-  _id: true,
-  name: true,
-  openaiAccount: true,
-  externalWorkflowVariables: true
+/** 工作流运行时外部 AI/全局变量配置窄 Read Schema（仅投影 `_id`/`name`/`openaiAccount`/`externalWorkflowVariables`；`name` 按展示字符串容错归约为 `undefined`，避免缺名或非字符串历史团队阻断对话与工作流）。 */
+export const TeamExternalProviderReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: OptionalDisplayStringSchema,
+  openaiAccount: tolerantOpenaiAccountSchema,
+  externalWorkflowVariables: tolerantExternalWorkflowVariablesSchema
 });
 export type TeamExternalProviderDTO = z.infer<typeof TeamExternalProviderReadSchema>;
 
@@ -215,13 +215,6 @@ export const TeamAdminPageItemReadSchema = TeamBaseReadSchema.pick({
   ownerId: true
 });
 export type TeamAdminPageItemDTO = z.infer<typeof TeamAdminPageItemReadSchema>;
-
-/** 删除重试检查窄 Read Schema（仅投影 `_id`/`deleteTime`）。 */
-export const TeamDeleteStateReadSchema = TeamBaseReadSchema.pick({
-  _id: true,
-  deleteTime: true
-});
-export type TeamDeleteStateDTO = z.infer<typeof TeamDeleteStateReadSchema>;
 
 /** 创建团队写契约（`createTime` 由服务端按需省略回落为当前时间）。 */
 export const CreateTeamWriteSchema = z.object({
@@ -354,10 +347,6 @@ export type TeamRepository = {
   countActiveByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<number>;
 
   listIdsByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<string[]>;
-
-  listDeleteStatesByOwner: (
-    params: { ownerId: string } & DbReadOptions
-  ) => Promise<TeamDeleteStateDTO[]>;
 
   listActiveNamesByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<TeamNameDTO[]>;
 

@@ -5,6 +5,7 @@ import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import {
+  getRunningUserInfoByTmbId,
   getTeamMemberMap,
   getTeamNameMap,
   getUserChatInfo
@@ -143,5 +144,112 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
       fields: '_id'
     });
     expect(idOnlyByTeam).toEqual(new Map([[String(tmbId), { _id: String(tmbId) }]]));
+  });
+
+  it('loads getUserChatInfo and getRunningUserInfoByTmbId when teams.name is missing or non-string', async () => {
+    const userRepo = injectRepo(UserRepoToken);
+    const [missingNameUser, nonStringNameUser] = await Promise.all([
+      userRepo.create({
+        data: {
+          username: `utils-missing-name-${new Types.ObjectId().toHexString()}`,
+          timezone: 'America/Los_Angeles'
+        }
+      }),
+      userRepo.create({
+        data: {
+          username: `utils-dirty-name-${new Types.ObjectId().toHexString()}`,
+          timezone: 'Europe/London'
+        }
+      })
+    ]);
+    const missingNameTeamId = new Types.ObjectId();
+    const nonStringNameTeamId = new Types.ObjectId();
+    const missingNameTmbId = new Types.ObjectId();
+    const nonStringNameTmbId = new Types.ObjectId();
+
+    createdUserIds.push(missingNameUser._id, nonStringNameUser._id);
+    createdTeamIds.push(missingNameTeamId.toHexString(), nonStringNameTeamId.toHexString());
+    createdTmbIds.push(missingNameTmbId, nonStringNameTmbId);
+
+    const now = new Date();
+    await connectionMongo.connection.collection('teams').insertMany([
+      {
+        _id: missingNameTeamId,
+        ownerId: new Types.ObjectId(missingNameUser._id),
+        openaiAccount: { key: 'sk-missing-name', baseUrl: 'https://missing.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'missing' }
+      },
+      {
+        _id: nonStringNameTeamId,
+        name: 98765,
+        ownerId: new Types.ObjectId(nonStringNameUser._id),
+        openaiAccount: { key: 'sk-dirty-name', baseUrl: 'https://dirty.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'dirty' }
+      }
+    ]);
+    await connectionMongo.connection.collection(TeamMemberCollectionName).insertMany([
+      {
+        _id: missingNameTmbId,
+        teamId: missingNameTeamId,
+        userId: new Types.ObjectId(missingNameUser._id),
+        name: 'Missing Team Member',
+        role: 'owner',
+        status: 'active',
+        createTime: now,
+        updateTime: now
+      },
+      {
+        _id: nonStringNameTmbId,
+        teamId: nonStringNameTeamId,
+        userId: new Types.ObjectId(nonStringNameUser._id),
+        name: 'Dirty Team Member',
+        role: 'owner',
+        status: 'active',
+        createTime: now,
+        updateTime: now
+      }
+    ]);
+
+    expect(await getUserChatInfo(missingNameTmbId.toHexString())).toEqual({
+      timezone: 'America/Los_Angeles',
+      externalProvider: {
+        openaiAccount: { key: 'sk-missing-name', baseUrl: 'https://missing.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'missing' }
+      }
+    });
+    expect(await getUserChatInfo(nonStringNameTmbId.toHexString())).toEqual({
+      timezone: 'Europe/London',
+      externalProvider: {
+        openaiAccount: { key: 'sk-dirty-name', baseUrl: 'https://dirty.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'dirty' }
+      }
+    });
+
+    expect(await getRunningUserInfoByTmbId(missingNameTmbId.toHexString())).toEqual({
+      username: missingNameUser.username,
+      teamName: '',
+      memberName: 'Missing Team Member',
+      contact: '',
+      teamId: missingNameTeamId.toHexString(),
+      tmbId: missingNameTmbId.toHexString(),
+      timezone: 'America/Los_Angeles',
+      externalProvider: {
+        openaiAccount: { key: 'sk-missing-name', baseUrl: 'https://missing.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'missing' }
+      }
+    });
+    expect(await getRunningUserInfoByTmbId(nonStringNameTmbId.toHexString())).toEqual({
+      username: nonStringNameUser.username,
+      teamName: '',
+      memberName: 'Dirty Team Member',
+      contact: '',
+      teamId: nonStringNameTeamId.toHexString(),
+      tmbId: nonStringNameTmbId.toHexString(),
+      timezone: 'Europe/London',
+      externalProvider: {
+        openaiAccount: { key: 'sk-dirty-name', baseUrl: 'https://dirty.example.com/v1' },
+        externalWorkflowVariables: { ENV: 'dirty' }
+      }
+    });
   });
 });

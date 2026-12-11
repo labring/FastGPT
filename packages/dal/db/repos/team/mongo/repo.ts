@@ -20,7 +20,6 @@ import {
   TeamAuditDisplayReadSchema,
   TeamAvatarReadSchema,
   TeamBasicDisplayReadSchema,
-  TeamDeleteStateReadSchema,
   TeamExternalProviderReadSchema,
   TeamIdReadSchema,
   TeamInformTargetReadSchema,
@@ -35,7 +34,6 @@ import {
   type TeamAdminPageItemDTO,
   type TeamAuditDisplayDTO,
   type TeamBasicDisplayDTO,
-  type TeamDeleteStateDTO,
   type TeamDTO,
   type TeamExternalProviderDTO,
   type TeamInformTargetDTO,
@@ -75,7 +73,6 @@ const TEAM_ADMIN_PAGE_PROJECTION = {
   createTime: 1,
   ownerId: 1
 } as const;
-const TEAM_DELETE_STATE_PROJECTION = { _id: 1, deleteTime: 1 } as const;
 
 const TEAM_ID_CURSOR_LIMIT_MAX = 2000;
 
@@ -615,23 +612,6 @@ export class MongoTeamRepository
 
     const docs = await this.model.find({ ownerId: ownerOid }, TEAM_ID_PROJECTION, readOpts).lean();
     return this.parseList(docs, TeamIdReadSchema).map((row) => row._id);
-  }
-
-  async listDeleteStatesByOwner({
-    ownerId,
-    tx,
-    useReadReplica
-  }: { ownerId: string } & DbReadOptions): Promise<TeamDeleteStateDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const ownerOid = this.tryOid(ownerId);
-    if (ownerOid === null) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find({ ownerId: ownerOid }, TEAM_DELETE_STATE_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(docs, TeamDeleteStateReadSchema);
   }
 
   async listActiveNamesByOwner({

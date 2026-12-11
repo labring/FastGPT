@@ -266,13 +266,45 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         _id: new Types.ObjectId(dirtyTeamId),
         name: 12345,
         avatar: { url: 'invalid' },
-        ownerId: new Types.ObjectId(ownerId)
+        ownerId: new Types.ObjectId(ownerId),
+        openaiAccount: { key: 'sk-dirty', baseUrl: 'https://dirty.example.invalid/v1' },
+        externalWorkflowVariables: { ENV: 'dirty' }
       }
     });
     expect(await repo.findAuditDisplayById({ id: dirtyTeamId })).toEqual({
       _id: dirtyTeamId,
       name: undefined,
       avatar: undefined
+    });
+
+    // findExternalProviderById 对缺失及非字符串 name 的历史团队将 name 归约为 undefined，不抛错阻断运行
+    const missingNameProviderTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(missingNameProviderTeamId),
+        ownerId: new Types.ObjectId(ownerId),
+        openaiAccount: {
+          key: 'sk-missing-name',
+          baseUrl: 'https://missing-name.example.invalid/v1'
+        },
+        externalWorkflowVariables: { ENV: 'legacy' }
+      }
+    });
+    expect(await repo.findExternalProviderById({ id: missingNameProviderTeamId })).toEqual({
+      _id: missingNameProviderTeamId,
+      name: undefined,
+      openaiAccount: {
+        key: 'sk-missing-name',
+        baseUrl: 'https://missing-name.example.invalid/v1'
+      },
+      externalWorkflowVariables: { ENV: 'legacy' }
+    });
+    expect(await repo.findExternalProviderById({ id: dirtyTeamId })).toEqual({
+      _id: dirtyTeamId,
+      name: undefined,
+      openaiAccount: { key: 'sk-dirty', baseUrl: 'https://dirty.example.invalid/v1' },
+      externalWorkflowVariables: { ENV: 'dirty' }
     });
 
     // 保留显式 notificationAccount: null 与字段缺省 undefined 的三态语义
@@ -373,10 +405,31 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     expect(new Set(ownerIds)).toEqual(new Set([t1, t2, t3, tDeleted]));
     expect(await repo.listIdsByOwner({ ownerId: 'bad-id' })).toEqual([]);
 
-    const deleteStates = await repo.listDeleteStatesByOwner({ ownerId });
-    expect(deleteStates.find((s) => s._id === tDeleted)?.deleteTime).toBeInstanceOf(Date);
-    expect(deleteStates.find((s) => s._id === t1)?.deleteTime).toBeUndefined();
-    expect(await repo.listDeleteStatesByOwner({ ownerId: 'bad-id' })).toEqual([]);
+    // 脏 deleteTime（非 Date 类型）不得在 listIdsByOwner 的 parseList 阶段被静默丢弃，确保注销删队重试全量投递
+    const dirtyDeleteTimeOwnerId = createEntityId();
+    const dirtyDeleteStrId = createEntityId();
+    const dirtyDeleteNumId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyDeleteStrId),
+        name: 'Dirty String DeleteTime Team',
+        ownerId: new Types.ObjectId(dirtyDeleteTimeOwnerId),
+        deleteTime: '2026-06-05T00:00:00.000Z'
+      }
+    });
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyDeleteNumId),
+        name: 'Dirty Number DeleteTime Team',
+        ownerId: new Types.ObjectId(dirtyDeleteTimeOwnerId),
+        deleteTime: 1749081600000
+      }
+    });
+    expect(new Set(await repo.listIdsByOwner({ ownerId: dirtyDeleteTimeOwnerId }))).toEqual(
+      new Set([dirtyDeleteStrId, dirtyDeleteNumId])
+    );
 
     const activeOwnerNames = await repo.listActiveNamesByOwner({ ownerId });
     expect(activeOwnerNames.map((item) => item._id).sort()).toEqual([t1, t2, t3]);
