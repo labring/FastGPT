@@ -912,8 +912,7 @@ describe('Team tool secret end-to-end integration', () => {
 
       expect(copiedToolInput?.value).toEqual({
         type: SystemToolSecretInputTypeEnum.manual,
-        value: {},
-        unconfigured: true
+        value: {}
       });
       expect(copiedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
@@ -991,8 +990,7 @@ describe('Team tool secret end-to-end integration', () => {
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(transitionedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.manual,
-        value: {},
-        unconfigured: true
+        value: {}
       });
 
       // 3. 撤回共享前：memberB 副本应用在 list 与运行时均可用
@@ -1080,8 +1078,7 @@ describe('Team tool secret end-to-end integration', () => {
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(copiedAfterRevokeAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.manual,
-        value: {},
-        unconfigured: true
+        value: {}
       });
 
       const runAfterRevoke = await resolveSystemToolInputConfig({

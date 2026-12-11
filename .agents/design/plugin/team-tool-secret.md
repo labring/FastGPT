@@ -177,8 +177,8 @@ export enum SystemToolSecretInputTypeEnum {
 - **`packages/workflow-core/src/template/inputValue.ts`（`getWorkflowInputValueForValidation`）**：
   - 当 `type === 'team'` 且历史残留 `value` 时，投影移除不消费的 `value`。
 - **应用导出、模板、导入与复制**：
-  - **显式未激活态与跨版本滚动升级兼容**：复制、JSON 导入和脱敏导出清除原绑定时，统一写入 `{ type: 'manual', value: {}, unconfigured: true }`（`createUnconfiguredSystemToolInputConfig`），不向已发布的 `SystemToolSecretInputTypeEnum` 新增枚举值。新版通过 `isUnconfiguredSystemToolInputConfig` 识别为显式未激活态（有必填项时运行报错、仅可选项时不回退平台密钥且 `useSystemKey: false`）；旧版（v4.18.1）在同库滚动升级或回滚期间读取时落入既有 `manual` 分支且 `value` 为空，同样绝不回退平台系统密钥或产生系统密钥费用。
-  - 开启 `filterSensitiveInfo` 导出或发布模板时，简易应用与工作流共用 `sanitizeSystemToolInputConfigForExport`：`system` 模式保留 `{ type: 'system' }`（清理历史残留 `value`），`team` 绑定重置为显式未激活态，`manual` 清除明文/密文并仅保留工作流 `ref`。
+  - **显式未激活态与跨版本滚动升级兼容**：复制、JSON 导入和脱敏导出清除原绑定时，统一通过 `createUnconfiguredSystemToolInputConfig()` 写入 `{ type: 'manual', value: {} }`，不新增枚举值也不附加额外顶层字段。新版通过 `isUnconfiguredSystemToolInputConfig` 识别为显式未激活态（有必填项时运行报错、仅可选项时不回退平台密钥且 `useSystemKey: false`）；旧版（v4.18.1）在同库滚动升级或回滚期间，执行器落入既有 `manual` 分支且 `value` 为空（绝不回退平台系统密钥或产生系统密钥费用），且旧版 `workflow-core` 的 `additionalProperties: false` 画布校验器也能正常通过试运行与发布。
+  - 开启 `filterSensitiveInfo` 导出或发布模板时，简易应用与工作流共用 `sanitizeSystemToolInputConfigForExport`：`system` 模式保留 `{ type: 'system' }`（清理历史残留 `value`），`team` 绑定重置为显式未激活态，`manual` 清除明文/密文并通过 `getSecretReferenceValue` 将合法引用重建为 `{ ref }`。
   - **客户端 JSON 导入清理（`sanitizeImportedWorkflowSecrets`）**：导入工作流/Agent JSON 时，客户端合并去重查询各工具可用密钥列表，自动清空当前用户无权访问的 `team` 引用以及团队自安装插件误带的 `system` 配置；对有权访问的绑定直接保留。
   - **同团队复制应用**：遍历节点（含 Agent 子工具）引用的 `secretId`，批量校验当前复制者是否对该密钥有使用权限（创建者本人或分享范围覆盖复制者）；有权限则保留，无权限则清除 `secretId` 使节点回到显式未激活态，同时清理团队插件上的非法 `system` 绑定。
 - **`fastgpt-pro` 兼容排查**：

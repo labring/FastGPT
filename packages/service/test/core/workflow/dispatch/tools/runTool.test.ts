@@ -320,8 +320,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
     {
       systemInputConfig: {
         type: SystemToolSecretInputTypeEnum.manual,
-        value: {},
-        unconfigured: true as const
+        value: {}
       },
       expectedPoints: 2,
       title: 'explicitly unconfigured key (no system key billing)'
@@ -1488,8 +1487,7 @@ describe('parseToolId', () => {
         keyword: 'fastgpt',
         system_input_config: {
           type: SystemToolSecretInputTypeEnum.manual,
-          value: {},
-          unconfigured: true
+          value: {}
         }
       }
     );

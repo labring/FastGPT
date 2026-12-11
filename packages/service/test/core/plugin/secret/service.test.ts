@@ -418,8 +418,7 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
       resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.manual,
-          value: {},
-          unconfigured: true
+          value: {}
         },
         teamId,
         toolId: 'systemTool-dalle3',
@@ -433,8 +432,7 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
     const unconfiguredOptional = await resolveSystemToolInputConfig({
       systemInputConfig: {
         type: SystemToolSecretInputTypeEnum.manual,
-        value: {},
-        unconfigured: true
+        value: {}
       },
       teamId,
       toolId: 'systemTool-dalle3',

@@ -462,8 +462,7 @@ describe('filterSensitiveFormData', () => {
     });
     expect(result.selectedTools[1].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
   });
 });

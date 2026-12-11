@@ -357,8 +357,7 @@ describe('SecretInputForm authorization output', () => {
             ...input,
             value: {
               type: SystemToolSecretInputTypeEnum.manual,
-              value: {},
-              unconfigured: true
+              value: {}
             }
           },
           hasSystemSecret: true,
@@ -1035,8 +1034,7 @@ describe('sanitizeImportedWorkflowSecrets', () => {
     // 无权访问的跨团队 secretId 降级为显式未激活态
     expect(sanitized[0].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     expect(parseToolParamsFormValue(sanitized[0].inputs[0].value)).toBeUndefined();
     // 有权访问的 secretId 保留
@@ -1048,13 +1046,11 @@ describe('sanitizeImportedWorkflowSecrets', () => {
     const agentTools = sanitized[2].inputs[0].value as Array<{ config: Record<string, unknown> }>;
     expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
   });
 

@@ -14,7 +14,6 @@ import { isSecretValueConfigured } from '../../../common/secret/utils';
 import { SecretRefValueSchema } from '../../../common/secret/type';
 import { normalizeToolInputValue } from '../tool/systemTool/codec';
 import { SystemToolSecretInputTypeEnum } from '../tool/systemTool/constants';
-import { isUnconfiguredSystemToolInputConfig } from '../tool/systemTool/utils';
 import { isTeamPluginSource } from '../tool/utils';
 import { PluginStatusEnum } from '../../plugin/type';
 
@@ -596,7 +595,7 @@ export const isToolInputValueConfigured = ({
 }) => {
   const configuredValue = value ?? input.defaultValue;
   if (input.key === NodeInputKeyEnum.systemInputConfig && isRecord(configuredValue)) {
-    if (isUnconfiguredSystemToolInputConfig(configuredValue)) {
+    if (configuredValue.type === 'unconfigured' || configuredValue.unconfigured === true) {
       return false;
     }
     // 平台托管优先，旧数据残留的空 value 表不影响已激活状态；若明确无系统密钥则回到未激活。

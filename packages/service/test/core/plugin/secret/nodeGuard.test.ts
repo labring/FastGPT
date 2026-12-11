@@ -227,8 +227,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     // 无权限的私有密钥被清空回退为显式未激活态
     expect(toolNode.inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     // 有权限的共享密钥被保留
     const agentSelectedTools = agentNode.inputs[0].value;
@@ -486,13 +485,11 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     });
     expect(copyNodes[0].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     expect(copyNodes[1].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
   });
 
@@ -859,8 +856,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     });
     expect(node.inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
   });
 
@@ -949,13 +945,11 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
 
     expect(strippedToolConfig).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     expect(strippedAgentConfig).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
 
     const toolPricing = { currentCost: 1, systemKeyCost: 5 };

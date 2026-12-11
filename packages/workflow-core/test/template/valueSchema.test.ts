@@ -22,7 +22,6 @@ describe('getNodeInputValueSchema', () => {
 
   it.each([
     { type: 'system' },
-    { type: 'manual', value: {}, unconfigured: true },
     { type: 'manual', value: {} },
     { type: 'manual', value: { appId: { value: 'demo-app' } } },
     { type: 'manual', value: { appSecret: { value: '', secret: 'existing-ciphertext' } } },
@@ -54,7 +53,7 @@ describe('getNodeInputValueSchema', () => {
 
   it.each([
     { type: 'team' },
-    { type: 'manual', value: {}, unconfigured: false },
+    { type: 'manual', value: {}, unconfigured: true },
     { type: 'unconfigured' },
     { type: 'unconfigured', secretId: '68ad85a7463006c963799a10' },
     {

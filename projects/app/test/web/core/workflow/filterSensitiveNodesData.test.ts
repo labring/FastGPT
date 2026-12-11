@@ -450,9 +450,60 @@ describe('filterSensitiveNodesData', () => {
     const filtered = filterSensitiveNodesData(nodes);
     expect(filtered[0].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
-      value: {},
-      unconfigured: true
+      value: {}
     });
     expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(false);
+  });
+
+  it('keeps only valid { ref } entries and drops ref objects with extra or secret fields', () => {
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'tool-ref-extra',
+        name: 'Tool',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        position: { x: 0, y: 0 },
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Secret',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            inputList: [
+              { key: 'validKey', label: 'Valid Key', inputType: 'secret', required: true },
+              { key: 'extraKey', label: 'Extra Key', inputType: 'secret', required: true },
+              { key: 'mixedKey', label: 'Mixed Key', inputType: 'secret', required: true }
+            ],
+            value: {
+              type: 'manual',
+              value: {
+                validKey: {
+                  ref: ['start', 'validKey']
+                },
+                extraKey: {
+                  ref: ['start', 'extraKey'],
+                  extraField: 'should-not-leak'
+                },
+                mixedKey: {
+                  ref: ['start', 'mixedKey'],
+                  secret: 'cipher-should-not-leak',
+                  value: 'plain-should-not-leak'
+                }
+              }
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const filtered = filterSensitiveNodesData(nodes);
+    expect(filtered[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {
+        validKey: {
+          ref: ['start', 'validKey']
+        }
+      }
+    });
+    expect(JSON.stringify(filtered)).not.toContain('should-not-leak');
   });
 });
