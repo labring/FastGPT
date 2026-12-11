@@ -69,6 +69,41 @@ export const parseLLMStreamResponse = () => {
   const thinkStartChars = '<think>';
   const thinkEndChars = '</think>';
 
+  /*
+    think 阶段检测 </think>：把上次暂存的疑似尾标签与本次内容拼接后统一判定。
+      abc</think>xyz - 命中尾标签，之前为思考内容，之后为答复内容
+      abc</th        - 末尾可能是尾标签开头，暂存 "</th" 等待下一段，"abc" 直接作为思考内容
+      abc<x          - 未命中，全部作为思考内容
+    流已结束时不再暂存，剩余内容全部作为思考内容返回，避免丢失。
+  */
+  const parseThinkContent = (text: string, isStreamEnd: boolean) => {
+    const thinkText = endTagBuffer + text;
+    endTagBuffer = '';
+
+    const endIndex = thinkText.indexOf(thinkEndChars);
+    if (endIndex !== -1) {
+      isInThinkTag = false;
+      return {
+        reasoningContent: thinkText.slice(0, endIndex),
+        content: thinkText.slice(endIndex + thinkEndChars.length)
+      };
+    }
+
+    if (!isStreamEnd) {
+      for (let i = thinkEndChars.length - 1; i > 0; i--) {
+        if (thinkText.endsWith(thinkEndChars.slice(0, i))) {
+          endTagBuffer = thinkText.slice(-i);
+          break;
+        }
+      }
+    }
+
+    return {
+      reasoningContent: thinkText.slice(0, thinkText.length - endTagBuffer.length),
+      content: ''
+    };
+  };
+
   let citeBuffer = '';
   const maxCiteBufferLength = 32; // [Object](CITE)总长度为32
 
@@ -82,11 +117,15 @@ export const parseLLMStreamResponse = () => {
   /* 
     parseThinkTag - 只控制是否主动解析 <think></think>，如果接口已经解析了，则不再解析。
     retainDatasetCite - 
+    isStreamClosed - 消费端已读完或关闭流（无 finish_reason 的 EOF、用户取消、异常）。
+      与收到 finish_reason 一样视为流结束：头标签、尾标签和引用缓冲不再暂存，全部结算返回。
+      消费端在任意结束路径以空 part 调用一次即可，没有暂存内容时返回空结果。
   */
   const parsePart = ({
     part,
     parseThinkTag = true,
-    retainDatasetCite = true
+    retainDatasetCite = true,
+    isStreamClosed = false
   }: {
     part: {
       error?: unknown;
@@ -101,6 +140,7 @@ export const parseLLMStreamResponse = () => {
     };
     parseThinkTag?: boolean;
     retainDatasetCite?: boolean;
+    isStreamClosed?: boolean;
   }): {
     error?: any;
     reasoningContent: string;
@@ -116,7 +156,7 @@ export const parseLLMStreamResponse = () => {
 
       const content = part.choices?.[0]?.delta?.content || '';
       const reasoningContent = part.choices?.[0]?.delta?.reasoning_content || '';
-      const isStreamEnd = !!buffer_finishReason;
+      const isStreamEnd = isStreamClosed || !!buffer_finishReason;
 
       // Parse think
       const { reasoningContent: parsedThinkReasoningContent, content: parsedThinkContent } =
@@ -156,10 +196,8 @@ export const parseLLMStreamResponse = () => {
 
             if (startTagBuffer.startsWith(thinkStartChars)) {
               isInThinkTag = true;
-              return {
-                reasoningContent: startTagBuffer.slice(thinkStartChars.length),
-                content: ''
-              };
+              // 头标签之后的内容同样可能包含 </think>
+              return parseThinkContent(startTagBuffer.slice(thinkStartChars.length), isStreamEnd);
             }
 
             // 如果未命中 think 标签，则认为不在 think 标签中，返回 buffer 内容作为 content
@@ -171,69 +209,7 @@ export const parseLLMStreamResponse = () => {
           }
 
           // 确认是 think 标签内容，开始返回 think 内容，并实时检测 </think>
-          /* 
-        检测 </think> 方案。
-        存储所有疑似 </think> 的内容，直到检测到完整的 </think> 标签或超出 </think> 长度。
-        content 返回值包含以下几种情况:
-          abc - 完全未命中尾标签
-          abc<th - 命中一部分尾标签
-          abc</think> - 完全命中尾标签
-          abc</think>abc - 完全命中尾标签
-          </think>abc - 完全命中尾标签
-          k>abc - 命中一部分尾标签
-      */
-          // endTagBuffer 专门用来记录疑似尾标签的内容
-          if (endTagBuffer) {
-            endTagBuffer += content;
-            if (endTagBuffer.includes(thinkEndChars)) {
-              isInThinkTag = false;
-              const answer = endTagBuffer.slice(thinkEndChars.length);
-              return {
-                reasoningContent: '',
-                content: answer
-              };
-            } else if (endTagBuffer.length >= thinkEndChars.length) {
-              // 缓存内容超出尾标签长度，且仍未命中 </think>，则认为本次猜测 </think> 失败，仍处于 think 阶段。
-              const tmp = endTagBuffer;
-              endTagBuffer = '';
-              return {
-                reasoningContent: tmp,
-                content: ''
-              };
-            }
-            return {
-              reasoningContent: '',
-              content: ''
-            };
-          } else if (content.includes(thinkEndChars)) {
-            // 返回内容，完整命中</think>，直接结束
-            isInThinkTag = false;
-            const [think, answer] = content.split(thinkEndChars);
-            return {
-              reasoningContent: think,
-              content: answer
-            };
-          } else {
-            // 无 buffer，且未命中 </think>，开始疑似 </think> 检测。
-            for (let i = 1; i < thinkEndChars.length; i++) {
-              const partialEndTag = thinkEndChars.slice(0, i);
-              // 命中一部分尾标签
-              if (content.endsWith(partialEndTag)) {
-                const think = content.slice(0, -partialEndTag.length);
-                endTagBuffer += partialEndTag;
-                return {
-                  reasoningContent: think,
-                  content: ''
-                };
-              }
-            }
-          }
-
-          // 完全未命中尾标签，还是 think 阶段。
-          return {
-            reasoningContent: content,
-            content: ''
-          };
+          return parseThinkContent(content, isStreamEnd);
         })();
 
       // Parse datset cite

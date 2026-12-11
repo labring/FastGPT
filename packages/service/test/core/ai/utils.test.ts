@@ -269,6 +269,41 @@ describe('parseLLMStreamResponse', () => {
           { content: '你好3' }
         ],
         correct: { answer: '', reasoning: '这是思考过程</th假的你好2你好3' }
+      },
+      // 思考内容中的 "<" 不能吞掉随后到达的 </think>
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'check a <' },
+          { content: 'b.</think>' },
+          { content: 'Answer' }
+        ],
+        correct: { answer: 'Answer', reasoning: 'check a <b.' }
+      },
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'if n<' },
+          { content: '5 then ok</think>The answer is 4' }
+        ],
+        correct: { answer: 'The answer is 4', reasoning: 'if n<5 then ok' }
+      },
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'so x' },
+          { content: '<' },
+          { content: 'y' },
+          { content: '.</' },
+          { content: 'think' },
+          { content: '>' },
+          { content: '\n\nThe answer is 4' }
+        ],
+        correct: { answer: '\n\nThe answer is 4', reasoning: 'so x<y.' }
+      },
+      {
+        data: [{ content: '<think>这是思考过程</think>你好1' }, { content: '你好2' }],
+        correct: { answer: '你好1你好2', reasoning: '这是思考过程' }
       }
     ];
 
@@ -303,6 +338,57 @@ describe('parseLLMStreamResponse', () => {
         expect(reasoning).toBe(part.correct.reasoning);
       });
     });
+
+    it('flushes a buffered partial </think> as reasoning when the stream ends', () => {
+      const { parsePart } = parseLLMStreamResponse();
+      const parts = [
+        { content: '<think>' },
+        { content: '思考 a<' },
+        { content: '', finish_reason: 'stop' as const }
+      ];
+
+      let answer = '';
+      let reasoning = '';
+      parts.forEach(({ content, finish_reason }) => {
+        const result = parsePart({
+          part: { choices: [{ delta: { content }, finish_reason }] },
+          parseThinkTag: true,
+          retainDatasetCite: false
+        });
+        answer += result.content;
+        reasoning += result.reasoningContent;
+      });
+
+      expect(answer).toBe('');
+      expect(reasoning).toBe('思考 a<');
+    });
+
+    it.each([
+      { label: 'partial </think>', content: '<think>a<', reasoning: '<', answer: '', stream: '' },
+      { label: 'partial <think>', content: 'OK', reasoning: '', answer: 'OK', stream: 'OK' },
+      { label: 'dataset cite', content: 'see more [1', reasoning: '', answer: '', stream: '[1' }
+    ])(
+      'settles a buffered $label once when the consumer closes the stream',
+      ({ content, reasoning, answer, stream }) => {
+        const { parsePart, getResponseData } = parseLLMStreamResponse();
+        const options = { parseThinkTag: true, retainDatasetCite: false };
+        parsePart({ part: { choices: [{ delta: { content } }] }, ...options });
+
+        const rest = parsePart({ part: {}, ...options, isStreamClosed: true });
+        expect(rest).toMatchObject({
+          reasoningContent: reasoning,
+          content: answer,
+          responseContent: stream,
+          finishReason: null
+        });
+        expect(parsePart({ part: {}, ...options, isStreamClosed: true })).toMatchObject({
+          reasoningContent: '',
+          content: '',
+          responseContent: ''
+        });
+        expect(getResponseData().finish_reason).toBeNull();
+      }
+    );
   });
 
   describe('Parse dataset cite content test', async () => {
