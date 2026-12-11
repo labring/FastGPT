@@ -757,9 +757,39 @@ export const chats2GPTMessages = ({
         !isClosedInteractiveCard(previousPreview.status) &&
         getWorkflowBuilderPreviewDecision({ preview: previousPreview.preview, userContent: item })
       );
-      const parentToolId = getLatestInteractiveCard(previous)?.parentToolCallId;
-      const isChildToolReply =
-        !reserveSelect && reserveTool && parentToolId && resumedToolResponses.has(parentToolId);
+      const previousInteractiveIndex =
+        previous?.obj === ChatRoleEnum.AI
+          ? previous.value.findLastIndex((value) => !value.displayOnly && value.interactive)
+          : -1;
+      const previousInteractive =
+        previousInteractiveIndex >= 0 && previous?.obj === ChatRoleEnum.AI
+          ? previous.value[previousInteractiveIndex]?.interactive
+          : undefined;
+      const parentToolId = previousInteractive?.parentToolCallId;
+      // submit 模式恢复时原地更新上一条 AI 消息（不会落盘独立的 Human 回复项）；
+      // 若上一条 AI 自身在交互卡之后已写入对应 parentToolId 的 toolResponses，也说明该暂停已在本条内恢复完成。
+      // 注意：多次连续暂停的 query 场景中，中间 AI 消息会在新交互卡之前携带前一次的过渡 toolResponses，因此仅检查交互卡之后的切片。
+      const previousResumedAfterInteractive = Boolean(
+        parentToolId &&
+        previous?.obj === ChatRoleEnum.AI &&
+        previous.value
+          .slice(previousInteractiveIndex + 1)
+          .some(
+            (value) =>
+              !value.displayOnly &&
+              value.toolResponses?.some((result) => result.id === parentToolId)
+          )
+      );
+      const isChildToolReply = Boolean(
+        !reserveSelect &&
+        reserveTool &&
+        previousInteractive &&
+        parentToolId &&
+        previousInteractive.continuationMode !== 'submit' &&
+        !isClosedInteractiveCard(previousInteractive.status) &&
+        !previousResumedAfterInteractive &&
+        resumedToolResponses.has(parentToolId)
+      );
       const value = item.value
         // Ask 和 Preview 的回答只作为紧邻工具的 response 消费一次，文件仍保留为多模态输入。
         .filter((value) => !isChildToolReply && ((!isAskReply && !isPreviewReply) || !!value.file))

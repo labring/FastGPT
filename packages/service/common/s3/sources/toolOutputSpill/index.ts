@@ -8,6 +8,7 @@ import {
   S3TtlPrefixKeySchema
 } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
 import { S3PrivateBucket } from '../../buckets/private';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
 import { readStreamToBuffer, scheduleS3Deletion } from '../../utils';
@@ -501,7 +502,7 @@ export const createScopedToolOutputSpillStore = ({
   signal,
   s3Source
 }: CreateScopedToolOutputSpillStoreParams): AgentToolOutputSpillStore => {
-  if (!chatId || !sourceType || !sourceId) {
+  if (!chatId || isSkipSaveChatId(chatId) || !sourceType || !sourceId) {
     return createInMemoryToolOutputSpillStore({
       ttlMs,
       maxBytes,

@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeEnum, NO_RECORD_CHAT_ID } from '@fastgpt/global/core/chat/constants';
 
 const {
   extendExpirationUpsertMock,
@@ -520,6 +520,36 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
     expect(s1.ok && s2.ok).toBe(true);
     if (s1.ok && s2.ok) {
       expect(s1.ref.spillId).not.toBe(s2.ref.spillId);
+    }
+  });
+
+  it('falls back to in-memory store for stateless NO_RECORD_HISTORIES chatId without touching S3 or s3_ttls', async () => {
+    const source = new S3ToolOutputSpillSource();
+    const store = createScopedToolOutputSpillStore({
+      teamId: 'team-A',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: NO_RECORD_CHAT_ID,
+      s3Source: source
+    });
+
+    const saved = await store.save({
+      content: '{"secret":"MEM_SPILL_NEEDLE_stateless"}',
+      toolName: 'list_tickets',
+      callId: 'call_stateless_1',
+      format: 'json'
+    });
+    expect(saved.ok).toBe(true);
+    expect(uploadObjectMock).not.toHaveBeenCalled();
+    expect(extendExpirationUpsertMock).not.toHaveBeenCalled();
+
+    if (saved.ok) {
+      const read = await store.read(saved.ref.spillId);
+      expect(read).toMatchObject({
+        ok: true,
+        content: '{"secret":"MEM_SPILL_NEEDLE_stateless"}'
+      });
+      expect(getFileStreamMock).not.toHaveBeenCalled();
     }
   });
 });

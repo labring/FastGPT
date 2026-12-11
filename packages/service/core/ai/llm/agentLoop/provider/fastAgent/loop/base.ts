@@ -499,10 +499,13 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
       return item;
     });
-    // DeepSeek 等思考模型在请求携带 tools 时强校验所有历史 assistant 必须回传 reasoning_content（缺失会报 400）；
-    // 仅在无工具调用或模型不支持 reasoning 时才在轮次边界清理已完成轮次的 reasoning_content。
+    // DeepSeek 等思考模型仅在请求原生携带 tools（toolChoice=true 且 tools 非空）时强校验历史 assistant 必须回传 reasoning_content；
+    // 无工具调用、prompt 模拟工具调用（toolChoice=false，出站不发 tools）或模型不支持 reasoning 时，于轮次边界清理已完成轮次的 reasoning_content。
     const shouldPreserveHistoryReasoning = Boolean(
-      modelData.config.reasoning && body.tools && body.tools.length > 0
+      modelData.config.reasoning &&
+      modelData.config.toolChoice &&
+      body.tools &&
+      body.tools.length > 0
     );
     let requestMessages = shouldPreserveHistoryReasoning
       ? normalizedInputMessages

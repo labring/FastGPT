@@ -337,13 +337,32 @@ export const createAgentLoopCoreAssistantEventCollector = ({
             delete value.contextCheckpointTail;
           }
         });
-        assistantResponses.push({
+        const checkpointItem: AIChatItemValueItemType = {
           contextCheckpoint: event.contextCheckpoint,
           ...(event.contextCheckpointTail?.length
             ? { contextCheckpointTail: event.contextCheckpointTail }
             : {}),
           hideInUI: true
-        });
+        };
+        // L4 静默溢出重试发生在 llm_request_start 与 llm_request_end 之间（同一 responseId 尚未产出任何内容）：
+        // 仅当 current 是未产出任何内容的活跃空组时，将 checkpoint 插在 current 之前并保留 current，
+        // 避免重试流式 delta 新建第二个可见块而 llm_request_end 又回填首个组造成重复正文；
+        // 若 current 已有内容，则 checkpoint 落在其后并开启新组。
+        const isEmptyPendingGroup = (group: AIChatItemValueItemType) =>
+          !hasVisibleAIChatValueContent(group) &&
+          !group.reasoning?.content &&
+          !group.tools?.length &&
+          !group.toolResponses?.length &&
+          !group.plan &&
+          !group.interactive;
+        if (current && isEmptyPendingGroup(current)) {
+          const currentIndex = assistantResponses.indexOf(current);
+          if (currentIndex >= 0) {
+            assistantResponses.splice(currentIndex, 0, checkpointItem);
+            return;
+          }
+        }
+        assistantResponses.push(checkpointItem);
         current = undefined;
         return;
       }

@@ -624,4 +624,53 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
       collector.assistantResponses.every((item) => AIChatItemValueSchema.safeParse(item).success)
     ).toBe(true);
   });
+
+  it('keeps a single persisted text block when L4 silent retry emits after_message_compress mid-response', () => {
+    const collector = createAgentLoopCoreAssistantEventCollector();
+
+    collector.emitEvent({
+      type: 'llm_request_start',
+      responseId: 'resp-l4-retry',
+      requestIndex: 1,
+      modelName: 'Model'
+    });
+    collector.emitEvent({
+      type: 'after_message_compress',
+      modelName: 'Model',
+      requestIds: ['req-l4-summary'],
+      seconds: 0.2,
+      contextCheckpoint: '<context_checkpoint>UI summary.</context_checkpoint>'
+    });
+    collector.emitEvent({ type: 'answer_delta', text: 'L4_SILENT_OK_' });
+    collector.emitEvent({ type: 'answer_delta', text: '7404a0' });
+    collector.emitEvent({
+      ...end('req-l4-retry-ok', []),
+      responseId: 'resp-l4-retry',
+      answerText: 'L4_SILENT_OK_7404a0',
+      assistantMessage: {
+        role: 'assistant',
+        content: 'L4_SILENT_OK_7404a0'
+      },
+      finishReason: 'stop'
+    });
+
+    const visibleTextBlocks = collector.assistantResponses.filter(
+      (item) => !item.hideInUI && item.text?.content
+    );
+    expect(visibleTextBlocks).toHaveLength(1);
+    expect(collector.assistantResponses).toMatchObject([
+      {
+        contextCheckpoint: '<context_checkpoint>UI summary.</context_checkpoint>',
+        hideInUI: true
+      },
+      {
+        modelResponseId: 'resp-l4-retry',
+        text: { content: 'L4_SILENT_OK_7404a0' },
+        hideInUI: false
+      }
+    ]);
+    expect(
+      collector.assistantResponses.every((item) => AIChatItemValueSchema.safeParse(item).success)
+    ).toBe(true);
+  });
 });

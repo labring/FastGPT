@@ -738,4 +738,69 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
       });
     }
   });
+
+  it('strips completed-turn reasoning_content for reasoning models when toolChoice is false, while preserving it when toolChoice is true', async () => {
+    const historyWithReasoning: ChatCompletionMessageParam[] = [
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'Turn 1 question' },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        content: 'Turn 1 answer',
+        reasoning_content: 'Completed turn 1 reasoning that should only be kept with native tools'
+      },
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'Turn 2 follow-up' }
+    ];
+
+    // 1. reasoning=true + toolChoice=false (prompt mode does not send native tools array) -> strip completed-turn reasoning
+    const promptModeReasoningModel = {
+      ...tightModel,
+      config: {
+        ...tightModel.config,
+        reasoning: true,
+        toolChoice: false
+      }
+    } as LLMModelDataType;
+    mockCreateLLMResponseQueue(createLLMResponseMock, [text({ content: 'Turn 2 prompt mode' })]);
+    await runFastAgentLoop({
+      input: { messages: historyWithReasoning },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: promptModeReasoningModel, stream: false },
+        toolCatalog: { runtimeTools: [searchTool] },
+        executeTool: vi.fn()
+      }
+    });
+    const promptModeSentMessages = createLLMResponseMock.mock.calls[0]?.[0]?.body
+      ?.messages as ChatCompletionMessageParam[];
+    const promptModeAssistant = promptModeSentMessages.find((m) => m.role === 'assistant');
+    expect(promptModeAssistant).toBeDefined();
+    expect(promptModeAssistant).not.toHaveProperty('reasoning_content');
+
+    // 2. reasoning=true + toolChoice=true + tools non-empty -> preserve completed-turn reasoning
+    createLLMResponseMock.mockClear();
+    const nativeToolReasoningModel = {
+      ...tightModel,
+      config: {
+        ...tightModel.config,
+        reasoning: true,
+        toolChoice: true
+      }
+    } as LLMModelDataType;
+    mockCreateLLMResponseQueue(createLLMResponseMock, [text({ content: 'Turn 2 native mode' })]);
+    await runFastAgentLoop({
+      input: { messages: historyWithReasoning },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: nativeToolReasoningModel, stream: false },
+        toolCatalog: { runtimeTools: [searchTool] },
+        executeTool: vi.fn()
+      }
+    });
+    const nativeSentMessages = createLLMResponseMock.mock.calls[0]?.[0]?.body
+      ?.messages as ChatCompletionMessageParam[];
+    const nativeAssistant = nativeSentMessages.find((m) => m.role === 'assistant');
+    expect(nativeAssistant).toMatchObject({
+      role: 'assistant',
+      reasoning_content: 'Completed turn 1 reasoning that should only be kept with native tools'
+    });
+  });
 });
