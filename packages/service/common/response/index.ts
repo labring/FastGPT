@@ -21,6 +21,8 @@ import {
 } from '../zod/requestParseError';
 import { markProfileError } from '../profiling';
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { getModelErrorRetryable } from '@fastgpt/global/common/error/model';
+import { FASTGPT_ERROR_RETRYABLE_HEADER } from '@fastgpt/global/common/system/constants';
 import { translateApiMessage } from '../i18n/request';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
@@ -229,6 +231,15 @@ export const jsonRes = <T = any>(
   if (error) {
     const processedError = processError({ error, url, defaultCode: code });
     const httpStatus = resolveHttpStatusForApiError(processedError, { code, error });
+    const modelErrorRetryable = getModelErrorRetryable(error);
+    // 仅对已分类的模型请求错误写入内部重试标记头，供 Pro RPC 调用方还原判定，不改动公共 JSON 响应结构。
+    if (
+      modelErrorRetryable !== undefined &&
+      !res.headersSent &&
+      typeof res.setHeader === 'function'
+    ) {
+      res.setHeader(FASTGPT_ERROR_RETRYABLE_HEADER, String(modelErrorRetryable));
+    }
 
     res.status(httpStatus).json({
       code: processedError.code,

@@ -21,6 +21,8 @@ import {
 } from '@fastgpt/global/core/chat/error';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
+import { FASTGPT_ERROR_RETRYABLE_HEADER } from '@fastgpt/global/common/system/constants';
+import { ModelRequestError } from '../../../core/ai/error';
 import {
   MODERATION_BLOCKED_ERROR_MESSAGE,
   MODERATION_ERROR_BLOCKED_MESSAGE
@@ -347,6 +349,47 @@ describe('jsonRes HTTP status mapping', () => {
         message: ERROR_RESPONSE[errorKey].message,
         errorType: 'UserError'
       })
+    );
+  });
+
+  it('sets x-fastgpt-error-retryable header for ModelRequestError without changing JSON body', () => {
+    const permanentRes = createResponse();
+    jsonRes(permanentRes, {
+      error: new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed,
+        upstreamStatus: 400
+      })
+    });
+
+    expect(permanentRes.status).toHaveBeenCalledWith(502);
+    expect(permanentRes.setHeader).toHaveBeenCalledWith(FASTGPT_ERROR_RETRYABLE_HEADER, 'false');
+    expect(permanentRes.json).toHaveBeenCalledWith({
+      code: ERROR_RESPONSE[ModelErrEnum.imageDownloadFailed].code,
+      statusText: ModelErrEnum.imageDownloadFailed,
+      message: ERROR_RESPONSE[ModelErrEnum.imageDownloadFailed].message,
+      data: null,
+      zodError: undefined,
+      errorType: undefined
+    });
+
+    const retryableRes = createResponse();
+    jsonRes(retryableRes, {
+      error: new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+        category: 'imageDownloadFailed',
+        retryable: true,
+        errorCode: ModelErrEnum.imageDownloadFailed,
+        upstreamStatus: 400
+      })
+    });
+    expect(retryableRes.setHeader).toHaveBeenCalledWith(FASTGPT_ERROR_RETRYABLE_HEADER, 'true');
+
+    const userRes = createResponse();
+    jsonRes(userRes, { error: new UserError(ModelErrEnum.unExist) });
+    expect(userRes.setHeader).not.toHaveBeenCalledWith(
+      FASTGPT_ERROR_RETRYABLE_HEADER,
+      expect.anything()
     );
   });
 

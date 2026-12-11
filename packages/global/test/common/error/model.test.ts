@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getModelErrorRetryable,
   getModelErrorRetryDelayMs,
   isModelConfigError,
   isNonRetryableModelError
@@ -102,7 +103,7 @@ describe('isNonRetryableModelError', () => {
     ).toBe(false);
   });
 
-  it('recognizes translated cross-service error payloads by matching (statusText, code)', () => {
+  it('recognizes translated cross-service error payloads by matching (statusText, code) and explicit retryable flag', () => {
     expect(
       isNonRetryableModelError({
         code: modelErrs[ModelErrEnum.contentBlocked].code,
@@ -122,6 +123,37 @@ describe('isNonRetryableModelError', () => {
         code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
         statusText: ModelErrEnum.imageDownloadFailed,
         message: '模型拉取图片失败'
+      })
+    ).toBe(false);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败',
+        retryable: false
+      })
+    ).toBe(true);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败',
+        retryable: true
+      })
+    ).toBe(false);
+    // 未登记或业务码不匹配的对象不得采信 retryable 字段
+    expect(
+      getModelErrorRetryable({
+        code: 500,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        retryable: false
+      })
+    ).toBeUndefined();
+    expect(
+      isNonRetryableModelError({
+        code: 500,
+        statusText: 'error',
+        retryable: false
       })
     ).toBe(false);
   });
