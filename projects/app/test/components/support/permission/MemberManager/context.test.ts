@@ -38,14 +38,23 @@ vi.mock('@/components/support/permission/MemberManager/MemberListCard', () => ({
 }));
 vi.mock('next/dynamic', () => ({
   default: () =>
-    function MemberModal({ onClose }: { onClose: () => void }) {
+    function MemberModal({
+      onClose,
+      confirmSuccessToast
+    }: {
+      onClose: () => void;
+      confirmSuccessToast?: string | null;
+    }) {
       const updateCollaborators = useContextSelector(
         CollaboratorContext,
         (v) => v.onUpdateCollaborators
       );
       return React.createElement(
         'section',
-        { 'data-testid': 'member-modal' },
+        {
+          'data-testid': 'member-modal',
+          'data-confirm-toast': confirmSuccessToast === null ? 'none' : (confirmSuccessToast ?? '')
+        },
         React.createElement('button', { onClick: onClose }, 'cancel'),
         React.createElement(
           'button',
@@ -58,6 +67,23 @@ vi.mock('next/dynamic', () => ({
             }
           },
           'save'
+        ),
+        React.createElement(
+          'button',
+          {
+            onClick: () => {
+              const details = collaborators('draft').clbs;
+              updateCollaborators(
+                {
+                  collaborators: [{ tmbId: 'member', permission: ReadRoleVal }]
+                },
+                details
+              )
+                .then(onClose)
+                .catch(() => {});
+            }
+          },
+          'save-with-details'
         )
       );
     }
@@ -109,7 +135,9 @@ describe('CollaboratorContextProvider', () => {
     vi.unstubAllGlobals();
   });
 
-  const render = async () => {
+  const render = async (
+    extraProps: Partial<React.ComponentProps<typeof CollaboratorContextProvider>> = {}
+  ) => {
     const props: React.ComponentProps<typeof CollaboratorContextProvider> = {
       permission: new Permission(),
       defaultRole: ReadRoleVal,
@@ -117,6 +145,7 @@ describe('CollaboratorContextProvider', () => {
       onUpdateCollaborators: updateCollaborators,
       onDelOneCollaborator: deleteCollaborator,
       refetchResource,
+      ...extraProps,
       children: ({ onOpenManageModal, MemberListCard }) =>
         React.createElement(
           'section',
@@ -193,6 +222,23 @@ describe('CollaboratorContextProvider', () => {
     expect(deleteCollaborator).toHaveBeenCalledWith({ tmbId: 'member' });
     expect(getCollaborators).toHaveBeenCalledTimes(2);
     expect(refetchResource).toHaveBeenCalledOnce();
+  });
+
+  it('forwards collaborator details and confirmSuccessToast to support local draft editing', async () => {
+    await render({ confirmSuccessToast: null });
+    await click('manage');
+
+    expect(
+      host.querySelector('[data-testid="member-modal"]')?.getAttribute('data-confirm-toast')
+    ).toBe('none');
+
+    await click('save-with-details');
+
+    expect(updateCollaborators).toHaveBeenCalledWith(
+      { collaborators: [{ tmbId: 'member', permission: ReadRoleVal }] },
+      expect.arrayContaining([expect.objectContaining({ tmbId: 'member', name: 'draft' })])
+    );
+    expect(host.querySelector('[data-testid="member-modal"]')).toBeNull();
   });
 });
 

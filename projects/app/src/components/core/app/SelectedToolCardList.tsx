@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useTranslation } from 'next-i18next';
+import { useContextSelector } from 'use-context-selector';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { getAgentToolRuntimeStatus } from '@fastgpt/global/core/app/formEdit/utils';
 import {
@@ -7,7 +8,12 @@ import {
   PluginStatusMap,
   type PluginStatusType
 } from '@fastgpt/global/core/plugin/type';
-import { getAgentToolSource, isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  getAgentToolSource,
+  getSystemToolSecretToolId,
+  isDebugToolSource
+} from '@fastgpt/global/core/app/tool/utils';
 import {
   getAgentToolIdentityKey,
   getPromptRefToolId
@@ -16,6 +22,12 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import DebugToolTag from '@fastgpt/web/components/core/plugin/tool/DebugToolTag';
+import { AppContext } from '@/pageComponents/app/detail/context';
+import {
+  getBoundTeamSecretId,
+  useInvalidTeamSecretsMap,
+  type BoundTeamSecretTarget
+} from '@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap';
 import { getToolErrorMessage } from '@/web/core/workflow/check/message';
 import FormResourceCard from './FormResourceCard';
 
@@ -39,6 +51,34 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
   compact?: boolean;
 }) {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
+
+  const teamSecretTargets = useMemo<BoundTeamSecretTarget[]>(
+    () =>
+      selectedTools.reduce<BoundTeamSecretTarget[]>((acc, item) => {
+        const secretInput = item.inputs?.find(
+          (input) => input.key === NodeInputKeyEnum.systemInputConfig
+        );
+        const secretId = getBoundTeamSecretId(secretInput?.value);
+        const toolId = getSystemToolSecretToolId(item);
+        if (!secretId || !toolId) return acc;
+
+        acc.push({
+          key: getAgentToolIdentityKey(item),
+          toolId,
+          source: getAgentToolSource(item),
+          version: item.version,
+          secretId
+        });
+        return acc;
+      }, []),
+    [selectedTools]
+  );
+
+  const invalidTeamSecretMap = useInvalidTeamSecretsMap({
+    targets: teamSecretTargets,
+    appId
+  });
 
   const statusLabelMap: Partial<Record<PluginStatusType, string>> = {
     [PluginStatusEnum.SoonOffline]: t('app:toolkit_status_soon_offline'),
@@ -48,6 +88,7 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
   return (
     <>
       {selectedTools.map((item) => {
+        const identityKey = getAgentToolIdentityKey(item);
         const status = item.status ?? item.pluginData?.status;
         const runtimeStatus = getAgentToolRuntimeStatus(item);
         const toolError = getToolErrorMessage({
@@ -56,7 +97,8 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
           t
         });
         const hasToolError = runtimeStatus === 'invalid' || runtimeStatus === 'offline';
-        const isUnconfigured = runtimeStatus === 'waitingForConfig';
+        const isUnconfigured =
+          runtimeStatus === 'waitingForConfig' || Boolean(invalidTeamSecretMap[identityKey]);
         const toolSource = getAgentToolSource(item);
         const isDebugTool = isDebugToolSource(toolSource);
         const isSoonOffline = status === PluginStatusEnum.SoonOffline;
@@ -64,7 +106,7 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
 
         return (
           <FormResourceCard
-            key={getAgentToolIdentityKey(item)}
+            key={identityKey}
             compact={compact}
             avatar={
               <Avatar

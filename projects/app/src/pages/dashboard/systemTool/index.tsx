@@ -54,7 +54,14 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import dynamic from 'next/dynamic';
 
+import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
+import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
+import type { ToolSecretManageModalProps } from '@/pageComponents/app/tool/ToolSecret/ToolSecretManageModal';
+
 const ImportPluginModal = dynamic(() => import('@/pageComponents/admin/config/ImportPluginModal'));
+const ToolSecretManageModal = dynamic(
+  () => import('@/pageComponents/app/tool/ToolSecret/ToolSecretManageModal')
+);
 
 type PluginDebugSessionState = Pick<
   GetPluginDebugChannelResponseType,
@@ -75,6 +82,10 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
   const [searchText, setSearchText] = useState('');
 
   const [selectedTool, setSelectedTool] = useState<ToolCardItemType | null>(null);
+  const [manageSecretModalData, setManageSecretModalData] = useState<Omit<
+    ToolSecretManageModalProps,
+    'onClose'
+  > | null>(null);
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const {
     isOpen: isOpenImportModal,
@@ -468,7 +479,49 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
               source: getTeamToolQuerySource(selectedTool.source)
             })
           }
+          renderActivationAction={({ parentTool, isToolSet, currentVersion }) => {
+            const querySource = getTeamToolQuerySource(selectedTool.source);
+            const effectiveHasSystemSecret =
+              !isTeamPluginSource(querySource) && Boolean(parentTool?.hasSystemSecret);
+            const secretInputList: InputConfigType[] =
+              jsonSchema2SecretInput({
+                jsonSchema: parentTool?.secretSchema,
+                lang: i18n.language
+              }) ??
+              parentTool?.secretInputConfig ??
+              parentTool?.inputList ??
+              [];
+            if (secretInputList.length === 0 && !effectiveHasSystemSecret) return null;
+
+            return (
+              <Button
+                size={'sm'}
+                variant={'whitePrimary'}
+                leftIcon={<MyIcon name={'common/addLight'} w={'14px'} />}
+                onClick={() => {
+                  setManageSecretModalData({
+                    toolId: selectedTool.id,
+                    source: querySource,
+                    version: currentVersion,
+                    inputList: secretInputList,
+                    hasSystemSecret: effectiveHasSystemSecret,
+                    secretCost: parentTool?.systemKeyCost,
+                    isFolder: isToolSet
+                  });
+                }}
+              >
+                {t('app:tool_secret_manage_btn')}
+              </Button>
+            );
+          }}
           mode="team"
+        />
+      )}
+
+      {!!manageSecretModalData && (
+        <ToolSecretManageModal
+          {...manageSecretModalData}
+          onClose={() => setManageSecretModalData(null)}
         />
       )}
 

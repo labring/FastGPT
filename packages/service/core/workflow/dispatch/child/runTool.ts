@@ -18,11 +18,11 @@ import {
   normalizeLegacyMcpHeaderSecret
 } from '../../../app/mcp';
 import { getSecretValue } from '../../../../common/secret/utils';
-import { resolveToolInputValues } from '../../../app/tool/secretConfig';
+import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
@@ -57,17 +57,12 @@ import {
   projectPluginModelContent
 } from '../ai/agentLoopCore/domain/toolContent';
 
-type SystemInputConfigType = {
-  type: SystemToolSecretInputTypeEnum;
-  value: StoreSecretValueType;
-};
-
 export const isPluginAnswerType = (type: string): type is 'answer' | 'fastAnswer' =>
   type === 'answer' || type === 'fastAnswer';
 
 type RunToolProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.toolData]?: McpToolDataType;
-  [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
+  [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
   [key: string]: any;
 }>;
 
@@ -280,23 +275,19 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       });
       const inputList = jsonSchema2SecretInput({ jsonSchema: toolDetail.secretSchema });
 
-      const inputConfigParams = await (async () => {
-        switch (params.system_input_config?.type) {
-          case SystemToolSecretInputTypeEnum.team:
-            return Promise.reject(new Error('This is not supported yet'));
-          case SystemToolSecretInputTypeEnum.manual:
-            const val = params.system_input_config.value || {};
-            return resolveToolInputValues({
-              value: val,
-              inputList,
-              resolveReference
-            });
-          case SystemToolSecretInputTypeEnum.system:
-          default:
-            if (isDebugToolSource(runtimeToolSource)) return {};
-            return tool.secretsVal ?? {};
-        }
-      })();
+      const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
+        systemInputConfig: params.system_input_config,
+        teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
+        toolId: toolConfig.systemTool.toolId,
+        runtimeToolSource,
+        toolSecretsVal: tool.secretsVal,
+        inputList,
+        resolveReference
+      });
+      const rawToolInput = Object.fromEntries(
+        Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
+      );
+      toolInput = rawToolInput;
       const boundToolInput = Object.fromEntries(
         (props.node.inputs ?? []).flatMap((input) => {
           if (
@@ -326,9 +317,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         permissions: tool.permissions,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
-        rawToolInput: Object.fromEntries(
-          Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
-        ),
+        rawToolInput,
         boundToolInput
       });
       toolInput = preparedInvoke.toolInput;
@@ -430,9 +419,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const usagePoints = computedSystemToolUsage({
         tool,
-        useSystemKey:
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.team &&
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.manual
+        useSystemKey
       });
       props.usagePush([
         {

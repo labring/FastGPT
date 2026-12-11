@@ -44,6 +44,7 @@ import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { orgMongoCollection } from './org/mongo/schema';
 import { orgMemberMongoCollection } from './orgMember/mongo/schema';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
+import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
@@ -115,6 +116,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   orgMongoCollection,
   orgMemberMongoCollection,
   outLinkMongoCollection,
+  pluginToolSecretMongoCollection,
   resourcePermissionMongoCollection,
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,

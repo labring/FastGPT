@@ -2,6 +2,10 @@ import UseGuideModal from '@/components/common/Modal/UseGuideModal';
 import SecretInputModal, {
   type SecretReferenceList
 } from '@/pageComponents/app/tool/SecretInputModal';
+import {
+  getBoundTeamSecretId,
+  useInvalidTeamSecretsMap
+} from '@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap';
 import { getAppPermission } from '@/web/core/app/api';
 import { getClientToolPreviewNode } from '@/web/core/app/api/tool';
 import { getAppVersionList } from '@/web/core/app/api/version';
@@ -24,13 +28,18 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import {
+  getAgentToolSource,
+  getSystemToolSecretToolId,
   getToolRawId,
   isDebugToolSource,
+  isTeamPluginSource,
   mergeToolSetChildDescriptions,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
+import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type {
   DeepReadonly,
   WorkflowNodeData,
@@ -83,6 +92,8 @@ import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNod
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 import { canvasNodeToStoreNode } from '@/web/core/workflow/editor/canvas/canvasTypes';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
+import { AppContext } from '@/pageComponents/app/detail/context';
+import { useContextSelector } from 'use-context-selector';
 
 import { useWorkflowUIValue } from '../../canvas/canvasState';
 import { useWorkflowCanvasValue } from '../../canvas/workflowCanvasContext';
@@ -218,6 +229,40 @@ const NodeCard = (props: Props) => {
     { nodeId, fieldKey: NodeInputKeyEnum.systemInputConfig, kind: 'input' },
     (field) => field?.data.input
   );
+
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
+  const boundTeamSecretId = getBoundTeamSecretId(inputConfig?.value);
+  const nodePluginId = node ? getSystemToolSecretToolId(node) : undefined;
+  const nodeSource = node ? getAgentToolSource(node) : undefined;
+  const nodeVersion = node?.version;
+  const teamSecretTargets = useMemo(
+    () =>
+      boundTeamSecretId && nodePluginId
+        ? [
+            {
+              key: nodeId,
+              toolId: nodePluginId,
+              source: nodeSource,
+              version: nodeVersion,
+              secretId: boundTeamSecretId
+            }
+          ]
+        : [],
+    [boundTeamSecretId, nodePluginId, nodeSource, nodeVersion, nodeId]
+  );
+
+  // 若节点绑定的托管密钥已被删除、取消共享或缺少当前工具版本必填字段，则自动回退到未激活状态。
+  const invalidTeamSecretMap = useInvalidTeamSecretsMap({
+    targets: teamSecretTargets,
+    appId
+  });
+  const isTeamSecretInvalid = Boolean(invalidTeamSecretMap[nodeId]);
+  // 若节点绑定系统密钥但管理员已重置清除（或为团队自安装插件），同样回退到未激活状态。
+  const parsedSecretConfig = SystemToolInputConfigParamSchema.safeParse(inputConfig?.value);
+  const isSystemSecretInvalid =
+    parsedSecretConfig.success &&
+    parsedSecretConfig.data.type === SystemToolSecretInputTypeEnum.system &&
+    (node?.hasSystemSecret === false || isTeamPluginSource(nodeSource));
 
   const handleDoubleClick = useCallback(() => {
     nodeActions?.setFolded(false);
@@ -516,17 +561,19 @@ const NodeCard = (props: Props) => {
               {!isFolded ? (
                 <>
                   {inputConfig &&
-                  !inputConfig?.value &&
                   typeof inputConfig.key === 'string' &&
-                  Array.isArray(inputConfig.renderTypeList) ? (
+                  Array.isArray(inputConfig.renderTypeList) &&
+                  (!inputConfig.value || isTeamSecretInvalid || isSystemSecretInvalid) ? (
                     <NodeSecret
+                      appId={appId}
                       nodeId={nodeId}
                       isFolder={node?.isFolder}
                       courseUrl={courseUrl}
                       readmeUrl={readmeUrl}
                       hasSystemSecret={node?.hasSystemSecret}
-                      pluginId={node?.pluginId}
-                      source={node?.source}
+                      pluginId={nodePluginId}
+                      source={nodeSource}
+                      version={node?.version}
                       systemKeyCost={node?.systemKeyCost}
                       inputConfig={inputConfig as FlowNodeInputItemType}
                     />
@@ -1246,6 +1293,7 @@ NodeStatusBadge.displayName = 'NodeStatusBadge';
 
 // 节点 Secret 组件
 const NodeSecret = React.memo(function NodeSecret({
+  appId,
   nodeId,
   isFolder,
   courseUrl,
@@ -1253,9 +1301,11 @@ const NodeSecret = React.memo(function NodeSecret({
   hasSystemSecret,
   pluginId,
   source,
+  version,
   systemKeyCost,
   inputConfig
 }: {
+  appId?: string;
   nodeId: string;
   isFolder?: boolean;
   courseUrl?: string;
@@ -1263,6 +1313,7 @@ const NodeSecret = React.memo(function NodeSecret({
   hasSystemSecret?: boolean;
   pluginId?: string;
   source?: string;
+  version?: string;
   systemKeyCost?: number;
   inputConfig: FlowNodeInputItemType | undefined;
 }) {
@@ -1304,6 +1355,7 @@ const NodeSecret = React.memo(function NodeSecret({
       {inputConfig && isOpenToolParamConfigModal && (
         <WorkflowFieldScope nodeId={nodeId} fieldKey={NodeInputKeyEnum.systemInputConfig}>
           <SecretInputModal
+            appId={appId}
             referenceList={referenceList as SecretReferenceList}
             renderReference={({ list, value, onSelect }) => (
               <ReferSelector list={list} value={value} onSelect={onSelect} />
@@ -1320,6 +1372,7 @@ const NodeSecret = React.memo(function NodeSecret({
             hasSystemSecret={hasSystemSecret}
             parentId={pluginId}
             source={source}
+            version={version}
             secretCost={systemKeyCost}
           />
         </WorkflowFieldScope>

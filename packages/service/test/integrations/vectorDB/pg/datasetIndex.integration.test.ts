@@ -608,11 +608,9 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
       ).toBeNull();
       expect(await ctrl.getVectorCount({ teamId, datasetId: childId })).toBe(0);
       expect(
-        await connectionMongo.connection
-          .collection('datasets')
-          .countDocuments({
-            _id: { $in: [new Types.ObjectId(rootId), new Types.ObjectId(childId)] }
-          })
+        await connectionMongo.connection.collection('datasets').countDocuments({
+          _id: { $in: [new Types.ObjectId(rootId), new Types.ObjectId(childId)] }
+        })
       ).toBe(0);
       expect(removeRecords).toHaveBeenCalledOnce();
       expect(checkedBeforeDelete).toBe(true);

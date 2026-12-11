@@ -51,6 +51,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
 import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
+import {
+  assertNodesTeamSecretAccess,
+  type TeamSecretInspectableNode
+} from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 /** 保存或发布应用版本，资源归属和模型目录以目标应用团队为边界，ACL 保留实际操作者身份。 */
 async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<PublishAppResponseType> {
@@ -128,6 +132,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
   const resolveSaveMetadata = async (session: ClientSession) => {
     const draftVersion = await getAppDraftVersion(appId, session);
+    await assertNodesTeamSecretAccess({
+      nodes: normalizedWorkflow.nodes,
+      previousNodes: draftVersion?.nodes as TeamSecretInspectableNode[] | undefined,
+      teamId,
+      tmbId
+    });
     const compactedSnapshots = compactWorkflowReferenceSnapshots({
       ...normalizedWorkflow,
       referenceSnapshots:

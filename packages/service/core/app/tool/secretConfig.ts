@@ -5,6 +5,10 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
+  createUnconfiguredSystemToolInputConfig,
+  isUnconfiguredSystemToolInputConfig
+} from '@fastgpt/global/core/app/tool/systemTool/secret';
+import {
   encryptSecretValue,
   resolveSecretValue,
   storeSecretValue
@@ -116,18 +120,29 @@ export const formatToolInputSecrets = ({
       typeof input.value === 'object' &&
       input.value !== null
     ) {
-      if (input.value.type !== SystemToolSecretInputTypeEnum.manual) {
+      if (isUnconfiguredSystemToolInputConfig(input.value)) {
+        input.value = createUnconfiguredSystemToolInputConfig();
+      } else if (input.value.type === SystemToolSecretInputTypeEnum.team) {
         delete input.value.value;
-      } else if (
-        input.value.value &&
-        typeof input.value.value === 'object' &&
-        !Array.isArray(input.value.value)
-      ) {
-        input.inputList?.forEach((inputItem) => {
-          if (inputItem.inputType !== 'secret') return;
-          const value = input.value.value?.[inputItem.key];
-          input.value.value[inputItem.key] = encryptSecretValue(value);
-        });
+        if (typeof input.value.secretId === 'string') {
+          input.value.secretId = input.value.secretId.trim();
+        }
+      } else if (input.value.type !== SystemToolSecretInputTypeEnum.manual) {
+        delete input.value.value;
+        delete input.value.secretId;
+      } else {
+        delete input.value.secretId;
+        if (
+          input.value.value &&
+          typeof input.value.value === 'object' &&
+          !Array.isArray(input.value.value)
+        ) {
+          input.inputList?.forEach((inputItem) => {
+            if (inputItem.inputType !== 'secret') return;
+            const value = input.value.value?.[inputItem.key];
+            input.value.value[inputItem.key] = encryptSecretValue(value);
+          });
+        }
       }
     }
 

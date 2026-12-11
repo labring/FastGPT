@@ -20,6 +20,7 @@ import {
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 describe('form2AppWorkflow', () => {
@@ -397,9 +398,72 @@ describe('filterSensitiveFormData', () => {
 
     expect(result.dataset).toEqual(defaultForm.dataset);
     expect(result.aiSettings).toEqual(appForm.aiSettings);
-    expect(resultSecretInput?.value).toBeUndefined();
+    expect(resultSecretInput?.value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
     expect(resultHistoryInput?.value).toBe(5);
     expect(appForm.selectedTools[0].inputs[0].value).toEqual(toolSecretValue);
+  });
+
+  it('preserves system secret mode and resets team secret bindings on export', () => {
+    const baseForm = getDefaultAppForm();
+    const appForm: AppFormEditFormType = {
+      ...baseForm,
+      selectedTools: [
+        {
+          id: 'tool-system',
+          pluginId: 'plugin-system',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          templateType: 'other',
+          name: 'System Secret Tool',
+          avatar: '',
+          intro: '',
+          inputs: [
+            {
+              key: NodeInputKeyEnum.systemInputConfig,
+              label: '',
+              value: {
+                type: SystemToolSecretInputTypeEnum.system,
+                value: { apiKey: { value: 'stale-secret' } }
+              },
+              renderTypeList: []
+            }
+          ],
+          outputs: []
+        },
+        {
+          id: 'tool-team',
+          pluginId: 'plugin-team',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          templateType: 'other',
+          name: 'Team Secret Tool',
+          avatar: '',
+          intro: '',
+          inputs: [
+            {
+              key: NodeInputKeyEnum.systemInputConfig,
+              label: '',
+              value: {
+                type: SystemToolSecretInputTypeEnum.team,
+                secretId: '68ad85a7463006c963799a10'
+              },
+              renderTypeList: []
+            }
+          ],
+          outputs: []
+        }
+      ]
+    };
+
+    const result = filterSensitiveFormData(appForm);
+    expect(result.selectedTools[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.system
+    });
+    expect(result.selectedTools[1].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
   });
 });
 

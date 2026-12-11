@@ -50,7 +50,8 @@ export enum PerResourceTypeEnum {
   dataset = 'dataset',
   model = 'model',
   agentSkill = 'agentSkill',
-  collection = 'collection'
+  collection = 'collection',
+  toolSecret = 'toolSecret'
 }
 
 /* new permission */

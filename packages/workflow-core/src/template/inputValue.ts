@@ -47,7 +47,8 @@ export const getWorkflowInputValueForValidation = ({
     value !== null &&
     !Array.isArray(value) &&
     'type' in value &&
-    value.type === SystemToolSecretInputTypeEnum.system &&
+    (value.type === SystemToolSecretInputTypeEnum.system ||
+      value.type === SystemToolSecretInputTypeEnum.team) &&
     'value' in value
   ) {
     const { value: _unusedValue, ...config } = value;

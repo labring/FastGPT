@@ -144,6 +144,8 @@
     "./db/repos/orgMember/repo.type": "./db/repos/orgMember/repo.type.ts",
     "./db/repos/outLink/repo": "./db/repos/outLink/repo.ts",
     "./db/repos/outLink/repo.type": "./db/repos/outLink/repo.type.ts",
+    "./db/repos/pluginToolSecret/repo": "./db/repos/pluginToolSecret/repo.ts",
+    "./db/repos/pluginToolSecret/repo.type": "./db/repos/pluginToolSecret/repo.type.ts",
     "./db/repos/resourcePermission/repo": "./db/repos/resourcePermission/repo.ts",
     "./db/repos/resourcePermission/repo.type": "./db/repos/resourcePermission/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",

@@ -1,5 +1,6 @@
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -54,7 +55,10 @@ export function filterSensitiveFormData(appForm: AppFormEditFormType) {
       ...tool,
       inputs: tool.inputs.map((input) => ({
         ...input,
-        value: input.key === NodeInputKeyEnum.systemInputConfig ? undefined : input.value
+        value:
+          input.key === NodeInputKeyEnum.systemInputConfig && input.value !== undefined
+            ? sanitizeSystemToolInputConfigForExport(input.value, input.inputList)
+            : input.value
       }))
     }))
   };

@@ -546,6 +546,34 @@ describe('isToolInputValueConfigured', () => {
         inputList: [{ key: 'required', label: 'Required', inputType: 'input', required: true }]
       },
       true
+    ],
+    [
+      {
+        value: { type: 'team', secretId: '68ad85a7463006c963799a10' },
+        inputList: [{ key: 'required', label: 'Required', inputType: 'secret', required: true }]
+      },
+      true
+    ],
+    [
+      {
+        value: { type: 'team', secretId: '   ' },
+        inputList: [{ key: 'required', label: 'Required', inputType: 'secret', required: true }]
+      },
+      false
+    ],
+    [
+      {
+        value: { type: 'manual', value: {} },
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }]
+      },
+      false
+    ],
+    [
+      {
+        value: { type: 'unconfigured' },
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }]
+      },
+      false
     ]
   ])('checks required system input entries: %j', ({ value, inputList }, expected) => {
     expect(
@@ -558,6 +586,22 @@ describe('isToolInputValueConfigured', () => {
         }
       })
     ).toBe(expected);
+  });
+
+  it('keeps optional-only unconfigured secret as waitingForConfig on cards while allowing runtime registration', () => {
+    const optionalTool = createMockToolTemplate([
+      {
+        key: NodeInputKeyEnum.systemInputConfig,
+        label: 'Secret',
+        renderTypeList: [FlowNodeInputTypeEnum.hidden],
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }],
+        value: { type: 'manual', value: {} }
+      }
+    ]);
+    expect(getAgentToolRuntimeStatus(optionalTool)).toBe('waitingForConfig');
+    expect(getAgentToolRuntimeStatus(optionalTool, { allowOptionalUnconfiguredSecret: true })).toBe(
+      'configured'
+    );
   });
 
   it('checks the selected mode when password inputs also support references', () => {

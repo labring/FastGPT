@@ -1,6 +1,5 @@
-import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
-import type { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { AgentPromptRef } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
@@ -25,10 +24,7 @@ export type SubAppInitType = {
   childPromptReference?: SubAppPromptReferenceType;
   promptReference?: SubAppPromptReferenceType;
   params: {
-    [NodeInputKeyEnum.systemInputConfig]?: {
-      type: SystemToolSecretInputTypeEnum;
-      value: StoreSecretValueType;
-    };
+    [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
     [key: string]: any;
   };
 };
