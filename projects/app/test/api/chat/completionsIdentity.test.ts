@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -12,7 +13,6 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
@@ -39,9 +39,14 @@ describe.each([
   let proxyId: string;
   beforeEach(async () => {
     vi.clearAllMocks();
-    const user = await MongoUser.create({ username: 'identity-owner', password: 'password' });
+    const userRepo = injectRepo(UserRepoToken);
+    const user = await userRepo.create({
+      data: { username: 'identity-owner', password: 'password' }
+    });
     const team = await MongoTeam.create({ name: 'Identity team', ownerId: user._id });
-    const proxyUser = await MongoUser.create({ username: 'identity-proxy', password: 'password' });
+    const proxyUser = await userRepo.create({
+      data: { username: 'identity-proxy', password: 'password' }
+    });
     const [member, proxy] = await injectRepo(TeamMemberRepoToken).createMany({
       items: [
         {

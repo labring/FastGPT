@@ -3,12 +3,12 @@ import * as getUsers from '@/pages/api/core/app/logs/getUsers';
 import * as listApi from '@/pages/api/core/app/logs/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -50,9 +50,11 @@ describe('getUsers API', () => {
 
   beforeEach(async () => {
     // Create test user
-    const user = await MongoUser.create({
-      username: 'test-user-logs',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user-logs',
+        password: 'test-password'
+      }
     });
     testUserId = String(user._id);
 
@@ -169,9 +171,11 @@ describe('getUsers API', () => {
   });
 
   it('returns a protected share visitor as an out-link filter that finds their chat', async () => {
-    const visitor = await MongoUser.create({
-      username: 'protected-share-visitor',
-      password: 'test-password'
+    const visitor = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'protected-share-visitor',
+        password: 'test-password'
+      }
     });
     const visitorMember = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -239,9 +243,11 @@ describe('getUsers API', () => {
   });
 
   it('does not resolve an out-link UID to a member from another team', async () => {
-    const foreignUser = await MongoUser.create({
-      username: 'foreign-user-logs',
-      password: 'test-password'
+    const foreignUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'foreign-user-logs',
+        password: 'test-password'
+      }
     });
     const foreignTeam = await MongoTeam.create({
       name: 'Foreign Team Logs',
@@ -290,9 +296,11 @@ describe('getUsers API', () => {
     const now = new Date();
 
     // Create another team member
-    const user2 = await MongoUser.create({
-      username: 'john-doe',
-      password: 'test-password'
+    const user2 = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'john-doe',
+        password: 'test-password'
+      }
     });
     const teamMember2 = await injectRepo(TeamMemberRepoToken).create({
       data: {

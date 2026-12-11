@@ -20,8 +20,8 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
 import {
   clearChatItemCollection,
@@ -53,7 +53,6 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
@@ -696,7 +695,9 @@ describe('App Delete Data Cleanup Verification', () => {
         await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
         await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: ownerAuth.teamId });
         await MongoTeam.deleteOne({ _id: ownerAuth.teamId });
-        await MongoUser.deleteOne({ _id: ownerAuth.userId });
+        await connectionMongo.connection
+          .collection('users')
+          .deleteOne({ _id: new Types.ObjectId(ownerAuth.userId) });
       }
     });
   });

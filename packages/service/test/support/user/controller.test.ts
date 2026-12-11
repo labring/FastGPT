@@ -1,9 +1,16 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { UserSchema } from '@fastgpt/global/support/user/type';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { getUserDetail, getUsernameMap } from '@fastgpt/service/support/user/controller';
+import {
+  getUserDetail,
+  getUsernameMap,
+  type UserDetailType
+} from '@fastgpt/service/support/user/controller';
 import { createDefaultTeam } from '@fastgpt/service/support/user/team/controller';
 
 // 本测试需要真实的 mongoSessionRun 来跑事务，其余测试文件对它的全局 mock 在这里要被撤销。
@@ -11,30 +18,52 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 describe('getUserDetail status', () => {
   const setupUser = async ({ username, status }: { username: string; status?: UserStatusEnum }) => {
-    const user = await MongoUser.create({
-      username,
-      password: 'password',
-      ...(status === undefined ? {} : { status })
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username,
+        password: 'password',
+        ...(status === undefined ? {} : { status })
+      }
     });
-    await mongoSessionRun((session) => createDefaultTeam({ userId: String(user._id), session }));
+    await mongoSessionRun((session) => createDefaultTeam({ userId: user._id, session }));
     return user;
   };
 
   it('returns inactive status when the account needs activation', async () => {
     const user = await setupUser({ username: 'detail-inactive', status: UserStatusEnum.inactive });
 
-    const detail = await getUserDetail({ userId: String(user._id) });
+    const detail = await getUserDetail({ userId: user._id });
 
     expect(detail.status).toBe(UserStatusEnum.inactive);
   });
 
   it('treats accounts without a persisted status as active', async () => {
     const userWithoutStatus = await setupUser({ username: 'detail-status-absent' });
-    await MongoUser.updateOne({ _id: userWithoutStatus._id }, { $unset: { status: 1 } });
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(userWithoutStatus._id) }, { $unset: { status: 1 } });
 
-    expect((await getUserDetail({ userId: String(userWithoutStatus._id) })).status).toBe(
+    expect((await getUserDetail({ userId: userWithoutStatus._id })).status).toBe(
       UserStatusEnum.active
     );
+  });
+
+  it('does not fold explicit null or invalid persisted status to active, allowing outer UserSchema rejection', async () => {
+    for (const badStatus of [null, 'legacy_invalid_status']) {
+      const userWithBadStatus = await setupUser({
+        username: `detail-status-${badStatus === null ? 'null' : 'invalid'}`
+      });
+      await connectionMongo.connection
+        .collection('users')
+        .updateOne(
+          { _id: new Types.ObjectId(userWithBadStatus._id) },
+          { $set: { status: badStatus } }
+        );
+
+      const detail: UserDetailType = await getUserDetail({ userId: userWithBadStatus._id });
+      expect(detail.status).toBe(UNKNOWN_ENUM_VALUE);
+      expect(() => UserSchema.parse(detail)).toThrow();
+    }
   });
 });
 
@@ -43,7 +72,9 @@ describe('getUsernameMap', () => {
 
   afterAll(async () => {
     if (createdUserIds.length > 0) {
-      await MongoUser.deleteMany({ _id: { $in: createdUserIds } });
+      await connectionMongo.connection
+        .collection('users')
+        .deleteMany({ _id: { $in: createdUserIds } });
     }
   });
 
@@ -53,10 +84,11 @@ describe('getUsernameMap', () => {
   });
 
   it('resolves usernames by normalized ids and ignores missing or invalid entries', async () => {
+    const userRepo = injectRepo(UserRepoToken);
     const suffix = Date.now();
-    const userA = await MongoUser.create({ username: `map-user-a-${suffix}` });
-    const userB = await MongoUser.create({ username: `map-user-b-${suffix}` });
-    createdUserIds.push(userA._id, userB._id);
+    const userA = await userRepo.create({ data: { username: `map-user-a-${suffix}` } });
+    const userB = await userRepo.create({ data: { username: `map-user-b-${suffix}` } });
+    createdUserIds.push(new Types.ObjectId(userA._id), new Types.ObjectId(userB._id));
 
     const idA = String(userA._id);
     const idB = String(userB._id);

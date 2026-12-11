@@ -1,8 +1,9 @@
 import { defineIndex, connectionMongo, getMongoModel } from '../../../common/mongo';
 const { Schema } = connectionMongo;
 import { type TeamSchema as TeamType } from '@fastgpt/global/support/user/team/type';
-import { userCollectionName } from '../../user/schema';
 import { TeamCollectionName } from '@fastgpt/global/support/user/team/constant';
+
+const UserCollectionName = 'users';
 
 const TeamSchema = new Schema({
   name: {
@@ -11,7 +12,7 @@ const TeamSchema = new Schema({
   },
   ownerId: {
     type: Schema.Types.ObjectId,
-    ref: userCollectionName
+    ref: UserCollectionName
   },
   avatar: {
     type: String,

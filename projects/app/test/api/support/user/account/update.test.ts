@@ -2,11 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as updateApi from '@/pages/api/support/user/account/update';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
@@ -18,12 +18,14 @@ describe('update (user account) API', () => {
   let testTmb: any;
 
   beforeEach(async () => {
-    testUser = await MongoUser.create({
-      username: 'testuser',
-      password: 'testpassword',
-      status: UserStatusEnum.active,
-      language: 'zh-CN',
-      timezone: 'Asia/Shanghai'
+    testUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'testuser',
+        password: 'testpassword',
+        status: UserStatusEnum.active,
+        language: 'zh-CN',
+        timezone: 'Asia/Shanghai'
+      }
     });
     testTeam = await MongoTeam.create({
       name: 'Test Team',
@@ -56,7 +58,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await MongoUser.findById(testUser._id);
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('en');
   });
 
@@ -67,7 +69,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await MongoUser.findById(testUser._id);
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.timezone).toBe('America/New_York');
   });
 
@@ -78,7 +80,7 @@ describe('update (user account) API', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedUser = await MongoUser.findById(testUser._id);
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('zh-Hant');
     expect(updatedUser?.timezone).toBe('Asia/Tokyo');
   });
@@ -114,7 +116,7 @@ describe('update (user account) API', () => {
 
     expect(res.code).toBe(200);
     // Nothing should change
-    const updatedUser = await MongoUser.findById(testUser._id);
+    const updatedUser = await injectRepo(UserRepoToken).findDetailById({ id: testUser._id });
     expect(updatedUser?.language).toBe('zh-CN');
     expect(updatedUser?.timezone).toBe('Asia/Shanghai');
   });

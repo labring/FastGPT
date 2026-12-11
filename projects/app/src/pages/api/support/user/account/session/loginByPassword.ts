@@ -2,7 +2,7 @@ import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   LoginByPasswordBodySchema,
   type LoginByPasswordBodyType,
-  type LoginByPasswordResponseType
+  type LoginVerificationRequiredResponseType
 } from '@fastgpt/global/openapi/support/user/account/login/api';
 import { passwordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -19,8 +19,13 @@ import {
   resolveLoginVerification
 } from '@fastgpt/service/support/user/account/login/verification/service';
 import { assertUserPasswordAvailable } from '@fastgpt/service/support/user/account/password/service';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
+
+type LoginByPasswordHandlerResponse =
+  | Awaited<ReturnType<typeof finishPasswordLogin>>
+  | LoginVerificationRequiredResponseType;
 
 /**
  * 验证密码和预登录码后，按开关及账号联系方式决定直接登录或创建二次验证 Challenge。
@@ -29,7 +34,7 @@ import { withUserLock } from '@fastgpt/service/support/user/lock';
 async function handler(
   req: ApiRequestProps<LoginByPasswordBodyType>,
   res: ApiResponseType
-): Promise<LoginByPasswordResponseType> {
+): Promise<LoginByPasswordHandlerResponse> {
   const { username, password, code, language, fastgpt_sem } = parseApiInput({
     req,
     bodySchema: LoginByPasswordBodySchema
@@ -77,9 +82,9 @@ async function handler(
       }
     );
 
-  const userForLock = await MongoUser.findOne({ username }, { _id: 1 }).lean();
-  const loginResult = userForLock
-    ? await withUserLock(String(userForLock._id), runLogin)
+  const userIdForLock = await injectRepo(UserRepoToken).findIdByUsername({ username });
+  const loginResult = userIdForLock
+    ? await withUserLock(userIdForLock, runLogin)
     : await runLogin();
 
   if ('status' in loginResult) {

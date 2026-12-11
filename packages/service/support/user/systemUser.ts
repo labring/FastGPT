@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { serviceEnv } from '../../env';
 import { buildTeamMemberNameSortKey } from './team/sortKey';
-import { MongoUser } from './schema';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -72,30 +72,27 @@ const executeSystemUserCreation = async (): Promise<void> => {
   let isRootCreated = false;
 
   const { agentUserTmbIds } = await mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const userRepo = injectRepo(UserRepoToken);
+
     // 1. 初始化 root 用户与默认团队
-    const rootUser = await MongoUser.findOne({ username: 'root' }, undefined, { session });
+    const rootUserId = await userRepo.findIdByUsername({ username: 'root', tx });
     const rootUId = await (async () => {
-      if (rootUser) {
+      if (rootUserId) {
         // 旧库中 root 缺少持久化状态时也需首次进入激活流程；已保存为 active 的 root 不受重启影响。
-        await MongoUser.updateOne(
-          { _id: rootUser._id, status: { $exists: false } },
-          { $set: { status: UserStatusEnum.inactive } },
-          { session }
-        );
-        return rootUser._id;
+        await userRepo.markInactiveIfStatusMissing({ id: rootUserId, tx });
+        return rootUserId;
       } else {
-        const [{ _id }] = await MongoUser.create(
-          [
-            {
-              username: 'root',
-              password: hashStr(DEFAULT_ROOT_PASSWORD),
-              status: UserStatusEnum.inactive
-            }
-          ],
-          { session, ordered: true }
-        );
+        const createdRoot = await userRepo.create({
+          data: {
+            username: 'root',
+            password: hashStr(DEFAULT_ROOT_PASSWORD),
+            status: UserStatusEnum.inactive
+          },
+          tx
+        });
         isRootCreated = true;
-        return _id;
+        return createdRoot._id;
       }
     })();
 
@@ -113,34 +110,35 @@ const executeSystemUserCreation = async (): Promise<void> => {
     }
 
     // 3. 批量检查并创建 Agent 用户
-    const existingUsers = await MongoUser.find({ username: { $in: agentUsernames } }, 'username', {
-      session
-    }).lean();
+    const existingUsers = await userRepo.listUsernamesByUsernames({
+      usernames: agentUsernames,
+      tx
+    });
     const existingUsernameSet = new Set(existingUsers.map((u) => u.username));
     const missingUsernames = agentUsernames.filter((name) => !existingUsernameSet.has(name));
 
     if (missingUsernames.length > 0) {
       const hashedPassword = hashStr(defaultAgentPassword!);
-      const createdUsers = await MongoUser.create(
-        missingUsernames.map((username) => ({
+      const createdUsers = await userRepo.createMany({
+        items: missingUsernames.map((username) => ({
           username,
           password: hashedPassword
         })),
-        { session, ordered: true }
-      );
+        tx
+      });
 
       const now = new Date();
       await injectRepo(TeamMemberRepoToken).createMany({
         items: createdUsers.map((user) => ({
           teamId: rootTeamId,
-          userId: String(user._id),
+          userId: user._id,
           name: user.username,
           nameSortKey: buildTeamMemberNameSortKey(user.username),
           isSetMemberName: true,
           status: TeamMemberStatusEnum.active,
           createTime: now
         })),
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
 
       logger.info('Agent users created', {
@@ -150,14 +148,15 @@ const executeSystemUserCreation = async (): Promise<void> => {
     }
 
     // 4. 查询 root 团队下全部 agent 用户并返回
-    const allAgentUsers = await MongoUser.find({ username: { $in: agentUsernames } }, '_id', {
-      session
-    }).lean();
-    const allAgentUserIds = allAgentUsers.map((user) => String(user._id));
+    const allAgentUsers = await userRepo.listUsernamesByUsernames({
+      usernames: agentUsernames,
+      tx
+    });
+    const allAgentUserIds = allAgentUsers.map((user) => user._id);
     const teamMemberIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndUserIds({
       teamId: rootTeamId,
       userIds: allAgentUserIds,
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
 
     return {

@@ -17,7 +17,7 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
  * 严格冻结的过渡期窄视图部分仓储白名单（禁止新增，只能随完整集合迁移逐个缩减）。
  * 新集合必须以完整域仓储形式接入 `coreMongoCollections`；只读跨集合聚合必须进入 CQRS 只读视图白名单。
  */
-const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set(['user']);
+const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set<string>();
 
 /** 独立跨集合只读 CQRS 视图仓储白名单（不拥有物理集合写契约与索引定义）。 */
 const CQRS_READ_VIEW_REPOS = new Set(['adminTeamSelector', 'datasetTrainingError']);

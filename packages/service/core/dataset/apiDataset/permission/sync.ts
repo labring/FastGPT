@@ -12,7 +12,7 @@ import type { DatasetCollectionPermissionSyncRowDTO } from '@fastgpt/dal/db/repo
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { pickCollaboratorIdFields } from '../../../../support/permission/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -28,7 +28,7 @@ import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
 const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-const userRepo = injectRepo(UserLookupRepoToken);
+const userRepo = injectRepo(UserRepoToken);
 const teamMemberRepo = injectRepo(TeamMemberRepoToken);
 const memberGroupRepo = injectRepo(MemberGroupRepoToken);
 const orgRepo = injectRepo(OrgRepoToken);

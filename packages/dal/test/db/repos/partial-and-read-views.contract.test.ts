@@ -7,18 +7,14 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
-import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
-import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
 import { datasetCollectionMongoCollection } from '../../../db/repos/datasetCollection/mongo/schema';
 import { datasetQaTrainingMongoCollection } from '../../../db/repos/datasetQaTraining/mongo/schema';
 import { datasetTrainingErrorMongoCollection } from '../../../db/repos/datasetTrainingError/mongo/schema';
-import { UserCollectionName, userLookupMongoCollection } from '../../../db/repos/user/mongo/schema';
 
-describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
+describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
   let harness!: MongoTestHarness;
 
   beforeAll(async () => {
@@ -26,8 +22,7 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       collections: [
         datasetCollectionMongoCollection,
         datasetQaTrainingMongoCollection,
-        datasetTrainingErrorMongoCollection,
-        userLookupMongoCollection
+        datasetTrainingErrorMongoCollection
       ]
     });
   }, 60_000);
@@ -42,33 +37,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     if (db !== undefined) {
       await db.collection(DAL_MONGO_COLLECTION_NAMES.datasetDatas).deleteMany({});
     }
-  });
-
-  it('covers the remaining frozen transitional partial repo (UserLookupRepository), invalid ObjectId guards, and first-line txOpts fail-closed', async () => {
-    const userRepo = injectRepo(UserLookupRepoToken);
-
-    const userId = createEntityId();
-
-    await harness.insertRawRow({
-      collection: UserCollectionName,
-      doc: { _id: new Types.ObjectId(userId), username: 'alice@example.com' }
-    });
-
-    // User lookup repo
-    const userMap = await userRepo.findUserIdMapByUsernames({
-      usernames: ['alice@example.com', 'missing@example.com']
-    });
-    expect(userMap).toEqual(new Map([[userId, 'alice@example.com']]));
-
-    // 跨方言 tx 必须在首行即 fail-closed（即使输入为空数组或非法 ID）
-    const fakeObTx = createManagedDbSession({
-      dialect: 'oceanbase',
-      datasource: 'main',
-      nativeTx: {}
-    }).session;
-    await expect(
-      userRepo.findUserIdMapByUsernames({ usernames: [], tx: fakeObTx })
-    ).rejects.toThrow(DbConfigurationError);
   });
 
   it('queries DatasetTrainingErrorRepository across parse, QA, and chunk errors including structured pausedStatus', async () => {

@@ -15,7 +15,7 @@ import type {
   CollaboratorItemDetailType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import { MongoUser } from '../../support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -243,12 +243,12 @@ export const getClbsInfo = async ({
   );
 
   // userId -> username; batch query avoids N+1
-  const userIds = tmbInfos.map((info) => info.userId).filter(Boolean);
+  const userIds = tmbInfos.map((info) => info.userId).filter((id): id is string => Boolean(id));
   const users =
     showUsername && userIds.length > 0
-      ? await MongoUser.find({ _id: { $in: userIds } }, '_id username').lean()
+      ? await injectRepo(UserRepoToken).listUsernamesByIds({ ids: userIds })
       : [];
-  const userIdToUsername = new Map(users.map((u) => [u._id.toString(), u.username || undefined]));
+  const userIdToUsername = new Map(users.map((u) => [u._id, u.username || undefined]));
 
   return clbs.map((clb) => {
     const info = infoMap.get(getCollaboratorId(clb));

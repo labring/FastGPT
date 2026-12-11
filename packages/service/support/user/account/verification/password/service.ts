@@ -1,8 +1,10 @@
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { bridgeClientSessionToDbSession } from '../../../../../common/mongo/sessionRun';
 import { verification, VerificationMaterialError } from '../../../../tmpData/verification';
-import { MongoUser } from '../../../schema';
 import { getPasswordLoginMinuteLimitCount } from '../../../../../common/system/constants';
 import {
   assertPasswordVerificationConsumeRateLimit,
@@ -38,11 +40,12 @@ const defaultDependencies: PasswordVerificationDependencies = {
       data: { preLoginCode: code },
       ttlPreset
     }),
-  findUserByCredentials: ({ username, password, session }) => {
-    const query = MongoUser.findOne({ username, password });
-    if (session) query.session(session);
-    return query;
-  },
+  findUserByCredentials: ({ username, password, session }) =>
+    injectRepo(UserRepoToken).findLoginByCredentials({
+      username,
+      password,
+      tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    }),
   consumeInTransaction: verification.consumeInTransaction
 };
 

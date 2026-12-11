@@ -2,22 +2,23 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as loginApi from '@/pages/api/support/user/account/session/loginByPassword';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import {
-  TeamMemberCollectionName,
-  TeamMemberRoleEnum,
-  TeamMemberStatusEnum
-} from '@fastgpt/global/support/user/team/constant';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  TeamMemberCollectionName,
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import {
   clearTmpDataCollection,
   getTmpDataCollection,
@@ -59,10 +60,13 @@ describe('loginByPassword API', () => {
 
   beforeEach(async () => {
     await clearTmpDataCollection();
-    testUser = await MongoUser.create({
-      username: 'testuser',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const userRepo = injectRepo(UserRepoToken);
+    testUser = await userRepo.create({
+      data: {
+        username: 'testuser',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
 
     testTeam = await MongoTeam.create({
@@ -83,8 +87,9 @@ describe('loginByPassword API', () => {
       }
     });
 
-    await MongoUser.findByIdAndUpdate(testUser._id, {
-      lastLoginTmbId: testTmb._id
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { lastLoginTmbId: String(testTmb._id) }
     });
 
     await saveLoginCode('testuser');
@@ -189,8 +194,9 @@ describe('loginByPassword API', () => {
   });
 
   it('should reject login when user is forbidden', async () => {
-    await MongoUser.findByIdAndUpdate(testUser._id, {
-      status: UserStatusEnum.forbidden
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: testUser._id,
+      data: { status: UserStatusEnum.forbidden }
     });
 
     const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(loginApi.default, {
@@ -209,9 +215,12 @@ describe('loginByPassword API', () => {
   it('allows an inactive user to log in and reach the account activation prompt', async () => {
     // 独立账号避免消耗其他用例共用的账号级登录限流配额。
     const username = 'inactiveuser';
-    await MongoUser.findByIdAndUpdate(testUser._id, {
-      username,
-      status: UserStatusEnum.inactive
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: testUser._id,
+      data: {
+        username,
+        status: UserStatusEnum.inactive
+      }
     });
     await saveLoginCode(username);
 
@@ -229,8 +238,89 @@ describe('loginByPassword API', () => {
     expect(res.data.token).toBeDefined();
   });
 
+  it.each([
+    { label: 'null', username: 'legacy-null-status-user', persistedStatus: null },
+    {
+      label: 'legacy_invalid_status',
+      username: 'legacy-invalid-status-user',
+      persistedStatus: 'legacy_invalid_status'
+    }
+  ])(
+    'preserves baseline login behavior when persisted status is $label',
+    async ({ username, persistedStatus }) => {
+      // 独立账号避免触发同账号限流配额，直接写入历史脏 status 复现预登录消费后的返回路径。
+      const userRepo = injectRepo(UserRepoToken);
+      const legacyUser = await userRepo.create({
+        data: {
+          username,
+          password: 'testpassword',
+          status: UserStatusEnum.active
+        }
+      });
+      const legacyTeam = await MongoTeam.create({
+        name: `Team ${username}`,
+        ownerId: legacyUser._id
+      });
+      await initTeamFreePlan({
+        teamId: String(legacyTeam._id)
+      });
+      const legacyTmb = await injectRepo(TeamMemberRepoToken).create({
+        data: {
+          teamId: String(legacyTeam._id),
+          userId: String(legacyUser._id),
+          status: TeamMemberStatusEnum.active,
+          role: TeamMemberRoleEnum.owner
+        }
+      });
+      await userRepo.updateProfileById({
+        id: legacyUser._id,
+        data: { lastLoginTmbId: String(legacyTmb._id) }
+      });
+      await connectionMongo.connection
+        .collection('users')
+        .updateOne(
+          { _id: new Types.ObjectId(legacyUser._id) },
+          { $set: { status: persistedStatus } }
+        );
+      await saveLoginCode(username);
+      vi.clearAllMocks();
+
+      const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
+        loginApi.default,
+        {
+          body: {
+            username,
+            password: 'testpassword',
+            code: '123456',
+            language: 'zh-CN'
+          }
+        }
+      );
+
+      expect(res.code).toBe(200);
+      expect(res.error).toBeUndefined();
+      expect(res.data.user.status).toBe(UNKNOWN_ENUM_VALUE);
+      expect(res.data.token).toEqual(expect.any(String));
+      expect(res.data.token.length).toBeGreaterThan(0);
+
+      await expect(
+        getTmpDataCollection().findOne({
+          dataId: getDataId({ scene: 'login', type: 'password', key: username })
+        })
+      ).resolves.toBeNull();
+      expect(setCookie).toHaveBeenCalled();
+      expect(pushTrack.login).toHaveBeenCalledWith({
+        type: 'password',
+        uid: String(legacyUser._id)
+      });
+      expect(addAuditLog).toHaveBeenCalled();
+    }
+  );
+
   it('should allow a pending cancellation user to recover a login session', async () => {
-    await MongoUser.findByIdAndUpdate(testUser._id, { $unset: { lastLoginTmbId: 1 } });
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(testUser._id) }, { $unset: { lastLoginTmbId: 1 } });
     await injectRepo(AccountCancellationRepoToken).create({
       data: {
         userId: String(testUser._id),
@@ -255,10 +345,12 @@ describe('loginByPassword API', () => {
 
   it('should create and use a personal team when multi-team login has no usable team', async () => {
     getTestInstanceConfig().proEnv.teamMode = 'multi';
-    const loginUser = await MongoUser.create({
-      username: 'multi-orphan-user',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const loginUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'multi-orphan-user',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     await saveLoginCode(loginUser.username);
 
@@ -291,10 +383,12 @@ describe('loginByPassword API', () => {
 
   it('should keep the user lock until a fallback login consumes its verification material', async () => {
     getTestInstanceConfig().proEnv.teamMode = 'multi';
-    const loginUser = await MongoUser.create({
-      username: 'concurrent-orphan-user',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const loginUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'concurrent-orphan-user',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     await saveLoginCode(loginUser.username);
 
@@ -363,10 +457,12 @@ describe('loginByPassword API', () => {
 
   it('should roll back fallback team creation and profile updates when verification consumption fails', async () => {
     getTestInstanceConfig().proEnv.teamMode = 'multi';
-    const loginUser = await MongoUser.create({
-      username: 'rollback-orphan-user',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const loginUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'rollback-orphan-user',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     await saveLoginCode(loginUser.username);
 
@@ -396,7 +492,7 @@ describe('loginByPassword API', () => {
         await expect(
           connectionMongo.connection
             .collection(TeamMemberCollectionName)
-            .countDocuments({ userId: loginUser._id })
+            .countDocuments({ userId: new Types.ObjectId(loginUser._id) })
         ).resolves.toBe(0);
         await expect(
           connectionMongo.connection.collection('team_member_groups').countDocuments({})
@@ -404,7 +500,9 @@ describe('loginByPassword API', () => {
         await expect(
           connectionMongo.connection.collection('team_orgs').countDocuments({})
         ).resolves.toBe(0);
-        const userAfterFailedLogin = await MongoUser.findById(loginUser._id).lean();
+        const userAfterFailedLogin = await injectRepo(UserRepoToken).findLoginById({
+          id: loginUser._id
+        });
         expect(userAfterFailedLogin?.language).toBe(loginUser.language);
         expect(userAfterFailedLogin?.lastLoginTmbId).toBeUndefined();
         await expect(
@@ -419,10 +517,12 @@ describe('loginByPassword API', () => {
 
   it('should not create a team for a pending cancellation user without a usable team', async () => {
     getTestInstanceConfig().proEnv.teamMode = 'multi';
-    const loginUser = await MongoUser.create({
-      username: 'pending-orphan-user',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const loginUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'pending-orphan-user',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     await injectRepo(AccountCancellationRepoToken).create({
       data: {
@@ -448,10 +548,12 @@ describe('loginByPassword API', () => {
 
   it('should keep single-team login failure when the user has no usable team', async () => {
     getTestInstanceConfig().proEnv.teamMode = 'single';
-    const loginUser = await MongoUser.create({
-      username: 'single-orphan-user',
-      password: 'testpassword',
-      status: UserStatusEnum.active
+    const loginUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'single-orphan-user',
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
     });
     await saveLoginCode(loginUser.username);
 
@@ -490,7 +592,9 @@ describe('loginByPassword API', () => {
     expect(res.error).toEqual(
       expect.objectContaining({ message: UserErrEnum.accountCancellationPending })
     );
-    await expect(MongoUser.findById(testUser._id).lean()).resolves.not.toMatchObject({
+    await expect(
+      injectRepo(UserRepoToken).findLoginById({ id: testUser._id })
+    ).resolves.not.toMatchObject({
       language: 'en'
     });
     expect(setCookie).not.toHaveBeenCalled();
@@ -522,9 +626,9 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await MongoUser.findById(testUser._id);
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.language).toBe('en');
-    expect(String(updatedUser?.lastLoginTmbId)).toBe(testTmb._id);
+    expect(updatedUser?.lastLoginTmbId).toBe(testTmb._id);
   });
 
   it('should persist visitor_id on successful login', async () => {
@@ -542,13 +646,14 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await MongoUser.findById(testUser._id).lean();
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.fastgpt_sem).toMatchObject({ visitor_id: 'visitor-1' });
   });
 
   it('should keep the stored visitor_id when login carries a different one', async () => {
-    await MongoUser.findByIdAndUpdate(testUser._id, {
-      fastgpt_sem: { visitor_id: 'stored-visitor' }
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: testUser._id,
+      data: { fastgpt_sem: { visitor_id: 'stored-visitor' } }
     });
 
     const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(loginApi.default, {
@@ -565,15 +670,18 @@ describe('loginByPassword API', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedUser = await MongoUser.findById(testUser._id).lean();
+    const updatedUser = await injectRepo(UserRepoToken).findLoginById({ id: testUser._id });
     expect(updatedUser?.fastgpt_sem).toMatchObject({ visitor_id: 'stored-visitor' });
   });
 
   it('should handle root user login correctly', async () => {
-    const rootUser = await MongoUser.create({
-      username: 'root',
-      password: 'rootpassword',
-      status: UserStatusEnum.active
+    const userRepo = injectRepo(UserRepoToken);
+    const rootUser = await userRepo.create({
+      data: {
+        username: 'root',
+        password: 'rootpassword',
+        status: UserStatusEnum.active
+      }
     });
 
     const rootTeam = await MongoTeam.create({
@@ -594,8 +702,9 @@ describe('loginByPassword API', () => {
       }
     });
 
-    await MongoUser.findByIdAndUpdate(rootUser._id, {
-      lastLoginTmbId: rootTmb._id
+    await userRepo.updateProfileById({
+      id: rootUser._id,
+      data: { lastLoginTmbId: String(rootTmb._id) }
     });
     await saveLoginCode('root');
 
@@ -642,10 +751,12 @@ describe('loginByPassword API', () => {
     it('should reject password login for a restricted SSO user even with valid credentials', async () => {
       enableSsoPasswordPolicy();
 
-      const ssoUser = await MongoUser.create({
-        username: 'tenant-user',
-        password: 'testpassword',
-        status: UserStatusEnum.active
+      const ssoUser = await injectRepo(UserRepoToken).create({
+        data: {
+          username: 'tenant-user',
+          password: 'testpassword',
+          status: UserStatusEnum.active
+        }
       });
 
       await saveLoginCode('tenant-user');
@@ -670,7 +781,9 @@ describe('loginByPassword API', () => {
       // 不应签发会话
       expect(setCookie).not.toHaveBeenCalled();
 
-      await MongoUser.findByIdAndDelete(ssoUser._id);
+      await connectionMongo.connection
+        .collection('users')
+        .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
     });
 
     // 策略开启时,SSO 策略检查必须发生在密码比对之前:即使密码错误,
@@ -678,10 +791,12 @@ describe('loginByPassword API', () => {
     it('should return the same error for a restricted SSO user with wrong password (no side channel)', async () => {
       enableSsoPasswordPolicy();
 
-      const ssoUser = await MongoUser.create({
-        username: 'tenant-user',
-        password: 'testpassword',
-        status: UserStatusEnum.active
+      const ssoUser = await injectRepo(UserRepoToken).create({
+        data: {
+          username: 'tenant-user',
+          password: 'testpassword',
+          status: UserStatusEnum.active
+        }
       });
 
       await saveLoginCode('tenant-user');
@@ -704,16 +819,20 @@ describe('loginByPassword API', () => {
       );
       expect(setCookie).not.toHaveBeenCalled();
 
-      await MongoUser.findByIdAndDelete(ssoUser._id);
+      await connectionMongo.connection
+        .collection('users')
+        .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
     });
 
     it('should require verification material before revealing the SSO password policy', async () => {
       enableSsoPasswordPolicy();
 
-      const ssoUser = await MongoUser.create({
-        username: 'tenant-user',
-        password: 'testpassword',
-        status: UserStatusEnum.active
+      const ssoUser = await injectRepo(UserRepoToken).create({
+        data: {
+          username: 'tenant-user',
+          password: 'testpassword',
+          status: UserStatusEnum.active
+        }
       });
 
       const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
@@ -734,7 +853,9 @@ describe('loginByPassword API', () => {
       );
       expect(setCookie).not.toHaveBeenCalled();
 
-      await MongoUser.findByIdAndDelete(ssoUser._id);
+      await connectionMongo.connection
+        .collection('users')
+        .deleteOne({ _id: new Types.ObjectId(ssoUser._id) });
     });
 
     it('fails closed without exposing Pro request details when SSO state is unavailable', async () => {
@@ -742,7 +863,9 @@ describe('loginByPassword API', () => {
       global.getSsoConfiguredHandler = () => {
         throw new Error('synthetic-private-token');
       };
-      await MongoUser.create({ username: 'tenant-user', password: 'testpassword' });
+      await injectRepo(UserRepoToken).create({
+        data: { username: 'tenant-user', password: 'testpassword' }
+      });
       await saveLoginCode('tenant-user');
 
       const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(

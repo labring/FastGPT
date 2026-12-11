@@ -40,7 +40,7 @@ import {
   encryptDomainSecrets
 } from '../../../common/system/systemInstanceConfig/secrets';
 import { validateSystemInstanceConfigOverrides } from '../../../common/system/systemInstanceConfig/validation';
-import { MongoUser } from '../../../support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { writeSystemModelAudit, type ModelAuditActor } from '../model/audit';
@@ -212,11 +212,11 @@ export const updateModelStatusProbeConfig = async (
  * 部分模型（如 LLM）在通过标准链路调用时需要提供 teamId 上下文，优先使用 root 团队。
  */
 const getRootTeamId = async () => {
-  const root = await MongoUser.findOne({ username: 'root' }, { _id: 1 }).lean();
-  if (!root) return undefined;
+  const rootUserId = await injectRepo(UserRepoToken).findIdByUsername({ username: 'root' });
+  if (!rootUserId) return undefined;
 
   try {
-    return (await getUserDefaultTeam({ userId: String(root._id) })).teamId;
+    return (await getUserDefaultTeam({ userId: rootUserId })).teamId;
   } catch (error) {
     logger.warn('Unable to resolve root team for model status probe', { error });
     return undefined;

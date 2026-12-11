@@ -4,7 +4,7 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { MongoUser } from '../schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoTeam } from '../team/teamSchema';
 import { withUserLock } from '../lock';
 import {
@@ -44,7 +44,7 @@ export const findActiveSessionAccount = async ({
   isRoot: boolean;
 }) => {
   const [user, member, team] = await Promise.all([
-    MongoUser.findById(userId, 'username status').lean(),
+    injectRepo(UserRepoToken).findIdentityStatusById({ id: userId }),
     injectRepo(TeamMemberRepoToken).findActiveAvatarByIdentity({
       id: String(tmbId),
       userId: String(userId),

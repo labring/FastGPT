@@ -15,12 +15,12 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { authEval } from '@fastgpt/service/support/permission/evaluation/auth';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 
 describe('authEval', () => {
   const createReq = ({
@@ -51,11 +51,13 @@ describe('authEval', () => {
 
   it('enforces member status on creator and deleted-app paths for Web sessions while allowing personal API key unless forbidden before pendingLeave', async () => {
     const suffix = new Types.ObjectId().toHexString();
-    const [ownerUser, creatorUser, colleagueUser] = await MongoUser.create([
-      { username: `eval-owner-${suffix}`, password: 'pwd' },
-      { username: `eval-creator-${suffix}`, password: 'pwd' },
-      { username: `eval-colleague-${suffix}`, password: 'pwd' }
-    ]);
+    const [ownerUser, creatorUser, colleagueUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        { username: `eval-owner-${suffix}`, password: 'pwd' },
+        { username: `eval-creator-${suffix}`, password: 'pwd' },
+        { username: `eval-colleague-${suffix}`, password: 'pwd' }
+      ]
+    });
     const team = await MongoTeam.create({ name: 'Eval Auth Team', ownerId: ownerUser._id });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const [creatorTmb, colleagueTmb] = await teamMemberRepo.createMany({

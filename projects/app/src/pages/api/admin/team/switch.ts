@@ -18,7 +18,8 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { setCookie } from '@fastgpt/service/support/permission/auth/common';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
@@ -59,7 +60,10 @@ async function handler(
   const ip = getClientIpFromRequest(req);
   if (!sessionId) throw new Error(ERROR_ENUM.unAuthorization);
   const credentials = await withUserLock(userId, async () => {
-    await MongoUser.updateOne({ _id: userId }, { $set: { lastLoginTmbId: tmb._id } });
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: userId,
+      data: { lastLoginTmbId: tmb._id }
+    });
     return rekeyUserSession({ sessionId, teamId: targetTeamId, tmbId: targetTmbId });
   });
   setCookie({ res, credentials, req });

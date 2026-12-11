@@ -66,6 +66,7 @@ import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
+import { userMongoCollection } from './user/mongo/schema';
 import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
@@ -136,6 +137,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   ttsBufferMongoCollection,
   usageMongoCollection,
   usageItemMongoCollection,
+  userMongoCollection,
   workflowCheckpointMongoCollection
 ];
 

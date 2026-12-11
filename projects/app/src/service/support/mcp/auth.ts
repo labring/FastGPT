@@ -1,12 +1,12 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   McpAuthProxySchema,
   type McpAuthProxyType
 } from '@fastgpt/global/openapi/support/mcpServer/api';
 import { McpAuthProxyHeader, type McpKeyType } from '@fastgpt/global/support/mcp/type';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 
 type HeaderValue = string | string[] | undefined;
 
@@ -58,12 +58,12 @@ export const resolveMcpEffectiveTmbId = async ({
       : null,
     username
       ? (async () => {
-          const user = await MongoUser.findOne({ username }).select('_id').lean();
-          if (!user) return null;
+          const userId = await injectRepo(UserRepoToken).findIdByUsername({ username });
+          if (!userId) return null;
 
           return teamMemberRepo.findActiveIdByTeamAndUser({
             teamId: String(mcp.teamId),
-            userId: String(user._id)
+            userId
           });
         })()
       : null

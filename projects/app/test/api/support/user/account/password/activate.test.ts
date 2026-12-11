@@ -7,7 +7,8 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import type { ActivateAccountBody } from '@fastgpt/global/openapi/support/user/account/password/api';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import activateAccountApi from '@/pages/api/support/user/account/password/activate';
 import { Call } from '@test/utils/request';
@@ -64,16 +65,21 @@ describe('password/activate API', () => {
     setTestLicenseActive(false);
     getSystemInstanceConfig().proEnv.ssoUrl = '';
 
+    const userRepo = injectRepo(UserRepoToken);
     // 待激活账号（新口令落库后应标记为已激活）。
-    pendingUser = await MongoUser.create({
-      username: 'activate-api-pending',
-      password: hashStr(OLD_PASSWORD),
-      status: UserStatusEnum.inactive
+    pendingUser = await userRepo.create({
+      data: {
+        username: 'activate-api-pending',
+        password: hashStr(OLD_PASSWORD),
+        status: UserStatusEnum.inactive
+      }
     });
     // 默认已激活的账号，用于验证不能重放激活接口。
-    normalUser = await MongoUser.create({
-      username: 'activate-api-normal',
-      password: hashStr(OLD_PASSWORD)
+    normalUser = await userRepo.create({
+      data: {
+        username: 'activate-api-normal',
+        password: hashStr(OLD_PASSWORD)
+      }
     });
 
     vi.clearAllMocks();
@@ -116,13 +122,13 @@ describe('password/activate API', () => {
       limit: expect.any(Number)
     });
     expect(mocks.withUserLock).toHaveBeenCalledWith(String(pendingUser._id), expect.any(Function));
-    expect(
-      await MongoUser.exists({
-        _id: pendingUser._id,
-        password: hashStr(NEW_PASSWORD),
-        status: UserStatusEnum.active
-      })
-    ).toBeTruthy();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: pendingUser._id, password: hashStr(NEW_PASSWORD) })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.active })
+    ).resolves.toBe(true);
     // 发起改密的 Session 保留，其余注销（与其他改密路径一致）。
     expect(delUserAllSession).toHaveBeenCalledWith(String(pendingUser._id), ['current-session']);
   });
@@ -134,13 +140,13 @@ describe('password/activate API', () => {
     });
 
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
-    expect(
-      await MongoUser.exists({
-        _id: pendingUser._id,
-        password: hashStr(OLD_PASSWORD),
-        status: UserStatusEnum.inactive
-      })
-    ).toBeTruthy();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: pendingUser._id, password: hashStr(OLD_PASSWORD) })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.inactive })
+    ).resolves.toBe(true);
   });
 
   it('rejects an account that is not pending activation', async () => {
@@ -158,9 +164,12 @@ describe('password/activate API', () => {
       message: UserErrEnum.passwordChangeAuthorizationInvalid
     });
     expect(delUserAllSession).not.toHaveBeenCalled();
-    expect(
-      await MongoUser.exists({ _id: normalUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: normalUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('allows non-root accounts when the commercial license is active', async () => {
@@ -172,13 +181,13 @@ describe('password/activate API', () => {
 
     // 商业版本的普通账号仍可使用激活流程；该端点不要求旧密码。
     expect(response.code).toBe(200);
-    expect(
-      await MongoUser.exists({
-        _id: pendingUser._id,
-        password: hashStr(NEW_PASSWORD),
-        status: UserStatusEnum.active
-      })
-    ).toBeTruthy();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: pendingUser._id, password: hashStr(NEW_PASSWORD) })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.active })
+    ).resolves.toBe(true);
     expect(delUserAllSession).toHaveBeenCalledWith(String(pendingUser._id), ['current-session']);
   });
 
@@ -189,13 +198,13 @@ describe('password/activate API', () => {
     );
 
     expect(response.code).toBe(200);
-    expect(
-      await MongoUser.exists({
-        _id: pendingUser._id,
-        password: hashStr(OLD_PASSWORD),
-        status: UserStatusEnum.active
-      })
-    ).toBeTruthy();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: pendingUser._id, password: hashStr(OLD_PASSWORD) })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.active })
+    ).resolves.toBe(true);
     expect(delUserAllSession).toHaveBeenCalledWith(String(pendingUser._id), ['current-session']);
   });
 
@@ -209,9 +218,12 @@ describe('password/activate API', () => {
 
     expect(response.code).toBe(500);
     expect(mocks.withUserLock).not.toHaveBeenCalled();
-    expect(
-      await MongoUser.exists({ _id: pendingUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: pendingUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects unknown body fields instead of applying them to another account', async () => {
@@ -232,9 +244,12 @@ describe('password/activate API', () => {
     expect(withPlainPassword.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(withUserId.code).toBe(500);
     expect(withPlainPassword.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: normalUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: normalUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects requests without a current Session', async () => {
@@ -247,14 +262,21 @@ describe('password/activate API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: pendingUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: pendingUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects a restricted SSO user before changing password or sessions', async () => {
+    const userRepo = injectRepo(UserRepoToken);
     global.getSsoConfiguredHandler = () => true;
-    await MongoUser.updateOne({ _id: pendingUser._id }, { username: 'tenant-user' });
+    await userRepo.updateProfileById({
+      id: pendingUser._id,
+      data: { username: 'tenant-user' }
+    });
     // SSO 接入状态来自 Pro，feConfigs 只承载策略开关。
     getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
@@ -266,12 +288,11 @@ describe('password/activate API', () => {
     expect(response.code).toBe(500);
     expect(response.error).toMatchObject({ message: UserErrEnum.ssoPasswordUnavailable });
     expect(delUserAllSession).not.toHaveBeenCalled();
-    expect(
-      await MongoUser.exists({
-        _id: pendingUser._id,
-        password: hashStr(OLD_PASSWORD),
-        status: UserStatusEnum.inactive
-      })
-    ).toBeTruthy();
+    await expect(
+      userRepo.existsByIdAndPassword({ id: pendingUser._id, password: hashStr(OLD_PASSWORD) })
+    ).resolves.toBe(true);
+    await expect(
+      userRepo.existsByIdAndStatus({ id: pendingUser._id, status: UserStatusEnum.inactive })
+    ).resolves.toBe(true);
   });
 });

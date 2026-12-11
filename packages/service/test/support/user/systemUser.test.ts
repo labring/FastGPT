@@ -1,47 +1,34 @@
 import { serviceEnv } from '@fastgpt/service/env';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 
-const {
-  mockUserFindOne,
-  mockUserFind,
-  mockUserCreate,
-  mockUserUpdateOne,
-  teamMemberRepoOverrides,
-  mockCreateDefaultTeam,
-  mockWithLease
-} = vi.hoisted(() => ({
-  mockUserFindOne: vi.fn(),
-  mockUserFind: vi.fn(),
-  mockUserCreate: vi.fn(),
-  mockUserUpdateOne: vi.fn(),
-  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
-  mockCreateDefaultTeam: vi.fn(),
-  mockWithLease: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/support/user/schema', () => ({
-  MongoUser: {
-    findOne: mockUserFindOne,
-    find: mockUserFind,
-    create: mockUserCreate,
-    updateOne: mockUserUpdateOne
-  }
-}));
+const { userRepoOverrides, teamMemberRepoOverrides, mockCreateDefaultTeam, mockWithLease } =
+  vi.hoisted(() => ({
+    userRepoOverrides: {} as Partial<UserRepository>,
+    teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
+    mockCreateDefaultTeam: vi.fn(),
+    mockWithLease: vi.fn()
+  }));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  return createDalRepoContainerMock({
+  const withTeamMemberMock = createDalRepoContainerMock({
     actual,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMemberMock,
+    tokenName: 'UserRepository',
+    overrides: userRepoOverrides
   });
 });
 
@@ -89,15 +76,22 @@ describe('system user initialization and agent user check', () => {
 
     mockWithLease.mockImplementation(async ({ fn }: any) => fn({} as any));
 
-    mockUserFindOne.mockResolvedValue(null);
-    mockUserCreate.mockResolvedValue([{ _id: 'root-id' }]);
-    mockUserUpdateOne.mockResolvedValue({ matchedCount: 1 });
+    userRepoOverrides.findIdByUsername = vi.fn(async () => null);
+    userRepoOverrides.markInactiveIfStatusMissing = vi.fn(async () => true);
+    userRepoOverrides.create = vi.fn(async () => ({
+      _id: 'root-id',
+      username: 'root',
+      status: UserStatusEnum.active
+    }));
+    userRepoOverrides.listUsernamesByUsernames = vi.fn(async () => []);
+    userRepoOverrides.createMany = vi.fn(async () => []);
     teamMemberRepoOverrides.createMany = vi.fn(async () => []);
     teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => []);
     mockCreateDefaultTeam.mockResolvedValue({ teamId: 'root-team-id' });
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(userRepoOverrides);
     resetDalRepoOverrides(teamMemberRepoOverrides);
     mutableServiceEnv.AGENT_USERS = originalAgentUsers;
     mutableServiceEnv.DEFAULT_AGENT_PSW = originalAgentPsw;
@@ -131,17 +125,17 @@ describe('system user initialization and agent user check', () => {
     mutableServiceEnv.AGENT_USERS = 'agent-a, agent-b';
     mutableServiceEnv.DEFAULT_AGENT_PSW = 'test-psw-123';
 
-    mockUserFind
-      .mockReturnValueOnce({
-        lean: vi.fn().mockResolvedValue([])
-      })
-      .mockReturnValueOnce({
-        lean: vi.fn().mockResolvedValue([{ _id: 'user-a' }, { _id: 'user-b' }])
-      });
+    userRepoOverrides.listUsernamesByUsernames = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { _id: 'user-a', username: 'agent-a' },
+        { _id: 'user-b', username: 'agent-b' }
+      ]);
 
-    mockUserCreate.mockResolvedValueOnce([{ _id: 'root-id' }]).mockResolvedValueOnce([
-      { _id: 'user-a', username: 'agent-a' },
-      { _id: 'user-b', username: 'agent-b' }
+    userRepoOverrides.createMany = vi.fn(async () => [
+      { _id: 'user-a', username: 'agent-a', status: UserStatusEnum.active },
+      { _id: 'user-b', username: 'agent-b', status: UserStatusEnum.active }
     ]);
 
     teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => ['tmb-a', 'tmb-b']);
@@ -159,9 +153,9 @@ describe('system user initialization and agent user check', () => {
     mutableServiceEnv.AGENT_USERS = 'agent-a';
     mutableServiceEnv.DEFAULT_AGENT_PSW = 'test-psw-123';
 
-    mockUserFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ username: 'agent-a' }])
-    });
+    userRepoOverrides.listUsernamesByUsernames = vi
+      .fn()
+      .mockResolvedValue([{ _id: 'user-a', username: 'agent-a' }]);
     teamMemberRepoOverrides.listIdsByTeamAndUserIds = vi.fn(async () => ['tmb-agent-a']);
 
     // 第一次调用 withLease 抛出 RedisLeaseUnavailableError，模拟锁被占用；第二次成功获得租约执行
@@ -180,48 +174,47 @@ describe('system user initialization and agent user check', () => {
 
   it('marks a root without persisted status as inactive without changing its password', async () => {
     mutableServiceEnv.AGENT_USERS = undefined;
-    mockUserFindOne.mockResolvedValue({ _id: 'root-id' });
+    userRepoOverrides.findIdByUsername = vi.fn(async () => 'root-id');
 
     await initSystemUser();
 
-    expect(mockUserCreate).not.toHaveBeenCalled();
-    expect(mockUserUpdateOne).toHaveBeenCalledWith(
-      { _id: 'root-id', status: { $exists: false } },
-      { $set: { status: UserStatusEnum.inactive } },
-      { session: expect.anything() }
-    );
+    expect(userRepoOverrides.create).not.toHaveBeenCalled();
+    expect(userRepoOverrides.markInactiveIfStatusMissing).toHaveBeenCalledWith({
+      id: 'root-id',
+      tx: expect.anything()
+    });
   });
 
-  it('guards root status backfill so an existing status is not overwritten', async () => {
+  it('guards root status backfill through repository contract when root already exists', async () => {
     mutableServiceEnv.AGENT_USERS = undefined;
-    mockUserFindOne.mockResolvedValue({ _id: 'root-id', status: UserStatusEnum.active });
+    userRepoOverrides.findIdByUsername = vi.fn(async () => 'root-id');
 
     await initSystemUser();
 
-    // Mongo matches the $exists:false filter against the persisted document, not Mongoose defaults.
-    expect(mockUserUpdateOne).toHaveBeenCalledWith(
-      { _id: 'root-id', status: { $exists: false } },
-      { $set: { status: UserStatusEnum.inactive } },
-      { session: expect.anything() }
-    );
+    expect(userRepoOverrides.markInactiveIfStatusMissing).toHaveBeenCalledWith({
+      id: 'root-id',
+      tx: expect.anything()
+    });
   });
 
   it('creates root with the fixed default password and as unactivated', async () => {
     mutableServiceEnv.AGENT_USERS = undefined;
-    mockUserFindOne.mockResolvedValue(null);
-    mockUserCreate.mockResolvedValue([{ _id: 'root-id' }]);
+    userRepoOverrides.findIdByUsername = vi.fn(async () => null);
+    userRepoOverrides.create = vi.fn(async () => ({
+      _id: 'root-id',
+      username: 'root',
+      status: UserStatusEnum.inactive
+    }));
 
     await initSystemUser();
 
-    expect(mockUserCreate).toHaveBeenCalledWith(
-      [
-        {
-          username: 'root',
-          password: hashStr('123456'),
-          status: UserStatusEnum.inactive
-        }
-      ],
-      { session: expect.anything(), ordered: true }
-    );
+    expect(userRepoOverrides.create).toHaveBeenCalledWith({
+      data: {
+        username: 'root',
+        password: hashStr('123456'),
+        status: UserStatusEnum.inactive
+      },
+      tx: expect.anything()
+    });
   });
 });

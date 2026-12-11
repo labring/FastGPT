@@ -1,4 +1,6 @@
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -13,7 +15,6 @@ import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
@@ -28,19 +29,24 @@ import type { parseHeaderCertRet } from '@test/mocks/request';
  * indexes while still creating an isolated team/member for each caller.
  */
 export async function getRootUser(): Promise<parseHeaderCertRet> {
-  const rootUser = await (async () => {
-    const existingRoot = await MongoUser.findOne({ username: 'root' });
-    if (existingRoot) return existingRoot;
+  const userRepo = injectRepo(UserRepoToken);
+  const rootUserId = await (async () => {
+    const existingRootId = await userRepo.findIdByUsername({ username: 'root' });
+    if (existingRootId) return existingRootId;
 
     try {
-      return await MongoUser.create({
-        username: 'root',
-        password: '123456'
-      });
+      return (
+        await userRepo.create({
+          data: {
+            username: 'root',
+            password: '123456'
+          }
+        })
+      )._id;
     } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
-        const concurrentRoot = await MongoUser.findOne({ username: 'root' });
-        if (concurrentRoot) return concurrentRoot;
+      if (isDbUniqueConflictError(error)) {
+        const concurrentRootId = await userRepo.findIdByUsername({ username: 'root' });
+        if (concurrentRootId) return concurrentRootId;
       }
 
       throw error;
@@ -49,7 +55,7 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
 
   const team = await MongoTeam.create({
     name: 'test team',
-    ownerId: rootUser._id
+    ownerId: rootUserId
   });
 
   // Initialize free subscription plan for the team
@@ -60,13 +66,13 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
   const tmb = await injectRepo(TeamMemberRepoToken).create({
     data: {
       teamId: String(team._id),
-      userId: String(rootUser._id),
+      userId: String(rootUserId),
       status: TeamMemberStatusEnum.active
     }
   });
 
   return {
-    userId: String(rootUser._id),
+    userId: String(rootUserId),
     apikey: '',
     appId: '',
     authType: AuthUserTypeEnum.token,
@@ -79,9 +85,11 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
 }
 
 export async function getUser(username: string, teamId?: string): Promise<parseHeaderCertRet> {
-  const user = await MongoUser.create({
-    username,
-    password: '123456'
+  const user = await injectRepo(UserRepoToken).create({
+    data: {
+      username,
+      password: '123456'
+    }
   });
 
   const tmb = await (async () => {

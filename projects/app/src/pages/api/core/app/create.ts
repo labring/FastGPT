@@ -55,7 +55,7 @@ import {
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 
@@ -99,7 +99,9 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
       });
 
   const tmb = await injectRepo(TeamMemberRepoToken).findUserIdById({ id: String(tmbId) });
-  const creatorUser = tmb ? await MongoUser.findById(tmb.userId, 'username').lean() : null;
+  const creatorUser = tmb
+    ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
+    : null;
 
   // 创建app
   const appId = await onCreateApp({

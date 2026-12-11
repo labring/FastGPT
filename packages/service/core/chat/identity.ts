@@ -4,7 +4,7 @@ import type { ChatAuthProxy } from '@fastgpt/global/support/permission/chat';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoUser } from '../../support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 
 /**
  * 解析所有 Chat 请求的有效成员；普通身份保留凭证成员，代理身份返回同团队在职成员及用户 ID。
@@ -59,12 +59,12 @@ export const resolveChatProxyMember = async ({
     const username = 'username' in authProxy ? authProxy.username.trim() : undefined;
     if (!username) return null;
 
-    const user = await MongoUser.findOne({ username }).select('_id').lean();
-    if (!user) return null;
+    const userId = await injectRepo(UserRepoToken).findIdByUsername({ username });
+    if (!userId) return null;
 
     return teamMemberRepo.findActiveIdentityByTeamAndUser({
       teamId: String(teamId),
-      userId: String(user._id)
+      userId
     });
   })();
   if (!member) {

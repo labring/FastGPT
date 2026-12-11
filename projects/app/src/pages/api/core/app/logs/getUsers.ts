@@ -1,10 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { NextAPI } from '@/service/middleware/entry';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
@@ -51,19 +51,16 @@ async function handler(req: ApiRequestProps): Promise<GetLogUsersResponse> {
     searchPattern && trimmedSearchKey
       ? await (async () => {
           const teamUserIds = await teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId });
-          const matchedUsers = teamUserIds.length
-            ? await MongoUser.find(
-                {
-                  _id: { $in: teamUserIds },
-                  $or: [{ username: searchPattern }, { contact: searchPattern }]
-                },
-                '_id'
-              ).lean()
+          const matchedUserIds = teamUserIds.length
+            ? await injectRepo(UserRepoToken).listIdsByKeyword({
+                searchKey: trimmedSearchKey,
+                ids: teamUserIds
+              })
             : [];
           return teamMemberRepo.listIdsByTeamAndNameOrUsers({
             teamId: normalizedTeamId,
             searchKey: trimmedSearchKey,
-            userIds: matchedUsers.map((user) => String(user._id))
+            userIds: matchedUserIds
           });
         })()
       : [];
