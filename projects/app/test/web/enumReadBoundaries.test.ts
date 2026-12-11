@@ -46,6 +46,11 @@ import {
   getUsageFilterOptions,
   getUserUsages
 } from '@/web/support/wallet/usage/api';
+import { getUsers } from '@/web/admin/user/api';
+import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
+import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { getTeamList } from '@/web/support/user/team/api';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 describe('frontend HTTP read boundary enum normalization', () => {
   beforeEach(() => {
@@ -472,5 +477,99 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     expect(referencedApps.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
+  });
+
+  it('normalizes account cancellation, user informs, and admin users at frontend read boundaries', async () => {
+    const baseState = useSystemStore.getState();
+    const systemStateSpy = vi.spyOn(useSystemStore, 'getState').mockReturnValue({
+      ...baseState,
+      feConfigs: { ...baseState.feConfigs, isPlus: true }
+    });
+    try {
+      mocks.get.mockResolvedValueOnce({
+        status: 'none',
+        canRequestCancellation: true,
+        verificationMethod: 'passkey',
+        maskedAccount: 'u***@example.com',
+        unavailableReason: 'future_block'
+      });
+      await expect(getAccountCancellationStatus()).resolves.toMatchObject({
+        status: 'none',
+        verificationMethod: UNKNOWN_ENUM_VALUE,
+        unavailableReason: UNKNOWN_ENUM_VALUE
+      });
+      mocks.get.mockResolvedValueOnce(null);
+      await expect(getAccountCancellationStatus()).rejects.toThrow(TypeError);
+    } finally {
+      systemStateSpy.mockRestore();
+    }
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'inf-1',
+          userId: 'u-1',
+          time: new Date('2026-01-01T00:00:00.000Z'),
+          level: 'critical_v2',
+          title: 'Notice',
+          content: 'Body',
+          read: false
+        }
+      ]
+    });
+    const informs = await getInforms({ pageNum: 1, pageSize: 20 });
+    expect(informs.list[0]?.level).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce(0);
+    await expect(getUnreadCount()).resolves.toBe(0);
+    mocks.get.mockResolvedValueOnce({
+      unReadCount: 1,
+      importantInforms: [
+        {
+          _id: 'inf-2',
+          userId: 'u-1',
+          time: new Date('2026-01-01T00:00:00.000Z'),
+          level: 'critical_v2',
+          title: 'Alert',
+          content: 'Body',
+          read: false
+        }
+      ]
+    });
+    await expect(getUnreadCount()).resolves.toMatchObject({
+      unReadCount: 1,
+      importantInforms: [{ level: UNKNOWN_ENUM_VALUE }]
+    });
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getUnreadCount()).rejects.toThrow(TypeError);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'u-1',
+          username: 'alice',
+          teams: [],
+          status: 'suspended_v2',
+          createTime: new Date('2026-01-01T00:00:00.000Z'),
+          isSsoUser: false
+        }
+      ]
+    });
+    const adminUsers = await getUsers({ pageNum: 1, pageSize: 20 });
+    expect(adminUsers.list[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(getUsers({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce([
+      {
+        teamId: 't-1',
+        teamName: 'Team A',
+        accountCancellation: { status: 'future_cancel_phase' }
+      }
+    ]);
+    const teams = await getTeamList('active');
+    expect(teams[0]?.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

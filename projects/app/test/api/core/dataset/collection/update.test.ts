@@ -896,7 +896,11 @@ describe('update collection syncChildren', () => {
     expect(denied.error).toBe(DatasetErrEnum.unAuthDatasetCollection);
     expect((await findCollectionById(apiFolder._id))?.syncChildren).toBe(true);
 
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(actor.teamId),
+      datasetId,
+      syncAll: true
+    });
     await grant(String(apiFolder._id), ManageRoleVal);
     const allowed = await Call(updateHandler, {
       auth: actor,
@@ -924,54 +928,5 @@ describe('update collection syncChildren', () => {
       body: { id: String(file._id), syncChildren: false }
     });
     expect(apiFileRes.error).toBe(CommonErrEnum.invalidParams);
-  });
-
-  it('cleans legacy SYSTEM_ROOT sentinel and reparents children when pausing a folder on an unmigrated dataset', async () => {
-    const { owner, datasetId } = await fixture();
-    const sentinel = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      datasetId,
-      tmbId: String(owner.tmbId),
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
-    });
-    const apiFolder = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      datasetId,
-      tmbId: String(owner.tmbId),
-      name: 'top-api-folder',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'remote-dir',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id,
-      syncChildren: true
-    });
-    const siblingFile = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      datasetId,
-      tmbId: String(owner.tmbId),
-      name: 'sibling-doc',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'remote-doc',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id
-    });
-
-    const res = await Call(updateHandler, {
-      auth: owner,
-      body: { id: String(apiFolder._id), syncChildren: false }
-    });
-
-    expect(res.code).toBe(200);
-    await expect(findCollectionById(sentinel._id)).resolves.toBeNull();
-    const savedFolder = await findCollectionById(apiFolder._id);
-    expect(savedFolder?.syncChildren).toBe(false);
-    expect(savedFolder?.parentId).toBeNull();
-    expect(savedFolder?.apiFileParentId).toBeUndefined();
-    const savedSibling = await findCollectionById(siblingFile._id);
-    expect(savedSibling?.parentId).toBeNull();
-    expect(savedSibling?.apiFileParentId).toBeUndefined();
-    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(false);
   });
 });

@@ -1004,7 +1004,11 @@ describe('delete collection by apiFileId', () => {
 
   it('flips parent folder syncChildren and Dataset.syncAll to false when deleting a child API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const folder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -1033,7 +1037,11 @@ describe('delete collection by apiFileId', () => {
 
   it('flips Dataset.syncAll to false when deleting a root-level API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const rootFile = await createCollection({
       name: 'root-doc',
       type: DatasetCollectionTypeEnum.apiFile,
@@ -1052,7 +1060,11 @@ describe('delete collection by apiFileId', () => {
 
   it('does not flip syncAll or parent syncChildren when deleting non-API collections', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const apiFolder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -1116,7 +1128,11 @@ describe('delete collection by apiFileId', () => {
 
   it('pauses remote source API parent folder when deleting an API file moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1148,7 +1164,11 @@ describe('delete collection by apiFileId', () => {
 
   it('pauses derived doc#dir folder when deleting its body moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const derivedDir = await createCollection({
       name: 'docB',
       type: DatasetCollectionTypeEnum.folder,
@@ -1180,7 +1200,11 @@ describe('delete collection by apiFileId', () => {
 
   it('pauses remote source folder and syncAll when deleting an entire manual folder containing moved API files', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1213,7 +1237,11 @@ describe('delete collection by apiFileId', () => {
 
   it('pauses only derived doc#dir without pausing outer parent when deleting body inside outer/doc#dir', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
+    await injectRepo(DatasetRepoToken).updateSyncScope({
+      teamId: String(dataset.teamId),
+      datasetId: dataset._id,
+      syncAll: true
+    });
     const outer = await createCollection({
       name: 'outer',
       type: DatasetCollectionTypeEnum.folder,
@@ -1246,42 +1274,6 @@ describe('delete collection by apiFileId', () => {
     await expect(findCollectionById(body._id)).resolves.toBeNull();
     expect((await findCollectionById(derivedDir._id))?.syncChildren).toBe(false);
     expect((await findCollectionById(outer._id))?.syncChildren).toBe(true);
-    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
-  });
-
-  it('cleans legacy SYSTEM_ROOT sentinel and reparents surviving children when deleting an API file', async () => {
-    const { member, dataset, createCollection } = await fixture();
-    const sentinel = await createCollection({
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
-    });
-    const deletedDoc = await createCollection({
-      name: 'deleted-doc',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-del',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id
-    });
-    const survivingDoc = await createCollection({
-      name: 'surviving-doc',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-keep',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id
-    });
-
-    const response = await Call(deleteHandler, {
-      auth: member,
-      body: { collectionIds: [String(deletedDoc._id)] }
-    });
-
-    expect(response.code).toBe(200);
-    await expect(findCollectionById(deletedDoc._id)).resolves.toBeNull();
-    await expect(findCollectionById(sentinel._id)).resolves.toBeNull();
-    const savedSurviving = await findCollectionById(survivingDoc._id);
-    expect(savedSurviving?.parentId).toBeNull();
-    expect(savedSurviving?.apiFileParentId).toBeUndefined();
     expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 });

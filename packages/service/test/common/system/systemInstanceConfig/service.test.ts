@@ -206,7 +206,7 @@ describe('SystemInstanceConfigManager', () => {
     expect(config.proEnv.teamMode).toBe('multi');
     expect(config.instanceId.instanceId).toBeUndefined();
     expect(config.license.data).toBeUndefined();
-    expect(config.performance.dataset.parseMaxProcess).toBe(10);
+    expect(config.performance.dataset.documentMaxProcess).toBe(10);
     expect(global.feConfigs.systemTitle).toBe('new');
     expect(legacyRead).not.toHaveBeenCalled();
     expect(await countSystemInstanceConfigDocs()).toBe(4);

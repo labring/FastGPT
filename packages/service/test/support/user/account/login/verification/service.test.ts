@@ -14,6 +14,7 @@ import {
   consumeLoginVerification,
   createLoginChallenge,
   createLoginVerificationCaptcha,
+  resolveLoginVerification,
   sendLoginVerificationCode,
   isLoginContactUsername,
   isLoginVerificationEnabled
@@ -295,5 +296,15 @@ describe('login verification service', () => {
         channel: 'email'
       })
     });
+  });
+
+  it('rejects unrecognized unsupported resolve responses instead of bypassing 2FA', async () => {
+    mocks.postToPro.mockResolvedValueOnce({
+      status: 'unsupported',
+      accountKind: 'passkey',
+      unsupportedReason: 'future_reason'
+    });
+
+    await expect(resolveLoginVerification({ username: 'user@example.com' })).rejects.toThrow();
   });
 });

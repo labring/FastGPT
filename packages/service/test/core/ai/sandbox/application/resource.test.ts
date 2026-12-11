@@ -13,6 +13,7 @@ const sandboxRepoOverrides = vi.hoisted(
       | 'deleteClaimed'
       | 'findStaleOperations'
       | 'findBySandboxId'
+      | 'findExistingVolumeClaimNames'
       | 'findOrphanReconcileSnapshotsBySandboxIds'
       | 'findManyBySource'
       | 'findBySkillIds'
@@ -39,11 +40,9 @@ const mocks = vi.hoisted(() => ({
   scheduleS3Deletion: vi.fn(),
   withSandboxLease: vi.fn(),
   findSandboxInstanceBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
-  findLegacySandboxInstanceBySandboxId: vi.fn(),
-  findExistingSandboxVolumeClaimNames: vi.fn(),
+  findExistingVolumeClaimNames: vi.fn<SandboxInstanceRepository['findExistingVolumeClaimNames']>(),
   findSandboxInstancesBySandboxIds:
     vi.fn<SandboxInstanceRepository['findOrphanReconcileSnapshotsBySandboxIds']>(),
-  findLegacySandboxInstancesBySandboxIds: vi.fn(),
   claimSandboxOperation: vi.fn<SandboxInstanceRepository['claimOperation']>(),
   advanceSandboxOperation: vi.fn<SandboxInstanceRepository['advanceOperation']>(),
   completeSandboxOperation: vi.fn<SandboxInstanceRepository['completeOperation']>(),
@@ -131,12 +130,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy', () => ({
-  findExistingSandboxVolumeClaimNames: mocks.findExistingSandboxVolumeClaimNames,
-  findLegacySandboxInstanceBySandboxId: mocks.findLegacySandboxInstanceBySandboxId,
-  findLegacySandboxInstancesBySandboxIds: mocks.findLegacySandboxInstancesBySandboxIds
-}));
-
 import {
   deleteSandboxResourcesBySource,
   deleteSandboxResource,
@@ -203,6 +196,7 @@ describe('sandbox resource lifecycle', () => {
     sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
     sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
     sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findExistingVolumeClaimNames = mocks.findExistingVolumeClaimNames;
     sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
       mocks.findSandboxInstancesBySandboxIds;
     sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
@@ -213,7 +207,7 @@ describe('sandbox resource lifecycle', () => {
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });
     mocks.getOpenSandboxClientConfig.mockReturnValue({});
     mocks.listManagedOpenSandboxes.mockResolvedValue([]);
-    mocks.findExistingSandboxVolumeClaimNames.mockResolvedValue(new Set());
+    mocks.findExistingVolumeClaimNames.mockResolvedValue([]);
     mocks.getOrphanVolumeMarkerKey.mockImplementation((claimName: string) => `orphan:${claimName}`);
     mocks.redis.get.mockResolvedValue(null);
     mocks.redis.set.mockResolvedValue(undefined);
@@ -222,7 +216,6 @@ describe('sandbox resource lifecycle', () => {
       fn({ signal: new AbortController().signal, assertValid })
     );
     mocks.findSandboxInstanceBySandboxId.mockResolvedValue(createResource());
-    mocks.findLegacySandboxInstanceBySandboxId.mockResolvedValue(null);
     mocks.claimSandboxOperation.mockImplementation(async ({ status, type }: any) =>
       createClaimed(status, type)
     );
@@ -241,7 +234,6 @@ describe('sandbox resource lifecycle', () => {
     mocks.findStaleSandboxOperations.mockResolvedValue([]);
     mocks.disconnectSandbox.mockResolvedValue(undefined);
     mocks.findSandboxInstancesBySandboxIds.mockResolvedValue([]);
-    mocks.findLegacySandboxInstancesBySandboxIds.mockResolvedValue([]);
     mocks.createOpenSandboxResourceClient.mockImplementation(() => ({
       stop: vi.fn(async () => undefined),
       delete: vi.fn(async () => undefined),
@@ -433,37 +425,6 @@ describe('sandbox resource lifecycle', () => {
     );
   });
 
-  it('finishes legacy archiveDeleted delete phase without replaying remote side effects', async () => {
-    const deleting = createClaimed('deleting', 'delete');
-    deleting.operation.phase = 'archiveDeleted';
-    deleting.operation.heartbeatAt = new Date(0);
-    const reclaimed = createClaimed('deleting', 'delete');
-    reclaimed.operation.id = 'resumed-delete';
-    reclaimed.operation.phase = 'archiveDeleted';
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(deleting);
-    mocks.claimSandboxOperation.mockResolvedValueOnce(reclaimed);
-
-    await deleteSandboxResource(deleting);
-
-    expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
-    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
-    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
-      expect.objectContaining({
-        resource: reclaimed,
-        operationId: 'resumed-delete',
-        tx: expect.anything()
-      })
-    );
-    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bucketName: 'private',
-        key: 'sandbox/sandbox-1/gen1.tar.zst',
-        delayMs: 0,
-        tx: expect.anything()
-      })
-    );
-  });
-
   it.each([ChatSourceTypeEnum.app, ChatSourceTypeEnum.workflowBuilder] as const)(
     'queries and deletes only the requested %s source',
     async (sourceType) => {
@@ -558,10 +519,8 @@ describe('sandbox resource lifecycle', () => {
       'fastgpt-session-sandbox-1-0'
     ];
     mocks.listSessionVolumes.mockResolvedValueOnce(rawVolumes);
-    mocks.findExistingSandboxVolumeClaimNames.mockImplementation(async (claims: string[]) =>
-      claims.includes('fastgpt-session-legacy-referenced')
-        ? new Set(['fastgpt-session-legacy-referenced'])
-        : new Set()
+    mocks.findExistingVolumeClaimNames.mockImplementation(async ({ claimNames }: any) =>
+      claimNames.filter((claim: string) => claim === 'fastgpt-session-legacy-referenced')
     );
     mocks.redis.get.mockImplementation(async (key: string) =>
       key === 'orphan:fastgpt-session-sandbox-1-0' ? firstSeenExpired : null
@@ -569,7 +528,7 @@ describe('sandbox resource lifecycle', () => {
 
     await reconcileOrphanSandboxVolumes({ now });
 
-    expect(mocks.findExistingSandboxVolumeClaimNames).toHaveBeenCalledWith(rawVolumes);
+    expect(mocks.findExistingVolumeClaimNames).toHaveBeenCalledWith({ claimNames: rawVolumes });
     expect(mocks.logger.warn).toHaveBeenCalledTimes(2);
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Skipping unmanaged PVC during orphan volume reconciliation',
@@ -582,71 +541,6 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.redis.delete).toHaveBeenCalledWith('orphan:fastgpt-session-legacy-referenced');
     expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('fastgpt-session-sandbox-1-0');
     expect(mocks.deleteSessionVolume).toHaveBeenCalledTimes(1);
-  });
-
-  it('protects running v2 containers from orphan container GC via read-only v2 fallback lookup', async () => {
-    const now = new Date('2026-07-10T01:00:00.000Z');
-    const createdPastGrace = new Date(now.getTime() - 20 * 60_000);
-
-    mocks.listManagedOpenSandboxes.mockResolvedValueOnce([
-      {
-        id: 'c-v2-running',
-        sessionId: 'sb-v2-running',
-        state: 'Running',
-        createdAt: createdPastGrace,
-        metadata: { app: 'fastgpt', sessionId: 'sb-v2-running' }
-      },
-      {
-        id: 'c-v2-turned-running',
-        sessionId: 'sb-v2-race',
-        state: 'Running',
-        createdAt: createdPastGrace,
-        metadata: { app: 'fastgpt', sessionId: 'sb-v2-race' }
-      },
-      {
-        id: 'c-truly-missing',
-        sessionId: 'sb-missing',
-        state: 'Running',
-        createdAt: createdPastGrace,
-        metadata: { app: 'fastgpt', sessionId: 'sb-missing' }
-      }
-    ]);
-    // v3 中均不存在
-    mocks.findSandboxInstancesBySandboxIds.mockResolvedValueOnce([]);
-    // v2 批量预检中 sb-v2-running 处于 running（直接跳过），sb-v2-race 尚未读到或刚变为 running（交由锁内复核）
-    mocks.findLegacySandboxInstancesBySandboxIds.mockResolvedValueOnce([
-      createResource({
-        sandboxId: 'sb-v2-running',
-        instanceId: 'c-v2-running',
-        status: 'running',
-        operation: undefined
-      })
-    ]);
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValue(null);
-    mocks.findLegacySandboxInstanceBySandboxId.mockImplementation(async ({ sandboxId }) => {
-      if (sandboxId === 'sb-v2-race') {
-        return createResource({
-          sandboxId: 'sb-v2-race',
-          instanceId: 'c-v2-turned-running',
-          status: 'running',
-          operation: undefined
-        });
-      }
-      return null;
-    });
-
-    await reconcileOrphanSandboxResources(now);
-
-    expect(mocks.findLegacySandboxInstancesBySandboxIds).toHaveBeenCalledWith([
-      'sb-v2-running',
-      'sb-v2-race',
-      'sb-missing'
-    ]);
-    expect(mocks.killManagedOpenSandboxById).toHaveBeenCalledTimes(1);
-    expect(mocks.killManagedOpenSandboxById).toHaveBeenCalledWith(
-      { sessionId: 'sb-missing', remoteSandboxId: 'c-truly-missing' },
-      {}
-    );
   });
 
   it('reconciles young late containers with superseded operationId immediately while preserving current operation and running instance containers', async () => {
@@ -796,6 +690,7 @@ describe('sandbox resource lifecycle', () => {
     sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
     sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
     sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findExistingVolumeClaimNames = mocks.findExistingVolumeClaimNames;
     sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
       mocks.findSandboxInstancesBySandboxIds;
     sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
@@ -809,7 +704,7 @@ describe('sandbox resource lifecycle', () => {
       async ({ fn }: { fn: (lease: any) => Promise<void> }) =>
         fn({ signal: new AbortController().signal, assertValid: vi.fn() })
     );
-    mocks.findExistingSandboxVolumeClaimNames.mockResolvedValue(new Set());
+    mocks.findExistingVolumeClaimNames.mockResolvedValue([]);
     mocks.listSessionVolumes.mockResolvedValueOnce([
       'fastgpt-session-scoped-0',
       'fastgpt-session-unrelated-0'
@@ -824,9 +719,9 @@ describe('sandbox resource lifecycle', () => {
       }
     });
 
-    expect(mocks.findExistingSandboxVolumeClaimNames).toHaveBeenCalledWith([
-      'fastgpt-session-scoped-0'
-    ]);
+    expect(mocks.findExistingVolumeClaimNames).toHaveBeenCalledWith({
+      claimNames: ['fastgpt-session-scoped-0']
+    });
     expect(mocks.deleteSessionVolume).toHaveBeenCalledTimes(1);
     expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('fastgpt-session-scoped-0');
   });
@@ -888,7 +783,7 @@ describe('sandbox resource lifecycle', () => {
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });
     mocks.listManagedOpenSandboxes.mockResolvedValue([]);
     mocks.listSessionVolumes.mockResolvedValue(['fastgpt-session-orphan-0']);
-    mocks.findExistingSandboxVolumeClaimNames.mockResolvedValue(new Set());
+    mocks.findExistingVolumeClaimNames.mockResolvedValue([]);
 
     await reconcileOrphanSandboxResources(now);
     expect(mocks.listManagedOpenSandboxes).toHaveBeenCalledTimes(1);
@@ -901,6 +796,7 @@ describe('sandbox resource lifecycle', () => {
     sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxRecord;
     sandboxRepoOverrides.findStaleOperations = mocks.findStaleSandboxOperations;
     sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
+    sandboxRepoOverrides.findExistingVolumeClaimNames = mocks.findExistingVolumeClaimNames;
     sandboxRepoOverrides.findOrphanReconcileSnapshotsBySandboxIds =
       mocks.findSandboxInstancesBySandboxIds;
     sandboxRepoOverrides.findManyBySource = mocks.findSandboxResourcesBySource;
@@ -911,9 +807,7 @@ describe('sandbox resource lifecycle', () => {
     mocks.getOpenSandboxClientConfig.mockReturnValue({});
     mocks.getVolumeManagerEnvConfig.mockReturnValue({ volumeNamePrefix: 'fastgpt-session' });
     mocks.listSessionVolumes.mockResolvedValue(['fastgpt-session-active-0']);
-    mocks.findExistingSandboxVolumeClaimNames.mockResolvedValue(
-      new Set(['fastgpt-session-active-0'])
-    );
+    mocks.findExistingVolumeClaimNames.mockResolvedValue(['fastgpt-session-active-0']);
 
     await reconcileOrphanSandboxVolumes({ now });
     expect(mocks.listManagedOpenSandboxes).not.toHaveBeenCalled();
@@ -927,8 +821,8 @@ describe('sandbox resource lifecycle', () => {
     const newClaim = 'fastgpt-session-sb-gen-11223344';
 
     mocks.listSessionVolumes.mockResolvedValueOnce([oldClaim, newClaim]);
-    mocks.findExistingSandboxVolumeClaimNames.mockImplementation(async (claims: string[]) =>
-      claims.includes(newClaim) ? new Set([newClaim]) : new Set()
+    mocks.findExistingVolumeClaimNames.mockImplementation(async ({ claimNames }: any) =>
+      claimNames.includes(newClaim) ? [newClaim] : []
     );
     mocks.findSandboxInstancesBySandboxIds.mockResolvedValueOnce([
       createResource({

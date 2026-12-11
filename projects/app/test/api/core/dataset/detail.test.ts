@@ -8,9 +8,7 @@ import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/dataset/detail';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertDatasetDataDoc, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
@@ -174,46 +172,5 @@ describe('GET /api/core/dataset/detail', () => {
     }
     await updateOneDatasetDataDoc({ _id: data._id }, { $unset: { indexStatus: '' } });
     expect(await read()).toBe(false);
-  });
-
-  it('reports syncAll=true when an unmigrated API dataset still has a legacy SYSTEM_ROOT sentinel', async () => {
-    const owner = await getUser(`dataset-detail-legacy-root-${getNanoid(6)}`);
-    const dataset = await injectRepo(DatasetRepoToken).create({
-      data: {
-        teamId: String(owner.teamId),
-        tmbId: String(owner.tmbId),
-        name: 'Legacy API dataset',
-        type: DatasetTypeEnum.apiDataset,
-        syncAll: false,
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-        }
-      }
-    });
-    await injectRepo(DatasetCollectionRepoToken).createMany({
-      items: [
-        {
-          teamId: String(owner.teamId),
-          tmbId: String(owner.tmbId),
-          datasetId: dataset._id,
-          name: 'ROOT_FOLDER',
-          nameSortKey: buildDatasetCollectionNameSortKey('ROOT_FOLDER'),
-          type: DatasetCollectionTypeEnum.folder,
-          apiFileId: 'SYSTEM_ROOT'
-        }
-      ]
-    });
-
-    const result = await Call<
-      Record<string, never>,
-      GetDatasetDetailQuery,
-      GetDatasetDetailResponse
-    >(handler, {
-      auth: owner,
-      query: { id: String(dataset._id) }
-    });
-
-    expect(result.code).toBe(200);
-    expect(result.data.syncAll).toBe(true);
   });
 });

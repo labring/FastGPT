@@ -1,5 +1,6 @@
+import React from 'react';
 import { Box, Text, VStack } from '@chakra-ui/react';
-import type { TeamAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/type';
+import type { TeamAccountCancellationStatusRead } from '@fastgpt/global/support/user/account/cancellation/type';
 import { useTranslation } from 'next-i18next';
 import TeamSelector from '@/pageComponents/account/TeamSelector';
 
@@ -10,11 +11,12 @@ export const MemberPendingPanel = ({
   scheduledCancelAt
 }: {
   teamName: string;
-  status: TeamAccountCancellationStatus;
+  status: TeamAccountCancellationStatusRead;
   scheduledCancelAt?: Date | string;
 }) => {
   const { t } = useTranslation();
   const isPending = status === 'pending';
+  const isFinalizing = status === 'finalizing';
   const scheduledTime =
     isPending && scheduledCancelAt ? new Date(scheduledCancelAt).toLocaleString() : undefined;
 
@@ -33,10 +35,12 @@ export const MemberPendingPanel = ({
                 'account_info:account_cancellation_team_pending_desc',
                 '团队已由团队所有者提交注销申请，目前处于 15 天注销等待期。您可联系团队所有者取消注销。'
               )
-            : t(
-                'account_info:account_cancellation_team_finalizing_desc',
-                '团队已进入注销清理阶段。您可联系团队所有者了解处理进度。'
-              )}
+            : isFinalizing
+              ? t(
+                  'account_info:account_cancellation_team_finalizing_desc',
+                  '团队已进入注销清理阶段。您可联系团队所有者了解处理进度。'
+                )
+              : t('common:UnKnow')}
         </Text>
         {scheduledTime && (
           <Text mt={2}>

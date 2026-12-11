@@ -163,7 +163,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     ).toEqual({ exists: false });
   });
 
-  it('supports listPage nameSortKey indexed sort + unmigrated fallback, tag prefilters, tag updates, and audit display fault tolerance', async () => {
+  it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const datasetId = createEntityId();
@@ -299,7 +299,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       repo.listAuditDisplaysByIds({ teamId: 'not-an-oid', ids: [col1._id] })
     ).rejects.toThrow();
 
-    // 插入中文已回填记录与未回填 nameSortKey 的存量英文记录，直接验证 listPage 回退到 lower(name) 排序
+    // 插入中文已回填记录，验证 listPage 直接按 nameSortKey 索引排序（拼音分组 0 排在 ASCII 字母 1 之前）
     await repo.createMany({
       items: [
         {
@@ -312,19 +312,19 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         }
       ]
     });
-    const unmigratedFallbackPage = await repo.listPage({
+    const indexedSortPage = await repo.listPage({
       filter: baseFilter,
       sortBy: 'name',
       sortOrder: 'asc',
       offset: 0,
       limit: 10
     });
-    // 回落到 lower(name) 排序时 ASCII 字符排在中文之前；dirtyColId 非法行在读边界被安全跳过
-    expect(unmigratedFallbackPage.map((row) => row.name)).toEqual([
+    // 按 nameSortKey 升序排列；dirtyColId 缺 nameSortKey 且含非法字段，在读边界被安全跳过
+    expect(indexedSortPage.map((row) => row.name)).toEqual([
+      '安全文档',
       'Alpha',
       'Beta',
-      'Folder Z',
-      '安全文档'
+      'Folder Z'
     ]);
     expect(col3._id).toBeDefined();
   });

@@ -42,7 +42,6 @@ import {
   DatasetCollectionIdParentReadSchema,
   DatasetCollectionIdReadSchema,
   DatasetCollectionIdTypeReadSchema,
-  DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionListItemReadSchema,
   DatasetCollectionMoveSourceStateReadSchema,
   DatasetCollectionNameReadSchema,
@@ -80,7 +79,6 @@ import {
   type DatasetCollectionIdDatasetDTO,
   type DatasetCollectionIdParentDTO,
   type DatasetCollectionIdTypeDTO,
-  type DatasetCollectionLegacySentinelDTO,
   type DatasetCollectionListFilter,
   type DatasetCollectionListItemDTO,
   type DatasetCollectionListSortBy,
@@ -119,7 +117,6 @@ import {
 } from '../repo.type';
 import { datasetCollectionMongoCollection, type DatasetCollectionMongoDoc } from './schema';
 
-const MAX_INDEXED_PARENT_PROBE_SIZE = 50;
 const DEFAULT_ARCHIVE_BATCH_SIZE = 500;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_LIST_LIMIT = 10_000;
@@ -159,7 +156,6 @@ const PERMISSION_SOURCE_PROJECTION = {
   type: 1,
   inheritPermission: 1
 } as const;
-const LEGACY_SENTINEL_PROJECTION = { _id: 1, teamId: 1, inheritPermission: 1 } as const;
 const BASIC_META_PROJECTION = { _id: 1, parentId: 1, name: 1, metadata: 1 } as const;
 const DELETE_DETAIL_PROJECTION = {
   _id: 1,
@@ -436,7 +432,7 @@ export class MongoDatasetCollectionRepository
 
   private buildListFilterMatch(
     filter: DatasetCollectionListFilter
-  ): { match: FilterQuery<DatasetCollectionMongoDoc>; isIndexedParentProbe: boolean } | null {
+  ): FilterQuery<DatasetCollectionMongoDoc> | null {
     const teamOid = this.tryOid(filter.teamId);
     const datasetOid = this.tryOid(filter.datasetId);
     if (teamOid === null || datasetOid === null) {
@@ -452,43 +448,26 @@ export class MongoDatasetCollectionRepository
       match.type = DatasetCollectionTypeEnum.folder;
     }
 
-    let isIndexedParentProbe = false;
     if (filter.parentScope !== undefined) {
       if (filter.parentScope.kind === 'root') {
-        const legacyOids =
-          filter.parentScope.legacySystemRootIds !== undefined
-            ? this.validUniqueOids(filter.parentScope.legacySystemRootIds)
-            : [];
-        if (legacyOids.length > 0) {
-          match.parentId = { $in: [null, ...legacyOids] };
-          isIndexedParentProbe = legacyOids.length + 1 <= MAX_INDEXED_PARENT_PROBE_SIZE;
-        } else {
-          match.parentId = null;
-          isIndexedParentProbe = true;
-        }
+        match.parentId = null;
       } else if (filter.parentScope.kind === 'parent') {
         const parentOid = this.tryOid(filter.parentScope.parentId);
         if (parentOid === null) {
           return null;
         }
         match.parentId = parentOid;
-        isIndexedParentProbe = true;
       } else {
         const parentOids = this.validUniqueOids(filter.parentScope.parentIds);
         if (parentOids.length === 0) {
           return null;
         }
         match.parentId = { $in: parentOids };
-        isIndexedParentProbe = parentOids.length <= MAX_INDEXED_PARENT_PROBE_SIZE;
       }
     }
 
     if (filter.nameContains !== undefined && filter.nameContains.length > 0) {
       match.name = new RegExp(replaceRegChars(filter.nameContains), 'i');
-    }
-
-    if (filter.excludeApiFileId !== undefined) {
-      match.apiFileId = { $ne: filter.excludeApiFileId };
     }
 
     if (filter.tagFilters !== undefined && filter.tagFilters.length > 0) {
@@ -515,24 +494,7 @@ export class MongoDatasetCollectionRepository
       match._id = { $in: allowedOids };
     }
 
-    return { match, isIndexedParentProbe };
-  }
-
-  private buildUnmigratedNameSortKeyProbeFilter(built: {
-    match: FilterQuery<DatasetCollectionMongoDoc>;
-    isIndexedParentProbe: boolean;
-  }): FilterQuery<DatasetCollectionMongoDoc> {
-    return built.isIndexedParentProbe
-      ? {
-          teamId: built.match.teamId,
-          datasetId: built.match.datasetId,
-          parentId: built.match.parentId,
-          nameSortKey: null
-        }
-      : {
-          ...built.match,
-          nameSortKey: null
-        };
+    return match;
   }
 
   private buildPausedScopeFilter({
@@ -988,7 +950,6 @@ export class MongoDatasetCollectionRepository
     teamId,
     datasetId,
     id,
-    excludeApiFileId,
     folderOnly = false,
     tx,
     useReadReplica
@@ -996,7 +957,6 @@ export class MongoDatasetCollectionRepository
     teamId: string;
     datasetId: string;
     id: string;
-    excludeApiFileId?: string;
     folderOnly?: boolean;
   } & DbReadOptions): Promise<DatasetCollectionPathNodeDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
@@ -1013,7 +973,6 @@ export class MongoDatasetCollectionRepository
           _id: idOid,
           teamId: teamOid,
           datasetId: datasetOid,
-          ...(excludeApiFileId !== undefined ? { apiFileId: { $ne: excludeApiFileId } } : {}),
           ...(folderOnly ? { type: DatasetCollectionTypeEnum.folder } : {})
         },
         PATH_NODE_PROJECTION,
@@ -2042,7 +2001,7 @@ export class MongoDatasetCollectionRepository
     });
   }
 
-  /* ============ 4. API 知识库同步与历史 SYSTEM_ROOT 清理 ============ */
+  /* ============ 4. API 知识库同步 ============ */
 
   async listByDataset({
     teamId,
@@ -2464,30 +2423,6 @@ export class MongoDatasetCollectionRepository
     return { matchedCount };
   }
 
-  async listIdsByApiFileId({
-    teamId,
-    datasetId,
-    apiFileId,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    apiFileId: string;
-  } & DbReadOptions): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null || !apiFileId) {
-      return [];
-    }
-
-    const rows = await this.model
-      .find({ teamId: teamOid, datasetId: datasetOid, apiFileId }, ID_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(rows, DatasetCollectionIdReadSchema).map((row) => row._id);
-  }
-
   async reEnableSyncFolders({
     teamId,
     datasetId,
@@ -2541,97 +2476,6 @@ export class MongoDatasetCollectionRepository
         syncChildren: false
       },
       { $set: { syncChildren: true } },
-      txOpts
-    );
-  }
-
-  async findLegacySystemRootSentinels({
-    datasetId,
-    apiFileId,
-    tx,
-    useReadReplica
-  }: { datasetId: string; apiFileId: string } & DbReadOptions): Promise<
-    DatasetCollectionLegacySentinelDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) {
-      return [];
-    }
-
-    const rows = await this.model
-      .find({ datasetId: datasetOid, apiFileId }, LEGACY_SENTINEL_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(rows, DatasetCollectionLegacySentinelReadSchema);
-  }
-
-  async reparentLegacySystemRootChildren({
-    datasetId,
-    sentinelIds,
-    independentSentinelIds,
-    preserveIndependentSnapshot,
-    tx
-  }: {
-    datasetId: string;
-    sentinelIds: readonly string[];
-    independentSentinelIds: readonly string[];
-    preserveIndependentSnapshot: boolean;
-  } & DbWriteOptions): Promise<number> {
-    const writeOpts = this.txOpts(tx);
-    const datasetObjectId = this.tryOid(datasetId);
-    const sentinelObjectIds = this.validUniqueOids(sentinelIds);
-    if (datasetObjectId === null || sentinelObjectIds.length === 0) {
-      return 0;
-    }
-
-    let reparented = 0;
-
-    if (preserveIndependentSnapshot && independentSentinelIds.length > 0) {
-      const independentObjectIds = this.validUniqueOids(independentSentinelIds);
-      if (independentObjectIds.length > 0) {
-        const res = await this.model.updateMany(
-          {
-            datasetId: datasetObjectId,
-            parentId: { $in: independentObjectIds },
-            inheritPermission: { $ne: false }
-          },
-          { $set: { parentId: null, inheritPermission: false } },
-          writeOpts
-        );
-        reparented += res.modifiedCount;
-      }
-    }
-
-    const restRes = await this.model.updateMany(
-      {
-        datasetId: datasetObjectId,
-        parentId: { $in: sentinelObjectIds }
-      },
-      { $set: { parentId: null } },
-      writeOpts
-    );
-    reparented += restRes.modifiedCount;
-
-    return reparented;
-  }
-
-  async unsetLegacySystemRootParentRef({
-    datasetId,
-    apiFileParentId,
-    tx
-  }: { datasetId: string; apiFileParentId: string } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const datasetOid = this.tryOid(datasetId);
-    if (datasetOid === null) {
-      return;
-    }
-
-    await this.model.updateMany(
-      {
-        datasetId: datasetOid,
-        apiFileParentId
-      },
-      { $unset: { apiFileParentId: '' } },
       txOpts
     );
   }
@@ -3045,12 +2889,12 @@ export class MongoDatasetCollectionRepository
     DatasetCollectionPermissionItemDTO[]
   > {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const built = this.buildListFilterMatch(filter);
-    if (built === null) {
+    const match = this.buildListFilterMatch(filter);
+    if (match === null) {
       return [];
     }
 
-    const rows = await this.model.find(built.match, PERMISSION_ITEM_PROJECTION, readOpts).lean();
+    const rows = await this.model.find(match, PERMISSION_ITEM_PROJECTION, readOpts).lean();
     return this.parseList(rows, DatasetCollectionPermissionItemReadSchema);
   }
 
@@ -3070,8 +2914,8 @@ export class MongoDatasetCollectionRepository
     limit: number;
   } & DbReadOptions): Promise<DatasetCollectionListItemDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const built = this.buildListFilterMatch(filter);
-    if (built === null) {
+    const match = this.buildListFilterMatch(filter);
+    if (match === null) {
       return [];
     }
 
@@ -3083,27 +2927,8 @@ export class MongoDatasetCollectionRepository
     const sortDirection = sortOrder === 'desc' ? -1 : 1;
 
     if (sortBy === 'name') {
-      const probeFilter = this.buildUnmigratedNameSortKeyProbeFilter(built);
-      const hasUnmigrated =
-        (await this.model.findOne(probeFilter, ID_PROJECTION, readOpts).lean()) !== null;
-      if (hasUnmigrated) {
-        const rows = await this.model.aggregate(
-          [
-            { $match: built.match },
-            { $addFields: { nameSortKey: { $toLower: '$name' } } },
-            // 名称忽略大小写后可能相同，用唯一 ID 固定同值顺序，避免跨页重复或漏项。
-            { $sort: { nameSortKey: sortDirection, _id: sortDirection } },
-            { $skip: safeOffset },
-            { $limit: safeLimit },
-            { $project: LIST_ITEM_PROJECTION }
-          ],
-          readOpts
-        );
-        return this.parseList(rows, DatasetCollectionListItemReadSchema);
-      }
-
       const rows = await this.model
-        .find(built.match, LIST_ITEM_PROJECTION, {
+        .find(match, LIST_ITEM_PROJECTION, {
           ...readOpts,
           sort: { nameSortKey: sortDirection, _id: sortDirection },
           skip: safeOffset,
@@ -3116,7 +2941,7 @@ export class MongoDatasetCollectionRepository
     // 不加 _id 兜底键：默认 updateTime 排序依赖 (teamId,datasetId,parentId,updateTime) 索引，
     // 追加非索引字段会让 Mongo 退化为阻塞排序，分页越深代价越高。
     const rows = await this.model
-      .find(built.match, LIST_ITEM_PROJECTION, {
+      .find(match, LIST_ITEM_PROJECTION, {
         ...readOpts,
         sort: { [sortBy]: sortDirection },
         skip: safeOffset,
@@ -3132,12 +2957,12 @@ export class MongoDatasetCollectionRepository
     useReadReplica = false
   }: { filter: DatasetCollectionListFilter } & DbReadOptions): Promise<number> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const built = this.buildListFilterMatch(filter);
-    if (built === null) {
+    const match = this.buildListFilterMatch(filter);
+    if (match === null) {
       return 0;
     }
 
-    return this.model.countDocuments(built.match, readOpts);
+    return this.model.countDocuments(match, readOpts);
   }
 
   async findArchiveItemsByIds({

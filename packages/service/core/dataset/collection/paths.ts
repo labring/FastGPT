@@ -1,7 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { ParentTreePathItemType } from '@fastgpt/global/common/parentFolder/type';
-import { LEGACY_SYSTEM_ROOT_API_FILE_ID } from '../apiDataset/utils';
 import { type ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { getFolderParentPathItems } from '../../../common/parentFolder/ancestorIds';
@@ -30,8 +29,7 @@ export async function getDatasetCollectionPaths({
         id: String(id),
         teamId: String(teamId),
         datasetId: String(datasetId),
-        // 当前资源可为文件，其余祖先只能是文件夹；同时跳过升级过渡期残留的 SYSTEM_ROOT 虚拟根哨兵。
-        excludeApiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        // 当前资源可为文件，其余祖先只能是文件夹。
         folderOnly: id !== parentId,
         tx
       })

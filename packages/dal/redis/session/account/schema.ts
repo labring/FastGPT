@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { SessionDeviceInfoSchema } from '@fastgpt/global/support/user/session/type';
 import { OAuthSessionMetadataSchema } from '@fastgpt/global/support/user/oauth/type';
 import { NonNegativeSafeIntegerSchema } from '../../runtime/schema';
@@ -33,16 +34,12 @@ export const SessionTokenDataSchema = SessionDataSchema.extend({
 export type SessionTokenData = z.infer<typeof SessionTokenDataSchema>;
 
 export const RotationResultSchema = z.object({
-  status: z.enum([
-    'rotated',
-    'replayed',
-    'fresh',
-    'invalid',
-    'revoked',
-    'expired',
-    'reuse',
-    'conflict'
-  ]),
+  status: strictEnum(
+    ['rotated', 'replayed', 'fresh', 'invalid', 'revoked', 'expired', 'reuse', 'conflict'],
+    {
+      reason: 'Redis 会话轮换 Lua 返回状态为内部安全状态机契约，非法值必须 fail-closed 拒绝'
+    }
+  ),
   data: SessionTokenDataSchema.optional(),
   envelope: z.string().optional()
 });

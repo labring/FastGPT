@@ -1,6 +1,7 @@
 import { vi, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import { AuthConfigSchema } from '@fastgpt/global/common/system/config/schemas/auth';
+import { SystemEnvSchema } from '@fastgpt/global/common/system/types';
 import {
   clampLlmTraceRetentionHours,
   PerformanceConfigSchema
@@ -13,6 +14,7 @@ import {
 } from '@fastgpt/global/common/system/config/schemas/providers';
 import {
   getDomainDefaultConfig,
+  parseAdminDomainOverrides,
   parseDomainOverrides,
   resolveDomainEffectiveConfig,
   resolveSystemInstanceConfig,
@@ -182,7 +184,7 @@ describe('Domain default config and overrides validation', () => {
     expect(() => parseDomainOverrides({ domain: 'performance', overrides })).toThrow();
   });
 
-  it('ignores the retired retrieval log limit while preserving dataset concurrency', () => {
+  it('ignores the retired retrieval log limit while preserving deprecated dataset concurrency fields', () => {
     const overrides = { dataset: { retrievalResultsLimit: 20, vectorMaxProcess: 3 } };
     expect(PerformanceConfigSchema.parse(overrides).dataset).toEqual({
       ...getDomainDefaultConfig('performance').dataset,
@@ -194,6 +196,15 @@ describe('Domain default config and overrides validation', () => {
       dataset: { vectorMaxProcess: 3 }
     });
     expect(() => parseDomainOverrides({ domain: 'performance', overrides })).toThrow();
+    const datasetShape = PerformanceConfigSchema.shape.dataset.unwrap().shape;
+    for (const legacyField of [
+      'parseMaxProcess',
+      'vectorMaxProcess',
+      'qaMaxProcess',
+      'vlmMaxProcess'
+    ] as const) {
+      expect(datasetShape[legacyField].meta()?.deprecated).toBe(true);
+    }
   });
 
   it('resolves document and per-document chunk concurrency independently', () => {
@@ -717,27 +728,42 @@ describe('systemInstanceConfigRegistry', () => {
       return paths;
     };
 
-    // 旧团队模式与旧注册短信模板仅兼容历史解析与版本回滚；套餐使用专用输入，均不属于通用配置字段注册表。
+    // 旧团队模式、旧注册短信模板与旧训练队列并发仅保留 Schema 标记 deprecated: true 兼容历史读取；套餐使用专用输入，均不属于通用配置字段注册表。
     expect(AuthConfigSchema.shape.teamMode.meta()?.deprecated).toBe(true);
     expect(
       AuthConfigSchema.shape.loginProviders.unwrap().shape.sms.unwrap().shape.register.meta()
         ?.deprecated
     ).toBe(true);
+    for (const legacyEnvKey of [
+      'datasetParseMaxProcess',
+      'vectorMaxProcess',
+      'qaMaxProcess',
+      'vlmMaxProcess'
+    ] as const) {
+      expect(SystemEnvSchema.shape[legacyEnvKey].meta()?.deprecated).toBe(true);
+    }
     const editableConfig = Object.fromEntries(
       Object.entries(config).filter(([key]) =>
         systemInstanceConfigRegistry.some((item) => item.section === key)
       )
     );
-    const leafPaths = getLeafPaths(editableConfig).filter(
-      (path) =>
-        path !== 'auth.teamMode' &&
-        path !== 'auth.loginProviders.sms.register.zh' &&
-        path !== 'commercial.subPlans'
-    );
+    const retiredPaths = new Set([
+      'auth.teamMode',
+      'auth.loginProviders.sms.register.zh',
+      'performance.dataset.parseMaxProcess',
+      'performance.dataset.vectorMaxProcess',
+      'performance.dataset.qaMaxProcess',
+      'performance.dataset.vlmMaxProcess',
+      'commercial.subPlans'
+    ]);
+    const leafPaths = getLeafPaths(editableConfig).filter((path) => !retiredPaths.has(path));
     const registryKeys = new Set(systemInstanceConfigRegistry.map((item) => item.key));
 
-    expect(registryKeys.has('auth.teamMode')).toBe(false);
-    expect(registryKeys.has('auth.loginProviders.sms.register.zh')).toBe(false);
+    for (const retiredKey of retiredPaths) {
+      if (retiredKey !== 'commercial.subPlans') {
+        expect(registryKeys.has(retiredKey)).toBe(false);
+      }
+    }
     for (const leafPath of leafPaths) {
       expect(registryKeys.has(leafPath), `Missing registry entry for ${leafPath}`).toBe(true);
     }
@@ -745,6 +771,38 @@ describe('systemInstanceConfigRegistry', () => {
     expect(() =>
       parseDomainOverrides({ domain: 'feature', overrides: { datasetSynonymEnabled: true } })
     ).toThrow();
+    expect(() =>
+      parseAdminDomainOverrides({ domain: 'auth', overrides: { teamMode: 'multi' } })
+    ).toThrow(ZodError);
+    expect(() =>
+      parseAdminDomainOverrides({
+        domain: 'auth',
+        overrides: { loginProviders: { sms: { register: { zh: 'SMS_REG' } } } }
+      })
+    ).toThrow(ZodError);
+    for (const legacyField of [
+      'parseMaxProcess',
+      'vectorMaxProcess',
+      'qaMaxProcess',
+      'vlmMaxProcess'
+    ] as const) {
+      expect(() =>
+        parseAdminDomainOverrides({
+          domain: 'performance',
+          overrides: { dataset: { [legacyField]: 3 } }
+        })
+      ).toThrow(ZodError);
+    }
+    // 非 Admin 合并/存储路径仍保留解析既有弃用字段的能力
+    expect(
+      parseDomainOverrides({
+        domain: 'auth',
+        overrides: { teamMode: 'multi', loginProviders: { sms: { register: { zh: 'SMS_REG' } } } }
+      })
+    ).toEqual({
+      teamMode: 'multi',
+      loginProviders: { sms: { register: { zh: 'SMS_REG' } } }
+    });
   });
 
   it('filters commercial fields by edition and SaaS boundary', () => {

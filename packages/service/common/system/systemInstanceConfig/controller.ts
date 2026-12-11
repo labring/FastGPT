@@ -9,6 +9,7 @@ import {
   type SystemInstanceConfigDomainKey,
   type SystemInstanceConfigDomainMap,
   getDomainDefaultConfig,
+  parseAdminDomainOverrides,
   parseDomainOverrides,
   resolveDomainEffectiveConfig,
   resolveSystemInstanceConfig,
@@ -577,7 +578,7 @@ export const batchUpdateDomainConfigs = async (
           );
         }
       }
-      parseDomainOverrides({ domain, overrides: submittedOverrides });
+      parseAdminDomainOverrides({ domain, overrides: submittedOverrides });
     } catch (error) {
       if (error instanceof ZodError) {
         throw configInputError(error);

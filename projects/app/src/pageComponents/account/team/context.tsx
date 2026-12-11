@@ -11,7 +11,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRouter } from 'next/router';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
 
 const EditInfoModal = dynamic(() => import('./EditInfoModal'));
 
@@ -77,11 +77,7 @@ export const TeamModalContextProvider = ({ children }: { children: ReactNode }) 
       }
       resetChatCache();
       const isAccountCancellationPending =
-        !isRoot &&
-        accountCancellationActiveStatuses.includes(
-          targetTeam?.accountCancellation
-            ?.status as (typeof accountCancellationActiveStatuses)[number]
-        );
+        !isRoot && isActiveAccountCancellationStatus(targetTeam?.accountCancellation?.status);
       if (isAccountCancellationPending) {
         await router.replace('/account/cancel');
       } else if (router.pathname === '/account/cancel') {
