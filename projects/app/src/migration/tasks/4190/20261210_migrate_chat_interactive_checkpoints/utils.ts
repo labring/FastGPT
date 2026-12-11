@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
-import { ChatSourceTypeSchema } from '@fastgpt/dal/db/repos/chat/repo.type';
+import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';

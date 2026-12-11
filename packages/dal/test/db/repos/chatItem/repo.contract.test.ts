@@ -279,6 +279,24 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
       content: 'legacy-q'
     });
 
+    // 已投影但非法的必填外壳字段（obj/value）必须校验失败，由 parseList Warn & Skip 隔离单条脏行
+    expect(
+      ChatItemProjectedReadSchema.safeParse({
+        _id: new Types.ObjectId(id),
+        dataId: 'data-bad-role',
+        obj: 'UnknownFutureRole',
+        value: [{ text: { content: 'hi' } }]
+      }).success
+    ).toBe(false);
+    expect(
+      ChatItemProjectedReadSchema.safeParse({
+        _id: new Types.ObjectId(id),
+        dataId: 'data-bad-value',
+        obj: ChatRoleEnum.AI,
+        value: 'corrupted-non-array'
+      }).success
+    ).toBe(false);
+
     // 3. 历史内联 responseData 三态区分（缺失键 vs [] vs null）
     const inlineAbsent = ChatItemInlineResponseReadSchema.parse({
       _id: new Types.ObjectId(id),
@@ -1459,6 +1477,119 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(objOnly).toHaveLength(4);
         expect(Object.hasOwn(objOnly[0], 'value')).toBe(false);
+
+        // 注入一条未知 obj 的脏行后，listByChat 必须 Warn & Skip 仅隔离该脏行；
+        // 在带 limit（如 pageSize + 1 探针）的分页读取中，必须沿原始尾文档 _id 补齐剩余有效记录。
+        const badRowId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: ChatItemCollectionName,
+          row: {
+            _id: badRowId,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(appId),
+            chatId: chatScope.chatId,
+            dataId: 'bad-role-row',
+            obj: 'FutureUnknownRole',
+            value: [{ text: { content: 'bad' } }]
+          }
+        });
+        const filteredRows = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj', 'value'],
+          sortDirection: 'asc'
+        });
+        expect(filteredRows).toHaveLength(4);
+        expect(filteredRows.every((row) => row.obj !== undefined && Array.isArray(row.value))).toBe(
+          true
+        );
+
+        // 构造脏行紧贴在 limit + 1 探针位（desc 下为第 3 条、asc 下为第 3 条）的边界样本，验证双向分页均补齐 3 条有效记录。
+        const descProbeWithBadInPage = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj'],
+          sortDirection: 'desc',
+          limit: 3
+        });
+        expect(descProbeWithBadInPage.map((row) => row._id)).toEqual([a2._id, h2._id, a1._id]);
+
+        const tailValid = await repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: chatScope.chatId,
+              dataId: 'r3',
+              obj: ChatRoleEnum.Human,
+              value: [{ text: { content: 'q3' } }]
+            }
+          ]
+        });
+        const tailHuman = tailValid[0];
+        // asc 顺序为 [h1, a1, h2, a2, badRow, tailHuman]；从 a1 之后取 limit=3，badRow 恰好落入探针位 [h2, a2, badRow] -> 补齐 tailHuman
+        const ascProbeWithBadOnSlot = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj'],
+          sortDirection: 'asc',
+          idRange: { gt: a1._id },
+          limit: 3
+        });
+        expect(ascProbeWithBadOnSlot.map((row) => row._id)).toEqual([
+          h2._id,
+          a2._id,
+          tailHuman._id
+        ]);
+        // desc 顺序从 tailHuman 之前取 limit=3，badRow 落入页首 [badRow, a2, h2] -> 补齐 a1
+        const descProbeWithBadAtHead = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj'],
+          sortDirection: 'desc',
+          idRange: { lt: tailHuman._id },
+          limit: 3
+        });
+        expect(descProbeWithBadAtHead.map((row) => row._id)).toEqual([a2._id, h2._id, a1._id]);
+
+        // 统一可读过滤：countByChat、offset 分页与 existsInIdDirection 基于同一可读消息集合，连续两页无重复、不漏项
+        expect(await repo.countByChat({ ...chatScope })).toBe(5);
+        const offsetPage1 = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj', 'value'],
+          sortDirection: 'desc',
+          offset: 0,
+          limit: 2
+        });
+        const offsetPage2 = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj', 'value'],
+          sortDirection: 'desc',
+          offset: 2,
+          limit: 2
+        });
+        const offsetPage3 = await repo.listByChat({
+          ...chatScope,
+          fields: ['dataId', 'obj', 'value'],
+          sortDirection: 'desc',
+          offset: 4,
+          limit: 2
+        });
+        expect([
+          ...offsetPage1.map((row) => row._id),
+          ...offsetPage2.map((row) => row._id),
+          ...offsetPage3.map((row) => row._id)
+        ]).toEqual([tailHuman._id, a2._id, h2._id, a1._id, h1._id]);
+        expect(
+          await repo.existsInIdDirection({
+            ...chatScope,
+            direction: 'after',
+            anchorId: a2._id
+          })
+        ).toBe(true);
+
+        await getDbRuntime()
+          .bindMongoModel<ChatItemMongoDoc, Model<ChatItemMongoDoc>>(chatItemMongoCollection)
+          .deleteMany({ _id: { $in: [badRowId, new Types.ObjectId(tailHuman._id)] } });
 
         // 配对锚点与方向存在性
         expect(

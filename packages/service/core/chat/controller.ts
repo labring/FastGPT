@@ -268,35 +268,30 @@ export async function getChatItems({
   const findAnchor = async ({
     dataId,
     role,
-    fields,
     allowUnpaired = false
   }: {
     dataId: string;
     role: ChatRoleEnum;
-    fields?: readonly ChatItemSelectableField[];
     allowUnpaired?: boolean;
   }): Promise<ChatItemProjectedDTO | null> => {
     if (!completeRound) {
       return chatItemRepo.findByDataId({
         ...chatScope,
         includeDeleted,
-        dataId,
-        fields
+        dataId
       });
     }
     const item = await chatItemRepo.findByDataId({
       ...chatScope,
       includeDeleted,
       dataId,
-      obj: role,
-      fields
+      obj: role
     });
     if (item || !allowUnpaired) return item;
     return chatItemRepo.findByDataId({
       ...chatScope,
       includeDeleted,
-      dataId,
-      fields
+      dataId
     });
   };
 
@@ -442,30 +437,41 @@ export async function getChatItems({
       const surroundingLimit = completeRound ? Math.max(0, limit - 1) : limit;
       const halfLimit = Math.floor(surroundingLimit / 2);
       const ceilLimit = Math.ceil(surroundingLimit / 2);
+      const prevFetchLimit = halfLimit + 1;
+      const nextFetchLimit = ceilLimit + 1;
 
-      const targetItem = await findAnchor({
+      // 仅按最小身份投影（_id）定位锚点，避免锚点自身 value/obj 损坏时阻断周边合法消息查询；
+      // 锚点载荷与前后页统一经 listByChat 读取，沿用逐条隔离策略。
+      const targetAnchor = await findAnchor({
         dataId: initialId,
-        role: ChatRoleEnum.AI,
-        fields: selectableFields
+        role: ChatRoleEnum.AI
       });
-      if (!targetItem) return Promise.reject(new UserError('Target item not found'));
+      if (!targetAnchor) return Promise.reject(new UserError('Target item not found'));
 
-      const [prevItems, nextItems, count] = await Promise.all([
+      const [prevItems, targetItems, nextItems, count] = await Promise.all([
         chatItemRepo.listByChat({
           ...chatScope,
           includeDeleted,
           fields: selectableFields,
           sortDirection: 'desc',
-          idRange: { lt: targetItem._id },
-          limit: halfLimit + 1
+          idRange: { lt: targetAnchor._id },
+          limit: prevFetchLimit
         }),
         chatItemRepo.listByChat({
           ...chatScope,
           includeDeleted,
           fields: selectableFields,
           sortDirection: 'asc',
-          idRange: { gt: targetItem._id },
-          limit: ceilLimit + 1
+          idRange: { gte: targetAnchor._id, lte: targetAnchor._id },
+          limit: 1
+        }),
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'asc',
+          idRange: { gt: targetAnchor._id },
+          limit: nextFetchLimit
         }),
         chatItemRepo.countByChat({
           ...chatScope,
@@ -473,15 +479,64 @@ export async function getChatItems({
         })
       ]);
 
+      if (targetItems.length > 0) {
+        return {
+          histories: [
+            ...prevItems.slice(0, halfLimit).reverse(),
+            ...targetItems,
+            ...nextItems.slice(0, ceilLimit)
+          ],
+          total: count,
+          hasMorePrev: prevItems.length > halfLimit,
+          hasMoreNext: nextItems.length > ceilLimit
+        };
+      }
+
+      // 锚点本身损坏被隔离时，不再扣减锚点名额，将整页额度按双侧可用消息均衡并向剩余有消息的一侧溢出，
+      // 确保 pageSize=1/2 且坏锚点位于首尾时仍返回合法消息与可用翻页游标。
+      const pageBudget = Math.max(0, limit);
+      const expandedFetchLimit = pageBudget + 1;
+      const [prevCandidates, nextCandidates] = await Promise.all([
+        prevItems.length === prevFetchLimit && prevFetchLimit < expandedFetchLimit
+          ? chatItemRepo.listByChat({
+              ...chatScope,
+              includeDeleted,
+              fields: selectableFields,
+              sortDirection: 'desc',
+              idRange: { lt: targetAnchor._id },
+              limit: expandedFetchLimit
+            })
+          : prevItems,
+        nextItems.length === nextFetchLimit && nextFetchLimit < expandedFetchLimit
+          ? chatItemRepo.listByChat({
+              ...chatScope,
+              includeDeleted,
+              fields: selectableFields,
+              sortDirection: 'asc',
+              idRange: { gt: targetAnchor._id },
+              limit: expandedFetchLimit
+            })
+          : nextItems
+      ]);
+
+      const basePrev = Math.floor(pageBudget / 2);
+      const baseNext = pageBudget - basePrev;
+      const takePrevBase = Math.min(prevCandidates.length, basePrev);
+      const takeNextBase = Math.min(nextCandidates.length, baseNext);
+      const spare = pageBudget - takePrevBase - takeNextBase;
+      const extraPrev = Math.min(prevCandidates.length - takePrevBase, spare);
+      const extraNext = Math.min(nextCandidates.length - takeNextBase, spare - extraPrev);
+      const takePrev = takePrevBase + extraPrev;
+      const takeNext = takeNextBase + extraNext;
+
       return {
         histories: [
-          ...prevItems.slice(0, halfLimit).reverse(),
-          targetItem,
-          ...nextItems.slice(0, ceilLimit)
-        ].filter(Boolean),
+          ...prevCandidates.slice(0, takePrev).reverse(),
+          ...nextCandidates.slice(0, takeNext)
+        ],
         total: count,
-        hasMorePrev: prevItems.length > halfLimit,
-        hasMoreNext: nextItems.length > ceilLimit
+        hasMorePrev: prevCandidates.length > takePrev,
+        hasMoreNext: nextCandidates.length > takeNext
       };
     }
   })();

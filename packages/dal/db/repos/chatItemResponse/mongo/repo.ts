@@ -3,6 +3,7 @@ import type z from 'zod';
 import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { isPureMongoDuplicateKeyBulkError } from '../../../mongo/errors';
@@ -17,7 +18,6 @@ import {
   ChatItemResponsePreviewItemReadSchema,
   ChatItemResponseReadModeSchema,
   ChatItemResponseReadSchema,
-  ChatItemResponseSourceTypeSchema,
   CreateChatItemResponseWriteSchema,
   type ChatItemResponseItemDTO,
   type ChatItemResponsePreviewItemDTO,
@@ -116,7 +116,7 @@ export class MongoChatItemResponseRepository
     sourceType,
     sourceId
   }: ChatItemResponseSourceScope): FilterQuery<ChatItemResponseMongoDoc> | null {
-    const validSourceType = ChatItemResponseSourceTypeSchema.parse(sourceType);
+    const validSourceType = ChatSourceTypeSchema.parse(sourceType);
     const sourceOid = this.tryOid(sourceId);
     if (sourceOid === null) {
       return null;

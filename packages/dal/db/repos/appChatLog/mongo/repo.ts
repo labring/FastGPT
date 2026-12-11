@@ -2,8 +2,8 @@ import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
+import { AppLogTimespanWriteSchema } from '@fastgpt/global/core/app/logs/type';
 import {
   buildChatPublishSourceExpr,
   buildChatPublishSourceFilter
@@ -56,17 +56,13 @@ const AggregateUsersArgsSchema = z.object({
   dateEnd: PersistedDateSchema
 });
 
-const AppChatLogTimespanWriteSchema = strictEnum(AppLogTimespanEnum, {
-  reason: 'DAL 图表聚合周期参数不可静默回退到其他周期桶'
-});
-
 const GetChartAggregatesArgsSchema = z.object({
   dateStart: PersistedDateSchema,
   dateEnd: PersistedDateSchema,
   offsetMilliseconds: z.number().int(),
   retentionOffsetMilliseconds: z.number().int(),
-  userTimespan: AppChatLogTimespanWriteSchema,
-  sourceTimespan: AppChatLogTimespanWriteSchema
+  userTimespan: AppLogTimespanWriteSchema,
+  sourceTimespan: AppLogTimespanWriteSchema
 });
 
 const GetDashboardStatsArgsSchema = z.object({

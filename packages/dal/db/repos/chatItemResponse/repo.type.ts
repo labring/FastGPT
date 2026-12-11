@@ -1,8 +1,9 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { ChatHistoryItemResSchema } from '@fastgpt/global/core/chat/type';
 import type {
   ChildrenResponseField,
@@ -15,8 +16,6 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 单批写入与 `$in` 查询/删除分片上限（供 `WorkflowNodeResponseWriter` 按单分片边界隔离重试）。 */
 export const CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE = 500;
-
-export const ChatItemResponseSourceTypeSchema = z.enum(ChatSourceTypeEnum);
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' &&
@@ -225,7 +224,7 @@ const ChatItemResponseWriteDataSchema = ChatHistoryItemResSchema.pick({
 const ChatItemResponseBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  sourceType: nullishToDefault(ChatItemResponseSourceTypeSchema, ChatSourceTypeEnum.app),
+  sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
   sourceId: EntityIdSchema,
   chatId: z.string(),
   chatItemDataId: z.string(),
@@ -267,14 +266,16 @@ export const ChatItemResponsePreviewItemReadSchema = ChatItemResponseBaseReadSch
   }));
 export type ChatItemResponsePreviewItemDTO = z.infer<typeof ChatItemResponsePreviewItemReadSchema>;
 
-export const ChatItemResponseReadModeSchema = z.enum(['full', 'preview']);
+export const ChatItemResponseReadModeSchema = strictEnum(['full', 'preview'] as const, {
+  reason: '节点响应读取模式决定投影字段与载荷裁剪策略，不可静默降级'
+});
 export type ChatItemResponseReadMode = z.infer<typeof ChatItemResponseReadModeSchema>;
 
 /** 节点响应严格写契约（新写入必须显式携带 `sourceType`、合法 24-hex `teamId`/`sourceId`、非空 `chatId`/`chatItemDataId` 及必填节点标识）。 */
 export const CreateChatItemResponseWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
-  sourceType: ChatItemResponseSourceTypeSchema,
+  sourceType: ChatSourceTypeSchema,
   sourceId: EntityIdStringSchema,
   chatId: ChatIdSchema.min(1),
   chatItemDataId: z.string().min(1),

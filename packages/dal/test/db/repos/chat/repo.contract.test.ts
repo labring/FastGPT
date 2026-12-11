@@ -27,7 +27,8 @@ import {
   ChatAuthCheckReadSchema,
   ChatInitDetailReadSchema,
   ChatPublishSourceGuardReadSchema,
-  CreatePublishSourceChatWriteSchema
+  CreatePublishSourceChatWriteSchema,
+  type ChatAppLogFilter
 } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   ChatCollectionName,
@@ -257,6 +258,24 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(Object.hasOwn(logRow, 'createTime')).toBe(false);
     expect(Object.hasOwn(logRow, 'errorCount')).toBe(false);
     expect(logRow.tmbId).toBeNull();
+
+    const dirtyPublishSourceRow = ChatAppLogRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c-dirty-ps',
+      source: 'online',
+      publishSource: 'non-object-legacy',
+      updateTime: '2026-11-01T10:00:00.000Z'
+    });
+    expect(Object.hasOwn(dirtyPublishSourceRow, 'publishSource')).toBe(false);
+
+    const dirtyPublishSourceIdRow = ChatAppLogRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c-dirty-ps-id',
+      source: 'online',
+      publishSource: { type: 'share', id: 'not-a-24-hex-id' },
+      updateTime: '2026-11-01T10:00:00.000Z'
+    });
+    expect(dirtyPublishSourceIdRow.publishSource).toEqual({ type: ChatSourceEnum.share });
 
     const exportRow = ChatAppLogExportRowReadSchema.parse({
       _id: new Types.ObjectId(id),
@@ -1122,6 +1141,29 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
 
           const total = await repo.countAppLogs({ filter });
           expect(total).toBe(6);
+
+          const invalidFeedbackFilter: ChatAppLogFilter = {
+            ...filter,
+            feedbackType: JSON.parse('"invalid_feedback"')
+          };
+          const invalidErrorFilter: ChatAppLogFilter = {
+            ...filter,
+            errorFilter: JSON.parse('"invalid_error"')
+          };
+          await expect(
+            repo.listAppLogsPage({
+              filter: invalidFeedbackFilter,
+              sort: { updateTime: -1, _id: -1 },
+              limit: 3
+            })
+          ).rejects.toThrow();
+          await expect(
+            repo.listAppLogsPage({
+              filter: invalidErrorFilter,
+              sort: { updateTime: -1, _id: -1 },
+              limit: 3
+            })
+          ).rejects.toThrow();
 
           const stream = repo.openAppLogExportStream({
             filter,
