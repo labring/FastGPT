@@ -1,0 +1,464 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
+
+/** 管理端团队分页默认每页条数。 */
+export const DEFAULT_TEAM_PAGE_LIMIT = 20;
+/** 管理端团队分页单页条数上限（对齐 OpenAPI `PaginationPageSizeLimit`）。 */
+export const MAX_TEAM_PAGE_LIMIT = PaginationPageSizeLimit;
+
+const optionalDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
+
+/** 保留 `string` 与显式 `null`（如 `notificationAccount: null` 透传），历史非字符串/缺失归约为 `undefined`。 */
+const nullableDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | null | undefined => {
+    if (value === null) return null;
+    return typeof value === 'string' ? value : undefined;
+  });
+
+const optionalEntityIdSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => {
+    const parsed = EntityIdSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  });
+
+const tolerantOpenaiAccountSchema = z
+  .unknown()
+  .optional()
+  .transform((value): { key: string; baseUrl: string } | undefined => {
+    if (!isPlainRecord(value)) return undefined;
+    const key = typeof value.key === 'string' ? value.key : '';
+    const baseUrl = typeof value.baseUrl === 'string' ? value.baseUrl : '';
+    if (!key && !baseUrl) return undefined;
+    return { key, baseUrl };
+  });
+
+const tolerantExternalWorkflowVariablesSchema = z
+  .unknown()
+  .optional()
+  .transform((value): Record<string, string> | undefined => {
+    if (!isPlainRecord(value)) return undefined;
+    const result: Record<string, string> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (typeof item === 'string') {
+        result[key] = item;
+      }
+    }
+    return result;
+  });
+
+export type TeamWecomMetaDTO = {
+  permanentCode?: string;
+  corpId?: string;
+  licenseCapacity?: number;
+};
+
+export type TeamMetaDTO = {
+  wecom?: TeamWecomMetaDTO;
+  [key: string]: unknown;
+};
+
+const tolerantTeamMetaSchema = z
+  .unknown()
+  .optional()
+  .transform((value): TeamMetaDTO | undefined => {
+    if (!isPlainRecord(value)) return undefined;
+    const rawWecom = value.wecom;
+    const normalizedWecom: TeamWecomMetaDTO | undefined = isPlainRecord(rawWecom)
+      ? omitUndefinedFields({
+          permanentCode:
+            typeof rawWecom.permanentCode === 'string' ? rawWecom.permanentCode : undefined,
+          corpId: typeof rawWecom.corpId === 'string' ? rawWecom.corpId : undefined,
+          licenseCapacity:
+            typeof rawWecom.licenseCapacity === 'number' &&
+            Number.isFinite(rawWecom.licenseCapacity)
+              ? rawWecom.licenseCapacity
+              : undefined
+        })
+      : undefined;
+
+    const rest: Record<string, unknown> = { ...value };
+    if (normalizedWecom !== undefined) {
+      rest.wecom = normalizedWecom;
+    } else {
+      delete rest.wecom;
+    }
+    return rest;
+  });
+
+const TeamBaseReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: z.string(),
+  ownerId: optionalEntityIdSchema,
+  avatar: optionalDisplayStringSchema,
+  createTime: optionalNullToUndefined(PersistedDateSchema),
+  balance: optionalNullToUndefined(z.number()),
+  openaiAccount: tolerantOpenaiAccountSchema,
+  externalWorkflowVariables: tolerantExternalWorkflowVariablesSchema,
+  notificationAccount: nullableDisplayStringSchema,
+  meta: tolerantTeamMetaSchema,
+  deleteTime: optionalNullToUndefined(PersistedDateSchema)
+});
+
+/** 完整团队领域读模型（保持旧 `.lean()` 缺省语义并归一化 ID/数值）。 */
+export const TeamReadSchema = TeamBaseReadSchema.transform(
+  ({
+    ownerId,
+    avatar,
+    createTime,
+    balance,
+    openaiAccount,
+    externalWorkflowVariables,
+    notificationAccount,
+    meta,
+    deleteTime,
+    _id,
+    name
+  }) => ({
+    _id,
+    name,
+    ...omitUndefinedFields({
+      ownerId,
+      avatar,
+      createTime,
+      balance,
+      openaiAccount,
+      externalWorkflowVariables,
+      notificationAccount,
+      meta,
+      deleteTime
+    })
+  })
+);
+export type TeamDTO = z.infer<typeof TeamReadSchema>;
+
+/** 仅含主键的窄 Read Schema。 */
+export const TeamIdReadSchema = TeamBaseReadSchema.pick({ _id: true });
+export type TeamIdDTO = z.infer<typeof TeamIdReadSchema>;
+
+/** 团队名称映射窄 Read Schema（仅投影 `_id`/`name`）。 */
+export const TeamNameReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true
+});
+export type TeamNameDTO = z.infer<typeof TeamNameReadSchema>;
+
+/** 团队头像窄 Read Schema（仅投影 `_id`/`avatar`）。 */
+export const TeamAvatarReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  avatar: true
+});
+export type TeamAvatarDTO = z.infer<typeof TeamAvatarReadSchema>;
+
+/**
+ * 审计与列表资源展示容错窄 Read Schema（仅投影 `_id`/`name`/`avatar`）：
+ * 对历史非字符串 `name`/`avatar` 独立降级为 `undefined`，绝不在 `parseList` 丢弃存活团队行而误标 `deleted: true`。
+ */
+export const TeamAuditDisplayReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: optionalDisplayStringSchema,
+  avatar: optionalDisplayStringSchema
+});
+export type TeamAuditDisplayDTO = z.infer<typeof TeamAuditDisplayReadSchema>;
+
+/** 团队基础展示与归属窄 Read Schema（仅投影 `_id`/`name`/`avatar`/`ownerId`）。 */
+export const TeamBasicDisplayReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true,
+  avatar: true,
+  ownerId: true
+});
+export type TeamBasicDisplayDTO = z.infer<typeof TeamBasicDisplayReadSchema>;
+
+/** 团队选择器项窄 Read Schema（仅投影 `_id`/`name`/`avatar`）。 */
+export const TeamSelectorItemReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true,
+  avatar: true
+});
+export type TeamSelectorItemDTO = z.infer<typeof TeamSelectorItemReadSchema>;
+
+/** 团队所有者窄 Read Schema（仅投影 `_id`/`ownerId`）。 */
+export const TeamOwnerReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  ownerId: true
+});
+export type TeamOwnerDTO = z.infer<typeof TeamOwnerReadSchema>;
+
+/** 团队名称与所有者窄 Read Schema（仅投影 `_id`/`name`/`ownerId`）。 */
+export const TeamOwnerNameReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true,
+  ownerId: true
+});
+export type TeamOwnerNameDTO = z.infer<typeof TeamOwnerNameReadSchema>;
+
+/** 工作流运行时外部 AI/全局变量配置窄 Read Schema（仅投影 `_id`/`name`/`openaiAccount`/`externalWorkflowVariables`）。 */
+export const TeamExternalProviderReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true,
+  openaiAccount: true,
+  externalWorkflowVariables: true
+});
+export type TeamExternalProviderDTO = z.infer<typeof TeamExternalProviderReadSchema>;
+
+/** 模型下架通知任务团队窄 Read Schema（仅投影 `_id`/`ownerId`/`name`/`notificationAccount`）。 */
+export const TeamInformTargetReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  ownerId: true,
+  name: true,
+  notificationAccount: true
+});
+export type TeamInformTargetDTO = z.infer<typeof TeamInformTargetReadSchema>;
+
+/** 管理端团队列表分页项窄 Read Schema（仅投影 `_id`/`name`/`balance`/`createTime`/`ownerId`）。 */
+export const TeamAdminPageItemReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  name: true,
+  balance: true,
+  createTime: true,
+  ownerId: true
+});
+export type TeamAdminPageItemDTO = z.infer<typeof TeamAdminPageItemReadSchema>;
+
+/** 删除重试检查窄 Read Schema（仅投影 `_id`/`deleteTime`）。 */
+export const TeamDeleteStateReadSchema = TeamBaseReadSchema.pick({
+  _id: true,
+  deleteTime: true
+});
+export type TeamDeleteStateDTO = z.infer<typeof TeamDeleteStateReadSchema>;
+
+/** 创建团队写契约（`createTime` 由服务端按需省略回落为当前时间）。 */
+export const CreateTeamWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  name: z.string().min(1),
+  ownerId: EntityIdStringSchema.optional(),
+  avatar: z.string().optional(),
+  createTime: PersistedDateSchema.optional(),
+  balance: z.number().optional(),
+  openaiAccount: z
+    .object({
+      key: z.string(),
+      baseUrl: z.string()
+    })
+    .optional(),
+  externalWorkflowVariables: z.record(z.string(), z.string()).optional(),
+  notificationAccount: z.string().optional(),
+  meta: z.record(z.string(), z.unknown()).optional(),
+  deleteTime: PersistedDateSchema.nullable().optional()
+});
+export type CreateTeamWriteInput = z.input<typeof CreateTeamWriteSchema>;
+
+/** 管理端更新团队基础展示字段写契约。 */
+export const UpdateTeamProfileWriteSchema = z.object({
+  name: z.string().optional(),
+  avatar: z.string().optional()
+});
+export type UpdateTeamProfileWriteInput = z.input<typeof UpdateTeamProfileWriteSchema>;
+
+/** 更新团队配置及外部凭据/环境变量写契约（保留 `$unset` 清除语义）。 */
+export const UpdateTeamSettingsWriteSchema = z.object({
+  name: z.string().optional(),
+  avatar: z.string().optional(),
+  openaiAccount: z
+    .union([
+      z.object({
+        key: z.string(),
+        baseUrl: z.string().optional()
+      }),
+      z.literal(null)
+    ])
+    .optional(),
+  externalWorkflowVariable: z
+    .object({
+      key: z.string().min(1),
+      value: z.string().nullable()
+    })
+    .optional()
+});
+export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWriteSchema>;
+
+/** `teams` 领域仓储接口（100% 数据库无关，Phase 1A 仅提供 MongoDB 实现）。 */
+export type TeamRepository = {
+  create: (params: { data: CreateTeamWriteInput } & DbWriteOptions) => Promise<TeamDTO>;
+
+  existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
+
+  existsActiveById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
+
+  findById: (params: { id: string } & DbReadOptions) => Promise<TeamDTO | null>;
+
+  findByIdAndOwner: (
+    params: { id: string; ownerId: string } & DbReadOptions
+  ) => Promise<TeamOwnerNameDTO | null>;
+
+  findByWecomCorpId: (params: { corpId: string } & DbReadOptions) => Promise<TeamDTO | null>;
+
+  findNameById: (params: { id: string } & DbReadOptions) => Promise<TeamNameDTO | null>;
+
+  findActiveNameById: (params: { id: string } & DbReadOptions) => Promise<TeamNameDTO | null>;
+
+  findOwnerById: (params: { id: string } & DbReadOptions) => Promise<TeamOwnerDTO | null>;
+
+  findOwnerNameById: (params: { id: string } & DbReadOptions) => Promise<TeamOwnerNameDTO | null>;
+
+  findBasicDisplayById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamBasicDisplayDTO | null>;
+
+  findAuditDisplayById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamAuditDisplayDTO | null>;
+
+  findActiveBasicDisplayById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamBasicDisplayDTO | null>;
+
+  findActiveSelectorByIdExcludingOwner: (
+    params: {
+      id: string;
+      excludeOwnerId: string;
+      searchKey?: string;
+    } & DbReadOptions
+  ) => Promise<TeamSelectorItemDTO | null>;
+
+  findExternalProviderById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamExternalProviderDTO | null>;
+
+  findInformTargetById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamInformTargetDTO | null>;
+
+  findActiveInformTargetById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<TeamInformTargetDTO | null>;
+
+  findOldestActiveIdByOwner: (
+    params: {
+      ownerId: string;
+      excludeTeamId?: string;
+      sortBy?: 'createTime' | '_id';
+    } & DbReadOptions
+  ) => Promise<string | null>;
+
+  findOldestByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<TeamDTO | null>;
+
+  findLatestActiveId: (params?: DbReadOptions) => Promise<string | null>;
+
+  listActiveInformTargetsByIdRange: (
+    params: {
+      cursorTeamId: string | null;
+      upperTeamId: string;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<TeamInformTargetDTO[]>;
+
+  countActive: (params: { searchKey?: string } & DbReadOptions) => Promise<number>;
+
+  countActiveByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<number>;
+
+  listIdsByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<string[]>;
+
+  listDeleteStatesByOwner: (
+    params: { ownerId: string } & DbReadOptions
+  ) => Promise<TeamDeleteStateDTO[]>;
+
+  listActiveNamesByOwner: (params: { ownerId: string } & DbReadOptions) => Promise<TeamNameDTO[]>;
+
+  listByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamDTO[]>;
+
+  listActiveByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamDTO[]>;
+
+  listNamesByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamNameDTO[]>;
+
+  listActiveNamesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<TeamNameDTO[]>;
+
+  listActiveIdsByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<string[]>;
+
+  listAuditDisplaysByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<TeamAuditDisplayDTO[]>;
+
+  listOwnersByIds: (params: { ids: readonly string[] } & DbReadOptions) => Promise<TeamOwnerDTO[]>;
+
+  listOwnerNamesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<TeamOwnerNameDTO[]>;
+
+  findAdminPage: (
+    params: {
+      teamId?: string;
+      teamName?: string;
+      offset: number;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<{ list: TeamAdminPageItemDTO[]; total: number }>;
+
+  updateProfileById: (
+    params: { id: string; data: UpdateTeamProfileWriteInput } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  updateSettingsAndReturnPreviousAvatarById: (
+    params: { id: string; data: UpdateTeamSettingsWriteInput } & DbWriteOptions
+  ) => Promise<{ previousAvatar?: string } | null>;
+
+  updateNotificationAccountById: (
+    params: { id: string; notificationAccount: string } & DbWriteOptions
+  ) => Promise<TeamOwnerDTO | null>;
+
+  setNotificationAccountIfEmptyByOwner: (
+    params: { ownerId: string; notificationAccount: string } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  updateOwnerByIdAndOwner: (
+    params: { id: string; oldOwnerId: string; newOwnerId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  markDeletedById: (params: { id: string; deleteTime?: Date } & DbWriteOptions) => Promise<boolean>;
+
+  clearSensitiveFieldsById: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+
+  deleteById: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+
+  setBalanceById: (params: { id: string; balance: number } & DbWriteOptions) => Promise<boolean>;
+
+  incrementBalanceById: (
+    params: { id: string; amount: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  updateWecomPermanentCodeById: (
+    params: { id: string; permanentCode: string } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  incrementWecomLicenseCapacityById: (
+    params: { id: string; delta: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  touchExportDatasetLimitById: (
+    params: { id: string; now?: Date } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  isExportDatasetLimitAllowed: (
+    params: { id: string; cutoff: Date } & DbReadOptions
+  ) => Promise<boolean>;
+
+  touchWebSyncLimitById: (params: { id: string; now?: Date } & DbWriteOptions) => Promise<boolean>;
+
+  clearWebSyncLimitById: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+
+  isWebSyncLimitAllowed: (params: { id: string; cutoff: Date } & DbReadOptions) => Promise<boolean>;
+};

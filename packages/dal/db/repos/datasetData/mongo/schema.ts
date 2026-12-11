@@ -6,10 +6,7 @@ import {
   DatasetDataIndexTypeEnum,
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
-import {
-  TeamCollectionName,
-  TeamMemberCollectionName
-} from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -78,7 +75,7 @@ const DatasetDataMongoSchema = new Schema<DatasetDataMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     tmbId: {

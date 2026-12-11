@@ -10,7 +10,7 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import { Call } from '@test/utils/request';
@@ -36,9 +36,11 @@ describe('checkPswExpired API', () => {
         passwordUpdateTime: new Date()
       }
     });
-    testTeam = await MongoTeam.create({
-      name: 'Test Team',
-      ownerId: testUser._id
+    testTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team',
+        ownerId: testUser._id
+      }
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
     testTmb = await injectRepo(TeamMemberRepoToken).create({

@@ -10,6 +10,7 @@ import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
@@ -19,8 +20,9 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
-  findTeamById: vi.fn(),
-  deleteTeamOne: vi.fn(),
+  findTeamById: vi.fn<TeamRepository['findById']>(),
+  clearTeamSensitiveFieldsById: vi.fn<TeamRepository['clearSensitiveFieldsById']>(),
+  deleteTeamById: vi.fn<TeamRepository['deleteById']>(),
   deleteDatasets: vi.fn(),
   deleteApps: vi.fn(),
   deleteEvaluations: vi.fn(),
@@ -43,13 +45,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/service/support/user/lock', () => ({
   withTeamLock: mocks.withTeamLock
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    findById: mocks.findTeamById,
-    deleteOne: mocks.deleteTeamOne
-  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/delete/processor', () => ({
@@ -77,6 +72,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token.name === 'TeamRepository') {
+        return {
+          findById: mocks.findTeamById,
+          clearSensitiveFieldsById: mocks.clearTeamSensitiveFieldsById,
+          deleteById: mocks.deleteTeamById
+        };
+      }
       if (token.name === 'ChatSettingRepository') {
         return { deleteByTeam: mocks.deleteChatSettingByTeam };
       }
@@ -131,8 +133,9 @@ describe('teamDeleteProcessor failure logging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.withTeamLock.mockImplementation(async (_teamId, callback) => callback());
-    mocks.findTeamById.mockResolvedValue({});
-    mocks.deleteTeamOne.mockResolvedValue({ deletedCount: 1 });
+    mocks.findTeamById.mockResolvedValue({ _id: 'team-1', name: 'Test Team' });
+    mocks.clearTeamSensitiveFieldsById.mockResolvedValue(true);
+    mocks.deleteTeamById.mockResolvedValue(true);
     mocks.deleteDatasets.mockResolvedValue(undefined);
     mocks.deleteApps.mockResolvedValue(undefined);
     mocks.deleteEvaluations.mockResolvedValue(undefined);
@@ -266,7 +269,7 @@ describe('teamDeleteProcessor failure logging', () => {
       items: [{ teamId, orgId: org._id, tmbId: memberA }]
     });
 
-    mocks.findTeamById.mockResolvedValueOnce({ save: vi.fn().mockResolvedValue(undefined) });
+    mocks.findTeamById.mockResolvedValueOnce({ _id: teamId, name: 'Corrupted Team' });
     mocks.countApps.mockResolvedValueOnce(0);
     mocks.countDatasets.mockResolvedValueOnce(0);
 

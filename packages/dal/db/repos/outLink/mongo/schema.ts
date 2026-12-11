@@ -1,10 +1,8 @@
 import { Schema } from 'mongoose';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import {
-  TeamCollectionName,
-  TeamMemberCollectionName
-} from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import { OUT_LINK_DEFAULT_MAX_USAGE_POINTS, OUT_LINK_DEFAULT_QPM } from '../repo.type';
 
 /** 物理集合名保持与旧 `getMongoModel('outlinks', ...)` 一致。 */
@@ -52,7 +50,7 @@ const OutLinkMongoSchema = new Schema<OutLinkMongoDoc>(
     },
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     tmbId: {

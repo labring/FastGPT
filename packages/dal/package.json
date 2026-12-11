@@ -168,6 +168,8 @@
     "./db/repos/systemPluginTool/repo.type": "./db/repos/systemPluginTool/repo.type.ts",
     "./db/repos/systemPluginToolTag/repo": "./db/repos/systemPluginToolTag/repo.ts",
     "./db/repos/systemPluginToolTag/repo.type": "./db/repos/systemPluginToolTag/repo.type.ts",
+    "./db/repos/team/repo": "./db/repos/team/repo.ts",
+    "./db/repos/team/repo.type": "./db/repos/team/repo.type.ts",
     "./db/repos/teamAudit/repo": "./db/repos/teamAudit/repo.ts",
     "./db/repos/teamAudit/repo.type": "./db/repos/teamAudit/repo.type.ts",
     "./db/repos/teamDiscountCoupon/repo": "./db/repos/teamDiscountCoupon/repo.ts",

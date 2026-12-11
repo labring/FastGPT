@@ -8,7 +8,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -59,12 +59,14 @@ describe('getUsers API', () => {
     testUserId = String(user._id);
 
     // Create test team
-    const team = await MongoTeam.create({
-      name: 'Test Team Logs',
-      ownerId: user._id,
-      avatar: 'test-avatar',
-      createTime: new Date(),
-      balance: 0
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team Logs',
+        ownerId: user._id,
+        avatar: 'test-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     testTeamId = String(team._id);
 
@@ -249,12 +251,14 @@ describe('getUsers API', () => {
         password: 'test-password'
       }
     });
-    const foreignTeam = await MongoTeam.create({
-      name: 'Foreign Team Logs',
-      ownerId: foreignUser._id,
-      avatar: 'foreign-avatar',
-      createTime: new Date(),
-      balance: 0
+    const foreignTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Foreign Team Logs',
+        ownerId: foreignUser._id,
+        avatar: 'foreign-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     const foreignMember = await injectRepo(TeamMemberRepoToken).create({
       data: {

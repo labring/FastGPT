@@ -3,9 +3,9 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { isUserStatusAllowedForAuth } from '@fastgpt/global/support/user/utils';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoTeam } from '../team/teamSchema';
 import { withUserLock } from '../lock';
 import {
   delUserAllSession,
@@ -50,7 +50,7 @@ export const findActiveSessionAccount = async ({
       userId: String(userId),
       teamId: String(teamId)
     }),
-    MongoTeam.findOne({ _id: teamId, deleteTime: null }, '_id').lean()
+    injectRepo(TeamRepoToken).existsActiveById({ id: teamId })
   ]);
 
   if (

@@ -1,0 +1,810 @@
+import { Types } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
+
+const backends = createContractBackends({
+  mongoCollections: [teamMongoCollection]
+});
+
+describe.each(backends)('TeamRepository contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+  let repo!: TeamRepository;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+    repo = injectRepo(TeamRepoToken);
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('handles create, full reads, narrow projections, missing/dirty tolerance, and meta.wecom.corpId sparse uniqueness', async () => {
+    const teamId = createEntityId();
+    const ownerId = createEntityId();
+    const createdAt = new Date('2026-03-01T10:00:00.000Z');
+
+    const created = await repo.create({
+      data: {
+        _id: teamId.toUpperCase(),
+        name: 'Alpha [Prod] Team',
+        ownerId: ownerId.toUpperCase(),
+        avatar: '/alpha-avatar.png',
+        createTime: createdAt,
+        balance: 2500,
+        openaiAccount: {
+          key: 'sk-alpha',
+          baseUrl: 'https://api.example.invalid/v1'
+        },
+        externalWorkflowVariables: { ENV: 'prod', TOKEN: 'secret' },
+        notificationAccount: 'notify@example.com',
+        meta: {
+          wecom: {
+            corpId: 'ww-corp-alpha',
+            permanentCode: 'perm-alpha',
+            licenseCapacity: 5
+          },
+          customFlag: true
+        }
+      }
+    });
+
+    expect(created).toMatchObject({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      ownerId,
+      avatar: '/alpha-avatar.png',
+      createTime: createdAt,
+      balance: 2500,
+      openaiAccount: { key: 'sk-alpha', baseUrl: 'https://api.example.invalid/v1' },
+      externalWorkflowVariables: { ENV: 'prod', TOKEN: 'secret' },
+      notificationAccount: 'notify@example.com',
+      meta: {
+        wecom: {
+          corpId: 'ww-corp-alpha',
+          permanentCode: 'perm-alpha',
+          licenseCapacity: 5
+        },
+        customFlag: true
+      }
+    });
+
+    // 多条缺少 meta.wecom.corpId 的团队可并存；非空重复 corpId 抛出 DbUniqueConflictError
+    const noWecomTeamA = await repo.create({
+      data: { name: 'Plain Team A', ownerId }
+    });
+    const noWecomTeamB = await repo.create({
+      data: { name: 'Plain Team B', ownerId }
+    });
+    expect(noWecomTeamA._id).not.toBe(noWecomTeamB._id);
+
+    await expect(
+      repo.create({
+        data: {
+          name: 'Dup Corp Team',
+          ownerId,
+          meta: { wecom: { corpId: 'ww-corp-alpha' } }
+        }
+      })
+    ).rejects.toThrow(DbUniqueConflictError);
+
+    expect(await repo.existsById({ id: teamId.toUpperCase() })).toBe(true);
+    expect(await repo.existsById({ id: 'invalid-id' })).toBe(false);
+    expect(await repo.existsActiveById({ id: teamId })).toBe(true);
+
+    expect(await repo.findById({ id: teamId })).toMatchObject({
+      _id: teamId,
+      name: 'Alpha [Prod] Team'
+    });
+    expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
+
+    expect(await repo.findByIdAndOwner({ id: teamId, ownerId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      ownerId
+    });
+    expect(await repo.findByIdAndOwner({ id: teamId, ownerId: createEntityId() })).toBeNull();
+    expect(await repo.findByIdAndOwner({ id: 'bad', ownerId })).toBeNull();
+
+    expect(await repo.findByWecomCorpId({ corpId: 'ww-corp-alpha' })).toMatchObject({
+      _id: teamId
+    });
+    expect(await repo.findByWecomCorpId({ corpId: '' })).toBeNull();
+    expect(await repo.findByWecomCorpId({ corpId: 'missing-corp' })).toBeNull();
+
+    expect(await repo.findNameById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team'
+    });
+    expect(await repo.findActiveNameById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team'
+    });
+    expect(await repo.findOwnerById({ id: teamId })).toEqual({ _id: teamId, ownerId });
+    expect(await repo.findOwnerNameById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      ownerId
+    });
+    expect(await repo.findBasicDisplayById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      avatar: '/alpha-avatar.png',
+      ownerId
+    });
+    expect(await repo.findActiveBasicDisplayById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      avatar: '/alpha-avatar.png',
+      ownerId
+    });
+    expect(await repo.findExternalProviderById({ id: teamId })).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      openaiAccount: { key: 'sk-alpha', baseUrl: 'https://api.example.invalid/v1' },
+      externalWorkflowVariables: { ENV: 'prod', TOKEN: 'secret' }
+    });
+    expect(await repo.findInformTargetById({ id: teamId })).toEqual({
+      _id: teamId,
+      ownerId,
+      name: 'Alpha [Prod] Team',
+      notificationAccount: 'notify@example.com'
+    });
+    expect(await repo.findActiveInformTargetById({ id: teamId })).toEqual({
+      _id: teamId,
+      ownerId,
+      name: 'Alpha [Prod] Team',
+      notificationAccount: 'notify@example.com'
+    });
+
+    // findActiveSelectorByIdExcludingOwner 排除 ownerId 与软删团队并转义正则字符
+    const otherOwnerId = createEntityId();
+    expect(
+      await repo.findActiveSelectorByIdExcludingOwner({
+        id: teamId,
+        excludeOwnerId: ownerId
+      })
+    ).toBeNull();
+    expect(
+      await repo.findActiveSelectorByIdExcludingOwner({
+        id: teamId,
+        excludeOwnerId: otherOwnerId,
+        searchKey: '[Prod]'
+      })
+    ).toEqual({
+      _id: teamId,
+      name: 'Alpha [Prod] Team',
+      avatar: '/alpha-avatar.png'
+    });
+    expect(
+      await repo.findActiveSelectorByIdExcludingOwner({
+        id: 'invalid',
+        excludeOwnerId: otherOwnerId
+      })
+    ).toBeNull();
+
+    // 软删除团队对 active 窄读可见性隔离与非 active 读取保留
+    const deletedTeam = await repo.create({
+      data: {
+        name: 'Soft Deleted Team',
+        ownerId,
+        deleteTime: new Date('2026-04-01T00:00:00.000Z')
+      }
+    });
+    expect(await repo.existsById({ id: deletedTeam._id })).toBe(true);
+    expect(await repo.existsActiveById({ id: deletedTeam._id })).toBe(false);
+    expect(await repo.findNameById({ id: deletedTeam._id })).toEqual({
+      _id: deletedTeam._id,
+      name: 'Soft Deleted Team'
+    });
+    expect(await repo.findActiveNameById({ id: deletedTeam._id })).toBeNull();
+    expect(await repo.findActiveBasicDisplayById({ id: deletedTeam._id })).toBeNull();
+    expect(await repo.findActiveInformTargetById({ id: deletedTeam._id })).toBeNull();
+    expect(
+      await repo.findActiveSelectorByIdExcludingOwner({
+        id: deletedTeam._id,
+        excludeOwnerId: otherOwnerId
+      })
+    ).toBeNull();
+
+    // 审计窄读对历史非字符串 name / avatar 独立回退为 undefined，不丢行
+    const dirtyTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyTeamId),
+        name: 12345,
+        avatar: { url: 'invalid' },
+        ownerId: new Types.ObjectId(ownerId)
+      }
+    });
+    expect(await repo.findAuditDisplayById({ id: dirtyTeamId })).toEqual({
+      _id: dirtyTeamId,
+      name: undefined,
+      avatar: undefined
+    });
+
+    // 保留显式 notificationAccount: null 与字段缺省 undefined 的三态语义
+    const nullNotifyTeamId = createEntityId();
+    const omittedNotifyTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(nullNotifyTeamId),
+        name: 'Null Notify Team',
+        ownerId: new Types.ObjectId(ownerId),
+        notificationAccount: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(omittedNotifyTeamId),
+        name: 'Omitted Notify Team',
+        ownerId: new Types.ObjectId(ownerId)
+      }
+    });
+    expect((await repo.findById({ id: nullNotifyTeamId }))?.notificationAccount).toBeNull();
+    expect(
+      (await repo.findInformTargetById({ id: nullNotifyTeamId }))?.notificationAccount
+    ).toBeNull();
+    expect((await repo.findById({ id: omittedNotifyTeamId }))?.notificationAccount).toBeUndefined();
+    expect(
+      (await repo.findInformTargetById({ id: omittedNotifyTeamId }))?.notificationAccount
+    ).toBeUndefined();
+  });
+
+  it('supports owner queries, keyset scan, chunked batch reads, and admin pagination', async () => {
+    const ownerId = createEntityId();
+    const otherOwnerId = createEntityId();
+    const t1 = new Types.ObjectId('000000000000000000000010').toHexString();
+    const t2 = new Types.ObjectId('000000000000000000000020').toHexString();
+    const t3 = new Types.ObjectId('000000000000000000000030').toHexString();
+    const tDeleted = new Types.ObjectId('000000000000000000000040').toHexString();
+
+    // createTime 与 _id 刻意反序，分别验证 sortBy='createTime' 与 sortBy='_id'
+    await repo.create({
+      data: {
+        _id: t1,
+        name: 'T1 Latest Time Lowest Id',
+        ownerId,
+        createTime: new Date('2026-06-03T00:00:00.000Z')
+      }
+    });
+    await repo.create({
+      data: {
+        _id: t2,
+        name: 'T2 Earliest Time [Match]',
+        ownerId,
+        createTime: new Date('2026-06-01T00:00:00.000Z')
+      }
+    });
+    await repo.create({
+      data: {
+        _id: t3,
+        name: 'T3 Middle Time [Match]',
+        ownerId,
+        createTime: new Date('2026-06-02T00:00:00.000Z')
+      }
+    });
+    await repo.create({
+      data: {
+        _id: tDeleted,
+        name: 'T4 Deleted',
+        ownerId,
+        deleteTime: new Date('2026-06-05T00:00:00.000Z')
+      }
+    });
+    const otherTeam = await repo.create({
+      data: { name: 'Other Owner Team', ownerId: otherOwnerId }
+    });
+
+    expect(await repo.findOldestActiveIdByOwner({ ownerId, sortBy: 'createTime' })).toBe(t2);
+    expect(
+      await repo.findOldestActiveIdByOwner({ ownerId, excludeTeamId: t2, sortBy: 'createTime' })
+    ).toBe(t3);
+    expect(await repo.findOldestActiveIdByOwner({ ownerId, sortBy: '_id' })).toBe(t1);
+    expect(
+      await repo.findOldestActiveIdByOwner({ ownerId, excludeTeamId: t1, sortBy: '_id' })
+    ).toBe(t2);
+    expect(await repo.findOldestActiveIdByOwner({ ownerId: 'bad-id' })).toBeNull();
+    expect(await repo.findOldestActiveIdByOwner({ ownerId, excludeTeamId: 'bad-id' })).toBeNull();
+
+    expect((await repo.findOldestByOwner({ ownerId }))?._id).toBe(t2);
+    expect(await repo.findOldestByOwner({ ownerId: 'bad-id' })).toBeNull();
+
+    expect(await repo.countActive({})).toBe(4);
+    expect(await repo.countActive({ searchKey: '[Match]' })).toBe(2);
+    expect(await repo.countActiveByOwner({ ownerId })).toBe(3);
+    expect(await repo.countActiveByOwner({ ownerId: 'bad-id' })).toBe(0);
+
+    const ownerIds = await repo.listIdsByOwner({ ownerId });
+    expect(new Set(ownerIds)).toEqual(new Set([t1, t2, t3, tDeleted]));
+    expect(await repo.listIdsByOwner({ ownerId: 'bad-id' })).toEqual([]);
+
+    const deleteStates = await repo.listDeleteStatesByOwner({ ownerId });
+    expect(deleteStates.find((s) => s._id === tDeleted)?.deleteTime).toBeInstanceOf(Date);
+    expect(deleteStates.find((s) => s._id === t1)?.deleteTime).toBeUndefined();
+    expect(await repo.listDeleteStatesByOwner({ ownerId: 'bad-id' })).toEqual([]);
+
+    const activeOwnerNames = await repo.listActiveNamesByOwner({ ownerId });
+    expect(activeOwnerNames.map((item) => item._id).sort()).toEqual([t1, t2, t3]);
+    expect(await repo.listActiveNamesByOwner({ ownerId: 'bad-id' })).toEqual([]);
+
+    // 游标范围扫描（模型下架通知扫描上界 + keyset 分页）
+    expect(await repo.findLatestActiveId()).toBe(otherTeam._id);
+    const upperTeamId = t3;
+    const page1 = await repo.listActiveInformTargetsByIdRange({
+      cursorTeamId: null,
+      upperTeamId,
+      limit: 2
+    });
+    expect(page1.map((t) => t._id)).toEqual([t1, t2]);
+    const page2 = await repo.listActiveInformTargetsByIdRange({
+      cursorTeamId: page1[1]._id,
+      upperTeamId,
+      limit: 2
+    });
+    expect(page2.map((t) => t._id)).toEqual([t3]);
+    expect(
+      await repo.listActiveInformTargetsByIdRange({
+        cursorTeamId: 'bad-cursor',
+        upperTeamId,
+        limit: 10
+      })
+    ).toEqual([]);
+    expect(
+      await repo.listActiveInformTargetsByIdRange({
+        cursorTeamId: null,
+        upperTeamId: 'bad-upper',
+        limit: 10
+      })
+    ).toEqual([]);
+
+    // 超过 DEFAULT_MONGO_INSERT_CHUNK_SIZE (500) 的分片批量查询 + 脏展示行容错
+    const bulkIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 5 }, (_, index) =>
+      new Types.ObjectId((0x1000 + index).toString(16).padStart(24, '0')).toHexString()
+    );
+    await Promise.all(
+      bulkIds.map((id, index) =>
+        ctx.insertRawRow({
+          table: TeamCollectionName,
+          row: {
+            _id: new Types.ObjectId(id),
+            name: index === 502 ? { broken: true } : `Bulk Team ${index}`,
+            avatar: index === 502 ? 404 : undefined,
+            ownerId: new Types.ObjectId(ownerId)
+          }
+        })
+      )
+    );
+    const auditBatch = await repo.listAuditDisplaysByIds({
+      ids: [...bulkIds, 'invalid-id', bulkIds[0].toUpperCase()]
+    });
+    expect(auditBatch).toHaveLength(bulkIds.length);
+    expect(auditBatch.find((item) => item._id === bulkIds[502])).toEqual({
+      _id: bulkIds[502],
+      name: undefined,
+      avatar: undefined
+    });
+
+    // 窄读与全量批量查询（含 deleted 过滤与大小写去重）
+    const mixedIds = [t1.toUpperCase(), t1, tDeleted, 'invalid'];
+    expect((await repo.listByIds({ ids: mixedIds })).map((d) => d._id).sort()).toEqual([
+      t1,
+      tDeleted
+    ]);
+    expect((await repo.listActiveByIds({ ids: mixedIds })).map((d) => d._id)).toEqual([t1]);
+    expect((await repo.listNamesByIds({ ids: mixedIds })).map((d) => d._id).sort()).toEqual([
+      t1,
+      tDeleted
+    ]);
+    expect((await repo.listActiveNamesByIds({ ids: mixedIds })).map((d) => d._id)).toEqual([t1]);
+    expect(await repo.listActiveIdsByIds({ ids: mixedIds })).toEqual([t1]);
+    expect(await repo.listOwnersByIds({ ids: [t1, tDeleted] })).toEqual([
+      { _id: t1, ownerId },
+      { _id: tDeleted, ownerId }
+    ]);
+    expect(await repo.listOwnerNamesByIds({ ids: [t1] })).toEqual([
+      { _id: t1, name: 'T1 Latest Time Lowest Id', ownerId }
+    ]);
+
+    // findAdminPage：空字符串 teamId 视为未传，非法 teamId 返回空页，teamName 转义正则
+    const emptyTeamIdPage = await repo.findAdminPage({
+      teamId: '',
+      teamName: '[Match]',
+      offset: 0,
+      limit: 1
+    });
+    expect(emptyTeamIdPage.total).toBe(2);
+    expect(emptyTeamIdPage.list.map((d) => d._id)).toEqual([t3]);
+    expect(
+      await repo.findAdminPage({
+        teamId: 'not-an-object-id',
+        offset: 0,
+        limit: 10
+      })
+    ).toEqual({ list: [], total: 0 });
+    const byExactId = await repo.findAdminPage({
+      teamId: t2.toUpperCase(),
+      offset: 0,
+      limit: 10
+    });
+    expect(byExactId.total).toBe(1);
+    expect(byExactId.list[0]?._id).toBe(t2);
+  });
+
+  it('handles atomic updates, settings $unset/previousAvatar, TTL rate-limits, and tx commit/rollback', async () => {
+    const ownerId = createEntityId();
+    const newOwnerId = createEntityId();
+    const team = await repo.create({
+      data: {
+        name: 'Mutable Team',
+        ownerId,
+        avatar: '/before-avatar.png',
+        balance: 100
+      }
+    });
+
+    // updateProfileById 与空补丁语义
+    expect(await repo.updateProfileById({ id: team._id, data: {} })).toBe(true);
+    expect(await repo.updateProfileById({ id: 'invalid', data: { name: 'X' } })).toBe(false);
+    expect(
+      await repo.updateProfileById({
+        id: team._id,
+        data: { name: 'Renamed Team', avatar: '/mid-avatar.png' }
+      })
+    ).toBe(true);
+
+    // updateSettingsAndReturnPreviousAvatarById：写入与 $unset，并返回更新前旧头像
+    const setSettingsRes = await repo.updateSettingsAndReturnPreviousAvatarById({
+      id: team._id,
+      data: {
+        avatar: '/after-avatar.png',
+        openaiAccount: { key: 'sk-team', baseUrl: 'https://openai.example.invalid' },
+        externalWorkflowVariable: { key: 'API_HOST', value: 'https://wf.example.invalid' }
+      }
+    });
+    expect(setSettingsRes).toEqual({ previousAvatar: '/mid-avatar.png' });
+
+    const afterSet = await repo.findById({ id: team._id });
+    expect(afterSet?.avatar).toBe('/after-avatar.png');
+    expect(afterSet?.openaiAccount).toEqual({
+      key: 'sk-team',
+      baseUrl: 'https://openai.example.invalid'
+    });
+    expect(afterSet?.externalWorkflowVariables).toEqual({
+      API_HOST: 'https://wf.example.invalid'
+    });
+
+    await repo.updateSettingsAndReturnPreviousAvatarById({
+      id: team._id,
+      data: {
+        openaiAccount: { key: '' },
+        externalWorkflowVariable: { key: 'API_HOST', value: null }
+      }
+    });
+    const afterUnset = await repo.findById({ id: team._id });
+    expect(afterUnset?.openaiAccount).toBeUndefined();
+    expect(afterUnset?.externalWorkflowVariables).toEqual({});
+    expect(
+      await repo.updateSettingsAndReturnPreviousAvatarById({ id: 'bad', data: { name: 'Noop' } })
+    ).toBeNull();
+
+    // setNotificationAccountIfEmptyByOwner & updateNotificationAccountById
+    expect(
+      await repo.setNotificationAccountIfEmptyByOwner({
+        ownerId,
+        notificationAccount: 'first@example.com'
+      })
+    ).toBe(true);
+    expect(
+      await repo.setNotificationAccountIfEmptyByOwner({
+        ownerId,
+        notificationAccount: 'second@example.com'
+      })
+    ).toBe(false);
+    expect(
+      await repo.updateNotificationAccountById({
+        id: team._id,
+        notificationAccount: 'updated@example.com'
+      })
+    ).toEqual({ _id: team._id, ownerId });
+    expect((await repo.findById({ id: team._id }))?.notificationAccount).toBe(
+      'updated@example.com'
+    );
+
+    // 余额与企微授权容量原子更新
+    expect(await repo.setBalanceById({ id: team._id, balance: 500 })).toBe(true);
+    expect(await repo.incrementBalanceById({ id: team._id, amount: -120 })).toBe(true);
+    expect(await repo.updateWecomPermanentCodeById({ id: team._id, permanentCode: 'perm-1' })).toBe(
+      true
+    );
+    expect(await repo.incrementWecomLicenseCapacityById({ id: team._id, delta: 3 })).toBe(true);
+    expect(await repo.findById({ id: team._id })).toMatchObject({
+      balance: 380,
+      meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 3 } }
+    });
+
+    // TTL 频控（相对当前时间的窗口判定）
+    const now = new Date();
+    const pastCutoff = new Date(now.getTime() - 60_000);
+    const futureCutoff = new Date(now.getTime() + 60_000);
+    expect(await repo.isExportDatasetLimitAllowed({ id: team._id, cutoff: pastCutoff })).toBe(true);
+    expect(await repo.touchExportDatasetLimitById({ id: team._id, now })).toBe(true);
+    expect(await repo.isExportDatasetLimitAllowed({ id: team._id, cutoff: pastCutoff })).toBe(
+      false
+    );
+    expect(await repo.isExportDatasetLimitAllowed({ id: team._id, cutoff: futureCutoff })).toBe(
+      true
+    );
+
+    expect(await repo.isWebSyncLimitAllowed({ id: team._id, cutoff: pastCutoff })).toBe(true);
+    expect(await repo.touchWebSyncLimitById({ id: team._id, now })).toBe(true);
+    expect(await repo.isWebSyncLimitAllowed({ id: team._id, cutoff: pastCutoff })).toBe(false);
+    expect(await repo.clearWebSyncLimitById({ id: team._id })).toBe(true);
+    expect(await repo.isWebSyncLimitAllowed({ id: team._id, cutoff: pastCutoff })).toBe(true);
+
+    // 所有权转移 CAS 与敏感字段清理 + 软删 + 物理删除
+    expect(
+      await repo.updateOwnerByIdAndOwner({
+        id: team._id,
+        oldOwnerId: createEntityId(),
+        newOwnerId
+      })
+    ).toBe(false);
+    expect(
+      await repo.updateOwnerByIdAndOwner({
+        id: team._id,
+        oldOwnerId: ownerId,
+        newOwnerId
+      })
+    ).toBe(true);
+
+    expect(await repo.clearSensitiveFieldsById({ id: team._id })).toBe(true);
+    const cleared = await repo.findById({ id: team._id });
+    expect(cleared?.notificationAccount).toBe('');
+    expect(cleared?.openaiAccount).toBeUndefined();
+    expect(cleared?.externalWorkflowVariables).toBeUndefined();
+    expect(cleared?.meta).toBeUndefined();
+
+    const deleteAt = new Date();
+    expect(await repo.markDeletedById({ id: team._id, deleteTime: deleteAt })).toBe(true);
+    expect(await repo.existsActiveById({ id: team._id })).toBe(false);
+    expect(await repo.deleteById({ id: team._id })).toBe(true);
+    expect(await repo.existsById({ id: team._id })).toBe(false);
+
+    // 事务提交与回滚
+    const committed = await runInTransaction(
+      (tx) =>
+        repo.create({
+          data: { name: 'TX Commit Team', ownerId },
+          tx
+        }),
+      { repos: [TeamRepoToken] }
+    );
+    expect(await repo.existsById({ id: committed._id })).toBe(true);
+
+    let rolledBackId = '';
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const temp = await repo.create({
+            data: { name: 'TX Rollback Team', ownerId },
+            tx
+          });
+          rolledBackId = temp._id;
+          throw new Error('force rollback');
+        },
+        { repos: [TeamRepoToken] }
+      )
+    ).rejects.toThrow('force rollback');
+    expect(await repo.existsById({ id: rolledBackId })).toBe(false);
+  });
+});
+
+describe('TeamRepository explain, legacy index upgrade & Phase 1A topology', () => {
+  it('hits meta.wecom.corpId_1, ownerId_1, createTime_-1__id_-1 with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamMongoCollection]
+    });
+
+    try {
+      const repo = injectRepo(TeamRepoToken);
+      const model = harness.getModel(teamMongoCollection);
+      const ownerId = createEntityId();
+
+      await repo.create({
+        data: {
+          name: 'Indexed Team',
+          ownerId,
+          createTime: new Date('2026-08-01T00:00:00.000Z'),
+          meta: { wecom: { corpId: 'ww-indexed-corp' } }
+        }
+      });
+
+      const byWecomExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findByWecomCorpId({ corpId: 'ww-indexed-corp' })
+      });
+      expect(byWecomExplain.explain.usesIndex('meta.wecom.corpId_1')).toBe(true);
+      expect(byWecomExplain.explain.hasCollscan).toBe(false);
+
+      const byOwnerExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listIdsByOwner({ ownerId })
+      });
+      expect(byOwnerExplain.explain.usesIndex('ownerId_1')).toBe(true);
+      expect(byOwnerExplain.explain.hasCollscan).toBe(false);
+
+      const adminPageExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.findAdminPage({ offset: 0, limit: 10 })
+      });
+      expect(adminPageExplain.explain.usesIndex('createTime_-1__id_-1')).toBe(true);
+      expect(adminPageExplain.explain.hasCollscan).toBe(false);
+      expect(adminPageExplain.explain.hasSort).toBe(false);
+
+      await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: teamMongoCollection,
+        legacyIndexes: [
+          { key: { name: 1 } },
+          { key: { ownerId: 1 } },
+          { key: { createTime: -1, _id: -1 } },
+          { key: { 'meta.wecom.corpId': 1 }, options: { sparse: true, unique: true } }
+        ]
+      });
+    } finally {
+      await harness.close();
+    }
+
+    const freshHarness = await createMongoTestHarness({ collections: [] });
+    try {
+      const report = await syncMongoCollectionIndexes({
+        client: freshHarness.client,
+        collections: coreMongoCollections.filter((col) => col.name === TeamCollectionName),
+        datasource: 'main'
+      });
+      expect(report.errors).toEqual([]);
+      expect(report.optionDriftWarnings).toEqual([]);
+      expect(report.created).toHaveLength(4);
+    } finally {
+      await freshHarness.close();
+    }
+  }, 60_000);
+
+  it('enforces explicit local readConcern on replica reads under majority connection and fails closed in OceanBase/hybrid tx', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamMongoCollection],
+      connectOptions: {
+        readConcern: { level: 'majority' },
+        monitorCommands: true
+      }
+    });
+
+    try {
+      const repo = injectRepo(TeamRepoToken);
+      const created = await repo.create({
+        data: { name: 'Replica Team', ownerId: createEntityId() }
+      });
+
+      const started: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+      const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+        started.push({ commandName: event.commandName, command: event.command });
+      };
+      const nativeClient = harness.client.connection.getClient();
+      nativeClient.on('commandStarted', listener);
+      const findTeamQueries = () =>
+        started.filter(
+          (entry) => entry.commandName === 'find' && entry.command.find === TeamCollectionName
+        );
+
+      try {
+        started.length = 0;
+        expect(await repo.findNameById({ id: created._id, useReadReplica: true })).toEqual({
+          _id: created._id,
+          name: 'Replica Team'
+        });
+        const replicaCmds = findTeamQueries();
+        expect(replicaCmds).toHaveLength(1);
+        expect(replicaCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+        expect(replicaCmds[0]?.command.$readPreference).toEqual({ mode: 'secondaryPreferred' });
+
+        started.length = 0;
+        expect(await repo.findNameById({ id: created._id, useReadReplica: false })).toEqual({
+          _id: created._id,
+          name: 'Replica Team'
+        });
+        const primaryCmds = findTeamQueries();
+        expect(primaryCmds).toHaveLength(1);
+        expect(primaryCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+
+        started.length = 0;
+        await runInTransaction(
+          async (tx) => {
+            expect(await repo.findNameById({ id: created._id, useReadReplica: true, tx })).toEqual({
+              _id: created._id,
+              name: 'Replica Team'
+            });
+          },
+          { repos: [TeamRepoToken] }
+        );
+        const txCmds = findTeamQueries();
+        expect(txCmds).toHaveLength(1);
+        expect(txCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        const rawReadPreference = txCmds[0]?.command.$readPreference;
+        const txReadPrefMode =
+          typeof rawReadPreference === 'object' &&
+          rawReadPreference !== null &&
+          'mode' in rawReadPreference
+            ? rawReadPreference.mode
+            : rawReadPreference;
+        expect(txReadPrefMode).not.toBe('secondaryPreferred');
+      } finally {
+        nativeClient.off('commandStarted', listener);
+      }
+    } finally {
+      await harness.close();
+    }
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => injectRepo(TeamRepoToken).findById({ id: createEntityId() }),
+        () => injectRepo(TeamRepoToken).create({ data: { name: 'OB Fail' } }),
+        () => injectRepo(TeamRepoToken).countActive({})
+      ],
+      expectedMessagePattern: /OceanBase TeamRepository is not yet implemented/
+    });
+
+    await runPhase1AHybridVerification({
+      collections: [teamMongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(TeamRepoToken);
+        const created = await runInTransaction(
+          (tx) => repo.create({ data: { name: 'Hybrid Team', ownerId: createEntityId() }, tx }),
+          { repos: [TeamRepoToken] }
+        );
+        expect(created.name).toBe('Hybrid Team');
+
+        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: created._id, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listIdsByOwner({ ownerId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateProfileById({ id: created._id, data: { name: 'Nope' }, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: created._id, tx: obTx }));
+      }
+    });
+  }, 60_000);
+});

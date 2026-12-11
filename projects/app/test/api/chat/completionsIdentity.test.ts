@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { countChatDocs, findOneChatDoc, insertRawChatDocs } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -43,7 +43,9 @@ describe.each([
     const user = await userRepo.create({
       data: { username: 'identity-owner', password: 'password' }
     });
-    const team = await MongoTeam.create({ name: 'Identity team', ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Identity team', ownerId: user._id }
+    });
     const proxyUser = await userRepo.create({
       data: { username: 'identity-proxy', password: 'password' }
     });

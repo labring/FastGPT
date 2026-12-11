@@ -39,6 +39,7 @@ import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
@@ -49,7 +50,6 @@ import {
   insertResourcePermissionDocs,
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers } from '@test/datas/users';
@@ -496,7 +496,9 @@ describe('transferTeamMemberResources', () => {
     const otherUser = await injectRepo(UserRepoToken).create({
       data: { username: `cross-${Date.now()}`, password: 'pwd' }
     });
-    const otherTeam = await MongoTeam.create({ name: 'Other Team', ownerId: otherUser._id });
+    const otherTeam = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Other Team', ownerId: otherUser._id }
+    });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const otherMember = await teamMemberRepo.create({
       data: {

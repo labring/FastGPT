@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   getTeamMemberMap,
   getTeamNameMap,
@@ -15,7 +15,9 @@ describe('getTeamNameMap', () => {
 
   afterAll(async () => {
     if (createdTeamIds.length > 0) {
-      await MongoTeam.deleteMany({ _id: { $in: createdTeamIds } });
+      await connectionMongo.connection
+        .collection('teams')
+        .deleteMany({ _id: { $in: createdTeamIds.map((id) => new Types.ObjectId(id)) } });
     }
   });
 
@@ -25,14 +27,21 @@ describe('getTeamNameMap', () => {
   });
 
   it('resolves team names by normalized ids and ignores missing or invalid entries', async () => {
-    const teamA = await MongoTeam.create({
-      name: 'Alpha Team',
-      ownerId: new Types.ObjectId()
-    });
-    const teamB = await MongoTeam.create({
-      name: 'Beta Team',
-      ownerId: new Types.ObjectId()
-    });
+    const teamRepo = injectRepo(TeamRepoToken);
+    const [teamA, teamB] = await Promise.all([
+      teamRepo.create({
+        data: {
+          name: 'Alpha Team',
+          ownerId: new Types.ObjectId().toHexString()
+        }
+      }),
+      teamRepo.create({
+        data: {
+          name: 'Beta Team',
+          ownerId: new Types.ObjectId().toHexString()
+        }
+      })
+    ]);
     createdTeamIds.push(teamA._id, teamB._id);
 
     const idA = String(teamA._id);
@@ -69,7 +78,9 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
         .deleteMany({ _id: { $in: createdTmbIds } });
     }
     if (createdTeamIds.length > 0) {
-      await MongoTeam.deleteMany({ _id: { $in: createdTeamIds } });
+      await connectionMongo.connection
+        .collection('teams')
+        .deleteMany({ _id: { $in: createdTeamIds.map((id) => new Types.ObjectId(id)) } });
     }
     if (createdUserIds.length > 0) {
       await connectionMongo.connection
@@ -85,11 +96,13 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
         timezone: 'Asia/Tokyo'
       }
     });
-    const team = await MongoTeam.create({
-      name: 'Chat Info Team',
-      ownerId: user._id,
-      openaiAccount: { key: 'sk-test', baseUrl: 'https://api.example.com/v1' },
-      externalWorkflowVariables: { env: 'prod' }
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Chat Info Team',
+        ownerId: user._id,
+        openaiAccount: { key: 'sk-test', baseUrl: 'https://api.example.com/v1' },
+        externalWorkflowVariables: { env: 'prod' }
+      }
     });
     const tmbId = new Types.ObjectId();
     createdUserIds.push(user._id);
@@ -98,7 +111,7 @@ describe('getUserChatInfo and getTeamMemberMap tolerant projections', () => {
 
     await connectionMongo.connection.collection(TeamMemberCollectionName).insertOne({
       _id: tmbId,
-      teamId: team._id,
+      teamId: new Types.ObjectId(team._id),
       userId: new Types.ObjectId(user._id),
       name: 12345,
       avatar: { bad: true },

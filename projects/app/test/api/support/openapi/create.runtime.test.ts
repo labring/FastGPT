@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenApiDomainDTO, OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -59,24 +60,29 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       return true;
     }
   };
+  const teamOverrides: Partial<TeamRepository> = {
+    existsActiveById: async () => true
+  };
   const teamMemberOverrides: Partial<TeamMemberRepository> = {
     existsActiveOrPendingLeaveByIdAndTeam: async () => true,
     existsByIdAndTeam: async () => true
   };
-  return createDalRepoContainerMock({
+  const withTeam = createDalRepoContainerMock({
     actual: createDalRepoContainerMock({
       actual,
       tokenName: 'OpenApiRepository',
       overrides: openApiOverrides
     }),
+    tokenName: 'TeamRepository',
+    overrides: teamOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeam,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberOverrides
   });
 });
 vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: { exists: vi.fn(async () => ({ _id: 'team-owned' })) }
-}));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: vi.fn() }));
 vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({
   openApiTagService: { validateTags: vi.fn() }
