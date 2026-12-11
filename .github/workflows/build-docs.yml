@@ -87,7 +87,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Refresh documentation last-modified timestamps
+        run: node document/script/initDocTime.js
 
       - name: Prepare Docker workspace catalog
         run: cp pnpm-workspace.yaml document/pnpm-workspace.yaml
@@ -184,6 +188,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       # Add kubeconfig setup step to handle encoding issues
       - name: Setup kubeconfig (io)
         if: matrix.domain_config.suffix == 'io'
@@ -203,6 +212,11 @@ jobs:
           printf '%s\n' "$KUBE_CONFIG" > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
 
+      - name: Snapshot live docs sitemap before rollout
+        id: docs_snapshot_before
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --snapshot --variant "${{ matrix.domain_config.suffix }}" --out "${{ runner.temp }}/docs-sitemap-${{ matrix.domain_config.suffix }}-before.json"
+
       - name: Update deployment image
         env:
           DOMAIN_SUFFIX: ${{ matrix.domain_config.suffix }}
@@ -220,3 +234,26 @@ jobs:
         run: |
           IMAGE="${GHCR_IMAGE_PREFIX}/fastgpt-docs:${DOMAIN_SUFFIX}-${IMAGE_TAG}"
           kubectl annotate deployment/${{ matrix.domain_config.deployment }} originImageName="$IMAGE" --overwrite
+
+      - name: Wait for docs rollout before search engine push
+        id: docs_rollout
+        continue-on-error: true
+        run: kubectl rollout status deployment/${{ matrix.domain_config.deployment }} --timeout=300s
+
+      - name: Snapshot live docs sitemap after rollout
+        id: docs_snapshot_after
+        if: steps.docs_snapshot_before.outcome == 'success' && steps.docs_rollout.outcome == 'success'
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --snapshot --variant "${{ matrix.domain_config.suffix }}" --out "${{ runner.temp }}/docs-sitemap-${{ matrix.domain_config.suffix }}-after.json"
+
+      - name: Submit changed docs URLs to IndexNow
+        if: steps.docs_snapshot_after.outcome == 'success'
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --diff --variant "${{ matrix.domain_config.suffix }}" --before "${{ runner.temp }}/docs-sitemap-${{ matrix.domain_config.suffix }}-before.json" --after "${{ runner.temp }}/docs-sitemap-${{ matrix.domain_config.suffix }}-after.json"
+
+      - name: Submit changed CN docs URLs to Baidu
+        if: matrix.domain_config.suffix == 'cn' && steps.docs_snapshot_after.outcome == 'success'
+        continue-on-error: true
+        env:
+          BAIDU_PUSH_TOKEN: ${{ secrets.DOC_BAIDU_PUSH_TOKEN }}
+        run: node document/script/submit-baidu.mjs --diff --before "${{ runner.temp }}/docs-sitemap-cn-before.json" --after "${{ runner.temp }}/docs-sitemap-cn-after.json"
