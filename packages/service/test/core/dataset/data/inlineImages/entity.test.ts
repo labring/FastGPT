@@ -7,7 +7,11 @@ import {
   readChunkImagePrefixIdForRebuild
 } from '@fastgpt/service/core/dataset/collection/entity';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findOneDatasetDataDoc,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
@@ -39,7 +43,7 @@ describe('persistChunkImageReferences', () => {
   it('commits data and TTL removal together without persisting a reference list', async () => {
     const { scope, key } = await setup();
     await mongoSessionRun(async (session) => {
-      await MongoDatasetData.create([{ ...scope, q: `![image](${key})` }], { session });
+      await insertDatasetDataDoc({ ...scope, q: `![image](${key})` }, { session });
       await persistChunkImageReferences({
         ...scope,
         data: [{ q: `![image](${key})` }],
@@ -53,9 +57,9 @@ describe('persistChunkImageReferences', () => {
         keys: [key]
       })
     ).toEqual([]);
-    expect(
-      await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean()
-    ).not.toHaveProperty('relatedImgId');
+    expect(await findOneDatasetDataDoc({ collectionId: scope.collectionId })).not.toHaveProperty(
+      'relatedImgId'
+    );
   });
 
   it('reads a newly initialized prefix inside rebuild transactions instead of a stale snapshot', async () => {
@@ -72,7 +76,7 @@ describe('persistChunkImageReferences', () => {
     const { scope, key } = await setup();
     await expect(
       mongoSessionRun(async (session) => {
-        await MongoDatasetData.create([{ ...scope, q: `![image](${key})` }], { session });
+        await insertDatasetDataDoc({ ...scope, q: `![image](${key})` }, { session });
         await persistChunkImageReferences({
           ...scope,
           data: [{ q: `![image](${key})` }],
@@ -82,7 +86,7 @@ describe('persistChunkImageReferences', () => {
         throw new Error('rollback');
       })
     ).rejects.toThrow('rollback');
-    expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countDatasetDataDocs({ collectionId: scope.collectionId })).toBe(0);
     expect(
       await injectRepo(S3TtlRepoToken).findPendingKeys({
         bucketName: S3Buckets.private,

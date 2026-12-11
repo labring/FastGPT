@@ -3,10 +3,7 @@ import {
   HNSW_EF_SEARCH_MIN,
   HNSW_EF_SEARCH_MAX
 } from '@fastgpt/global/core/dataset/vectorData/constants';
-import type {
-  DatasetDataSchemaType,
-  SearchDataResponseItemType
-} from '@fastgpt/global/core/dataset/type';
+import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { recallFromVectorStore } from '../../../../common/vectorDB/controller';
 import { getVectors } from '../../../ai/embedding';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
@@ -14,12 +11,11 @@ import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schem
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionRecallSourceDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
-import { MongoDatasetData } from '../../data/schema';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type { DatasetDataRecallItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { readFromSecondary } from '../../../../common/mongo/utils';
 import { normalizeImageToBase64 } from '../utils';
 import { getMultipleDataToBase64 } from '../../../../common/system/constants';
-import { datasetDataSelectField } from './constant';
 import { buildSearchResultItem, concatRecallLists } from './result';
 import { getDatasetVectorSearchData } from '../../vectorData/service';
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
@@ -272,19 +268,16 @@ export const embeddingRecall = async ({
 
   const [dataMaps, collectionMaps] = await trackDatasetSearchStage('vectorHydrate', () =>
     Promise.all([
-      MongoDatasetData.find(
-        {
-          teamId,
-          datasetId: { $in: datasetIds },
-          collectionId: { $in: recallFilterCollectionIdList },
-          'indexes.dataId': { $in: indexDataIds }
-        },
-        datasetDataSelectField,
-        { ...readFromSecondary }
-      )
-        .lean()
+      injectRepo(DatasetDataRepoToken)
+        .findRecallItemsByVectorIds({
+          teamId: String(teamId),
+          datasetIds: datasetIds.map(String),
+          collectionIds: recallFilterCollectionIdList.map(String),
+          vectorIds: indexDataIds.filter((id): id is string => typeof id === 'string'),
+          useReadReplica: true
+        })
         .then((res) => {
-          const map = new Map<string, DatasetDataSchemaType>();
+          const map = new Map<string, DatasetDataRecallItemDTO>();
 
           res.forEach((item) => {
             item.indexes.forEach((index) => {

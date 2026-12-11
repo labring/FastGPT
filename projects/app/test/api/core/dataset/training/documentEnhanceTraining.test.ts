@@ -24,7 +24,7 @@ import {
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemConfigRuntimeState } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocById, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -121,7 +121,7 @@ it.skipIf(!redisUrl).each([
         parsed.mode === DatasetDataIndexStageEnum.image && parsed.autoIndexes
           ? DatasetDataIndexStageEnum.auto
           : DatasetDataIndexStageEnum.index;
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         {
           _id: parsed.dataId,
           teamId: parsed.teamId,
@@ -158,7 +158,7 @@ it.skipIf(!redisUrl).each([
     expect(pushed.code).toBe(200);
     const [dataId] = pushed.data.dataIds;
     expect(dataId).toEqual(expect.any(String));
-    expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(dataId)).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.auto,
       draftIndexes: [draft],
       indexes: []
@@ -179,7 +179,7 @@ it.skipIf(!redisUrl).each([
       license.data.expiredTime = '2001-01-01T00:00:00.000Z';
     }
     if (enhancement === 'proLicense' || enhancement === 'skipImage') {
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: dataId },
         { $set: { indexStatus: DatasetDataIndexStageEnum.image } }
       );
@@ -211,7 +211,7 @@ it.skipIf(!redisUrl).each([
       { timeout: 10_000 }
     );
 
-    const trained = await MongoDatasetData.findById(dataId).lean();
+    const trained = await findDatasetDataDocById(dataId);
     expect(trained).toMatchObject({
       indexes: expect.arrayContaining([
         expect.objectContaining({ ...draft, dataId: expect.stringMatching(/.+/) })
@@ -350,7 +350,7 @@ it.skipIf(!redisUrl).each([
       });
       expect(pushed).toMatchObject({ code: 200, data: { insertLen: 1 } });
       const [dataId] = pushed.data.dataIds;
-      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(dataId)).toMatchObject({
         indexStatus: DatasetDataIndexStageEnum.imageParse
       });
 
@@ -377,7 +377,7 @@ it.skipIf(!redisUrl).each([
 
       if (expiredLicense) {
         expect(postToPro).not.toHaveBeenCalled();
-        const completed = await MongoDatasetData.findById(dataId).lean();
+        const completed = await findDatasetDataDocById(dataId);
         expect(completed).not.toHaveProperty('indexStatus');
         expect(completed).not.toHaveProperty('indexError');
         expect(await getErrors()).toMatchObject({ code: 200, data: { total: 0 } });
@@ -390,7 +390,7 @@ it.skipIf(!redisUrl).each([
         'imageParse',
         'imageParse'
       ]);
-      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(dataId)).toMatchObject({
         q: '',
         indexStatus: DatasetDataIndexStageEnum.imageParse,
         indexError: true,
@@ -416,7 +416,7 @@ it.skipIf(!redisUrl).each([
       });
       await waitForJob();
 
-      const indexed = await MongoDatasetData.findById(dataId).lean();
+      const indexed = await findDatasetDataDocById(dataId);
       expect(indexed).toMatchObject({
         q,
         indexes: [{ type: DatasetDataIndexTypeEnum.default, text: q, dataId: expect.any(String) }]

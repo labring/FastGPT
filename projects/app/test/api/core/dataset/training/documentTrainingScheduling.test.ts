@@ -12,7 +12,11 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findOneDatasetDataDoc,
+  getDatasetDataMongoModel
+} from '@test/utils/datasetDataFixture';
 import * as trainingProgress from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -61,7 +65,7 @@ async function createIndexDocument() {
     training: async () =>
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training,
     countPending: () =>
-      MongoDatasetData.countDocuments({
+      countDatasetDataDocs({
         collectionId,
         indexStatus: DatasetDataIndexStageEnum.index
       })
@@ -70,7 +74,7 @@ async function createIndexDocument() {
 
 it.skipIf(!redisUrl)('retries the same document job with bounded exponential backoff', async () => {
   const redis = await openTrainingQueue(redisUrl);
-  const findIndexWork = vi.spyOn(MongoDatasetData, 'find');
+  const findIndexWork = vi.spyOn(getDatasetDataMongoModel(), 'find');
 
   try {
     const { root, scope } = await createDatasetCollectionFixture();
@@ -124,7 +128,7 @@ it.skipIf(!redisUrl)('retries the same document job with bounded exponential bac
       { attempt: 2, delay: 2000 }
     ]);
     expect(mockGetVectors).toHaveBeenCalledOnce();
-    const data = await MongoDatasetData.findOne(scope).lean();
+    const data = await findOneDatasetDataDoc(scope);
     expect(data?.indexes).toHaveLength(1);
     expect(data).not.toHaveProperty('indexError');
   } finally {
@@ -184,7 +188,7 @@ it.skipIf(!redisUrl)(
     const chunkCount = 129;
     const firstGroup = Promise.withResolvers<void>();
     const lastChunk = Promise.withResolvers<void>();
-    const indexReads = vi.spyOn(MongoDatasetData, 'find');
+    const indexReads = vi.spyOn(getDatasetDataMongoModel(), 'find');
     const cleanup = vi
       .spyOn(trainingProgress, 'clearDatasetTrainingProgress')
       .mockRejectedValueOnce(new Error('Temporary item progress cleanup failure'));

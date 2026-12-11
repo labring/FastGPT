@@ -2,11 +2,11 @@ import { retryFn } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   deleteDatasetDataVector,
   getVectorDataByTime
 } from '@fastgpt/service/common/vectorDB/controller';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
 
@@ -16,16 +16,9 @@ const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
   1. 训练过程删除知识库，可能导致还会有新的数据继续插入，导致无效。
 */
 export async function checkInvalidDatasetData(start: Date, end: Date) {
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   // 1. 获取时间范围的所有data
-  const rows = await MongoDatasetData.find(
-    {
-      updateTime: {
-        $gte: start,
-        $lte: end
-      }
-    },
-    '_id teamId datasetId collectionId'
-  ).lean();
+  const rows = await datasetDataRepo.listUpdateTimeScopes({ start, end });
 
   // 2. 合并所有的collectionId
   const map = new Map<string, { teamId: string; datasetId: string; collectionId: string }>();
@@ -69,10 +62,12 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
             collectionIds: [item.collectionId]
           });
 
-          await MongoDatasetData.deleteMany({
-            teamId: item.teamId,
-            datasetId: item.datasetId,
-            collectionId: item.collectionId
+          await datasetDataRepo.deleteByScope({
+            scope: {
+              teamId: String(item.teamId),
+              datasetId: String(item.datasetId),
+              collectionId: String(item.collectionId)
+            }
           });
         });
       }
@@ -103,14 +98,14 @@ export async function checkInvalidVector(start: Date, end: Date) {
     }
     try {
       // 2. find dataset.data
-      const hasData = await MongoDatasetData.countDocuments({
-        teamId: item.teamId,
-        datasetId: item.datasetId,
-        'indexes.dataId': item.id
+      const hasData = await injectRepo(DatasetDataRepoToken).existsByVectorId({
+        teamId: String(item.teamId),
+        datasetId: String(item.datasetId),
+        vectorId: String(item.id)
       });
 
       // 3. if not found, delete vector
-      if (hasData === 0) {
+      if (!hasData) {
         await deleteDatasetDataVector({
           teamId: item.teamId,
           datasetId: item.datasetId,

@@ -11,7 +11,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -49,7 +49,7 @@ describe('get training data detail test', () => {
         }
       ]
     });
-    const trainingData = await MongoDatasetData.create({
+    const trainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -67,7 +67,7 @@ describe('get training data detail test', () => {
       auth: root,
       body: {
         collectionId: collection._id,
-        dataId: trainingData._id
+        dataId: String(trainingData._id)
       }
     });
 
@@ -107,7 +107,7 @@ describe('get training data detail test', () => {
       ]
     });
     const ownImageId = `dataset/${dataset._id}/image.png`;
-    const trainingData = await MongoDatasetData.create({
+    const trainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -126,7 +126,7 @@ describe('get training data detail test', () => {
       auth: root,
       body: {
         collectionId: collection._id,
-        dataId: trainingData._id
+        dataId: String(trainingData._id)
       }
     });
 
@@ -163,7 +163,7 @@ describe('get training data detail test', () => {
         }
       ]
     });
-    const trainingData = await MongoDatasetData.create({
+    const trainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -182,7 +182,7 @@ describe('get training data detail test', () => {
       auth: root,
       body: {
         collectionId: collection._id,
-        dataId: trainingData._id
+        dataId: String(trainingData._id)
       }
     });
 
@@ -235,7 +235,7 @@ describe('get training data detail test', () => {
         ]
       }
     );
-    const foreignTrainingData = await MongoDatasetData.create({
+    const foreignTrainingData = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: foreignDataset._id,

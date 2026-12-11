@@ -49,7 +49,11 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  insertDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum
@@ -103,7 +107,7 @@ describe('collection training status api', () => {
     async (mode, pending, running, failed) => {
       const context = await createDatasetCollectionFixture();
       const { root, scope } = context;
-      const [waiting, processing, error] = await MongoDatasetData.create([
+      const [waiting, processing, error] = await insertDatasetDataDocs([
         { ...scope, q: 'Waiting', indexStatus: pending },
         { ...scope, q: 'Processing', indexStatus: running },
         { ...scope, q: 'Failed', indexStatus: running, indexError: true }
@@ -141,13 +145,13 @@ describe('collection training status api', () => {
         code: 200,
         data: { indexStatus: failed }
       });
-      expect((await MongoDatasetData.findById(processing._id).lean())?.indexStatus).toBe(running);
+      expect((await findDatasetDataDocById(processing._id))?.indexStatus).toBe(running);
     }
   );
 
   it('shows pending rebuild status without any training task', async () => {
     const context = await createDatasetCollectionFixture();
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       ...context.scope,
       q: 'pending',
       indexStatus: DatasetDataIndexStatusEnum.rebuildIndexPending
@@ -257,7 +261,7 @@ describe('collection training status api', () => {
         datasetId: dataset._id
       }))
     });
-    await MongoDatasetData.create(
+    await insertDatasetDataDocs(
       ['ready-1', 'ready-2'].map((q) => ({
         teamId: root.teamId,
         tmbId: root.tmbId,
@@ -268,7 +272,7 @@ describe('collection training status api', () => {
       }))
     );
 
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,

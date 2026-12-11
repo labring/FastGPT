@@ -10,7 +10,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { buildApiFileRecords, toApiFileDirId } from '@fastgpt/service/core/dataset/apiDataset/tree';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -240,7 +240,7 @@ describe('delete collection permission', () => {
     const ownImageId = `dataset/${dataset._id}/valid-image.png`;
     const foreignImageId = 'dataset/507f1f77bcf86cd799439099/foreign-image.png';
 
-    await MongoDatasetData.create([
+    await insertDatasetDataDocs([
       {
         teamId: users.owner.teamId,
         datasetId: dataset._id,

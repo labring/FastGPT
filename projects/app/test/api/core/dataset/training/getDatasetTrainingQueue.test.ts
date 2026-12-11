@@ -1,7 +1,11 @@
 import handler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  insertDatasetDataDoc,
+  insertDatasetDataDocs,
+  updateDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -15,7 +19,7 @@ it.each([
   DatasetDataIndexStatusEnum.rebuildSynonymFailed
 ])('reports %s in the training status', async (indexStatus) => {
   const { root, dataset, scope } = await createDatasetCollectionFixture();
-  await MongoDatasetData.create({ ...scope, q: 'failed rebuild', indexStatus });
+  await insertDatasetDataDoc({ ...scope, q: 'failed rebuild', indexStatus });
 
   expect(await Call(handler, { auth: root, query: { datasetId: dataset._id } })).toMatchObject({
     code: 200,
@@ -38,7 +42,7 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
     datasetId: dataset._id,
     collectionId: new Types.ObjectId()
   };
-  await MongoDatasetData.create(
+  await insertDatasetDataDocs(
     [
       DatasetDataIndexStatusEnum.rebuildIndexPending,
       DatasetDataIndexStatusEnum.rebuildIndexRunning,
@@ -46,13 +50,13 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
       DatasetDataIndexStatusEnum.indexed
     ].map((indexStatus) => ({ ...scope, q: 'saved', indexStatus }))
   );
-  await MongoDatasetData.create({
+  await insertDatasetDataDoc({
     ...scope,
     datasetId: new Types.ObjectId(),
     q: 'outside',
     indexStatus: DatasetDataIndexStatusEnum.rebuildIndexRunning
   });
-  await MongoDatasetData.create({
+  await insertDatasetDataDoc({
     ...scope,
     teamId: new Types.ObjectId(),
     indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed
@@ -74,7 +78,7 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
   expect(res.data).toEqual({ hasTrainingTask: true });
 
   // 索引结束后 QA 仍算在途；两处都完成以后解除拦截。
-  await MongoDatasetData.updateMany(
+  await updateDatasetDataDocs(
     { teamId: root.teamId, datasetId: dataset._id },
     { $set: { indexStatus: DatasetDataIndexStatusEnum.indexed } }
   );

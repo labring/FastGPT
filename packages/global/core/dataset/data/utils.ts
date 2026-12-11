@@ -103,17 +103,6 @@ export const isDatasetDataDocumentWorkStatus = (
 ): status is DatasetDataIndexStageEnum =>
   datasetDataDocumentWorkStatuses.some((stage) => stage === status);
 
-/** 等待或执行重建中的分块。 */
-export const rebuildingDatasetDataMatch = {
-  indexStatus: {
-    $in: [
-      ...datasetDataRebuildIndexProcessingStatuses,
-      ...datasetDataRebuildSynonymProcessingStatuses
-    ]
-  },
-  indexError: { $ne: true }
-};
-
 type DatasetDataIndexState = {
   indexStatus?: DatasetDataStoredIndexStatus;
   indexError?: boolean;
@@ -154,37 +143,3 @@ export const isDatasetDataFailed = ({ indexStatus, indexError }: DatasetDataInde
   indexStatus === DatasetDataIndexStatusEnum.error ||
   (indexStatus !== undefined &&
     datasetDataRebuildFailedStatuses.some((status) => status === indexStatus));
-
-/**
- * 已完成索引（或字段缺失）的 Mongo 查询条件。
- * 用于 trainedCount 统计、重建选择和写入保护等需要区分待索引数据的场景。
- */
-export const indexedDatasetDataMatch = {
-  $or: [{ indexStatus: DatasetDataIndexStatusEnum.indexed }, { indexStatus: { $exists: false } }]
-};
-
-/** 聚合中的已索引判断。读取原始文档，避免索引把缺失字段视为 null。 */
-export const indexedDatasetDataExpr = {
-  $let: {
-    vars: { data: '$$ROOT' },
-    in: {
-      $or: [
-        { $eq: ['$$data.indexStatus', DatasetDataIndexStatusEnum.indexed] },
-        { $eq: [{ $type: '$$data.indexStatus' }, 'missing'] }
-      ]
-    }
-  }
-};
-
-/** 重建失败的分块仍保有已生成的索引，可重新安排重建。 */
-export const rebuildableDatasetDataMatch = {
-  $or: [
-    {
-      indexStatus: {
-        $in: [DatasetDataIndexStatusEnum.indexed, ...datasetDataRebuildFailedStatuses]
-      }
-    },
-    { indexStatus: { $exists: false } },
-    { indexStatus: rebuildingDatasetDataMatch.indexStatus, indexError: true }
-  ]
-};

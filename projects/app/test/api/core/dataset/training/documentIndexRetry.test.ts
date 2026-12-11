@@ -15,7 +15,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocById } from '@test/utils/datasetDataFixture';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -110,7 +110,7 @@ it.skipIf(!redisUrl)(
           body: { collectionId: scope.collectionId, dataId }
         })
       ).toMatchObject({ code: 200, data: { _id: dataId, q: 'The initial text' } });
-      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(dataId)).toMatchObject({
         draftIndexes: [draft],
         indexes: []
       });
@@ -134,7 +134,7 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
       expect(await errors()).toMatchObject({ code: 200, data: { total: 0 } });
-      const indexed = await MongoDatasetData.findById(dataId).lean();
+      const indexed = await findDatasetDataDocById(dataId);
       expect(indexed).toMatchObject({
         q: 'The corrected text',
         indexes: expect.arrayContaining([

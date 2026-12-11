@@ -8,7 +8,7 @@ vi.unmock('@fastgpt/service/common/vectorDB/constants');
 import { MilvusCtrl } from '@fastgpt/service/common/vectorDB/milvus';
 import { assertFullTextCapability } from '@fastgpt/service/common/vectorDB/milvus/fullText';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { TEST_VECTORS } from '../testData';
 
 // 全文后端跟随实际向量库:provider=milvus 时恒为 BM25(modeldata_v2 单表),无独立引擎开关
@@ -36,7 +36,7 @@ describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
       texts: [text]
     });
 
-    const doc = await MongoDatasetData.create({
+    const doc = await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,

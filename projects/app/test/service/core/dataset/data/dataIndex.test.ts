@@ -37,7 +37,11 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  updateOneDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -165,7 +169,7 @@ const createData = async (
   ]
 ) => {
   const { root, dataset, collection } = await createDatasetContext();
-  const data = await MongoDatasetData.create({
+  const data = await insertDatasetDataDoc({
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,
@@ -188,6 +192,8 @@ const createData = async (
       collectionId: String(collection._id),
       q: data.q,
       a: data.a,
+      sourceName: collection.name,
+      isOwner: true,
       chunkIndex: data.chunkIndex,
       updateTime: data.updateTime,
       indexes: data.indexes.map((index) => ({
@@ -1059,7 +1065,7 @@ describe('DatasetDataIndexOperation', () => {
         model: embeddingModel
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(result.index).toEqual({
         type: DatasetDataIndexTypeEnum.custom,
         text: 'new custom',
@@ -1086,7 +1092,7 @@ describe('DatasetDataIndexOperation', () => {
         model: embeddingModel
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(result.index).toEqual({
         type: DatasetDataIndexTypeEnum.custom,
         text: 'updated',
@@ -1107,7 +1113,7 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should use the latest Mongo indexes instead of a stale API snapshot', async () => {
       const { data, dataItem } = await createData();
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: data._id },
         {
           $set: {
@@ -1147,7 +1153,7 @@ describe('DatasetDataIndexOperation', () => {
         }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetData.updateOne(
+        await updateOneDatasetDataDoc(
           { _id: data._id },
           { $set: { q: 'concurrent question', updateTime: new Date(Date.now() + 10_000) } }
         );
@@ -1164,7 +1170,7 @@ describe('DatasetDataIndexOperation', () => {
         })
       ).rejects.toThrow('数据已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: 'concurrent question',
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
@@ -1208,7 +1214,7 @@ describe('DatasetDataIndexOperation', () => {
         })
       ).rejects.toThrow('同义词配置已变化');
 
-      await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+      await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
       expect(mockVectorDelete).toHaveBeenCalledWith({
@@ -1216,6 +1222,192 @@ describe('DatasetDataIndexOperation', () => {
         idList: ['id_1']
       });
     });
+
+    it('commits prepend and replace custom index with synonym CAS on explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
+      const { root, dataset, data, dataItem } = await createData();
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
+      });
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      const nullUpdateItem: DatasetDataItemType = { ...dataItem, updateTime: new Date(0) };
+
+      const created = await createDatasetDataIndex({
+        data: nullUpdateItem,
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'null updateTime prepend',
+        model: embeddingModel
+      });
+      expect(created.index.text).toBe('null updateTime prepend');
+      expect((await findDatasetDataDocById(data._id))?.indexes[0]?.text).toBe(
+        'null updateTime prepend'
+      );
+
+      // 重置 updateTime 为 null，验证 replaceCustomIndex 成功后再测并发写成 BSON Date 拒绝
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      const replaced = await updateDatasetDataIndex({
+        data: nullUpdateItem,
+        indexDataId: 'custom_old',
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'null updateTime replace',
+        model: embeddingModel
+      });
+      expect(replaced.index.text).toBe('null updateTime replace');
+      expect((await findDatasetDataDocById(data._id))?.indexes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: 'null updateTime replace' })])
+      );
+
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          {
+            $set: { q: 'concurrent prepend edit', updateTime: new Date('2025-03-01T00:00:00.000Z') }
+          }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        createDatasetDataIndex({
+          data: nullUpdateItem,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'stale prepend',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(mockVectorDelete).toHaveBeenCalledWith({
+        teamId: String(dataItem.teamId),
+        idList: ['id_1']
+      });
+
+      await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          {
+            $set: { q: 'concurrent replace edit', updateTime: new Date('2025-03-01T00:00:00.000Z') }
+          }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        updateDatasetDataIndex({
+          data: nullUpdateItem,
+          indexDataId: replaced.index.dataId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'stale replace',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(mockVectorDelete).toHaveBeenCalledWith({
+        teamId: String(dataItem.teamId),
+        idList: ['id_1']
+      });
+    });
+
+    it('rejects concurrent BSON Date edit on prepend custom index with synonym CAS and cleans new vector', async () => {
+      const { root, dataset, data, dataItem } = await createData();
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
+      });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          { $set: { q: 'concurrent prepend bson', updateTime: new Date(Date.now() + 10_000) } }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+
+      await expect(
+        createDatasetDataIndex({
+          data: dataItem,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'stale bson prepend',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(await findDatasetDataDocById(data._id)).toMatchObject({
+        q: 'concurrent prepend bson',
+        indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
+      });
+      expect(mockVectorDelete).toHaveBeenCalledWith({
+        teamId: String(dataItem.teamId),
+        idList: ['id_1']
+      });
+    });
+
+    it.each([
+      {
+        name: 'missing updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $unset: { updateTime: '' } })
+      },
+      {
+        name: 'ISO string updateTime',
+        mutateRaw: (id: Types.ObjectId) =>
+          updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
+      }
+    ])(
+      'rejects prepend and replace custom index CAS and cleans new vector on $name',
+      async ({ mutateRaw }) => {
+        const { root, dataset, data, dataItem } = await createData();
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            version: 1,
+            enabled: true,
+            schemaVersion: DatasetSynonymSchemaVersion
+          }
+        });
+        await mutateRaw(data._id);
+
+        await expect(
+          createDatasetDataIndex({
+            data: dataItem,
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'blocked prepend',
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(data._id))?.indexes).toEqual([
+          expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })
+        ]);
+        expect(mockVectorDelete).toHaveBeenCalledWith({
+          teamId: String(dataItem.teamId),
+          idList: ['id_1']
+        });
+
+        mockVectorDelete.mockClear();
+        await expect(
+          updateDatasetDataIndex({
+            data: dataItem,
+            indexDataId: 'custom_old',
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'blocked replace',
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect((await findDatasetDataDocById(data._id))?.indexes).toEqual([
+          expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })
+        ]);
+        expect(mockVectorDelete).toHaveBeenCalledWith({
+          teamId: String(dataItem.teamId),
+          idList: ['id_1']
+        });
+      }
+    );
 
     it('should allow manually updating generated non-protected index types', async () => {
       const editableTypes = [
@@ -1241,7 +1433,7 @@ describe('DatasetDataIndexOperation', () => {
           model: embeddingModel
         });
 
-        const updatedData = await MongoDatasetData.findById(data._id).lean();
+        const updatedData = await findDatasetDataDocById(data._id);
         expect(result.index).toEqual({
           type,
           text: 'new',
@@ -1346,7 +1538,7 @@ describe('DatasetDataIndexOperation', () => {
         indexDataId: 'custom_id'
       });
 
-      const updatedData = await MongoDatasetData.findById(data._id).lean();
+      const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.indexes).toEqual([
         expect.objectContaining({
           type: DatasetDataIndexTypeEnum.default,
@@ -1416,7 +1608,7 @@ describe('DatasetDataIndexOperation', () => {
           indexDataId: `${type}_id`
         });
 
-        const updatedData = await MongoDatasetData.findById(data._id).lean();
+        const updatedData = await findDatasetDataDocById(data._id);
         expect(updatedData?.indexes).toEqual([]);
       }
     });

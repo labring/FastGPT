@@ -17,7 +17,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDoc, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -80,7 +80,7 @@ describe('dataset training error list test', () => {
     ]);
 
     const createError = (collectionId: string, q: string) =>
-      MongoDatasetData.create({
+      insertDatasetDataDoc({
         ...scope,
         collectionId,
         q,
@@ -132,7 +132,7 @@ describe('dataset training error list test', () => {
       { type: DatasetDataIndexTypeEnum.question, text: 'Generated question draft' }
     ];
     const builtIndex = { type: DatasetDataIndexTypeEnum.custom, text: 'Indexed text' };
-    const [initialError, rebuildError] = await MongoDatasetData.create([
+    const [initialError, rebuildError] = await insertDatasetDataDocs([
       {
         ...scope,
         q: 'First index',
@@ -210,7 +210,7 @@ describe('dataset training error list test', () => {
     });
 
     const scope = { teamId: root.teamId, tmbId: root.tmbId, datasetId: dataset._id };
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       ...scope,
       collectionId: fileCollection._id,
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning,

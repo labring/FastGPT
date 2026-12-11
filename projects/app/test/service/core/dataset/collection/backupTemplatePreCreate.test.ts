@@ -4,7 +4,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { DatasetImportTable } from '@fastgpt/service/core/dataset/read';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -151,7 +151,7 @@ describe('backup / template pre-created data', () => {
       }
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
     expect(rows.find(({ q }) => q === '备份问题二')?.metadata).toEqual({ rank: 1 });
@@ -202,7 +202,7 @@ describe('backup / template pre-created data', () => {
       rawText: buildBackupCsv([{ q: '模板问题一' }, { q: '模板问题二' }])
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
 
@@ -219,7 +219,7 @@ describe('backup / template pre-created data', () => {
       rawText: '普通文本导入，同样走统一的先落库再更新索引路径。'
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
 
@@ -248,10 +248,10 @@ describe('backup / template pre-created data', () => {
       await initDatasetTrainingWorker();
       await vi.waitFor(
         async () => {
-          const rows = await MongoDatasetData.find({ collectionId }).lean();
+          const rows = await findDatasetDataDocs({ collectionId });
           expect(rows).toHaveLength(2);
           expect(rows.every(({ indexStatus }) => indexStatus === undefined)).toBe(true);
-          expect(rows.flatMap(({ indexes }) => indexes.map(({ text }) => text))).toEqual(
+          expect(rows.flatMap(({ indexes }) => (indexes ?? []).map(({ text }) => text))).toEqual(
             expect.arrayContaining(['补充索引甲', '补充索引乙'])
           );
         },

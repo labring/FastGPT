@@ -15,7 +15,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDocs, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 
 const { getVectorsMock, recallMock, rerankMock, previewMock } = vi.hoisted(() => ({
   getVectorsMock: vi.fn(),
@@ -95,7 +95,7 @@ const arrangeSearch = async (candidates: StoredCandidate[]) => {
     ]
   });
   const collectionId = String(collection._id);
-  const rows = await MongoDatasetData.create(
+  const rows = await insertDatasetDataDocs(
     candidates.map((item, index) => ({
       teamId,
       tmbId,
@@ -335,7 +335,7 @@ describe.sequential('default search image deduplication with real Mongo hydratio
     const urls = ['https://images.test/photo.png?v=1', 'https://images.test/photo.png?v=2'];
     await Promise.all(
       rows.map((row, index) =>
-        MongoDatasetData.updateOne({ _id: row._id }, { imageId: urls[index] })
+        updateOneDatasetDataDoc({ _id: row._id }, { $set: { imageId: urls[index] } })
       )
     );
 

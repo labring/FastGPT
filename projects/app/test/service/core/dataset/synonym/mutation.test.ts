@@ -43,10 +43,17 @@ import {
 } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  insertDatasetDataDocs,
+  updateDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import {
   datasetSynonymService,
   getDatasetSynonymMatcher,
@@ -142,7 +149,7 @@ describe('createDatasetSynonymMutation', () => {
     await Promise.all([
       injectRepo(DatasetRepoToken).findById({ id: String(datasetId) }),
       injectRepo(DatasetCollectionRepoToken).findById({ id: String(collectionId) }),
-      MongoDatasetData.init(),
+      injectRepo(DatasetDataRepoToken).findById({ id: String(datasetId) }),
       datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) }),
       datasetSynonymService.countMappings({
         teamId: String(teamId),
@@ -189,7 +196,7 @@ describe('createDatasetSynonymMutation', () => {
   });
 
   it('marks every indexed chunk for one document job and leaves first-time indexing alone', async () => {
-    const datas = await MongoDatasetData.create(
+    const datas = await insertDatasetDataDocs(
       Array.from({ length: 7 }, (_, i) => ({
         teamId,
         tmbId,
@@ -212,7 +219,7 @@ describe('createDatasetSynonymMutation', () => {
     });
     expect(result.affectedDataCount).toBe(6);
     expect(
-      await MongoDatasetData.countDocuments({
+      await countDatasetDataDocs({
         datasetId,
         indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending
       })
@@ -223,7 +230,7 @@ describe('createDatasetSynonymMutation', () => {
       teamId: String(teamId),
       collectionIds: [String(collectionId)]
     });
-    expect(await MongoDatasetData.findById(datas[6]._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(datas[6]._id)).toMatchObject({
       indexStatus: DatasetDataIndexStatusEnum.indexing,
       q: 'original-6',
       a: '',
@@ -232,7 +239,7 @@ describe('createDatasetSynonymMutation', () => {
   });
 
   it('atomically activates mappings and opens a billed document rebuild', async () => {
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,
@@ -272,7 +279,7 @@ describe('createDatasetSynonymMutation', () => {
         fileVersion: 1
       })
     ).resolves.toMatchObject([{ fileVersion: 1 }]);
-    await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+    await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending
     });
     await expect(
@@ -351,7 +358,7 @@ describe('createDatasetSynonymMutation', () => {
         ]
       });
       if (hasData) {
-        await MongoDatasetData.create({
+        await insertDatasetDataDoc({
           teamId,
           tmbId,
           datasetId,
@@ -395,7 +402,7 @@ describe('createDatasetSynonymMutation', () => {
       const context = { teamId: String(teamId), datasetId: String(datasetId) };
       if (hasData) {
         // 失败数据也需要保留旧快照用于手动重试，不能按 training 是否为空回收。
-        await MongoDatasetData.updateMany(
+        await updateDatasetDataDocs(
           { datasetId },
           { $set: { indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed } }
         );
@@ -403,7 +410,7 @@ describe('createDatasetSynonymMutation', () => {
         expect((await getDatasetSynonymMatcher({ ...context, fileVersion: 1 })).hasMappings).toBe(
           true
         );
-        await MongoDatasetData.updateMany(
+        await updateDatasetDataDocs(
           { datasetId },
           { $set: { synonymVersion: 2, indexStatus: DatasetDataIndexStatusEnum.indexed } }
         );
@@ -442,7 +449,7 @@ describe('createDatasetSynonymMutation', () => {
         }
       ]
     });
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,
@@ -471,7 +478,7 @@ describe('createDatasetSynonymMutation', () => {
     await expect(
       datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
     ).resolves.toBe(1);
-    await MongoDatasetData.updateMany({ datasetId }, { $set: { synonymVersion: 2 } });
+    await updateDatasetDataDocs({ datasetId }, { $set: { synonymVersion: 2 } });
     await cleanupUnusedDatasetSynonymMappings({
       teamId: String(teamId),
       datasetId: String(datasetId)
@@ -495,7 +502,7 @@ describe('createDatasetSynonymMutation', () => {
         schemaVersion: DatasetSynonymSchemaVersion
       }
     });
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,
@@ -521,7 +528,7 @@ describe('createDatasetSynonymMutation', () => {
   });
 
   it('rolls back mappings, config and data markers when the transaction fails', async () => {
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,
@@ -548,13 +555,11 @@ describe('createDatasetSynonymMutation', () => {
     await expect(
       datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
     ).resolves.toBe(0);
-    await expect(MongoDatasetData.findById(data._id).lean()).resolves.not.toHaveProperty(
-      'rebuilding'
-    );
+    await expect(findDatasetDataDocById(data._id)).resolves.not.toHaveProperty('rebuilding');
   });
 
   it('rolls back the matcher switch when document billing cannot be created', async () => {
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId,
       tmbId,
       datasetId,
@@ -583,9 +588,7 @@ describe('createDatasetSynonymMutation', () => {
     ).resolves.toBe(0);
     await expect(countLegacyDatasetTrainingDocs({ datasetId })).resolves.toBe(0);
     expect(mockEnqueue).not.toHaveBeenCalled();
-    await expect(MongoDatasetData.findById(data._id).lean()).resolves.not.toHaveProperty(
-      'indexStatus'
-    );
+    await expect(findDatasetDataDocById(data._id)).resolves.not.toHaveProperty('indexStatus');
   });
 
   it.each([

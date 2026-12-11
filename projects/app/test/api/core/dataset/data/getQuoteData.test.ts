@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GetQuoteDataBodySchema } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const VALID_ID = '68ad85a7463006c963799a05';
@@ -120,23 +121,23 @@ vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDatasetData: (props: any) => authDatasetDataMock(props)
 }));
 
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {
-    findById: (id: string) => ({ lean: () => findByIdDatasetDataMock(id) })
-  }
-}));
-
 const datasetCollectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
+const datasetDataRepoOverrides = vi.hoisted((): Partial<DatasetDataRepository> => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withCollectionMock = createDalRepoContainerMock({
     actual,
     tokenName: 'DatasetCollectionRepository',
     overrides: datasetCollectionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withCollectionMock,
+    tokenName: 'DatasetDataRepository',
+    overrides: datasetDataRepoOverrides
   });
 });
 
@@ -164,11 +165,13 @@ describe('getQuoteData handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     datasetCollectionRepoOverrides.findById = ({ id }) => findByIdCollectionMock(id);
+    datasetDataRepoOverrides.findQuoteDetailById = ({ id }) => findByIdDatasetDataMock(id);
     formatDatasetDataValueMock.mockImplementation(({ q, a }: any) => ({ q, a }));
   });
 
   afterEach(() => {
     resetDalRepoOverrides(datasetCollectionRepoOverrides);
+    resetDalRepoOverrides(datasetDataRepoOverrides);
   });
 
   it('chat mode: forwards outLinkAuthData to authChatTargetCrud', async () => {

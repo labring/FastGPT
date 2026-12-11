@@ -1,18 +1,23 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { GetCollectionQuoteResSchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { Types } from 'mongoose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
+const datasetDataRepoOverrides = vi.hoisted((): Partial<DatasetDataRepository> => ({}));
 
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
   authCollectionInChat: vi.fn(),
   getCollectionWithDataset: vi.fn(),
   findChatItem: vi.fn(),
-  findDatasetDataByInitialId: vi.fn(),
-  findDatasetDataList: vi.fn()
+  findQuoteCenterById: vi.fn(),
+  listInitialQuotes: vi.fn(),
+  listAdjacentQuotes: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -20,10 +25,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withChatItemMock = createDalRepoContainerMock({
     actual,
     tokenName: 'ChatItemRepository',
     overrides: chatItemRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withChatItemMock,
+    tokenName: 'DatasetDataRepository',
+    overrides: datasetDataRepoOverrides
   });
 });
 
@@ -41,13 +51,6 @@ vi.mock('@/service/support/permission/auth/chat', () => ({
 
 vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mocks.getCollectionWithDataset
-}));
-
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {
-    findOne: mocks.findDatasetDataByInitialId,
-    find: mocks.findDatasetDataList
-  }
 }));
 
 import handler from '@/pages/api/core/chat/record/getCollectionQuote';
@@ -100,17 +103,6 @@ const createDatasetData = ({
   chunkIndex
 });
 
-const mockFindDatasetDataList = (list: unknown[]) => {
-  const query = {
-    sort: vi.fn().mockReturnThis(),
-    limit: vi.fn().mockReturnThis(),
-    lean: vi.fn().mockResolvedValue(list)
-  };
-
-  mocks.findDatasetDataList.mockReturnValue(query);
-  return query;
-};
-
 describe('getCollectionQuote handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -129,26 +121,26 @@ describe('getCollectionQuote handler', () => {
     });
     mocks.findChatItem.mockResolvedValue({ time: chatTime });
     chatItemRepoOverrides.findTimeByDataId = mocks.findChatItem;
-    mocks.findDatasetDataByInitialId.mockReturnValue({
-      lean: () => Promise.resolve(null)
-    });
-    mockFindDatasetDataList([]);
+    mocks.findQuoteCenterById.mockResolvedValue(null);
+    mocks.listInitialQuotes.mockResolvedValue([]);
+    mocks.listAdjacentQuotes.mockResolvedValue([]);
+    datasetDataRepoOverrides.findQuoteCenterById = mocks.findQuoteCenterById;
+    datasetDataRepoOverrides.listInitialQuotes = mocks.listInitialQuotes;
+    datasetDataRepoOverrides.listAdjacentQuotes = mocks.listAdjacentQuotes;
   });
 
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
+    resetDalRepoOverrides(datasetDataRepoOverrides);
   });
 
   it('binds initialId center-node lookup to the authorized team, dataset and collection', async () => {
-    mocks.findDatasetDataByInitialId.mockReturnValue({
-      lean: () =>
-        Promise.resolve(
-          createDatasetData({
-            id: initialId,
-            q: 'authorized quote text'
-          })
-        )
-    });
+    mocks.findQuoteCenterById.mockResolvedValue(
+      createDatasetData({
+        id: initialId,
+        q: 'authorized quote text'
+      })
+    );
 
     await expect(callHandler()).resolves.toMatchObject({
       list: [expect.objectContaining({ q: 'authorized quote text' })],
@@ -169,14 +161,14 @@ describe('getCollectionQuote handler', () => {
         chatId
       })
     );
-    expect(mocks.findDatasetDataByInitialId).toHaveBeenCalledWith(
+    expect(mocks.findQuoteCenterById).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId,
         datasetId,
         collectionId,
-        _id: new Types.ObjectId(initialId)
-      }),
-      expect.any(String)
+        id: initialId,
+        beforeChatTime: chatTime
+      })
     );
   });
 
@@ -185,28 +177,159 @@ describe('getCollectionQuote handler', () => {
       id: '68ad85a7463006c963799a10',
       q: 'tenant B authorized quote'
     });
-    mockFindDatasetDataList([authorizedFallback]);
+    mocks.listInitialQuotes.mockResolvedValue([authorizedFallback]);
 
     const result = await callHandler();
 
     expect(result.list.map((item) => item.q)).toEqual(['tenant B authorized quote']);
     expect(result.list.map((item) => item.q)).not.toContain('tenant A secret quote');
-    expect(mocks.findDatasetDataByInitialId).toHaveBeenCalledWith(
+    expect(mocks.findQuoteCenterById).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId,
         datasetId,
         collectionId,
-        _id: new Types.ObjectId(initialId)
-      }),
-      expect.any(String)
+        id: initialId,
+        beforeChatTime: chatTime
+      })
     );
-    expect(mocks.findDatasetDataList).toHaveBeenCalledWith(
+    expect(mocks.listInitialQuotes).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId,
         datasetId,
-        collectionId
-      }),
-      expect.any(String)
+        collectionId,
+        beforeChatTime: chatTime
+      })
+    );
+  });
+
+  it('rejects invalid initialId instead of falling back to listInitialQuotes', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        initialId: 'not-an-object-id',
+        anchor: 0,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid initialId');
+
+    expect(mocks.findQuoteCenterById).not.toHaveBeenCalled();
+    expect(mocks.listInitialQuotes).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid prevId and nextId cursors instead of returning an empty page', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        prevId: 'invalid-prev-id',
+        anchor: 2,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid cursorId');
+
+    await expect(
+      invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        nextId: 'invalid-next-id',
+        anchor: 2,
+        pageSize: 5
+      })
+    ).rejects.toThrow('Invalid cursorId');
+
+    expect(mocks.listAdjacentQuotes).not.toHaveBeenCalled();
+  });
+
+  it('calls listAdjacentQuotes when prevId or nextId is a valid 24-hex id', async () => {
+    const invoke = (body: Record<string, unknown>) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/chat/record/getCollectionQuote',
+        body
+      });
+      return handler(req, res);
+    };
+    const validCursorId = '68ad85a7463006c963799a11';
+    mocks.listAdjacentQuotes.mockResolvedValue([
+      {
+        _id: '68ad85a7463006c963799a12',
+        teamId,
+        datasetId,
+        q: 'adjacent chunk',
+        a: '',
+        history: [],
+        updateTime: new Date('2026-06-06T10:00:00.000Z'),
+        chunkIndex: 1
+      }
+    ]);
+
+    const prevRes = GetCollectionQuoteResSchema.parse(
+      await invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        prevId: validCursorId,
+        anchor: 2,
+        pageSize: 5
+      })
+    );
+
+    expect(prevRes.list.map((item) => item.q)).toEqual(['adjacent chunk']);
+    expect(mocks.listAdjacentQuotes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'prev',
+        cursorId: validCursorId,
+        cursorChunkIndex: 2,
+        limit: 5
+      })
+    );
+
+    const nextRes = GetCollectionQuoteResSchema.parse(
+      await invoke({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionId,
+        nextId: validCursorId,
+        anchor: 2,
+        pageSize: 5
+      })
+    );
+
+    expect(nextRes.list.map((item) => item.q)).toEqual(['adjacent chunk']);
+    expect(mocks.listAdjacentQuotes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'next',
+        cursorId: validCursorId,
+        cursorChunkIndex: 2,
+        limit: 5
+      })
     );
   });
 });

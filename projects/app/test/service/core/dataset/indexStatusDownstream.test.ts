@@ -13,9 +13,13 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { Call } from '@test/utils/request';
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', async (importOriginal) => {
@@ -45,7 +49,7 @@ const createContext = async () => {
     indexStatus?: DatasetDataStoredIndexStatus;
     text: string;
   }) => {
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -81,7 +85,7 @@ describe('indexStatus downstream contracts', () => {
     // 已训练数只包含 indexed 与无状态历史数据。
     expect(res.data.trainedCount).toBe(2);
     // 数据量不做状态过滤，解析后立即计入。
-    expect(await MongoDatasetData.countDocuments({ collectionId: collection._id })).toBe(3);
+    expect(await countDatasetDataDocs({ collectionId: collection._id })).toBe(3);
   });
 
   /** 待索引数据在索引完成前不会向全文索引表写入记录。 */
@@ -96,7 +100,7 @@ describe('indexStatus downstream contracts', () => {
       data: [{ q: 'retrieval isolation keyword' }]
     });
     expect(result.dataIds).toHaveLength(1);
-    expect(await MongoDatasetData.findById(result.dataIds[0]).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(result.dataIds[0])).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.index
     });
   });
@@ -137,7 +141,7 @@ describe('indexStatus downstream contracts', () => {
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
     ).toBeUndefined();
-    expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countDatasetDataDocs({ collectionId: scope.collectionId })).toBe(0);
     expect(await datasetQaTrainingService.count(scope)).toBe(0);
     expect(
       await connectionMongo.connection.db
@@ -179,7 +183,7 @@ describe('indexStatus downstream contracts', () => {
       });
     });
 
-    expect(await MongoDatasetData.countDocuments({ collectionId: collection._id })).toBe(0);
+    expect(await countDatasetDataDocs({ collectionId: collection._id })).toBe(0);
     expect(await datasetQaTrainingService.count({ collectionId: String(collection._id) })).toBe(0);
   });
 });

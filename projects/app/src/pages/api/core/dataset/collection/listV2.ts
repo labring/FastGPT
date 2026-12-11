@@ -5,7 +5,6 @@ import type {
   DatasetCollectionListItemDTO,
   DatasetCollectionListParentScope
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
-import { Types } from '@fastgpt/service/common/mongo';
 import {
   authDataset,
   authDatasetCollection
@@ -19,23 +18,17 @@ import {
   OwnerRoleVal,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
 import { queryDatasetCollectionListPage } from '@fastgpt/service/core/dataset/collection/mongo/collectionQuery';
 import { getDescendantFolderIds } from '@fastgpt/global/common/parentFolder/subtree';
 import { type CollectionTagLabelType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { getCollectionTrainingStatusFromCounts } from '@fastgpt/service/core/dataset/training/query';
-import {
-  datasetDataTrainingStatusCountFields,
-  datasetDataTrainingStatusMatch,
-  type DatasetDataTrainingStatusCounts
-} from '@fastgpt/service/core/dataset/data/query';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   ListCollectionV2BodySchema,
   ListCollectionV2ResponseSchema,
@@ -472,32 +465,22 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     datasetCollectionRepo.countByListFilter({ filter: listFilter, useReadReplica: true })
   ]);
   const collectionIds = collections.map(({ _id }) => String(_id));
-  const trainingMatch = {
-    teamId: new Types.ObjectId(scopeTeamId),
-    datasetId: new Types.ObjectId(datasetId),
-    collectionId: { $in: collectionIds.map((id) => new Types.ObjectId(id)) }
-  };
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
 
   const [dataAmount, dataTraining, qaAmount, collectionPermissionMap, tags] = await Promise.all([
-    MongoDatasetData.aggregate(
-      [{ $match: trainingMatch }, { $group: { _id: '$collectionId', count: { $sum: 1 } } }],
-      readFromSecondary
-    ),
+    datasetDataRepo.countByCollections({
+      teamId: String(scopeTeamId),
+      datasetId: String(datasetId),
+      collectionIds,
+      useReadReplica: true
+    }),
     // 总量可从索引统计。只对仍在训练的数据回表读取逐条错误标记。
-    MongoDatasetData.aggregate(
-      [
-        { $match: { ...trainingMatch, ...datasetDataTrainingStatusMatch } },
-        {
-          $group: {
-            _id: '$collectionId',
-            ...datasetDataTrainingStatusCountFields
-          }
-        }
-      ],
-      {
-        ...readFromSecondary
-      }
-    ),
+    datasetDataRepo.countTrainingStatusByCollections({
+      teamId: String(scopeTeamId),
+      datasetId: String(datasetId),
+      collectionIds,
+      useReadReplica: true
+    }),
     countDatasetQaTrainingByCollection({
       teamId: scopeTeamId,
       datasetId,
@@ -508,8 +491,8 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     Promise.all(collections.map((item) => collectionTagsToTagLabel({ datasetId, tags: item.tags })))
   ]);
 
-  const dataAmountMap = new Map(dataAmount.map((item) => [String(item._id), item]));
-  const dataTrainingMap = new Map(dataTraining.map((item) => [String(item._id), item]));
+  const dataAmountMap = new Map(dataAmount.map((item) => [item.collectionId, item]));
+  const dataTrainingMap = new Map(dataTraining.map((item) => [item.collectionId, item]));
   const qaAmountMap = new Map(qaAmount.map((item) => [String(item._id), item]));
   const list = collections.map((item, index) => {
     const collectionId = String(item._id);

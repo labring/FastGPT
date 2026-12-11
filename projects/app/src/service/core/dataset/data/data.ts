@@ -1,4 +1,5 @@
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
@@ -18,7 +19,6 @@ import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
   isDatasetDataDocumentWorkStatus,
-  datasetDataSystemIndexTypes,
   getDatasetDataExternalIndexes,
   isDatasetDataDocumentTrainingStatus,
   isDatasetDataFailed,
@@ -237,6 +237,7 @@ export class DatasetDataOperation {
         .catch(() => {});
       throw new Error('同义词配置已变化，请重试数据写入');
     };
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     // 主数据保存的是带 dataId 的 indexes，因此需要先完成向量写入。
     let insertId = '';
     try {
@@ -244,13 +245,14 @@ export class DatasetDataOperation {
         session,
         commit,
         fn: async (mongoSession) => {
-          const [{ _id }] = await MongoDatasetData.create(
-            [
+          const tx = bridgeClientSessionToDbSession(mongoSession);
+          const [created] = await datasetDataRepo.createMany({
+            items: [
               {
-                teamId,
-                tmbId,
-                datasetId,
-                collectionId,
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                datasetId: String(datasetId),
+                collectionId: String(collectionId),
                 q: dataQ,
                 a,
                 imageId,
@@ -261,11 +263,10 @@ export class DatasetDataOperation {
                 ...(synonymContext && { synonymVersion: synonymContext.version })
               }
             ],
-            { session: mongoSession, ordered: true }
-          );
-          insertId = String(_id);
+            tx
+          });
+          insertId = created._id;
 
-          const tx = bridgeClientSessionToDbSession(mongoSession);
           await assertSynonymContextCurrent();
           await persistChunkImageReferences({
             teamId: String(teamId),
@@ -334,7 +335,8 @@ export class DatasetDataOperation {
     }
     if (!Array.isArray(indexes)) return Promise.reject('indexes is required');
 
-    const mongoData = await MongoDatasetData.findById(dataId);
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+    const mongoData = await datasetDataRepo.findById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
     // Mongoose 文档上的引用字段运行时为 ObjectId，提前归一为 string 避免向下游向量库与缓存透传非字符串。
     const teamId = String(mongoData.teamId);
@@ -381,7 +383,8 @@ export class DatasetDataOperation {
     // 先保存旧向量 id；insertVectorForPatch 会原地把 update 项替换成新 dataId。
     const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
 
-    const updateTime = mongoData.updateTime;
+    // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
+    const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     let tokens = 0;
     let newVectorIdList: string[] = [];
     try {
@@ -413,51 +416,40 @@ export class DatasetDataOperation {
           const documentTraining =
             !commit && isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
           // 重试只改变状态、不更新 updateTime；失败修复还需校验状态，不能覆盖已恢复的任务。
-          const updateResult = await MongoDatasetData.updateOne(
-            {
-              _id: mongoData._id,
-              ...((synonymContext || isFailed) && { updateTime }),
-              ...(isFailed && { indexStatus: mongoData.indexStatus }),
-              ...(isDocumentTraining && {
-                indexStatus: mongoData.indexStatus,
-                indexError: isFailed ? true : { $ne: true }
-              })
-            },
-            {
-              $set: {
-                // 用归一化后的旧值比较：缺失的 a/q 与空串语义相同，不应因此写入一条无变化的历史。
-                ...(nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '')
-                  ? {
-                      history: [
-                        { q: mongoData.q, a: mongoData.a, updateTime },
-                        ...(mongoData.history?.slice(0, 9) ?? [])
-                      ]
-                    }
-                  : {}),
-                q: nextQ,
-                a: nextA,
-                ...(metadata !== undefined ? { metadata } : {}),
-                ...(imageDescMap !== undefined ? { imageDescMap } : {}),
-                indexes: newIndexes,
-                ...((synonymContext || isFailed) && {
-                  synonymVersion: synonymContext?.version ?? 0
-                }),
-                updateTime: new Date()
-              },
-              $unset: {
-                ...(synonymContext || isFailed ? { synonymRebuildingVersion: '' } : {}),
-                draftIndexes: '',
-                indexStatus: '',
-                indexError: '',
-                trainingIndexSize: '',
-                indexErrorMsg: ''
-              }
-            },
-            { session: mongoSession }
-          );
+          const modifiedCount = await datasetDataRepo.updateContentAndIndexes({
+            id: mongoData._id,
+            q: nextQ,
+            a: nextA,
+            indexes: newIndexes,
+            ...(metadata !== undefined ? { metadata } : {}),
+            ...(imageDescMap !== undefined ? { imageDescMap } : {}),
+            ...(nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '')
+              ? {
+                  history: [
+                    { q: mongoData.q, a: mongoData.a, updateTime },
+                    ...(mongoData.history?.slice(0, 9) ?? [])
+                  ]
+                }
+              : {}),
+            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
+            ...(isFailed || isDocumentTraining
+              ? { expectedIndexStatus: mongoData.indexStatus }
+              : {}),
+            ...(isDocumentTraining
+              ? { expectedIndexErrorMode: isFailed ? ('error' as const) : ('notError' as const) }
+              : {}),
+            ...(synonymContext || isFailed
+              ? {
+                  synonymVersion: synonymContext?.version ?? 0,
+                  clearSynonymRebuildingVersion: true
+                }
+              : {}),
+            updateTime: new Date(),
+            tx
+          });
           if (
             (synonymContext || isFailed || imageUploadKeys?.length || isDocumentTraining) &&
-            updateResult.modifiedCount !== 1
+            modifiedCount !== 1
           ) {
             throw new Error('数据已变化，请重试索引更新');
           }
@@ -512,9 +504,8 @@ export class DatasetDataOperation {
    */
   async rebuildIndexes({ dataId, commit, diffSynonym = false }: RebuildDatasetDataIndexesProps) {
     // 1. 读取已存索引快照，保留 updateTime 用于提交时检查并发修改。
-    const mongoData = await MongoDatasetData.findById(dataId)
-      .select('_id teamId datasetId collectionId indexes updateTime synonymVersion')
-      .lean();
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+    const mongoData = await datasetDataRepo.findRebuildSnapshotById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
@@ -614,26 +605,20 @@ export class DatasetDataOperation {
             throw new Error('同义词配置已变化，请重试索引更新');
           }
 
-          const result = await MongoDatasetData.updateOne(
-            { _id: mongoData._id, updateTime: mongoData.updateTime },
-            {
-              $set: {
-                indexes,
-                // 索引未变化时保留原更新时间，避免同义词版本推进被误读为内容修改。
-                ...(hasIndexChanges && { updateTime: new Date() }),
-                ...(synonymContext && { synonymVersion: synonymContext.version })
-              },
-              $unset: {
-                indexStatus: '',
-                indexError: '',
-                trainingIndexSize: '',
-                indexErrorMsg: '',
-                ...(synonymContext && { synonymRebuildingVersion: '' })
-              }
-            },
-            { session }
-          );
-          if (result.matchedCount !== 1) throw new Error('数据已变化，请重试索引更新');
+          const matchedCount = await datasetDataRepo.updateRebuiltIndexes({
+            id: mongoData._id,
+            expectedUpdateTime: mongoData.updateTime ?? null,
+            indexes,
+            ...(hasIndexChanges ? { updateTime: new Date() } : {}),
+            ...(synonymContext
+              ? {
+                  synonymVersion: synonymContext.version,
+                  clearSynonymRebuildingVersion: true
+                }
+              : {}),
+            tx: bridgeClientSessionToDbSession(session)
+          });
+          if (matchedCount !== 1) throw new Error('数据已变化，请重试索引更新');
         }
       });
     } catch (error) {
@@ -684,7 +669,8 @@ export class DatasetDataOperation {
     imageIndex,
     imageUploadKeys
   }: UpdateDatasetDataSystemIndexesProps) {
-    const mongoData = await MongoDatasetData.findById(dataId);
+    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+    const mongoData = await datasetDataRepo.findById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
@@ -749,7 +735,8 @@ export class DatasetDataOperation {
     });
     // insertVectorForPatch 会覆盖 update 项的 dataId，因此需先保留旧向量 id。
     const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
-    const updateTime = mongoData.updateTime;
+    // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
+    const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     const isDataChanged = nextQ !== mongoData.q || nextA !== mongoData.a;
     let tokens = 0;
     let newVectorIdList: string[] = [];
@@ -778,67 +765,37 @@ export class DatasetDataOperation {
         const tx = bridgeClientSessionToDbSession(session);
         const documentTraining =
           isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
-        const updateResult = await MongoDatasetData.updateOne(
-          {
-            _id: mongoData._id,
-            ...((synonymContext || isFailed) && { updateTime }),
-            ...(isFailed && { indexStatus: mongoData.indexStatus }),
-            ...(isDocumentTraining && { indexError: true })
-          },
-          [
-            {
-              $set: {
-                ...(isDataChanged
-                  ? {
-                      history: {
-                        $literal: [
-                          {
-                            q: mongoData.q,
-                            a: mongoData.a,
-                            updateTime
-                          },
-                          ...(mongoData.history?.slice(0, 9) || [])
-                        ]
-                      }
-                    }
-                  : {}),
-                q: { $literal: nextQ },
-                a: { $literal: nextA },
-                indexes: isFailed
-                  ? { $literal: nextIndexes }
-                  : {
-                      $concatArrays: [
-                        {
-                          $filter: {
-                            input: '$indexes',
-                            as: 'index',
-                            cond: {
-                              $not: [{ $in: ['$$index.type', datasetDataSystemIndexTypes] }]
-                            }
-                          }
-                        },
-                        { $literal: nextIndexes }
-                      ]
-                    },
-                draftIndexes: '$$REMOVE',
-                indexStatus: '$$REMOVE',
-                indexError: '$$REMOVE',
-                trainingIndexSize: '$$REMOVE',
-                indexErrorMsg: '$$REMOVE',
-                ...((synonymContext || isFailed) && {
-                  synonymVersion: synonymContext?.version ?? 0,
-                  synonymRebuildingVersion: '$$REMOVE'
-                }),
-                updateTime: { $literal: new Date() }
+        const modifiedCount = await datasetDataRepo.updateSystemIndexesAndContent({
+          id: mongoData._id,
+          q: nextQ,
+          a: nextA,
+          ...(isDataChanged
+            ? {
+                history: [
+                  {
+                    q: mongoData.q,
+                    a: mongoData.a,
+                    updateTime
+                  },
+                  ...(mongoData.history?.slice(0, 9) || [])
+                ]
               }
-            }
-          ],
-          { session }
-        );
-        if (
-          (synonymContext || isFailed || imageUploadKeys?.length) &&
-          updateResult.modifiedCount !== 1
-        ) {
+            : {}),
+          replaceAllIndexes: isFailed,
+          nextIndexes,
+          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
+          ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
+          ...(isDocumentTraining ? { requireIndexError: true } : {}),
+          ...(synonymContext || isFailed
+            ? {
+                synonymVersion: synonymContext?.version ?? 0,
+                clearSynonymRebuildingVersion: true
+              }
+            : {}),
+          updateTime: new Date(),
+          tx
+        });
+        if ((synonymContext || isFailed || imageUploadKeys?.length) && modifiedCount !== 1) {
           throw new Error('数据已变化，请重试索引更新');
         }
 
@@ -909,7 +866,7 @@ export class DatasetDataOperation {
       fn: async (session) => {
         const tx = bridgeClientSessionToDbSession(session);
         const inTraining = await touchDatasetTrainingRound(data, tx);
-        await MongoDatasetData.deleteOne({ _id: data.id }, { session });
+        await injectRepo(DatasetDataRepoToken).deleteById({ id: String(data.id), tx });
 
         // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。

@@ -24,11 +24,11 @@ import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
-import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -1044,19 +1044,17 @@ export async function delCollection({
   const datasetIds = Array.from(new Set(collections.map((item) => String(item.datasetId))));
   const collectionIds = collections.map((item) => String(item._id));
 
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const imageCollectionIds = collections
     .filter((item) => item.type === DatasetCollectionTypeEnum.images)
     .map((item) => String(item._id));
-  const imageDatas = await MongoDatasetData.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds },
-      collectionId: { $in: imageCollectionIds }
-    },
-    { imageId: 1, datasetId: 1 }
-  )
-    .session(session)
-    .lean();
+  const imageDatas = await datasetDataRepo.listImageRefsByCollections({
+    teamId: String(teamId),
+    datasetIds,
+    collectionIds: imageCollectionIds,
+    tx
+  });
   // 只删除归属于该图片集合 dataset 的 key，避免脏数据里的外库 key 被跨库物理删除。
   const imageIds = imageDatas
     .filter(
@@ -1072,7 +1070,6 @@ export async function delCollection({
 
   const remove = async () => {
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-    const tx = bridgeClientSessionToDbSession(session, 'main');
     // 从事务内真实集合读取范围，不能依赖调用方投影是否携带新字段。
     const imageScopes = delImg
       ? await collectionRepo.listChunkImageScopesByIds({
@@ -1102,10 +1099,14 @@ export async function delCollection({
       collectionIds: collectionIds.map(String),
       tx
     });
-    await MongoDatasetData.deleteMany(
-      { teamId, datasetId: { $in: datasetIds }, collectionId: { $in: collectionIds } },
-      { session }
-    );
+    await datasetDataRepo.deleteByScope({
+      scope: {
+        teamId: String(teamId),
+        datasetIds,
+        collectionIds
+      },
+      tx
+    });
 
     await Promise.all([
       // Delete images if needed
