@@ -9,7 +9,8 @@ import type {
 import {
   ChatSourceEnum,
   ChatRoleEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  isSkipSaveChatId
 } from '@fastgpt/global/core/chat/constants';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -42,7 +43,6 @@ import { normalizeChatFileStoreValues } from './fileStoreValue';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
-  isSkipSaveChatId,
   sealLegacyTailInteractiveInTx,
   stripUserContentFileUrls,
   updateChatItemInteractiveCardStatus

@@ -46,8 +46,6 @@ import {
   type WorkflowCheckpointService
 } from '../../workflow/checkpoint/service';
 
-export { NO_RECORD_CHAT_ID, isSkipSaveChatId };
-
 const resolvePreChatRoundChatId = (chatId?: string) =>
   chatId === NO_RECORD_CHAT_ID ? chatId : chatId || getNanoid(24);
 

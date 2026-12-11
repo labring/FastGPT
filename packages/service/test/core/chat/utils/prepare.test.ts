@@ -17,7 +17,6 @@ import {
 } from '@fastgpt/service/core/chat/stop';
 import {
   getPreparedRoundDataIds,
-  NO_RECORD_CHAT_ID,
   prepareChatRound,
   preChatRound,
   stripUserContentFileUrls,
@@ -44,7 +43,8 @@ import {
   ChatFileTypeEnum,
   ChatGenerateStatusEnum,
   ChatRoleEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
