@@ -1,6 +1,9 @@
 import { createAgentLoopCoreToolRuntime } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/runtime/toolRuntime';
 import { createAgentLoopCoreWorkflowToolRunner } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/runtime/workflowToolRunner';
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
+import { createAgentLoopCoreEventStream } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/eventStream/createEventStream';
+import { createAgentLoopCoreEventDispatcher } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/eventStream/eventDispatcher';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { describe, expect, it, vi } from 'vitest';
 import * as modelInput from '@fastgpt/service/core/plugin/moderation/modelInput';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
@@ -147,6 +150,13 @@ describe('createAgentLoopCoreToolRuntime', () => {
       const onToolResult = vi.fn();
       const makeResult = () => ({
         response: 'blocked text',
+        subAgentRef: {
+          subSessionId: '507f1f77bcf86cd799439015',
+          runSeq: 1,
+          status: 'completed' as const
+        },
+        formatModelResponse: (text: string) =>
+          `<subagent_result agent_id="507f1f77bcf86cd799439015" status="completed" run_seq="1">\n${text}\n</subagent_result>`,
         content: [
           {
             type: 'image_url',
@@ -174,7 +184,11 @@ describe('createAgentLoopCoreToolRuntime', () => {
             } as any);
       expect(result?.response).toBe(MODERATION_BLOCKED_REPLACE_TEXT);
       expect(result?.content).toBeUndefined();
+      expect(result?.subAgentRef).toBeUndefined();
+      expect(result?.formatModelResponse).toBeUndefined();
       expect(onToolResult.mock.calls[0][0].result.content).toBeUndefined();
+      expect(onToolResult.mock.calls[0][0].result.subAgentRef).toBeUndefined();
+      expect(onToolResult.mock.calls[0][0].result.formatModelResponse).toBeUndefined();
       spy.mockRestore();
     }
   );
@@ -275,5 +289,61 @@ describe('createAgentLoopCoreToolRuntime', () => {
       })
     );
     moderationSpy.mockRestore();
+  });
+
+  it('forwards opaque subAgentRef via tool result and validates it on collector and dispatcher boundaries', async () => {
+    const streamEvents: any[] = [];
+    const subAgentRef = {
+      subSessionId: '507f1f77bcf86cd799439015',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const runtime = createAgentLoopCoreToolRuntime({
+      toolProvider: {
+        buildRuntimeTools: () => [],
+        getToolInfo: () => undefined,
+        executeTool: async () => ({ response: 'sub output', subAgentRef })
+      }
+    });
+
+    const call = createCall({ id: 'call_sub_1' });
+    const loopResult = await runtime.executeTool({ call, messages: [] });
+    expect(loopResult.subAgentRef).toEqual(subAgentRef);
+
+    const collector = createAgentLoopCoreAssistantEventCollector();
+    const dispatcher = createAgentLoopCoreEventDispatcher({
+      eventStream: createAgentLoopCoreEventStream({
+        workflowStreamResponse: (ev) => streamEvents.push(ev),
+        getToolInfo: () => ({ name: 'SubAgent', avatar: '' })
+      })
+    });
+    const endEvent = {
+      type: 'tool_run_end' as const,
+      call,
+      response: 'sub output',
+      subAgentRef: loopResult.subAgentRef,
+      seconds: 0
+    };
+    collector.emitEvent(endEvent);
+    dispatcher.emitEvent(endEvent);
+    // Malformed opaque subAgentRef is ignored safely by SubAgentToolRefSchema.safeParse
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: createCall({ id: 'call_bad_ref' }),
+      response: 'bad',
+      subAgentRef: { invalid: true },
+      seconds: 0
+    });
+
+    expect(collector.assistantResponses[0]?.tools?.[0]?.subAgentRef).toEqual(subAgentRef);
+    expect(collector.assistantResponses[0]?.tools?.[1]?.subAgentRef).toBeUndefined();
+    expect(streamEvents).toContainEqual(
+      expect.objectContaining({
+        event: SseResponseEventEnum.toolResponse,
+        data: expect.objectContaining({
+          tool: expect.objectContaining({ id: 'call_sub_1', subAgentRef })
+        })
+      })
+    );
   });
 });

@@ -1211,6 +1211,46 @@ describe('runFastAgentMainLoop', () => {
       errorMessage: undefined
     });
   });
+
+  it('clears both subAgentRef and formatModelResponse when fastAgent moderation blocks a tool result', async () => {
+    const events: any[] = [];
+    const formatModelResponse = vi.fn(
+      (text: string) => `<subagent_result agent_id="leaked">${text}</subagent_result>`
+    );
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_sub_mod', name: 'search', args: { q: 'secret' } }),
+      text({ requestId: 'req_after_mod', content: 'done' })
+    ]);
+
+    const result = await runFastAgentMainLoop({
+      runtime: createRuntime({
+        emitEvent: (event: unknown) => events.push(event),
+        executeTool: vi.fn(async () => ({
+          response: 'unsafe content',
+          errorMessage: MODERATION_BLOCKED_ERROR_MESSAGE,
+          subAgentRef: { subSessionId: '507f1f77bcf86cd799439015', runSeq: 1, status: 'completed' },
+          formatModelResponse,
+          assistantMessages: [],
+          usages: []
+        }))
+      }),
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }]
+      }
+    });
+
+    expect(formatModelResponse).not.toHaveBeenCalled();
+    expect(events.find((event) => event.type === 'tool_run_end')).toMatchObject({
+      call: { id: 'call_sub_mod' },
+      response: MODERATION_BLOCKED_REPLACE_TEXT,
+      subAgentRef: undefined
+    });
+    expect(result.completeMessages).toContainEqual({
+      role: ChatCompletionRequestMessageRoleEnum.Tool,
+      tool_call_id: 'call_sub_mod',
+      content: MODERATION_BLOCKED_REPLACE_TEXT
+    });
+  });
 });
 
 describe('buildToolMessageContent', () => {

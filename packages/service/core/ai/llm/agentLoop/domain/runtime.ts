@@ -57,6 +57,8 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   lang?: localeType;
   systemTools?: AgentLoopSystemTools;
   maxRunAgentTimes?: number;
+  /** 每轮 LLM 请求前扣减外层共享执行预算；返回 false 时以预算耗尽错误终止循环。 */
+  consumeStep?: () => boolean;
   completionPolicy?: AgentLoopCompletionPolicy;
   /** 真正压缩时读取业务恢复入口，结果随 checkpoint 固化。 */
   getCheckpointContext?: () => Promise<string>;

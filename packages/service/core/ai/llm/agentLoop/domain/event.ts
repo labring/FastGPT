@@ -112,6 +112,8 @@ export type AgentLoopEvent =
       toolResponseCompress?: AgentLoopToolResponseCompress;
       /** executeTool 返回的 opaque metadata，agent-loop 不解释其业务结构。 */
       metadata?: unknown;
+      /** executeTool 返回的 opaque subAgentRef，agent-loop 不解释其业务结构。 */
+      subAgentRef?: unknown;
     }
   | {
       type: 'after_message_compress';

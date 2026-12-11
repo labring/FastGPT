@@ -117,7 +117,8 @@ export const getWorkflowResponseWrite = ({
       [SseResponseEventEnum.flowNodeStatus]: 1,
       [SseResponseEventEnum.toolCall]: 1,
       [SseResponseEventEnum.toolParams]: 1,
-      [SseResponseEventEnum.toolResponse]: 1
+      [SseResponseEventEnum.toolResponse]: 1,
+      [SseResponseEventEnum.subAgentEvent]: 1
     };
     if (!showNodeStatus && statusEvent[event]) return;
 

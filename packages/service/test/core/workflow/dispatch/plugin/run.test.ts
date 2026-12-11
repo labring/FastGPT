@@ -620,5 +620,46 @@ describe('dispatchRunPlugin', () => {
     );
 
     expect(getPreviewUrl).toHaveBeenCalledTimes(3);
+
+    // 插件跨应用环路拦截：祖先调用栈已含目标插件 appId 时直接返回错误且不执行子流程
+    runWorkflowMock.mockClear();
+    getSystemToolWorkflowRuntimeMock.mockResolvedValueOnce({
+      id: 'commercial-workflow-tool',
+      name: 'Workflow Tool',
+      avatar: '',
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      currentCost: 0
+    });
+    const cycleRes = await dispatchRunPlugin({
+      node: {
+        nodeId: 'toolNode',
+        name: 'Tool',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        pluginId: 'commercial-workflow-tool',
+        inputs: [],
+        outputs: []
+      },
+      runningAppInfo: { id: 'app-1', name: 'app', teamId: 'team', tmbId: 'member' },
+      query: [],
+      params: {},
+      histories: [],
+      timezone: 'Asia/Shanghai',
+      uid: 'user-1',
+      chatId: 'chat-1',
+      responseChatItemId: 'response',
+      variableContext: variableState,
+      usagePush: vi.fn(),
+      runtimeNodes: [],
+      runtimeNodesMap: new Map(),
+      runtimeEdges: [],
+      runtimeControl: { callStack: [{ kind: 'root', appId: 'commercial-workflow-tool' }] }
+    } as any);
+    expect(cycleRes.error?.[NodeOutputKeyEnum.errorText]).toContain(
+      'Recursive workflow invocation'
+    );
+    expect(runWorkflowMock).not.toHaveBeenCalled();
   });
 });

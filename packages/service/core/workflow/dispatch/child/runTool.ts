@@ -28,7 +28,12 @@ import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
-import { getWorkflowContext, getWorkflowResourceContext, isWorkflowStopping } from '../context';
+import {
+  getWorkflowContext,
+  getWorkflowResourceContext,
+  isInsideToolCall,
+  isWorkflowStopping
+} from '../context';
 import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
@@ -465,7 +470,9 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           moduleLogo: avatar,
           totalPoints: usagePoints
         },
-        [DispatchNodeResponseKeyEnum.toolResponse]: getWorkflowContext().runtimeControl.isToolCall
+        [DispatchNodeResponseKeyEnum.toolResponse]: isInsideToolCall(
+          getWorkflowContext().runtimeControl
+        )
           ? createPluginToolResponse({
               result: projected.responseResult,
               content: projected.content

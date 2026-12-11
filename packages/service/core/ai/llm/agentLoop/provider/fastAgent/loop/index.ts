@@ -171,6 +171,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       toolResult.errorMessage = undefined;
       toolResult.assistantMessages = [];
       toolResult.assistantResponses = undefined;
+      toolResult.subAgentRef = undefined;
+      toolResult.formatModelResponse = undefined;
       toolResult.skipResponseCompress = true;
       toolResult.metadata = sanitizeModeratedToolNodeResponse(toolResult.metadata);
     };
@@ -204,6 +206,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
   const result = await runAgentLoop<TChildrenResponse>({
     maxRunAgentTimes: runtime.maxRunAgentTimes ?? 100,
+    consumeStep: runtime.consumeStep,
     lang: runtime.lang,
     completionPolicy: runtime.completionPolicy,
     getCheckpointContext: runtime.getCheckpointContext,
@@ -337,6 +340,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       usages,
       toolResponseCompress,
       metadata,
+      subAgentRef,
       hideInUI,
       resumed,
       interactive
@@ -356,7 +360,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         errorMessage,
         usages,
         toolResponseCompress,
-        metadata
+        metadata,
+        subAgentRef
       });
     },
     onRunTool: async ({ call, messages, attachedMediaUrls }) => {

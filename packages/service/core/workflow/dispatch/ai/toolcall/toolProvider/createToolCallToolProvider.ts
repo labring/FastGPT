@@ -12,11 +12,16 @@ import {
 } from '../../agentLoopCore/interface';
 import { runWorkflow } from '../../../index';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  DispatchNodeResponseKeyEnum,
+  SseResponseEventEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
+import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
 import {
   getWorkflowContext,
   isWorkflowStopping,
+  pushWorkflowCallFrame,
   runWithContext,
   WorkflowContext
 } from '../../../context';
@@ -84,12 +89,32 @@ export const createToolCallToolProvider = async ({
     const toolCheckpointContext = parentContext.checkpointContext?.forkScope(callId, {
       bypass: !isInteractiveResume
     });
+    const baseStreamResponse = stateSnapshot.workflowStreamResponse;
+    // 旧 ToolCall 节点与子流程共享父流；仅在此处显式为子流程 toolCall 补 displayOnly，
+    // 保持 #8791 沙盒 UI 隔离，同时避免新子 Agent 独立信封流被误标 displayOnly。
+    const toolWorkflowStreamResponse: WorkflowResponseType | undefined = baseStreamResponse
+      ? (eventItem) => {
+          baseStreamResponse(
+            eventItem.event === SseResponseEventEnum.toolCall &&
+              typeof eventItem.data !== 'string' &&
+              'tool' in eventItem.data
+              ? {
+                  ...(eventItem.id ? { id: eventItem.id } : {}),
+                  event: SseResponseEventEnum.toolCall,
+                  data: { ...eventItem.data, displayOnly: true }
+                }
+              : eventItem
+          );
+        }
+      : undefined;
     const childContext = parentContext.getChildContext({
-      workflowStreamResponse: stateSnapshot.workflowStreamResponse,
+      workflowStreamResponse: toolWorkflowStreamResponse,
       memoryContext: memoryContext.fork(),
       checkpointContext: toolCheckpointContext,
       childSchedulerTracker: currentChildTracker,
-      runtimeControl: { isToolCall: true },
+      runtimeControl: {
+        callStack: pushWorkflowCallFrame(parentContext.runtimeControl, { kind: 'tool' })
+      },
       variableContext: stateSnapshot.variableContext,
       nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),

@@ -80,6 +80,13 @@ export type AgentLoopToolExecutionResult<TChildrenResponse = unknown> = {
   hideInUI?: boolean;
   /** 由调用方透传并在 agent-loop 外部解释的工具运行元数据。 */
   metadata?: unknown;
+  /** 由调用方透传并在 agent-loop 外部解释的子 Agent 引用指针。 */
+  subAgentRef?: unknown;
+  /**
+   * 在 compressToolResponse 完成后、构造发给父模型的 tool message 前应用的可选包装函数。
+   * 仅作用于模型视角内容，不污染落库与 UI 展示的纯净 response。
+   */
+  formatModelResponse?: (finalText: string) => string;
   /**
    * 写入 LLM tool message 的结构化 content（text / image_url parts）。
    * 工具取到图片时可返回 image_url part，作为下一轮模型的视觉输入；缺省时按 response 字符串兜底。
