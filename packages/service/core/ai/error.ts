@@ -163,6 +163,7 @@ type ExtractedErrorSignals = {
   name?: string;
   upstreamCode?: string;
   upstreamType?: string;
+  param?: string;
   rawMessage: string;
   /** 去除 OpenAI SDK 自动拼接的前导状态码（如 "400 "）后的错误正文，避免误判内嵌状态码。 */
   payloadText: string;
@@ -256,6 +257,28 @@ const PERMISSION_CODES = new Set(['permission_denied', 'access_denied', 'forbidd
 const MODEL_NOT_FOUND_CODES = new Set(['model_not_found', 'not_found_error']);
 
 const NO_AVAILABLE_CHANNEL_CODES = new Set(['no_available_channel', 'channel_not_found']);
+
+const IMAGE_DOWNLOAD_FAILED_CODES = new Set([
+  'invalid_image_url',
+  'image_download_failed',
+  'download_image_failed'
+]);
+
+// 覆盖常见模型供应商（OpenAI、火山方舟、百炼等）的远程图片/多模态资源拉取失败文案，
+// 包括 "Error while downloading: https://..."、"Timeout while downloading https://..." 等不带 image 名词的格式。
+const IMAGE_DOWNLOAD_ERROR_PATTERN =
+  /(?:failed|unable|cannot|could not) (?:to )?(?:download|fetch) (?:the )?(?:image|file|media|multimodal|url|resource)|(?:failed|unable|cannot|could not) (?:to )?(?:download|fetch)\s*:?\s+https?:\/\/|(?:error|timeout|timed?\s*out) while downloading(?:\s+(?:the\s+)?(?:file|image|media|multimodal|url|resource)|\s*:?\s+https?:\/\/)|multimodal download failure|fetch object failed|download(?:ing)? (?:the )?(?:image|file|media|multimodal|url|resource).*(?:fail|error|timeout|timed?\s*out)|(?:image|url|media).*(?:download|fetch).*(?:fail|error|timeout|timed?\s*out)|(?:image|media).*timed?\s*out.*download|(?:下载|拉取|获取)(?:图片|媒体|多模态|文件|链接|url)(?:失败|超时)|(?:图片|媒体|多模态)(?:下载|拉取|获取)(?:失败|超时)/i;
+
+// 当上游明确指出出错参数为 image 相关字段（如 param: "image_url"）时，
+// 即使报错正文省略 URL 或媒体名词，也可安全识别为拉图失败。
+const IMAGE_PARAM_DOWNLOAD_ERROR_PATTERN =
+  /\b(?:error|timeout|timed?\s*out)\s+while\s+downloading\b|\b(?:download|fetch)(?:ing)?\b.*(?:fail|error|timeout|timed?\s*out)|(?:fail|error|unable|cannot|could not).*\b(?:download|fetch)\b/i;
+
+const TRANSIENT_DOWNLOAD_FAILURE_PATTERN =
+  /\b(408|429|500|502|503|504)\b|internal server error|bad gateway|service unavailable|gateway timeout|too many requests|timed?\s*out|timeout|超时|temporary|econnreset|connection reset|connection refused|socket/i;
+
+const PERMANENT_DOWNLOAD_FAILURE_PATTERN =
+  /\b(400|401|403|404|405|406|410|414|415|422|451)\b|not found|forbidden|unauthorized|access denied|permission denied|invalid(?:\s+image)?\s+url|malformed url|unsupported protocol|unsupported media type|无权访问|链接无效|地址无效/i;
 
 // 明确表示请求参数 schema/枚举/类型校验失败的结构化错误码，不会由上游拉图等运行时动作触发。
 const EXPLICIT_INVALID_PARAM_CODES = new Set([
@@ -418,6 +441,12 @@ const extractErrorSignals = (error: unknown): ExtractedErrorSignals => {
     readStringField(original.type) ??
     readStringField(body.type);
 
+  const param =
+    readStringField(nestedError.param) ??
+    readStringField(bodyError.param) ??
+    readStringField(original.param) ??
+    readStringField(body.param);
+
   const rawMessage =
     typeof error === 'string'
       ? error
@@ -480,6 +509,7 @@ const extractErrorSignals = (error: unknown): ExtractedErrorSignals => {
     name,
     upstreamCode,
     upstreamType,
+    param,
     rawMessage,
     payloadText: payloadParts.join('\n'),
     combinedText: combinedParts.join('\n'),
@@ -658,24 +688,23 @@ export const classifyModelUpstreamError = (
   // 必须先于通用鉴权/限流规则识别，避免把图片地址不可访问误判为模型 API Key 错误。
   // 若已明确属于参数校验码或参数校验提示（如 Unsupported value: '...' for 'encoding_format'），
   // 则跳过拉图正文匹配，避免回显的参数值误触发拉图重试。
+  const isImageParam = signals.param !== undefined && /image/i.test(signals.param);
   if (
     !isExplicitInvalidParamError &&
     !isParamValidationMessage &&
-    /failed to download (image|multimodal)|error while downloading (file|image)|multimodal download failure|failed to fetch image|fetch object failed|unable to download image|cannot download image|(image|url).*(download|fetch).*(fail|error|timeout|timed?\s*out)|image.*timed?\s*out.*download/i.test(
-      signals.payloadText
-    )
+    (intersects(codeKeys, IMAGE_DOWNLOAD_FAILED_CODES) ||
+      IMAGE_DOWNLOAD_ERROR_PATTERN.test(signals.payloadText) ||
+      (isImageParam && IMAGE_PARAM_DOWNLOAD_ERROR_PATTERN.test(signals.payloadText)))
   ) {
-    // 剥离图片 URL 中的路径/参数数字（如 /500/、?w=404），避免干扰真实拉图失败状态码的判断。
-    const downloadDetailText = signals.payloadText.replace(/https?:\/\/[^\s'"<>]+/gi, '');
-    const isTransientDownloadFailure =
-      /\b(429|500|502|503|504)\b|internal server error|bad gateway|service unavailable|gateway timeout|too many requests|timed?\s*out|timeout|temporary|econnreset|connection reset|connection refused|socket/i.test(
-        downloadDetailText
-      );
+    // 剥离图片 URL 中的路径/参数数字（如 /500/、?w=404）与上游 Request ID，
+    // 避免无关数字片段干扰真实拉图失败状态码的判断。
+    const downloadDetailText = signals.payloadText
+      .replace(/https?:\/\/[^\s'"<>]+/gi, ' ')
+      .replace(/\brequest[_\s-]?id\s*[:=]\s*[\w-]+/gi, ' ');
+    const isTransientDownloadFailure = TRANSIENT_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText);
     const isPermanentDownloadFailure =
       !isTransientDownloadFailure &&
-      (/\b(400|401|403|404|410|415|422)\b|not found|forbidden|unauthorized|invalid url|malformed url/i.test(
-        downloadDetailText
-      ) ||
+      (PERMANENT_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText) ||
         (signals.status === 400 && /fetch object failed/i.test(downloadDetailText)));
     const retryable = !isPermanentDownloadFailure;
 

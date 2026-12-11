@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
+import { createNextHttpContext } from '@test/utils/httpFixture';
+import {
+  FASTGPT_ERROR_RETRYABLE_HEADER,
+  FASTGPT_PRO_TOKEN_HEADER
+} from '@fastgpt/global/common/system/constants';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
 import { createProxyAxios } from '@fastgpt/service/common/api/axios';
+import {
+  classifyModelUpstreamError,
+  isFixedUpstreamModelError,
+  ModelRequestError
+} from '@fastgpt/service/core/ai/error';
 import { AxiosHeaders } from 'axios';
 
 const { mockCreateProxyAxios, mockRequest, mockRequestInterceptor } = vi.hoisted(() => ({
@@ -9,6 +20,10 @@ const { mockCreateProxyAxios, mockRequest, mockRequestInterceptor } = vi.hoisted
   mockRequestInterceptor: vi.fn()
 }));
 const configuredProToken = 'configured_pro_token_32_chars_min';
+
+vi.unmock('@fastgpt/service/common/http/entry');
+vi.unmock('@fastgpt/service/common/response');
+vi.unmock('@fastgpt/service/common/logger');
 
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   createProxyAxios: mockCreateProxyAxios.mockImplementation(() => ({
@@ -179,4 +194,131 @@ describe('plusRequest', () => {
       });
     }
   );
+
+  it('通过已鉴权 Pro RPC 入口与 plusRequest 往返保留永久 403 拉图失败的不可重试判定，并兼容瞬时 500 与缺省头', async () => {
+    vi.stubEnv('PRO_URL', 'https://pro.example.com');
+    vi.stubEnv('PRO_TOKEN', configuredProToken);
+    const { POST } = await importPlusRequest();
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const { createApiI18n } = await import('@fastgpt/service/common/i18n/request');
+    const { generatedLoaders } = await import('@fastgpt/web/i18n/resourceLoaders.generated');
+    const requestI18n = createApiI18n(generatedLoaders);
+
+    const serializeWithProEntry = async (error: unknown, includeProToken = true) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/dataset/training/enhance',
+        headers: includeProToken ? { [FASTGPT_PRO_TOKEN_HEADER]: configuredProToken } : {}
+      });
+      await createApiEntry({ requestI18n })(async () => {
+        throw error;
+      })(req, res);
+      const rawHeaders = res.getHeaders();
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(rawHeaders)) {
+        if (typeof value === 'string') {
+          headers[key.toLowerCase()] = value;
+        }
+      }
+      const data = vi.mocked(res.json).mock.calls[0]?.[0];
+      return { status: res.statusCode, headers, data };
+    };
+
+    // 1. 火山方舟 400 内嵌图片站点 403 -> ModelRequestError(retryable: false) -> 经过已鉴权 Pro RPC 仍判定不可重试
+    const upstream403 = Object.assign(
+      new Error(
+        '400 Error while downloading: https://example.com/a.png, status code: 403 Request id: req-1'
+      ),
+      {
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'BadRequest',
+        param: 'image_url'
+      }
+    );
+    const classified403 = classifyModelUpstreamError(upstream403);
+    expect(isFixedUpstreamModelError(classified403)).toBe(true);
+    if (!isFixedUpstreamModelError(classified403)) return;
+
+    const model403Error = new ModelRequestError(classified403.errorCode, {
+      ...classified403,
+      cause: upstream403
+    });
+    const public403Response = await serializeWithProEntry(model403Error, false);
+    expect(public403Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBeUndefined();
+
+    const pro403Response = await serializeWithProEntry(model403Error, true);
+    expect(pro403Response.status).toBe(502);
+    expect(pro403Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBe('false');
+
+    mockRequest.mockRejectedValueOnce({
+      response: {
+        status: pro403Response.status,
+        data: pro403Response.data,
+        headers: new AxiosHeaders(pro403Response.headers)
+      }
+    });
+    const rpc403Error = await POST({ url: '/core/dataset/training/enhance', data: {} }).catch(
+      (err) => err
+    );
+    expect(rpc403Error).toMatchObject({
+      statusText: ModelErrEnum.imageDownloadFailed,
+      retryable: false
+    });
+    expect(isNonRetryableModelError(rpc403Error)).toBe(true);
+
+    // 2. 火山方舟 400 内嵌图片站点 500 -> 瞬时故障未包成固定错误 -> 经过 RPC 后仍保持可重试
+    const upstream500 = Object.assign(
+      new Error(
+        '400 Error while downloading: https://example.com/a.png, status code: 500 Request id: req-2'
+      ),
+      {
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'BadRequest',
+        param: 'image_url'
+      }
+    );
+    expect(isFixedUpstreamModelError(classifyModelUpstreamError(upstream500))).toBe(false);
+    const pro500Response = await serializeWithProEntry(upstream500, true);
+    expect(pro500Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBeUndefined();
+
+    mockRequest.mockRejectedValueOnce({ response: pro500Response });
+    const rpc500Error = await POST({ url: '/core/dataset/training/enhance', data: {} }).catch(
+      (err) => err
+    );
+    expect(rpc500Error).not.toHaveProperty('retryable');
+    expect(isNonRetryableModelError(rpc500Error)).toBe(false);
+
+    // 3. 显式 retryable: true 的 ModelRequestError 与旧版缺失头的 Pro 响应均保持默认可重试
+    const proRetryableResponse = await serializeWithProEntry(
+      new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+        category: 'imageDownloadFailed',
+        retryable: true,
+        errorCode: ModelErrEnum.imageDownloadFailed,
+        upstreamStatus: 400
+      }),
+      true
+    );
+    expect(proRetryableResponse.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBe('true');
+    mockRequest.mockRejectedValueOnce({ response: proRetryableResponse });
+    const rpcRetryableError = await POST({ url: '/core/dataset/training/enhance', data: {} }).catch(
+      (err) => err
+    );
+    expect(rpcRetryableError).toMatchObject({
+      statusText: ModelErrEnum.imageDownloadFailed,
+      retryable: true
+    });
+    expect(isNonRetryableModelError(rpcRetryableError)).toBe(false);
+
+    mockRequest.mockRejectedValueOnce({
+      response: { status: 502, data: pro403Response.data, headers: {} }
+    });
+    const legacyNoHeaderError = await POST({
+      url: '/core/dataset/training/enhance',
+      data: {}
+    }).catch((err) => err);
+    expect(legacyNoHeaderError).not.toHaveProperty('retryable');
+    expect(isNonRetryableModelError(legacyNoHeaderError)).toBe(false);
+  });
 });

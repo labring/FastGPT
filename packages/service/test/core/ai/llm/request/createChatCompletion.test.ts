@@ -509,6 +509,16 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.imageDownloadFailed
     },
     {
+      name: 'Volcengine 403 image_url download failure',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'BadRequest',
+      param: 'image_url',
+      message:
+        '400 Error while downloading: https://www.maptive.com/wp-content/uploads/2016/03/Screen-Shot-2016-02-29-at-11.32.42-PM-1024x483.png, status code: 403 Request id: 021796971949368014068356f17e9165d8c1063ce78244a13218b',
+      expectedCode: ModelErrEnum.imageDownloadFailed
+    },
+    {
       name: 'fetch object failed',
       status: 400,
       code: 'invalid_argument',
@@ -577,13 +587,14 @@ describe('createChatCompletion', () => {
     }
   ])(
     'normalizes fixed upstream error ($name) to ModelErrEnum and logs warn instead of error',
-    async ({ status, code, type, message, expectedCode }) => {
+    async ({ status, code, type, param, message, expectedCode }) => {
       const rawUpstreamText = message.replace(/^400 /, '');
       const upstreamError = Object.assign(new Error(message), {
         status,
         code,
         type,
-        error: { code, type, message: rawUpstreamText }
+        ...(param ? { param } : {}),
+        error: { code, type, ...(param ? { param } : {}), message: rawUpstreamText }
       });
       const create = vi.fn().mockRejectedValue(upstreamError);
       mockApi({ create });
@@ -619,28 +630,49 @@ describe('createChatCompletion', () => {
     }
   );
 
-  it('should keep retryable 400 image download 500 failure as an error instead of fixed rejection', async () => {
-    const transientDownloadError = Object.assign(
-      new Error("400 Failed to download images: 500, message='Internal Server Error'"),
-      {
-        status: 400,
-        code: 'BadRequest',
-        type: 'upstream_error'
-      }
-    );
-    const create = vi.fn().mockRejectedValue(transientDownloadError);
-    mockApi({ create });
+  it.each([
+    {
+      name: 'Failed to download images 500',
+      error: Object.assign(
+        new Error("400 Failed to download images: 500, message='Internal Server Error'"),
+        {
+          status: 400,
+          code: 'BadRequest',
+          type: 'upstream_error'
+        }
+      )
+    },
+    {
+      name: 'Volcengine Error while downloading 500',
+      error: Object.assign(
+        new Error(
+          '400 Error while downloading: https://example.com/a.png, status code: 500 Request id: req-1'
+        ),
+        {
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          param: 'image_url'
+        }
+      )
+    }
+  ])(
+    'should keep retryable 400 image download failure ($name) as an error instead of fixed rejection',
+    async ({ error: transientDownloadError }) => {
+      const create = vi.fn().mockRejectedValue(transientDownloadError);
+      mockApi({ create });
 
-    await expect(
-      createChatCompletion({ modelData: createModel(), body: createBody() })
-    ).rejects.toBe(transientDownloadError);
+      await expect(
+        createChatCompletion({ modelData: createModel(), body: createBody() })
+      ).rejects.toBe(transientDownloadError);
 
-    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
-      'LLM response error',
-      expect.anything()
-    );
-    expect(mockLogger.warn).not.toHaveBeenCalled();
-  });
+      expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+        'LLM response error',
+        expect.anything()
+      );
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+    }
+  );
 
   it('should keep invalid_argument / invalidRequest as an error instead of downgrading to warn', async () => {
     const invalidArgumentError = Object.assign(new Error('400 inner error'), {

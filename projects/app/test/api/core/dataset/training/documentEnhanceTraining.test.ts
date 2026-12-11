@@ -9,6 +9,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import modelErrs, { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum
@@ -68,13 +69,23 @@ it.skipIf(!redisUrl).each([
     scenario: 'still tries automatic enhancement when only the image stage is skipped',
     enhancement: 'skipImage',
     expectedModes: ['image', 'auto']
+  },
+  {
+    scenario: 'does not retry the image stage on permanent 403 image download RPC failure',
+    enhancement: 'permanentImageDownload403',
+    expectedModes: ['image', 'auto']
+  },
+  {
+    scenario: 'retries the image stage on transient 500 image download RPC failure',
+    enhancement: 'transientImageDownload500',
+    expectedModes: ['image', 'image', 'image', 'auto']
   }
 ])('$scenario', async ({ enhancement, expectedModes }) => {
   if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
   await closeRedisRuntime();
   configureRedisRuntime({ redisUrl });
-  if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
-  if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
+  if (vi.isMockFunction(bullMQ.getQueue)) vi.mocked(bullMQ.getQueue).mockRestore();
+  if (vi.isMockFunction(bullMQ.getWorker)) vi.mocked(bullMQ.getWorker).mockRestore();
   const { license } = getTestInstanceConfig();
   const { frontendContext } = getSystemConfigRuntimeState();
   const previousLicense = license.data;
@@ -95,7 +106,12 @@ it.skipIf(!redisUrl).each([
       name: 'dataset-enhance-vlm',
       config: { ...llm.config, vision: true }
     };
-    if (enhancement === 'proLicense' || enhancement === 'skipImage') {
+    const usesImageStage =
+      enhancement === 'proLicense' ||
+      enhancement === 'skipImage' ||
+      enhancement === 'permanentImageDownload403' ||
+      enhancement === 'transientImageDownload500';
+    if (usesImageStage) {
       addModelTestModel(vlmModel);
     }
     await injectRepo(DatasetRepoToken).updateEmbeddingModel({
@@ -107,7 +123,7 @@ it.skipIf(!redisUrl).each([
       id: scope.datasetId,
       data: {
         agentModelId: llm.modelId,
-        ...((enhancement === 'proLicense' || enhancement === 'skipImage') && {
+        ...(usesImageStage && {
           vlmModelId: vlmModel.modelId
         })
       }
@@ -186,6 +202,36 @@ it.skipIf(!redisUrl).each([
       postToPro.mockReset().mockResolvedValue({
         status: 'skipped',
         ...(enhancement === 'proLicense' && { reason: 'license' })
+      });
+    }
+    if (
+      enhancement === 'permanentImageDownload403' ||
+      enhancement === 'transientImageDownload500'
+    ) {
+      await updateOneDatasetDataDoc(
+        { _id: dataId },
+        { $set: { indexStatus: DatasetDataIndexStageEnum.image } }
+      );
+      postToPro.mockReset().mockImplementation(async (request) => {
+        if (request.mode === 'image') {
+          if (enhancement === 'permanentImageDownload403') {
+            throw {
+              code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+              statusText: ModelErrEnum.imageDownloadFailed,
+              message: '模型拉取图片失败，请检查图片访问状态或稍后重试',
+              data: null,
+              retryable: false
+            };
+          }
+          throw {
+            code: 500,
+            statusText: 'error',
+            message:
+              '400 Error while downloading: https://example.com/a.png, status code: 500 Request id: req-500',
+            data: null
+          };
+        }
+        return AdminDatasetTrainingEnhanceResponseSchema.parse({ status: 'skipped' });
       });
     }
     await initDatasetTrainingWorker();
