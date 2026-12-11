@@ -1,6 +1,5 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 
 type SiteAvatarFields = {
@@ -26,7 +25,6 @@ export const syncSiteAvatarLifecycle = async ({
   tx?: DbSession;
 }) => {
   const source = getS3AvatarSource();
-  const session = bridgeDbSessionToClientSession(tx, 'main');
   const getRefs = (fields: SiteAvatarFields) =>
     new Set(
       [
@@ -40,7 +38,7 @@ export const syncSiteAvatarLifecycle = async ({
 
   // 先确认新图保留，再为本次失去引用的旧图写入 24h 候选延迟删除 TTL。
   for (const avatar of nextRefs) {
-    if (!previousRefs.has(avatar)) await source.refreshAvatar(avatar, undefined, session);
+    if (!previousRefs.has(avatar)) await source.refreshAvatar(avatar, undefined, tx);
   }
 
   const removedRefs = [...previousRefs].filter((avatar) => !nextRefs.has(avatar));

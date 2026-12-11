@@ -1,4 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { serviceEnv } from '../../env';
@@ -8,7 +12,7 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { createDefaultTeam } from './team/controller';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../common/logger';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 
@@ -71,98 +75,109 @@ const executeSystemUserCreation = async (): Promise<void> => {
 
   let isRootCreated = false;
 
-  const { agentUserTmbIds } = await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const userRepo = injectRepo(UserRepoToken);
+  const { agentUserTmbIds } = await runInTransaction(
+    async (tx) => {
+      const userRepo = injectRepo(UserRepoToken);
 
-    // 1. 初始化 root 用户与默认团队
-    const rootUserId = await userRepo.findIdByUsername({ username: 'root', tx });
-    const rootUId = await (async () => {
-      if (rootUserId) {
-        // 旧库中 root 缺少持久化状态时也需首次进入激活流程；已保存为 active 的 root 不受重启影响。
-        await userRepo.markInactiveIfStatusMissing({ id: rootUserId, tx });
-        return rootUserId;
-      } else {
-        const createdRoot = await userRepo.create({
-          data: {
-            username: 'root',
-            password: hashStr(DEFAULT_ROOT_PASSWORD),
-            status: UserStatusEnum.inactive
-          },
+      // 1. 初始化 root 用户与默认团队
+      const rootUserId = await userRepo.findIdByUsername({ username: 'root', tx });
+      const rootUId = await (async () => {
+        if (rootUserId) {
+          // 旧库中 root 缺少持久化状态时也需首次进入激活流程；已保存为 active 的 root 不受重启影响。
+          await userRepo.markInactiveIfStatusMissing({ id: rootUserId, tx });
+          return rootUserId;
+        } else {
+          const createdRoot = await userRepo.create({
+            data: {
+              username: 'root',
+              password: hashStr(DEFAULT_ROOT_PASSWORD),
+              status: UserStatusEnum.inactive
+            },
+            tx
+          });
+          isRootCreated = true;
+          return createdRoot._id;
+        }
+      })();
+
+      const defaultTeam = await createDefaultTeam({ userId: rootUId, tx });
+      if (!defaultTeam?.teamId) {
+        throw new Error('Default team creation failed or root team not found');
+      }
+      const rootTeamId = String(defaultTeam.teamId);
+
+      // 2. 若未配置 Agent 用户，直接返回空集合
+      if (agentUsernames.length === 0) {
+        return {
+          agentUserTmbIds: new Set<string>()
+        };
+      }
+
+      // 3. 批量检查并创建 Agent 用户
+      const existingUsers = await userRepo.listUsernamesByUsernames({
+        usernames: agentUsernames,
+        tx
+      });
+      const existingUsernameSet = new Set(existingUsers.map((u) => u.username));
+      const missingUsernames = agentUsernames.filter((name) => !existingUsernameSet.has(name));
+
+      if (missingUsernames.length > 0) {
+        const hashedPassword = hashStr(defaultAgentPassword!);
+        const createdUsers = await userRepo.createMany({
+          items: missingUsernames.map((username) => ({
+            username,
+            password: hashedPassword
+          })),
           tx
         });
-        isRootCreated = true;
-        return createdRoot._id;
+
+        const now = new Date();
+        await injectRepo(TeamMemberRepoToken).createMany({
+          items: createdUsers.map((user) => ({
+            teamId: rootTeamId,
+            userId: user._id,
+            name: user.username,
+            nameSortKey: buildTeamMemberNameSortKey(user.username),
+            isSetMemberName: true,
+            status: TeamMemberStatusEnum.active,
+            createTime: now
+          })),
+          tx
+        });
+
+        logger.info('Agent users created', {
+          createdCount: missingUsernames.length,
+          missingUsernames
+        });
       }
-    })();
 
-    const defaultTeam = await createDefaultTeam({ userId: rootUId, session });
-    if (!defaultTeam?.teamId) {
-      throw new Error('Default team creation failed or root team not found');
-    }
-    const rootTeamId = String(defaultTeam.teamId);
+      // 4. 查询 root 团队下全部 agent 用户并返回
+      const allAgentUsers = await userRepo.listUsernamesByUsernames({
+        usernames: agentUsernames,
+        tx
+      });
+      const allAgentUserIds = allAgentUsers.map((user) => user._id);
+      const teamMemberIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndUserIds({
+        teamId: rootTeamId,
+        userIds: allAgentUserIds,
+        tx
+      });
 
-    // 2. 若未配置 Agent 用户，直接返回空集合
-    if (agentUsernames.length === 0) {
       return {
-        agentUserTmbIds: new Set<string>()
+        agentUserTmbIds: new Set(teamMemberIds)
       };
+    },
+    {
+      repos: [
+        UserRepoToken,
+        TeamRepoToken,
+        TeamMemberRepoToken,
+        MemberGroupRepoToken,
+        ResourcePermissionRepoToken,
+        OrgRepoToken
+      ]
     }
-
-    // 3. 批量检查并创建 Agent 用户
-    const existingUsers = await userRepo.listUsernamesByUsernames({
-      usernames: agentUsernames,
-      tx
-    });
-    const existingUsernameSet = new Set(existingUsers.map((u) => u.username));
-    const missingUsernames = agentUsernames.filter((name) => !existingUsernameSet.has(name));
-
-    if (missingUsernames.length > 0) {
-      const hashedPassword = hashStr(defaultAgentPassword!);
-      const createdUsers = await userRepo.createMany({
-        items: missingUsernames.map((username) => ({
-          username,
-          password: hashedPassword
-        })),
-        tx
-      });
-
-      const now = new Date();
-      await injectRepo(TeamMemberRepoToken).createMany({
-        items: createdUsers.map((user) => ({
-          teamId: rootTeamId,
-          userId: user._id,
-          name: user.username,
-          nameSortKey: buildTeamMemberNameSortKey(user.username),
-          isSetMemberName: true,
-          status: TeamMemberStatusEnum.active,
-          createTime: now
-        })),
-        tx
-      });
-
-      logger.info('Agent users created', {
-        createdCount: missingUsernames.length,
-        missingUsernames
-      });
-    }
-
-    // 4. 查询 root 团队下全部 agent 用户并返回
-    const allAgentUsers = await userRepo.listUsernamesByUsernames({
-      usernames: agentUsernames,
-      tx
-    });
-    const allAgentUserIds = allAgentUsers.map((user) => user._id);
-    const teamMemberIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndUserIds({
-      teamId: rootTeamId,
-      userIds: allAgentUserIds,
-      tx
-    });
-
-    return {
-      agentUserTmbIds: new Set(teamMemberIds)
-    };
-  });
+  );
 
   global.agentUserTmbIds = agentUserTmbIds;
 

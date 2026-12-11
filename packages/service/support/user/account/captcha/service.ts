@@ -15,8 +15,9 @@ import {
 } from '../../../../common/rateLimit/interface/accountVerification';
 import { isPlausiblePuzzleTrack, renderPuzzleCaptcha } from './utils';
 import { claimCaptchaAttempt } from './entity';
-import type { ClientSession } from '../../../../common/mongo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 
 declare global {
   var puzzleCaptchaRenderQueue: ReturnType<typeof createCaptchaRenderQueue> | undefined;
@@ -136,7 +137,7 @@ export class PuzzleCaptchaService {
       purpose,
       scopeKey = username
     }: { username: string; purpose: CaptchaVerificationPurpose; scopeKey?: string },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<PuzzleCaptchaChallenge> {
     await this.dependencies.assertCreateFrequency({ account: username, scene: purpose });
     const rendered = await renderQueue(() => this.dependencies.render());
@@ -150,7 +151,7 @@ export class PuzzleCaptchaService {
       key: challengeId,
       data: { scopeKey, angle, createdAt, attempts: 0 },
       ttlPreset: 'medium',
-      session
+      tx
     });
     if (!created) throw new Error('Failed to allocate puzzle challenge');
 
@@ -163,17 +164,17 @@ export class PuzzleCaptchaService {
 
   /**
    * 默认先原子提交次数预占，再用短事务同时消费图片和签发凭证，存储失败不丢失图片。
-   * 传入 session 时所有读写加入调用方事务；调用方负责提交失败尝试，回滚也会撤销次数预占。
+   * 传入 tx 时所有读写加入调用方事务；调用方负责提交失败尝试，回滚也会撤销次数预占。
    */
   async verify(
     { purpose, ...submission }: PuzzleCaptchaSubmission & { purpose: CaptchaVerificationPurpose },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<PuzzleCaptchaResult> {
     const material = await this.dependencies.materials.get({
       scene: purpose,
       type: 'puzzle',
       key: submission.challengeId,
-      session
+      tx
     });
     if (!material) return { status: 'refreshRequired' };
     await this.dependencies.assertConsumeFrequency({ account: material.scopeKey, scene: purpose });
@@ -184,7 +185,7 @@ export class PuzzleCaptchaService {
         challengeId: submission.challengeId,
         purpose
       },
-      session
+      tx
     );
     if (!attempted) return { status: 'refreshRequired' };
     const { attempts, ...identity } = attempted;
@@ -205,19 +206,19 @@ export class PuzzleCaptchaService {
         type: 'puzzle',
         key: submission.challengeId,
         match: identity,
-        session
+        tx
       });
       return { status: 'refreshRequired' };
     }
 
     // 不把可变次数放入删除条件；消费与签发同处事务，写入失败时恢复图片但保留已提交的尝试。
-    const issueProof = async (writeSession: ClientSession): Promise<PuzzleCaptchaResult> => {
+    const issueProof = async (writeTx: DbSession): Promise<PuzzleCaptchaResult> => {
       const consumed = await this.dependencies.materials.deleteIfMatch({
         scene: purpose,
         type: 'puzzle',
         key: submission.challengeId,
         match: identity,
-        session: writeSession
+        tx: writeTx
       });
       if (consumed.deletedCount !== 1) return { status: 'refreshRequired' };
       const captcha = this.dependencies.randomToken();
@@ -227,11 +228,11 @@ export class PuzzleCaptchaService {
         key: attempted.scopeKey,
         data: { code: captcha },
         ttlPreset: 'short',
-        session: writeSession
+        tx: writeTx
       });
       return { status: 'passed', captcha };
     };
-    return session ? issueProof(session) : mongoSessionRun(issueProof);
+    return tx ? issueProof(tx) : runInTransaction(issueProof, { repos: [TmpDataRepoToken] });
   }
 }
 

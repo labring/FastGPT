@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type {
   AgentSkillRepository,
   AgentSkillTransferItemDTO,
@@ -7,12 +6,8 @@ import type {
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { bridgeClientSessionToDbSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { findSkillAndAllChildren } from '@fastgpt/service/core/ai/skill/manage/folder';
 import { createAgentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
 import { transferMemberSkills } from '@fastgpt/service/core/ai/skill/manage/transfer';
-import { updateCurrentVersion } from '@fastgpt/service/core/ai/skill/manage/update';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const agentSkillRepoOverrides = vi.hoisted(
@@ -144,75 +139,6 @@ describe('createAgentSkillTreePermissionAdapter', () => {
         tx
       })
     ).resolves.toBeUndefined();
-  });
-});
-
-describe('skill manage dual-session fail-closed guard', () => {
-  it('rejects mismatched ClientSession and DbSession before hitting repository', async () => {
-    resetDalRepoOverrides(agentSkillRepoOverrides);
-    const bindCurrentVersion = vi.fn<AgentSkillRepository['bindCurrentVersion']>();
-    const findSubtreeCalls: unknown[] = [];
-    agentSkillRepoOverrides.bindCurrentVersion = bindCurrentVersion;
-    agentSkillRepoOverrides.findSubtree = async (params: unknown) => {
-      findSubtreeCalls.push(params);
-      throw new Error('findSubtree should not be called');
-    };
-
-    const sessionA = await connectionMongo.startSession();
-    const sessionB = await connectionMongo.startSession();
-    try {
-      const txA = bridgeClientSessionToDbSession(sessionA, 'main')!;
-      const { session: nonMongoTx } = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      });
-
-      await expect(
-        updateCurrentVersion({
-          skillId: '68ad85a7463006c963799a01',
-          currentVersionId: '68ad85a7463006c963799a09',
-          runtimeSkills: [],
-          tx: txA,
-          session: sessionB
-        })
-      ).rejects.toThrow(DbConfigurationError);
-
-      await expect(
-        findSkillAndAllChildren({
-          teamId: '68ad85a7463006c963799a00',
-          skillId: '68ad85a7463006c963799a01',
-          tx: nonMongoTx,
-          session: sessionA
-        })
-      ).rejects.toThrow(DbConfigurationError);
-
-      await expect(
-        findSkillAndAllChildren({
-          teamId: '68ad85a7463006c963799a00',
-          skillId: '68ad85a7463006c963799a01',
-          fields: '_id',
-          tx: nonMongoTx,
-          session: sessionA
-        })
-      ).rejects.toThrow(DbConfigurationError);
-
-      await expect(
-        findSkillAndAllChildren({
-          teamId: '68ad85a7463006c963799a00',
-          skillId: '68ad85a7463006c963799a01',
-          fields: '_id parentId',
-          tx: nonMongoTx,
-          session: sessionA
-        })
-      ).rejects.toThrow(DbConfigurationError);
-
-      expect(bindCurrentVersion).not.toHaveBeenCalled();
-      expect(findSubtreeCalls).toEqual([]);
-    } finally {
-      await sessionA.endSession();
-      await sessionB.endSession();
-    }
   });
 });
 

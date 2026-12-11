@@ -7,10 +7,7 @@ import { createApiFileSourceResolver } from '@fastgpt/service/core/dataset/apiDa
 import { disableApiDatasetSyncAllInSession } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { NextAPI } from '@/service/middleware/entry';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -147,95 +144,97 @@ async function handler(req: ApiRequestProps) {
   const deletingApiCollections = collections.filter((item) => Boolean(item.apiFileId));
 
   // delete
-  await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session);
-    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-    const disableFolderIds = new Set<string>();
-    const disableSyncAllDatasetIds = new Set<string>();
+  await runInTransaction(
+    async (tx) => {
+      const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+      const disableFolderIds = new Set<string>();
+      const disableSyncAllDatasetIds = new Set<string>();
 
-    if (deletingApiCollections.length > 0) {
-      const deletingIdSet = new Set(collections.map((item) => String(item._id)));
-      const datasetApiCollections = await datasetCollectionRepo.listPermissionSyncTargets({
-        teamId: String(teamId),
-        datasetId: String(collection.datasetId),
-        onlyWithApiFileId: true,
-        tx
-      });
+      if (deletingApiCollections.length > 0) {
+        const deletingIdSet = new Set(collections.map((item) => String(item._id)));
+        const datasetApiCollections = await datasetCollectionRepo.listPermissionSyncTargets({
+          teamId: String(teamId),
+          datasetId: String(collection.datasetId),
+          onlyWithApiFileId: true,
+          tx
+        });
 
-      const { getSourceId, isDerivedFolder } = createApiFileSourceResolver(datasetApiCollections);
-      const survivingFolderIdsBySourceId = new Map<string, string[]>();
-      const survivingDerivedFolderIdsBySourceId = new Map<string, string[]>();
+        const { getSourceId, isDerivedFolder } = createApiFileSourceResolver(datasetApiCollections);
+        const survivingFolderIdsBySourceId = new Map<string, string[]>();
+        const survivingDerivedFolderIdsBySourceId = new Map<string, string[]>();
 
-      for (const item of datasetApiCollections) {
-        if (item.type !== DatasetCollectionTypeEnum.folder) continue;
-        if (deletingIdSet.has(String(item._id))) continue;
-        const sourceId = getSourceId(item);
-        if (!sourceId) continue;
+        for (const item of datasetApiCollections) {
+          if (item.type !== DatasetCollectionTypeEnum.folder) continue;
+          if (deletingIdSet.has(String(item._id))) continue;
+          const sourceId = getSourceId(item);
+          if (!sourceId) continue;
 
-        const id = String(item._id);
-        const list = survivingFolderIdsBySourceId.get(sourceId) ?? [];
-        list.push(id);
-        survivingFolderIdsBySourceId.set(sourceId, list);
+          const id = String(item._id);
+          const list = survivingFolderIdsBySourceId.get(sourceId) ?? [];
+          list.push(id);
+          survivingFolderIdsBySourceId.set(sourceId, list);
 
-        if (isDerivedFolder(item)) {
-          const derivedList = survivingDerivedFolderIdsBySourceId.get(sourceId) ?? [];
-          derivedList.push(id);
-          survivingDerivedFolderIdsBySourceId.set(sourceId, derivedList);
+          if (isDerivedFolder(item)) {
+            const derivedList = survivingDerivedFolderIdsBySourceId.get(sourceId) ?? [];
+            derivedList.push(id);
+            survivingDerivedFolderIdsBySourceId.set(sourceId, derivedList);
+          }
         }
-      }
 
-      for (const item of deletingApiCollections) {
-        disableSyncAllDatasetIds.add(String(item.datasetId));
+        for (const item of deletingApiCollections) {
+          disableSyncAllDatasetIds.add(String(item.datasetId));
 
-        if (item.type === DatasetCollectionTypeEnum.apiFile && item.apiFileId) {
-          const survivingDerivedIds = survivingDerivedFolderIdsBySourceId.get(item.apiFileId);
-          if (survivingDerivedIds?.length) {
-            for (const id of survivingDerivedIds) {
+          if (item.type === DatasetCollectionTypeEnum.apiFile && item.apiFileId) {
+            const survivingDerivedIds = survivingDerivedFolderIdsBySourceId.get(item.apiFileId);
+            if (survivingDerivedIds?.length) {
+              for (const id of survivingDerivedIds) {
+                disableFolderIds.add(id);
+              }
+              continue;
+            }
+          }
+
+          const remoteParentId = item.apiFileParentId;
+          if (!remoteParentId) continue;
+          const survivingParentIds = survivingFolderIdsBySourceId.get(remoteParentId);
+          if (survivingParentIds?.length) {
+            for (const id of survivingParentIds) {
               disableFolderIds.add(id);
             }
-            continue;
-          }
-        }
-
-        const remoteParentId = item.apiFileParentId;
-        if (!remoteParentId) continue;
-        const survivingParentIds = survivingFolderIdsBySourceId.get(remoteParentId);
-        if (survivingParentIds?.length) {
-          for (const id of survivingParentIds) {
-            disableFolderIds.add(id);
           }
         }
       }
-    }
 
-    await delCollection({
-      collections,
-      delImg: true,
-      delFile: true,
-      session
-    });
-
-    if (disableFolderIds.size > 0) {
-      await datasetCollectionRepo.setSyncChildrenByIds({
-        teamId: String(teamId),
-        datasetId: String(collection.datasetId),
-        collectionIds: [...disableFolderIds],
-        syncChildren: false,
+      await delCollection({
+        collections,
+        delImg: true,
+        delFile: true,
         tx
       });
-    }
 
-    if (disableSyncAllDatasetIds.size > 0) {
-      // 与关闭 syncAll、暂停目录共用同一状态转换入口：关闭全量同步并递增量版本号。
-      for (const dsId of disableSyncAllDatasetIds) {
-        await disableApiDatasetSyncAllInSession({
-          teamId,
-          datasetId: dsId,
+      if (disableFolderIds.size > 0) {
+        await datasetCollectionRepo.setSyncChildrenByIds({
+          teamId: String(teamId),
+          datasetId: String(collection.datasetId),
+          collectionIds: [...disableFolderIds],
+          syncChildren: false,
           tx
         });
       }
-    }
-  });
+
+      if (disableSyncAllDatasetIds.size > 0) {
+        // 与关闭 syncAll、暂停目录共用同一状态转换入口：关闭全量同步并递增量版本号。
+        for (const dsId of disableSyncAllDatasetIds) {
+          await disableApiDatasetSyncAllInSession({
+            teamId,
+            datasetId: dsId,
+            tx
+          });
+        }
+      }
+    },
+    { dialect: 'mongo' }
+  );
 
   // 仅记录实际删除的显式选中项；隐式删除的后代不展开，避免大型目录生成过大的日志。
   const deletedCollections = new Map(collections.map((item) => [String(item._id), item]));

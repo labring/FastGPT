@@ -4,7 +4,9 @@ import {
   PerResourceTypeEnum,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   createSkillFolder,
   updateParentFoldersUpdateTime
@@ -51,29 +53,32 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
       });
 
   // Create the folder within a transaction and copy collaborators from parent
-  const folderId = await mongoSessionRun(async (session) => {
-    const folder = await createSkillFolder(
-      {
-        name,
-        description,
-        parentId,
-        teamId,
+  const folderId = await runInTransaction(
+    async (tx) => {
+      const folder = await createSkillFolder(
+        {
+          name,
+          description,
+          parentId,
+          teamId,
+          tmbId,
+          inheritPermission
+        },
+        tx
+      );
+
+      // Create default collaborators (copy from parent if exists)
+      await createResourceDefaultCollaborators({
         tmbId,
-        inheritPermission
-      },
-      session
-    );
+        tx,
+        resource: folder,
+        resourceType: PerResourceTypeEnum.agentSkill
+      });
 
-    // Create default collaborators (copy from parent if exists)
-    await createResourceDefaultCollaborators({
-      tmbId,
-      session,
-      resource: folder,
-      resourceType: PerResourceTypeEnum.agentSkill
-    });
-
-    return folder._id.toString();
-  });
+      return folder._id.toString();
+    },
+    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken] }
+  );
 
   updateParentFoldersUpdateTime({ parentId });
 

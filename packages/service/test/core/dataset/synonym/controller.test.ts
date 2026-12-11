@@ -1,9 +1,7 @@
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   datasetSynonymService,
@@ -31,25 +29,6 @@ describe('dataset synonym controller', () => {
     const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
     await cleanupUnusedDatasetSynonymMappings({ teamId: 'team-id', datasetId: 'dataset-id' });
     expect(findConfig).not.toHaveBeenCalled();
-  });
-
-  it('cleanupUnusedDatasetSynonymMappings rejects mismatched tx/session even when feature is disabled', async () => {
-    const otherSession = await connectionMongo.startSession();
-    try {
-      await runInTransaction(
-        async (tx) => {
-          await expect(
-            cleanupUnusedDatasetSynonymMappings(
-              { teamId: createEntityId(), datasetId: createEntityId(), tx },
-              otherSession
-            )
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-        },
-        { dialect: 'mongo' }
-      );
-    } finally {
-      await otherSession.endSession();
-    }
   });
 
   it('cleanupUnusedDatasetSynonymMappings defers matcher cache invalidation until transaction commit', async () => {

@@ -5,10 +5,7 @@ import {
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
@@ -46,78 +43,81 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     isRoot
   });
 
-  const result = await mongoSessionRun(async (session) => {
-    const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
-      teamId: String(collection.teamId),
-      datasetId: String(collection.datasetId),
-      collectionId: String(collection._id),
-      tx: bridgeClientSessionToDbSession(session)
-    });
-    // 重训会以新 _id 重建 collection，而创建流程只写入默认快照（独立态仅 owner）：
-    // 必须在删除原集合前留存其权限快照，并在新集合创建后写回，否则协作者配置会丢失。
-    const collaborators = await getCollectionCollaborators({
-      teamId,
-      collectionId: inputCollectionId,
-      session
-    });
-
-    await delCollection({
-      collections: [collection],
-      session,
-      delImg: false,
-      delFile: false
-    });
-
-    const { collectionId } = await createCollectionAndInsertData({
-      dataset: collection.dataset,
-      session,
-      modelAuthContext,
-      createCollectionParams: {
-        ...collection,
-        ...data,
-        chunkImagePrefixId,
-        datasetId: collection.datasetId,
-        teamId: collection.teamId,
-        tmbId: collection.tmbId,
-        parentId: collection.parentId ?? undefined,
-        updateTime: new Date(),
-        tags: await collectionTagsToTagLabel({
-          datasetId: collection.datasetId,
-          tags: collection.tags
-        })
-      }
-    });
-
-    await carryOverCollectionPermission({
-      teamId,
-      collectionId,
-      collaborators,
-      session
-    });
-
-    (async () => {
-      addAuditLog({
-        tmbId,
+  const result = await runInTransaction(
+    async (tx) => {
+      const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
+        teamId: String(collection.teamId),
+        datasetId: String(collection.datasetId),
+        collectionId: String(collection._id),
+        tx
+      });
+      // 重训会以新 _id 重建 collection，而创建流程只写入默认快照（独立态仅 owner）：
+      // 必须在删除原集合前留存其权限快照，并在新集合创建后写回，否则协作者配置会丢失。
+      const collaborators = await getCollectionCollaborators({
         teamId,
-        event: AuditEventEnum.RETRAIN_COLLECTION,
-        resources: [
-          buildCollectionAuditResource({
-            _id: collectionId,
+        collectionId: inputCollectionId,
+        tx
+      });
+
+      await delCollection({
+        collections: [collection],
+        tx,
+        delImg: false,
+        delFile: false
+      });
+
+      const { collectionId } = await createCollectionAndInsertData({
+        dataset: collection.dataset,
+        tx,
+        modelAuthContext,
+        createCollectionParams: {
+          ...collection,
+          ...data,
+          chunkImagePrefixId,
+          datasetId: collection.datasetId,
+          teamId: collection.teamId,
+          tmbId: collection.tmbId,
+          parentId: collection.parentId ?? undefined,
+          updateTime: new Date(),
+          tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
-            name: collection.name,
-            type: collection.type
+            tags: collection.tags
           })
-        ],
-        params: {
-          collectionName: collection.name,
-          datasetName: collection.dataset?.name || '',
-          datasetType: getI18nDatasetType(collection.dataset?.type || '')
         }
       });
-    })();
 
-    return { collectionId };
-  });
+      await carryOverCollectionPermission({
+        teamId,
+        collectionId,
+        collaborators,
+        tx
+      });
+
+      (async () => {
+        addAuditLog({
+          tmbId,
+          teamId,
+          event: AuditEventEnum.RETRAIN_COLLECTION,
+          resources: [
+            buildCollectionAuditResource({
+              _id: collectionId,
+              datasetId: collection.datasetId,
+              name: collection.name,
+              type: collection.type
+            })
+          ],
+          params: {
+            collectionName: collection.name,
+            datasetName: collection.dataset?.name || '',
+            datasetType: getI18nDatasetType(collection.dataset?.type || '')
+          }
+        });
+      })();
+
+      return { collectionId };
+    },
+    { dialect: 'mongo' }
+  );
 
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   return ReTrainingCollectionResponseSchema.parse({ collectionId: result.collectionId });

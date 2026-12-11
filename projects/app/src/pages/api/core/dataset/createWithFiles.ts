@@ -21,10 +21,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -158,83 +155,85 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     async (lease) => {
       await checkTeamDatasetLimit(teamId);
 
-      return mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session, 'main');
-        // 1. Create dataset
-        const dataset = await datasetRepo.create({
-          data: {
-            _id: datasetId,
-            parentId: parentId ? String(parentId) : null,
-            name,
-            teamId: String(teamId),
-            tmbId: String(tmbId),
-            vectorModelId: vectorModelData.modelId,
-            agentModelId: agentModelData.modelId,
-            ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
-            avatar,
-            intro: '',
-            type: DatasetTypeEnum.dataset,
-            ...(sangforFileParseConfig && { sangforFileParseConfig })
-          },
-          tx
-        });
-
-        // 2. Create permission
-        await createResourceDefaultCollaborators({
-          resource: dataset,
-          resourceType: PerResourceTypeEnum.dataset,
-          tmbId,
-          session
-        });
-
-        // 3. Refresh avatar (remove temporary TTL in the same transaction)
-        await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-        // 4. Create collections and atomically remove temporary TTL of copied dataset files
-        const collections: Array<{ _id: string; name: string }> = [];
-
-        for (const file of preparedFiles) {
-          const { collectionId } = await createCollectionAndInsertData({
-            dataset,
-            modelAuthContext: { modelHandle, authorizedIds },
-            createCollectionParams: {
-              datasetId: dataset._id,
-              teamId,
-              tmbId,
-              type: DatasetCollectionTypeEnum.file,
-              name: file.name,
-              fileId: file.newKey,
-              metadata: {
-                relatedImgId: file.newKey
-              },
-              trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-              chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-              chunkTriggerMinSize: 1000,
-              chunkSettingMode: ChunkSettingModeEnum.auto,
-              chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-              chunkSize: 1024,
-              indexSize: 512,
-              customPdfParse: false
+      return runInTransaction(
+        async (tx) => {
+          // 1. Create dataset
+          const dataset = await datasetRepo.create({
+            data: {
+              _id: datasetId,
+              parentId: parentId ? String(parentId) : null,
+              name,
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              vectorModelId: vectorModelData.modelId,
+              agentModelId: agentModelData.modelId,
+              ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
+              avatar,
+              intro: '',
+              type: DatasetTypeEnum.dataset,
+              ...(sangforFileParseConfig && { sangforFileParseConfig })
             },
-            session
+            tx
           });
-          collections.push({ _id: collectionId, name: file.name });
-        }
 
-        lease.assertValid();
+          // 2. Create permission
+          await createResourceDefaultCollaborators({
+            resource: dataset,
+            resourceType: PerResourceTypeEnum.dataset,
+            tmbId,
+            tx
+          });
 
-        return {
-          response: {
-            datasetId: String(dataset._id),
-            name: dataset.name,
-            avatar: dataset.avatar,
-            vectorModel: {
-              model: vectorModelData.model
-            }
-          },
-          createdCollections: collections
-        };
-      });
+          // 3. Refresh avatar (remove temporary TTL in the same transaction)
+          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+
+          // 4. Create collections and atomically remove temporary TTL of copied dataset files
+          const collections: Array<{ _id: string; name: string }> = [];
+
+          for (const file of preparedFiles) {
+            const { collectionId } = await createCollectionAndInsertData({
+              dataset,
+              modelAuthContext: { modelHandle, authorizedIds },
+              createCollectionParams: {
+                datasetId: dataset._id,
+                teamId,
+                tmbId,
+                type: DatasetCollectionTypeEnum.file,
+                name: file.name,
+                fileId: file.newKey,
+                metadata: {
+                  relatedImgId: file.newKey
+                },
+                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+                chunkTriggerMinSize: 1000,
+                chunkSettingMode: ChunkSettingModeEnum.auto,
+                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+                chunkSize: 1024,
+                indexSize: 512,
+                customPdfParse: false
+              },
+              tx
+            });
+            collections.push({ _id: collectionId, name: file.name });
+          }
+
+          lease.assertValid();
+
+          return {
+            response: {
+              datasetId: String(dataset._id),
+              name: dataset.name,
+              avatar: dataset.avatar,
+              vectorModel: {
+                model: vectorModelData.model
+              }
+            },
+            createdCollections: collections
+          };
+        },
+        { dialect: 'mongo' }
+      );
     }
   );
 

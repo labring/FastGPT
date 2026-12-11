@@ -11,7 +11,6 @@ const {
   mockUpdateSyncScope,
   mockReEnableSyncFolders,
   mockReEnableAllPausedApiFolders,
-  mockMongoSessionRun,
   mockRunInTransaction,
   mockEnqueueDatasetPermissionSync,
   mockLoggerWarn,
@@ -26,7 +25,6 @@ const {
   mockUpdateSyncScope: vi.fn(),
   mockReEnableSyncFolders: vi.fn(),
   mockReEnableAllPausedApiFolders: vi.fn(),
-  mockMongoSessionRun: vi.fn(),
   mockRunInTransaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
     cb({ id: 'mock-tx', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() })
   ),
@@ -76,10 +74,6 @@ vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   getApiDatasetRequest: vi.fn(async () => ({
     listFiles: mockListFiles
   }))
-}));
-
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mockMongoSessionRun
 }));
 
 vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
@@ -174,7 +168,9 @@ beforeEach(() => {
     failedIds: [],
     matchedCount: items.length
   }));
-  mockMongoSessionRun.mockImplementation((fn: any) => fn('session'));
+  mockRunInTransaction.mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) =>
+    cb({ id: 'mock-tx', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() })
+  );
   mockCreateApiFileCollectionsBatch.mockResolvedValue({ collectionIds: [] });
   mockUpdateSyncScope.mockResolvedValue(undefined);
   mockReEnableSyncFolders.mockResolvedValue(undefined);
@@ -369,8 +365,8 @@ describe('createApiDatasetCollection', () => {
 
     const result = await call({ apiFiles: files });
 
-    // 不再按 200 分批：一个 session、一次批量调用覆盖全部文件
-    expect(mockMongoSessionRun).toHaveBeenCalledTimes(1);
+    // 不再按 200 分批：一个事务、一次批量调用覆盖全部文件
+    expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
     expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(1);
     expect(createdBatchFiles()).toHaveLength(550);
     expect(createdBatchFiles()[0].apiFileId).toBe('f0');
@@ -395,7 +391,7 @@ describe('createApiDatasetCollection', () => {
     await expect(call({ apiFiles: files })).rejects.toThrow('batch failed');
 
     // 超时/失败后无法判断批内哪些已落库，故全部计入失败（服务端整批回滚）
-    expect(mockMongoSessionRun).toHaveBeenCalledTimes(1);
+    expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
     // 整批失败必须留下服务端信号，否则静默丢失
     expect(mockLoggerWarn).toHaveBeenCalledWith(
       'Create api file collection batch failed',

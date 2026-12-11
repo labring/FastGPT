@@ -6,7 +6,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
-  mongoSessionRun: vi.fn(),
+  runInTransaction: vi.fn(),
   updateAppPublishedVersion: vi.fn(),
   beforeUpdateAppFormat: vi.fn(),
   updateParentFoldersUpdateTime: vi.fn(),
@@ -21,9 +21,13 @@ vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authApp: mocks.authApp
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mocks.mongoSessionRun
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mocks.runInTransaction
+  };
+});
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   updateAppPublishedVersion: mocks.updateAppPublishedVersion
@@ -63,8 +67,8 @@ describe('tool set update handlers', () => {
     });
     mocks.beforeUpdateAppFormat.mockResolvedValue(undefined);
     mocks.assertMCPUrlNotInternal.mockResolvedValue(undefined);
-    mocks.mongoSessionRun.mockImplementation(async (fn: (session: string) => Promise<unknown>) =>
-      fn('session')
+    mocks.runInTransaction.mockImplementation(async (fn: (tx: string) => Promise<unknown>) =>
+      fn('tx')
     );
     mocks.updateAppPublishedVersion.mockRejectedValue(AppErrEnum.unExist);
   });
@@ -87,7 +91,7 @@ describe('tool set update handlers', () => {
       expect.objectContaining({
         appId,
         resources: [],
-        session: 'session'
+        tx: 'tx'
       })
     );
     expect(mocks.updateParentFoldersUpdateTime).not.toHaveBeenCalled();

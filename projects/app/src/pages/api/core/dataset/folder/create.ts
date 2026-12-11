@@ -8,10 +8,7 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import {
@@ -65,45 +62,47 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
     async (lease) => {
       await checkTeamDatasetFolderLimit({ teamId });
 
-      return mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session, 'main');
-        // parentId 是权威来源，兼容尚未完成回填的历史目录。
-        const ancestorIds = await getFolderAncestorIdsFromParentId({
-          parentId: parentId ? String(parentId) : null,
-          findFolder: (id) =>
-            datasetRepo.findParentLinkById({
-              id: String(id),
-              teamId: String(teamId),
-              folderOnly: true,
-              tx
-            })
-        });
-
-        const dataset = await datasetRepo.create({
-          data: {
+      return runInTransaction(
+        async (tx) => {
+          // parentId 是权威来源，兼容尚未完成回填的历史目录。
+          const ancestorIds = await getFolderAncestorIdsFromParentId({
             parentId: parentId ? String(parentId) : null,
-            ancestorIds,
-            avatar: FolderImgUrl,
-            name,
-            intro,
-            teamId: String(teamId),
-            tmbId: String(tmbId),
-            type: DatasetTypeEnum.folder,
-            // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
-            inheritPermission
-          },
-          tx
-        });
+            findFolder: (id) =>
+              datasetRepo.findParentLinkById({
+                id: String(id),
+                teamId: String(teamId),
+                folderOnly: true,
+                tx
+              })
+          });
 
-        await createResourceDefaultCollaborators({
-          tmbId,
-          session,
-          resource: dataset,
-          resourceType: PerResourceTypeEnum.dataset
-        });
-        lease.assertValid();
-        return dataset;
-      });
+          const dataset = await datasetRepo.create({
+            data: {
+              parentId: parentId ? String(parentId) : null,
+              ancestorIds,
+              avatar: FolderImgUrl,
+              name,
+              intro,
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              type: DatasetTypeEnum.folder,
+              // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
+              inheritPermission
+            },
+            tx
+          });
+
+          await createResourceDefaultCollaborators({
+            tmbId,
+            tx,
+            resource: dataset,
+            resourceType: PerResourceTypeEnum.dataset
+          });
+          lease.assertValid();
+          return dataset;
+        },
+        { dialect: 'mongo' }
+      );
     }
   );
   (async () => {

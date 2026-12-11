@@ -12,8 +12,7 @@ import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TeamMemberStatusReadType } from '@fastgpt/global/support/user/team/type';
-import type { Types, ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
 
 export type TeamMemberMapEntry = {
   _id: string;
@@ -75,15 +74,14 @@ export async function getTeamMemberMap({
   teamId,
   memberIds,
   fields,
-  session
+  tx
 }: {
-  teamId?: string | Types.ObjectId;
-  memberIds?: Array<string | Types.ObjectId>;
+  teamId?: string | { toString(): string };
+  memberIds?: Array<string | { toString(): string }>;
   fields?: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<Map<string, TeamMemberMapEntry>> {
   const teamMemberRepo = injectRepo(TeamMemberRepoToken);
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const normalizedTeamId = teamId !== undefined ? String(teamId) : undefined;
 
   if (memberIds !== undefined) {

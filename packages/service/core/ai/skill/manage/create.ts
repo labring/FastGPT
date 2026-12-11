@@ -1,12 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   AgentSkillCreationStatusEnum,
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
-import type { ClientSession } from '../../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 import type { CreateSkillData } from './types';
 
@@ -16,8 +15,7 @@ import type { CreateSkillData } from './types';
  * This only creates metadata. Initial SKILL.md/package/version setup is owned by
  * import/copy/async creation flows so package storage stays consistent.
  */
-export async function createSkill(data: CreateSkillData, session?: ClientSession): Promise<string> {
-  const effectiveTx = bridgeClientSessionToDbSession(session, 'main');
+export async function createSkill(data: CreateSkillData, tx?: DbSession): Promise<string> {
   const repo = injectRepo(AgentSkillRepoToken);
   const { skillId, ...createData } = data;
 
@@ -28,7 +26,7 @@ export async function createSkill(data: CreateSkillData, session?: ClientSession
         id,
         teamId: createData.teamId,
         includeDeleted: true,
-        tx: effectiveTx
+        tx
       }),
     isFolder: false,
     isFolderType: (type) => type === AgentSkillTypeEnum.folder
@@ -52,7 +50,7 @@ export async function createSkill(data: CreateSkillData, session?: ClientSession
       creationStatus: createData.creationStatus ?? AgentSkillCreationStatusEnum.ready,
       updateTime: new Date()
     },
-    tx: effectiveTx
+    tx
   });
 
   return created._id;

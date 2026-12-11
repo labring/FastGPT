@@ -1,9 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 
 /**
  * Dataset 级 collection 权限开关读写。
@@ -27,16 +28,16 @@ import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun
 export const getDatasetCollectionPermissionEnabled = async ({
   teamId,
   datasetId,
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<boolean> => {
   const dataset = await injectRepo(DatasetRepoToken).findCollectionPermissionFlag({
     datasetId: String(datasetId),
     teamId: String(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
   return dataset?.collectionPermissionEnabled === true;
@@ -50,16 +51,16 @@ export const getDatasetCollectionPermissionEnabled = async ({
 export const lockDatasetCollectionPermissionState = async ({
   teamId,
   datasetId,
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
-  session: ClientSession;
+  tx: DbSession;
 }): Promise<boolean> => {
   const dataset = await injectRepo(DatasetRepoToken).lockCollectionPermissionFlag({
     datasetId: String(datasetId),
     teamId: String(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   if (!dataset) throw DatasetErrEnum.unExist;
   return dataset.collectionPermissionEnabled === true;
@@ -69,16 +70,16 @@ export const lockDatasetCollectionPermissionState = async ({
 export const setDatasetCollectionPermissionEnabled = ({
   datasetId,
   enabled,
-  session
+  tx
 }: {
   datasetId: string;
   enabled: boolean;
-  session: ClientSession;
+  tx: DbSession;
 }) =>
   injectRepo(DatasetRepoToken).setCollectionPermissionEnabled({
     datasetId: String(datasetId),
     enabled,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
 /**
@@ -91,13 +92,13 @@ export const setDatasetCollectionPermissionEnabled = ({
 export const assertDatasetCollectionPermissionEnabled = async ({
   teamId,
   datasetId,
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<void> => {
-  const enabled = await getDatasetCollectionPermissionEnabled({ teamId, datasetId, session });
+  const enabled = await getDatasetCollectionPermissionEnabled({ teamId, datasetId, tx });
 
   if (!enabled) {
     return Promise.reject(DatasetErrEnum.collectionPermissionDisabled);
@@ -110,24 +111,33 @@ export const assertDatasetCollectionPermissionEnabled = async ({
  * 外部每一轮同步都会整份替换 ACL；本地改动要么立刻被抹掉，要么与外部列表产生长期冲突。
  * 因此所有人工写入口（协作者、恢复继承、转移 owner、关闭 collection 权限）都在进入写事务后拒绝。
  *
- * 传 `session` 时先递增 `collectionPermissionVersion` 再断言：只读查询与开启托管的事务不冲突，
+ * 传 `tx` 时先递增 `collectionPermissionVersion` 再断言：只读查询与开启托管的事务不冲突，
  * 快照读会在开关提交后仍然通过；版本自增制造写冲突，快照过期的一方被 driver 重试后重新断言。
  */
 export const assertCollectionPermissionEditable = async ({
   teamId,
   datasetId,
+  tx,
+  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
   session
 }: {
   teamId: string;
   datasetId: string;
+  tx?: DbSession;
   session?: ClientSession;
 }): Promise<void> => {
   const datasetRepo = injectRepo(DatasetRepoToken);
-  const dataset = session
+  const activeTx = resolveBridgedDbSession({
+    session,
+    tx,
+    datasource: 'main',
+    operationName: 'assertCollectionPermissionEditable'
+  });
+  const dataset = activeTx
     ? await datasetRepo.bumpCollectionPermissionVersion({
         datasetId: String(datasetId),
         teamId: String(teamId),
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx: activeTx
       })
     : await datasetRepo.findApiServerById({
         datasetId: String(datasetId),

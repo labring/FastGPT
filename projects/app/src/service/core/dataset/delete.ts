@@ -5,10 +5,9 @@ import { findDatasetAndAllChildren } from '@fastgpt/service/core/dataset/control
 import { removeDatasetSyncSchedulers } from '@fastgpt/service/core/dataset/delete/processor';
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { addDatasetDeleteJob } from '@fastgpt/service/core/dataset/delete';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -39,10 +38,13 @@ export const deleteDataset = async ({
   const datasetIds = datasets.map((item) => item._id);
 
   await removeDatasetSyncSchedulers(datasetIds);
-  await mongoSessionRun(async (session) => {
-    await markDatasetsForDeletion({ teamId, datasetIds }, bridgeClientSessionToDbSession(session));
-    await addDatasetDeleteJob({ teamId, datasetId: id });
-  });
+  await runInTransaction(
+    async (tx) => {
+      await markDatasetsForDeletion({ teamId, datasetIds }, tx);
+      await addDatasetDeleteJob({ teamId, datasetId: id });
+    },
+    { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+  );
 
   addAuditLog({
     tmbId,

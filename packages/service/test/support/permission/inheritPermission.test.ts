@@ -180,7 +180,7 @@ describe.sequential('resource permission inheritance', () => {
       { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
     ];
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceTreeAdapter: appResourceTreePermissionAdapter,
@@ -189,10 +189,10 @@ describe.sequential('resource permission inheritance', () => {
           teamId: String(users.owner.teamId),
           resourceId: String(folder._id),
           resourceType: PerResourceTypeEnum.app,
-          session
+          tx
         }),
         newCollaborators: parentCollaborators,
-        session
+        tx
       });
     });
 
@@ -341,7 +341,7 @@ describe.sequential('resource permission inheritance', () => {
       { tmbId: String(users.members[1].tmbId), permission: ReadRoleVal }
     ];
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceTreeAdapter: appResourceTreePermissionAdapter,
@@ -350,10 +350,10 @@ describe.sequential('resource permission inheritance', () => {
           teamId: String(users.owner.teamId),
           resourceId: String(parent._id),
           resourceType: PerResourceTypeEnum.app,
-          session
+          tx
         }),
         newCollaborators: parentCollaborators,
-        session
+        tx
       });
 
       const inheritedChild = await injectRepo(AppRepoToken).create({
@@ -364,7 +364,7 @@ describe.sequential('resource permission inheritance', () => {
           name: 'created-inherited-child',
           type: AppTypeEnum.simple
         },
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
       await resourcePermissionService.createResourcePermissions({
         resource: {
@@ -375,7 +375,7 @@ describe.sequential('resource permission inheritance', () => {
         },
         resourceType: PerResourceTypeEnum.app,
         tmbId: String(users.members[0].tmbId),
-        session
+        tx
       });
 
       const isolatedChild = await injectRepo(AppRepoToken).create({
@@ -387,7 +387,7 @@ describe.sequential('resource permission inheritance', () => {
           type: AppTypeEnum.simple,
           inheritPermission: false
         },
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
       await resourcePermissionService.createResourcePermissions({
         resource: {
@@ -399,7 +399,7 @@ describe.sequential('resource permission inheritance', () => {
         },
         resourceType: PerResourceTypeEnum.app,
         tmbId: String(users.members[0].tmbId),
-        session
+        tx
       });
     });
 
@@ -466,12 +466,12 @@ describe.sequential('resource permission inheritance', () => {
       parentId: String(independent._id)
     });
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       const oldCollaborators = await getResourceOwnedClbs({
         teamId: String(users.owner.teamId),
         resourceId: String(parent._id),
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       });
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
@@ -482,7 +482,7 @@ describe.sequential('resource permission inheritance', () => {
           ...oldCollaborators,
           { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
         ],
-        session
+        tx
       });
     });
 
@@ -534,7 +534,7 @@ describe.sequential('resource permission inheritance', () => {
     const extra = { tmbId: String(users.members[1].tmbId), permission: WriteRoleVal };
     const parentBefore = [owner, reader, extra];
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceTreeAdapter: appResourceTreePermissionAdapter,
@@ -543,20 +543,20 @@ describe.sequential('resource permission inheritance', () => {
           teamId: String(users.owner.teamId),
           resourceId: String(parent._id),
           resourceType: PerResourceTypeEnum.app,
-          session
+          tx
         }),
         newCollaborators: parentBefore,
-        session
+        tx
       });
 
       const childBefore = await getResourceOwnedClbs({
         teamId: String(users.owner.teamId),
         resourceId: String(child._id),
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       });
       await runWithResourcePermissionTx({
-        tx: bridgeClientSessionToDbSession(session, 'main'),
+        tx,
         fn: (tx) =>
           injectRepo(ResourcePermissionRepoToken).replaceResource({
             teamId: String(users.owner.teamId),
@@ -576,7 +576,7 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: parentBefore,
         newCollaborators: [owner, extra],
-        session
+        tx
       });
     });
 
@@ -609,12 +609,12 @@ describe.sequential('resource permission inheritance', () => {
       inheritPermission: false
     });
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       const oldCollaborators = await getResourceOwnedClbs({
         teamId: String(users.owner.teamId),
         resourceId: String(parent._id),
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       });
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
@@ -625,7 +625,7 @@ describe.sequential('resource permission inheritance', () => {
           ...oldCollaborators,
           { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
         ],
-        session
+        tx
       });
     });
 
@@ -658,18 +658,18 @@ describe.sequential('resource permission inheritance', () => {
       parentId: String(oldParent._id)
     });
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       const newParentCollaborators = [
         ...(await getResourceOwnedClbs({
           teamId: String(users.owner.teamId),
           resourceId: String(newParent._id),
           resourceType: PerResourceTypeEnum.app,
-          session
+          tx
         })),
         { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
       ];
       await runWithResourcePermissionTx({
-        tx: bridgeClientSessionToDbSession(session, 'main'),
+        tx,
         fn: (tx) =>
           injectRepo(ResourcePermissionRepoToken).replaceResource({
             teamId: String(users.owner.teamId),
@@ -692,7 +692,7 @@ describe.sequential('resource permission inheritance', () => {
         resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         newParentCollaborators,
-        session
+        tx
       });
       expect(toPermissionMap(moved.collaborators)).toEqual(
         expect.objectContaining(toPermissionMap(newParentCollaborators))
@@ -706,7 +706,7 @@ describe.sequential('resource permission inheritance', () => {
             inheritPermission: false
           }
         },
-        { session }
+        { session: bridgeDbSessionToClientSession(tx, 'main') }
       );
       await resourcePermissionService.resumeResourcePermissionInheritance({
         resource: {
@@ -718,7 +718,7 @@ describe.sequential('resource permission inheritance', () => {
         },
         resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       });
     });
 
@@ -762,7 +762,7 @@ describe.sequential('resource permission inheritance', () => {
       { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
     ];
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceTreeAdapter: appResourceTreePermissionAdapter,
@@ -771,20 +771,20 @@ describe.sequential('resource permission inheritance', () => {
           teamId: String(users.owner.teamId),
           resourceId: String(parent._id),
           resourceType: PerResourceTypeEnum.app,
-          session
+          tx
         }),
         newCollaborators: parentCollaborators,
-        session
+        tx
       });
 
       const childCollaborators = await getResourceOwnedClbs({
         teamId: String(users.owner.teamId),
         resourceId: String(child._id),
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       });
       await runWithResourcePermissionTx({
-        tx: bridgeClientSessionToDbSession(session, 'main'),
+        tx,
         fn: (tx) =>
           injectRepo(ResourcePermissionRepoToken).replaceResource({
             teamId: String(users.owner.teamId),
@@ -810,7 +810,7 @@ describe.sequential('resource permission inheritance', () => {
         resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         newParentCollaborators: [],
-        session
+        tx
       });
 
       expect(toPermissionMap(moved.collaborators)).toEqual(
@@ -822,7 +822,7 @@ describe.sequential('resource permission inheritance', () => {
       await getAppCollection().updateOne(
         { _id: new Types.ObjectId(child._id) },
         { $set: { parentId: null } },
-        { session }
+        { session: bridgeDbSessionToClientSession(tx, 'main') }
       );
     });
 

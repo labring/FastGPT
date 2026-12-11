@@ -2,7 +2,9 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -10,10 +12,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '../../../../common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
@@ -94,43 +93,53 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
 
     await deleteSkillExternalData({ skills });
 
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）与 Skill 包前缀立即删除 Outbox 随最终硬删事务原子提交。
-      const skillPackagePrefixes: string[] = [];
-      for (const skill of skills) {
-        await removeImageByPath(skill.avatar, session);
-        if (skill.type !== AgentSkillTypeEnum.folder) {
-          skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: skill._id }));
+    await runInTransaction(
+      async (tx) => {
+        // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）与 Skill 包前缀立即删除 Outbox 随最终硬删事务原子提交。
+        const skillPackagePrefixes: string[] = [];
+        for (const skill of skills) {
+          await removeImageByPath(skill.avatar, tx);
+          if (skill.type !== AgentSkillTypeEnum.folder) {
+            skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: skill._id }));
+          }
         }
-      }
-      if (skillPackagePrefixes.length > 0) {
-        await scheduleS3Deletion({
-          bucketName: 'private',
-          prefixes: skillPackagePrefixes,
-          delayMs: 0,
+        if (skillPackagePrefixes.length > 0) {
+          await scheduleS3Deletion({
+            bucketName: 'private',
+            prefixes: skillPackagePrefixes,
+            delayMs: 0,
+            tx
+          });
+        }
+
+        await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+          skillIds,
           tx
         });
+
+        await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+          teamId: String(teamId),
+          resourceType: PerResourceTypeEnum.agentSkill,
+          resourceIds: skillIds,
+          tx
+        });
+
+        await skillRepo.deleteByIds({
+          ids: skillIds,
+          teamId,
+          tx
+        });
+      },
+      {
+        repos: [
+          AgentSkillRepoToken,
+          AgentSkillsVersionRepoToken,
+          ResourcePermissionRepoToken,
+          S3TtlRepoToken,
+          ImageRepoToken
+        ]
       }
-
-      await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
-        skillIds,
-        tx
-      });
-
-      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
-        teamId: String(teamId),
-        resourceType: PerResourceTypeEnum.agentSkill,
-        resourceIds: skillIds,
-        tx
-      });
-
-      await skillRepo.deleteByIds({
-        ids: skillIds,
-        teamId,
-        tx
-      });
-    });
+    );
 
     logger.info('Agent skill delete completed', {
       teamId,

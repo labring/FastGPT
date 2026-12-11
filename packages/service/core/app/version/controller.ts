@@ -24,12 +24,9 @@ import {
   FlowNodeTypeEnum,
   isInteractiveNodeType
 } from '@fastgpt/global/core/workflow/node/constant';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
-import { type ClientSession } from '../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  MongoTransactionConflictError
-} from '../../../common/mongo/sessionRun';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import { resolveStoredAppResources } from '../resource/utils';
 
@@ -317,8 +314,7 @@ export const getAppDraftWorkflow = async (appId: string, app?: AppVersionLookupA
 };
 
 /** 读取当前最新 Version，作为保存增量鉴权的 baseline。 */
-export const getAppDraftVersion = async (appId: string, session?: ClientSession) => {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
+export const getAppDraftVersion = async (appId: string, tx?: DbSession) => {
   return injectRepo(AppVersionRepoToken).findLatestByAppId({
     appId: String(appId),
     tx
@@ -334,14 +330,13 @@ export const updateAppPublishedVersion = async ({
   appId,
   nodes,
   resources,
-  session
+  tx
 }: {
   appId: string;
   nodes: AppVersionSchemaType['nodes'];
   resources: AppResourcesType;
-  session: ClientSession;
+  tx: DbSession;
 }) => {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const appRepo = injectRepo(AppRepoToken);
   const app = await appRepo.findPublishedPointerById({ id: appId, tx });
   if (!app) throw AppErrEnum.unExist;
@@ -371,7 +366,7 @@ export const updateAppPublishedVersion = async ({
     tx
   });
   if (!versionUpdated) {
-    throw new MongoTransactionConflictError(
+    throw new DbTransactionConflictError(
       new Error('Published app version changed during tool set update')
     );
   }
@@ -389,7 +384,7 @@ export const updateAppPublishedVersion = async ({
     tx
   });
   if (!pointerUpdated) {
-    throw new MongoTransactionConflictError(
+    throw new DbTransactionConflictError(
       new Error('Published app version pointer changed during tool set update')
     );
   }

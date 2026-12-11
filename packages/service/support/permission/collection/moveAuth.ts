@@ -22,7 +22,7 @@ import { CollectionPermission } from '@fastgpt/global/support/permission/collect
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
-import { Types } from '../../../common/mongo';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { parseHeaderCert } from '../auth/common';
 import { getTmbPermissionMap } from '../controller';
@@ -59,9 +59,9 @@ export const authDatasetCollectionMoves = async ({
   creationParentIds?: (string | null)[];
   newFolderIds?: Set<string>;
 }) => {
-  // Mongoose 文档的 _id 运行时可能是 ObjectId；统一 Map、豁免列表和 Mongo 查询的 ID 形式。
-  const idOf = (id: string) => new Types.ObjectId(id).toHexString();
-  // HTTP 层 SelectCollections 用空串表示根目录，ObjectId 转换前统一收敛为 null。
+  // Mongoose 文档的 _id 运行时可能是 ObjectId；统一 Map、豁免列表和 Mongo 查询的 24 位小写实体 ID 形式。
+  const idOf = (id: string) => EntityIdSchema.parse(id);
+  // HTTP 层 SelectCollections 用空串表示根目录，校验前统一收敛为 null。
   const parentIdOf = (id: string | null) => (id ? idOf(id) : null);
   const moves = requestedMoves.map((item) => ({
     collectionId: idOf(item.collectionId),
@@ -244,7 +244,7 @@ export const authDatasetCollectionMove = async ({
     moves: [{ collectionId, targetParentId }]
   });
   const collection: CollectionWithDatasetEntityType = {
-    ...result.collections.get(new Types.ObjectId(collectionId).toHexString())!,
+    ...result.collections.get(EntityIdSchema.parse(collectionId))!,
     dataset: result.dataset
   };
   return { ...result, collection };

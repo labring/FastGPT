@@ -1,5 +1,5 @@
 import type { AppResource } from '@fastgpt/global/core/app/type';
-import type { ClientSession } from '../../common/mongo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelHandle } from '../ai/model/catalog/handle';
 import { findDatasetIndexModelReferences } from './entity';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
@@ -84,13 +84,13 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   teamId,
   modelHandle,
   authorizedIds,
-  session
+  tx
 }: {
   resources: AppResource[];
   teamId: string;
   modelHandle: ModelHandle;
   authorizedIds: ReadonlySet<string>;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   const datasetIds = Array.from(
     new Set(resources.filter((resource) => resource.type === 'dataset').map(({ id }) => id))
@@ -98,7 +98,7 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   const embeddingModels = new Map<string, EmbeddingModelDataType>();
   if (datasetIds.length === 0) return embeddingModels;
 
-  const datasets = await findDatasetIndexModelReferences({ datasetIds, teamId, session });
+  const datasets = await findDatasetIndexModelReferences({ datasetIds, teamId, tx });
 
   datasets.forEach((dataset) => {
     embeddingModels.set(

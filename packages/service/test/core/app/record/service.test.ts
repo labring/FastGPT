@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
@@ -99,12 +100,12 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
     await appRecordService.recordUsage({ appId, tmbId: otherTmbId, teamId });
 
     await expect(
-      mongoSessionRun(async (session) => {
-        await deleteAppsImmediate({ teamId, appIds: [appId], session });
+      runInTransaction(async (tx) => {
+        await deleteAppsImmediate({ teamId, appIds: [appId], tx });
         expect(
           await appRecordService.findRecentByMember({
             tmbId,
-            tx: bridgeClientSessionToDbSession(session, 'main')
+            tx
           })
         ).toEqual([]);
         throw new Error('abort deleteAppsImmediate');
@@ -118,8 +119,8 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
       (await appRecordService.findRecentByMember({ tmbId: otherTmbId })).map((r) => r.appId)
     ).toEqual([appId]);
 
-    await mongoSessionRun(async (session) => {
-      await deleteAppsImmediate({ teamId, appIds: [appId], session });
+    await runInTransaction(async (tx) => {
+      await deleteAppsImmediate({ teamId, appIds: [appId], tx });
     });
 
     expect(await appRecordService.findRecentByMember({ tmbId })).toEqual([]);
@@ -165,11 +166,11 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
       fields: '_id type avatar'
     });
     expect(treeApps.every((item) => typeof item._id === 'string')).toBe(true);
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await deleteAppsImmediate({
         teamId,
         appIds: treeApps.map((item) => item._id),
-        session
+        tx
       });
     });
     expect((await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([

@@ -2177,8 +2177,8 @@ describe('updateChatFeedbackCount', () => {
       userGoodFeedback: 'Great response!'
     });
 
-    // Test that it works with session parameter (session will be undefined in this test)
-    await updateChatFeedbackCount({ ...chatSource(), chatId, session: undefined });
+    // Test that it works with tx parameter (tx will be undefined in this test)
+    await updateChatFeedbackCount({ ...chatSource(), chatId, tx: undefined });
 
     const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);

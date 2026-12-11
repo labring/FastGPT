@@ -4,9 +4,8 @@ import type { MemberGroupSummaryDTO } from '@fastgpt/dal/db/repos/memberGroup/re
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import type { ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { parseHeaderCert } from '../auth/common';
 import type { AuthModeType, AuthResponseType } from '../type';
@@ -21,36 +20,36 @@ import { memberGroupService } from './service';
 const coerceLegacyEntityId = (value: string): string =>
   value !== null && typeof value === 'object' ? String(value) : value;
 
-/** 获取团队默认全员组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
+/** 获取团队默认全员组（兼容运行时传入 `ObjectId` 的存量调用方）。 */
 export const getTeamDefaultGroup = async ({
   teamId,
-  session
+  tx
 }: {
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<MemberGroupSummaryDTO> =>
   memberGroupService.getTeamDefaultGroup({
     teamId: coerceLegacyEntityId(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
-/** 按成员读取其所属成员组身份摘要及团队默认组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
+/** 按成员读取其所属成员组身份摘要及团队默认组（兼容运行时传入 `ObjectId` 的存量调用方）。 */
 export const getGroupsByTmbId = async ({
   tmbId,
   teamId,
   role,
-  session
+  tx
 }: {
   tmbId: string;
   teamId: string;
   role?: `${GroupMemberRole}`[];
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<MemberGroupSummaryDTO[]> =>
   memberGroupService.getGroupsByTmbId({
     tmbId: coerceLegacyEntityId(tmbId),
     teamId: coerceLegacyEntityId(teamId),
     role,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
 /** 校验当前请求方是否具备指定群组的角色权限（root 或团队管理员直接放行）。 */

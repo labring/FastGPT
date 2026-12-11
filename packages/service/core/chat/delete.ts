@@ -12,8 +12,6 @@ import { getS3ChatSource } from '../../common/s3/sources/chat';
 import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSpill';
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
-import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { chatCheckpointService } from '../workflow/checkpoint/service';
 import { buildTailInteractiveSealPatches } from './interactiveCard';
 
@@ -65,11 +63,11 @@ export const softDeleteChatItems = async (
     chatId,
     contentIds
   }: ChatSourceParams & { chatId: string; contentIds: string[] },
-  session?: ClientSession
+  tx?: DbSession
 ) => {
   if (contentIds.length === 0) return;
 
-  const execute = async (tx: DbSession) => {
+  const execute = async (activeTx: DbSession) => {
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
     // 步骤 1：标记目标消息软删除时间；未命中任何可见消息（不存在的 dataId 或重复软删）时幂等返回。
@@ -78,7 +76,7 @@ export const softDeleteChatItems = async (
       sourceId: String(sourceId),
       chatId,
       dataIds: contentIds,
-      tx
+      tx: activeTx
     });
     if (modifiedCount === 0) return;
 
@@ -88,23 +86,20 @@ export const softDeleteChatItems = async (
       sourceType,
       sourceId,
       chatId,
-      tx
+      tx: activeTx
     });
 
     await expireTailOpenInteractiveOnSoftDelete({
       sourceType,
       sourceId,
       chatId,
-      tx
+      tx: activeTx
     });
   };
 
-  if (session) {
-    const bridgedTx = bridgeClientSessionToDbSession(session, 'main');
-    if (bridgedTx) {
-      await execute(bridgedTx);
-      return;
-    }
+  if (tx) {
+    await execute(tx);
+    return;
   }
 
   await runInTransaction(execute, {

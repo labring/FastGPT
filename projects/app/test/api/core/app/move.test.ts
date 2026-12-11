@@ -20,7 +20,7 @@ import {
   updateOneAppDoc
 } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
@@ -50,7 +50,7 @@ const createAppWithOwnerSnapshot = async ({
   type: AppTypeEnum;
 }) => {
   const app = await insertAppDoc({ teamId, tmbId, name, type, modules: [] });
-  await mongoSessionRun((session) =>
+  await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
       resource: {
         _id: String(app._id),
@@ -59,7 +59,7 @@ const createAppWithOwnerSnapshot = async ({
       },
       resourceType: PerResourceTypeEnum.app,
       tmbId: String(app.tmbId),
-      session
+      tx
     })
   );
   return app;
@@ -76,7 +76,7 @@ const setAppCollaborators = async ({
   type: string;
   collaborators: { tmbId: string; permission: number }[];
 }) => {
-  await mongoSessionRun(async (session) => {
+  await runInTransaction(async (tx) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: appId, type, teamId },
       resourceTreeAdapter: appResourceTreePermissionAdapter,
@@ -85,10 +85,10 @@ const setAppCollaborators = async ({
         teamId,
         resourceId: appId,
         resourceType: PerResourceTypeEnum.app,
-        session
+        tx
       }),
       newCollaborators: collaborators,
-      session
+      tx
     });
   });
 };

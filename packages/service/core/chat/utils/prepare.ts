@@ -23,11 +23,6 @@ import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkp
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { ClientSession } from '../../../common/mongo';
-import {
-  bridgeDbSessionToClientSession,
-  resolveBridgedDbSession
-} from '../../../common/mongo/sessionRun';
 import { validateChatRoundDataIds } from './dataIdValidation';
 import { canWriteGeneratedTitle, syncGeneratedChatTitleFromUserContent } from '../title';
 import type { ChatSourceParams } from '../source';
@@ -204,7 +199,6 @@ export const prepareChatRound = async (
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
       const previousChat = await chatRepo.findTitleStateBySourceChatId({
         ...chatSource,
         chatId,
@@ -289,7 +283,7 @@ export const prepareChatRound = async (
       // 若附件已被 Cron 认领待删则中止提交，避免后续工作流执行期/失败后留下指向已删对象的消息引用。
       await persistChatFiles({
         contents: [userPayload],
-        session: session!
+        tx
       });
     },
     { dialect: 'mongo' }
@@ -305,27 +299,19 @@ export const sealLegacyTailInteractiveInTx = async ({
   sourceType,
   sourceId,
   chatId,
-  session,
   tx,
   expirePendingCards = false
 }: ChatSourceParams & {
   chatId: string;
-  session?: ClientSession;
   tx?: DbSession;
   expirePendingCards?: boolean;
 }) => {
-  const resolvedTx = resolveBridgedDbSession({
-    session,
-    tx,
-    datasource: 'main',
-    operationName: 'sealLegacyTailInteractiveInTx'
-  });
   const chatItemRepo = injectRepo(ChatItemRepoToken);
   const tailItem = await chatItemRepo.findLatestActiveInteractiveTail({
     sourceType,
     sourceId: String(sourceId),
     chatId,
-    tx: resolvedTx
+    tx
   });
   if (!tailItem) return;
 
@@ -338,12 +324,12 @@ export const sealLegacyTailInteractiveInTx = async ({
     await chatItemRepo.patchValueInteractiveEntries({
       id: tailItem._id,
       updates,
-      tx: resolvedTx
+      tx
     });
   }
 };
 
-/** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 session/tx，免整条消息读写）。 */
+/** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 tx，免整条消息读写）。 */
 export const updateChatItemInteractiveCardStatus = async ({
   sourceType,
   sourceId,
@@ -352,7 +338,6 @@ export const updateChatItemInteractiveCardStatus = async ({
   interruptIds,
   fromStatus,
   toStatus,
-  session,
   tx
 }: ChatSourceParams & {
   chatId: string;
@@ -360,15 +345,8 @@ export const updateChatItemInteractiveCardStatus = async ({
   interruptIds: readonly string[];
   fromStatus: InteractiveCardStatus;
   toStatus: InteractiveCardStatus;
-  session?: ClientSession;
   tx?: DbSession;
 }) => {
-  const resolvedTx = resolveBridgedDbSession({
-    session,
-    tx,
-    datasource: 'main',
-    operationName: 'updateChatItemInteractiveCardStatus'
-  });
   if (interruptIds.length === 0) return;
   await injectRepo(ChatItemRepoToken).updateInteractiveCardStatus({
     sourceType,
@@ -378,7 +356,7 @@ export const updateChatItemInteractiveCardStatus = async ({
     interruptIds,
     fromStatus,
     toStatus,
-    tx: resolvedTx
+    tx
   });
 };
 

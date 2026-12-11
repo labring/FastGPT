@@ -24,7 +24,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
@@ -107,7 +107,7 @@ const createDatasetWithOwnerSnapshot = async ({
   const dataset = await injectRepo(DatasetRepoToken).create({
     data: { teamId: String(teamId), tmbId: String(tmbId), name, type }
   });
-  await mongoSessionRun((session) =>
+  await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
       resource: {
         _id: String(dataset._id),
@@ -116,7 +116,7 @@ const createDatasetWithOwnerSnapshot = async ({
       },
       resourceType: PerResourceTypeEnum.dataset,
       tmbId: String(dataset.tmbId),
-      session
+      tx
     })
   );
   return dataset;
@@ -134,7 +134,7 @@ const setDatasetCollaborators = async ({
   type: string;
   collaborators: { tmbId: string; permission: number }[];
 }) => {
-  await mongoSessionRun(async (session) => {
+  await runInTransaction(async (tx) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type, teamId },
       resourceTreeAdapter: datasetResourceTreePermissionAdapter,
@@ -143,10 +143,10 @@ const setDatasetCollaborators = async ({
         teamId,
         resourceId: datasetId,
         resourceType: PerResourceTypeEnum.dataset,
-        session
+        tx
       }),
       newCollaborators: collaborators,
-      session
+      tx
     });
   });
 };

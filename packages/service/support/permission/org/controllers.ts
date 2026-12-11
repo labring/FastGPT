@@ -2,8 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import type { OrgDTO } from '@fastgpt/dal/db/repos/org/repo.type';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OrgMemberOrgIdDTO } from '@fastgpt/dal/db/repos/orgMember/repo.type';
-import type { ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { orgService } from './service';
 
 /**
@@ -26,33 +25,33 @@ export const getOrgsByTmbId = async ({
     tmbId: coerceLegacyEntityId(tmbId)
   });
 
-/** 读取成员所属组织及其父组织；传入 session 时保持与调用方相同的事务视图。 */
+/** 读取成员所属组织及其父组织；传入 tx 时保持与调用方相同的事务视图。 */
 export const getOrgIdSetWithParentByTmbId = async ({
   teamId,
   tmbId,
-  session
+  tx
 }: {
   teamId: string;
   tmbId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<Set<string>> =>
   orgService.getOrgIdSetWithParentByTmbId({
     teamId: coerceLegacyEntityId(teamId),
     tmbId: coerceLegacyEntityId(tmbId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
 /** 创建团队根组织（保持返回单元素数组以兼容存量解构调用方）。 */
 export async function createRootOrg({
   teamId,
-  session
+  tx
 }: {
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<[OrgDTO]> {
   const org = await orgService.createRootOrg({
     teamId: coerceLegacyEntityId(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   return [org];
 }

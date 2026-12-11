@@ -1,4 +1,5 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+// 过渡期兼容 pro/admin sync.ts 及 sync.test.ts 对 Types.ObjectId 的断言，WP 3.3a-3 迁净 Pro 后切回 EntityId。
 import { Types } from '../../../common/mongo';
 import type {
   BulkInsertCollectionDoc,

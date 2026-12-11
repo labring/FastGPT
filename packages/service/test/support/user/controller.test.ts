@@ -4,17 +4,14 @@ import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { UserSchema, UserStatusWriteSchema } from '@fastgpt/global/support/user/type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   getUserDetail,
   getUsernameMap,
   type UserDetailType
 } from '@fastgpt/service/support/user/controller';
 import { createDefaultTeam } from '@fastgpt/service/support/user/team/controller';
-
-// 本测试需要真实的 mongoSessionRun 来跑事务，其余测试文件对它的全局 mock 在这里要被撤销。
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 describe('getUserDetail status', () => {
   const setupUser = async ({ username, status }: { username: string; status?: UserStatusEnum }) => {
@@ -25,7 +22,7 @@ describe('getUserDetail status', () => {
         ...(status === undefined ? {} : { status })
       }
     });
-    await mongoSessionRun((session) => createDefaultTeam({ userId: user._id, session }));
+    await runInTransaction((tx) => createDefaultTeam({ userId: user._id, tx }));
     return user;
   };
 

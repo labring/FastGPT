@@ -1,11 +1,14 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { getChangedCollaborators } from '@fastgpt/global/support/permission/utils';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
 import { getResourceOwnedClbs } from '../controller';
 import { resourcePermissionService } from '../resourcePermissionService';
-import type { ClientSession } from '../../../common/mongo';
 import {
   assertCollectionPermissionEditable,
   assertDatasetCollectionPermissionEnabled
@@ -35,72 +38,75 @@ export async function updateCollectionCollaboratorsWithAuth({
   collaborators: CollaboratorItemType[];
   authorize: (changedClbs: ReturnType<typeof getChangedCollaborators>) => void | Promise<void>;
 }) {
-  return mongoSessionRun(async (session: ClientSession) => {
-    // 托管模式下 ACL 由外部同步全量替换：事务内再断言一次，路由层守卫漏掉的内部调用也拦得住。
-    await assertCollectionPermissionEditable({
-      teamId: collection.teamId,
-      datasetId: collection.datasetId,
-      session
-    });
-    // 配置是启用态下的操作：关闭态不存在 collection 快照，必须先拒绝而不是隐式开启。
-    await assertDatasetCollectionPermissionEnabled({
-      teamId: collection.teamId,
-      datasetId: collection.datasetId,
-      session
-    });
+  return runInTransaction(
+    async (tx: DbSession) => {
+      // 托管模式下 ACL 由外部同步全量替换：事务内再断言一次，路由层守卫漏掉的内部调用也拦得住。
+      await assertCollectionPermissionEditable({
+        teamId: collection.teamId,
+        datasetId: collection.datasetId,
+        tx
+      });
+      // 配置是启用态下的操作：关闭态不存在 collection 快照，必须先拒绝而不是隐式开启。
+      await assertDatasetCollectionPermissionEnabled({
+        teamId: collection.teamId,
+        datasetId: collection.datasetId,
+        tx
+      });
 
-    const parentClbs = await resolveCollectionParentClbs({
-      teamId: collection.teamId,
-      datasetId: collection.datasetId,
-      parentId: collection.parentId,
-      session
-    });
-    const oldChildClbs = await getResourceOwnedClbs({
-      resourceType: PerResourceTypeEnum.collection,
-      teamId: collection.teamId,
-      resourceId: String(collection._id),
-      session
-    });
-    const changedClbs = getChangedCollaborators({
-      newRealClbs: collaborators,
-      oldRealClbs: oldChildClbs
-    });
-    await authorize(changedClbs);
+      const parentClbs = await resolveCollectionParentClbs({
+        teamId: collection.teamId,
+        datasetId: collection.datasetId,
+        parentId: collection.parentId,
+        tx
+      });
+      const oldChildClbs = await getResourceOwnedClbs({
+        resourceType: PerResourceTypeEnum.collection,
+        teamId: collection.teamId,
+        resourceId: String(collection._id),
+        tx
+      });
+      const changedClbs = getChangedCollaborators({
+        newRealClbs: collaborators,
+        oldRealClbs: oldChildClbs
+      });
+      await authorize(changedClbs);
 
-    if (changedClbs.length === 0) return { changedClbs, collaborators, updated: false };
+      if (changedClbs.length === 0) return { changedClbs, collaborators, updated: false };
 
-    await resourcePermissionService.updateResourceCollaborators({
-      newCollaborators: collaborators,
-      resourceType: PerResourceTypeEnum.collection,
-      resource: collection,
-      resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
-      oldCollaborators: oldChildClbs,
-      parentCollaborators: parentClbs,
-      session
-    });
+      await resourcePermissionService.updateResourceCollaborators({
+        newCollaborators: collaborators,
+        resourceType: PerResourceTypeEnum.collection,
+        resource: collection,
+        resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
+        oldCollaborators: oldChildClbs,
+        parentCollaborators: parentClbs,
+        tx
+      });
 
-    return { changedClbs, collaborators, updated: true };
-  });
+      return { changedClbs, collaborators, updated: true };
+    },
+    { repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken] }
+  );
 }
 
 /**
  * 读取 Collection 的完整有效协作者快照（物化直读），供协作设置弹窗展示。
  * 鉴权由调用方（目标 collection `read` 及以上）完成。
- * 传入 `session` 时在同一事务内读取，供重训 / 同步在删除原集合前留存快照。
+ * 传入 `tx` 时在同一事务内读取，供重训 / 同步在删除原集合前留存快照。
  */
 export const getCollectionCollaborators = async ({
   teamId,
   collectionId,
-  session
+  tx
 }: {
   teamId: string;
   collectionId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<CollaboratorItemType[]> => {
   return getResourceOwnedClbs({
     resourceType: PerResourceTypeEnum.collection,
     teamId,
     resourceId: collectionId,
-    session
+    tx
   });
 };

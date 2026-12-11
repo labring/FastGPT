@@ -7,23 +7,21 @@ import type {
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { extractStaticModelId } from '@fastgpt/global/common/workflow/model/parse';
-import { Types, type ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 
 /** 查询指定团队内可用于索引模型校验的知识库引用。 */
 export const findDatasetIndexModelReferences = ({
   datasetIds,
   teamId,
-  session
+  tx
 }: {
   datasetIds: string[];
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }) =>
   injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
     teamId: String(teamId),
     datasetIds: datasetIds.map(String),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
 export const datasetModelSlots = {
@@ -33,13 +31,20 @@ export const datasetModelSlots = {
 } as const;
 
 const datasetModelFields = Object.values(datasetModelSlots);
-type StoredDatasetModelId = string | Types.ObjectId | null | undefined;
+type ObjectIdLike = { toHexString(): string; toString(): string };
+type StoredDatasetModelId = string | ObjectIdLike | null | undefined;
+
+const isObjectIdLike = (value: unknown): value is ObjectIdLike =>
+  typeof value === 'object' &&
+  value !== null &&
+  'toHexString' in value &&
+  typeof value.toHexString === 'function';
 
 export type DatasetModelReferenceRow = DatasetModelReplacementRowDTO;
 
 /** 将原始或已归一化的模型 ID 转为供业务匹配使用的字符串。 */
 export const getDatasetStoredModelId = (value: StoredDatasetModelId) =>
-  typeof value === 'string' || value instanceof Types.ObjectId ? String(value) : undefined;
+  typeof value === 'string' || isObjectIdLike(value) ? String(value) : undefined;
 
 /** 将知识库的静态模型槽位归一为稳定模型 ID。 */
 export const getDatasetReferenceId = (value: StoredDatasetModelId): string | undefined => {
@@ -90,7 +95,7 @@ const toExpectedSlotState = (
   if (casState !== undefined) return casState;
   if (fallbackValue === undefined) return { kind: 'missing' };
   if (fallbackValue === null) return { kind: 'null' };
-  if (fallbackValue instanceof Types.ObjectId) {
+  if (isObjectIdLike(fallbackValue)) {
     return { kind: 'entityId', value: fallbackValue.toHexString() };
   }
   return { kind: 'string', value: fallbackValue };

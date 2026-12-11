@@ -17,9 +17,8 @@ import {
   type HistoricalChatItemWithResponsesType
 } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
@@ -733,22 +732,21 @@ export async function getChatItems({
  * @param sourceType - Chat source type
  * @param sourceId - Chat source ID
  * @param chatId - Chat ID
- * @param session - Optional MongoDB session for transaction support
+ * @param tx - Optional DbSession for transaction support
  */
 export async function updateChatFeedbackCount({
   sourceType,
   sourceId,
   chatId,
-  session
+  tx
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<void> {
   const chatSource = { sourceType, sourceId };
   try {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
     const feedbackStats = await injectRepo(ChatItemRepoToken).aggregateFeedbackStats({
       sourceType,
       sourceId,

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ensureDatasetTagMigrationCarrier } from '@fastgpt/service/core/dataset/collection/utils';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
@@ -9,8 +10,7 @@ import {
   withDatasetCollectionTagV2RepoOverride
 } from '@test/utils/datasetCollectionTagV2Fixture';
 
-// 验证真实 MongoDB 副本集事务内通过 bridgeClientSessionToDbSession 桥接后的搬迁载体初始化与删除清理
-vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+// 验证真实 MongoDB 副本集事务内的搬迁载体初始化与删除清理
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const { createDatasetCollectionTagV2ContainerMock } =
     await import('@test/utils/datasetCollectionTagV2Fixture');
@@ -18,7 +18,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     await importOriginal<typeof import('@fastgpt/dal/db/container')>()
   );
 });
-const { mongoSessionRun } = await import('@fastgpt/service/common/mongo/sessionRun');
 
 describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoDB replica set integration)', () => {
   it('initializes carrier options from legacy dataset_collection_tags outside tx and honors mongoSessionRun commit/rollback', async () => {
@@ -82,13 +81,13 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
       'compliance'
     ]);
 
-    // 2. 事务回滚时，通过 bridgeClientSessionToDbSession 桥接读取正常，创建的 v2 承载记录随事务回滚
+    // 2. 事务回滚时，创建的 v2 承载记录随事务回滚
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
         const carrier = await ensureDatasetTagMigrationCarrier({
           teamId,
           datasetId,
-          session
+          tx
         });
         expect(carrier.options).toEqual(['security', 'compliance']);
         expect(carrier.fromMigration).toBe(true);
@@ -99,11 +98,11 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
     expect(await tagV2Repo.findMigrationCarrier({ teamId, datasetId })).toBeNull();
 
     // 3. 事务提交后 v2 承载记录落库且包含去重/去空后的历史标签选项
-    const committed = await mongoSessionRun((session) =>
+    const committed = await runInTransaction((tx) =>
       ensureDatasetTagMigrationCarrier({
         teamId,
         datasetId,
-        session
+        tx
       })
     );
     expect(committed.options).toEqual(['security', 'compliance']);
@@ -129,7 +128,7 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
     ).toEqual(['other-dataset-secret']);
   });
 
-  it('recovers from concurrent E11000 inside mongoSessionRun via DbTransactionConflictError without reusing aborted tx', async () => {
+  it('recovers from concurrent E11000 inside runInTransaction via DbTransactionConflictError without reusing aborted tx', async () => {
     const teamId = new Types.ObjectId().toHexString();
     const datasetId = new Types.ObjectId().toHexString();
     const rawV2 = getDatasetCollectionTagV2Collection();
@@ -155,11 +154,11 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
         return original(params);
       },
       run: () =>
-        mongoSessionRun((session) =>
+        runInTransaction((tx) =>
           ensureDatasetTagMigrationCarrier({
             teamId,
             datasetId,
-            session
+            tx
           })
         )
     });

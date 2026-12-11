@@ -5,14 +5,13 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { TmpDataEnum, TmpDataExpireTime } from '@fastgpt/global/support/tmpData/constants';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '../../../../common/mongo/sessionRun';
-import { type ClientSession } from '../../../../common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { type ClientSession } from '../../../../common/mongo';
+import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
@@ -72,8 +71,13 @@ const getPasswordChangeSessionDataId = (sessionId: string) =>
 export const createPasswordChangeSession = async ({
   userId,
   loginSessionId,
+  tx,
   session
-}: PasswordChangeSessionData & { session?: ClientSession }): Promise<PasswordChangeSession> => {
+}: PasswordChangeSessionData & {
+  tx?: DbSession;
+  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
+  session?: ClientSession;
+}): Promise<PasswordChangeSession> => {
   const sessionId = randomBytes(32).toString('base64url');
   const created = await injectRepo(TmpDataRepoToken).create({
     data: {
@@ -81,14 +85,18 @@ export const createPasswordChangeSession = async ({
       data: { userId, loginSessionId },
       ttlMs: TmpDataExpireTime[TmpDataEnum.PasswordChangeSession]
     },
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx: resolveBridgedDbSession({
+      tx,
+      session,
+      operationName: 'createPasswordChangeSession'
+    })
   });
 
   return { sessionId, expiredAt: created.expireAt.toISOString() };
 };
 
 /**
- * 在同一 Mongo 事务中校验并消费一次性改密 Session，再更新密码。
+ * 在同一事务中校验并消费一次性改密 Session，再更新密码。
  * 只有密码更新和凭证删除都成功，事务才会提交，避免凭证被提前消费或重复使用。
  */
 export const updatePassword = async ({
@@ -100,44 +108,46 @@ export const updatePassword = async ({
   sessionId: string;
   newPassword: string;
 }) =>
-  mongoSessionRun(async (session) => {
-    const tmpDataRepo = injectRepo(TmpDataRepoToken);
-    const dataId = getPasswordChangeSessionDataId(sessionId);
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const sessionMatch = {
-      userId: { op: 'eq' as const, value: userId },
-      loginSessionId: { op: 'eq' as const, value: loginSessionId }
-    };
-    const record = await tmpDataRepo.findActiveByDataId({
-      dataId,
-      match: sessionMatch,
-      tx
-    });
+  runInTransaction(
+    async (tx) => {
+      const tmpDataRepo = injectRepo(TmpDataRepoToken);
+      const dataId = getPasswordChangeSessionDataId(sessionId);
+      const sessionMatch = {
+        userId: { op: 'eq' as const, value: userId },
+        loginSessionId: { op: 'eq' as const, value: loginSessionId }
+      };
+      const record = await tmpDataRepo.findActiveByDataId({
+        dataId,
+        match: sessionMatch,
+        tx
+      });
 
-    if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
+      if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
-    const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
-      id: userId,
-      password: newPassword,
-      passwordUpdateTime: new Date(),
-      excludeStatus: UserStatusEnum.forbidden,
-      nextStatus: UserStatusEnum.active,
-      tx
-    });
-    if (!updated) throw new Error('Failed to update password');
+      const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
+        id: userId,
+        password: newPassword,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active,
+        tx
+      });
+      if (!updated) throw new Error('Failed to update password');
 
-    const deletedCount = await tmpDataRepo.deleteActiveByDataId({
-      dataId,
-      match: sessionMatch,
-      tx
-    });
-    if (deletedCount !== 1) {
-      throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
-    }
-  });
+      const deletedCount = await tmpDataRepo.deleteActiveByDataId({
+        dataId,
+        match: sessionMatch,
+        tx
+      });
+      if (deletedCount !== 1) {
+        throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
+      }
+    },
+    { repos: [TmpDataRepoToken, UserRepoToken] }
+  );
 
 /**
- * 开源版 root 改密：在同一 Mongo 事务中校验旧密码（若已设置密码）并更新 root 密码。
+ * 开源版 root 改密：在同一事务中校验旧密码（若已设置密码）并更新 root 密码。
  * 旧密码校验与写入放在同一事务内，避免校验后、写入前被并发改密绕过。
  */
 export const updateRootPassword = async ({
@@ -149,22 +159,25 @@ export const updateRootPassword = async ({
   oldPassword?: string;
   newPassword: string;
 }) =>
-  mongoSessionRun(async (session) => {
-    if (oldPassword !== undefined) {
-      await assertOldPasswordMatches({ userId, oldPassword, session });
-    }
+  runInTransaction(
+    async (tx) => {
+      if (oldPassword !== undefined) {
+        await assertOldPasswordMatches({ userId, oldPassword, tx });
+      }
 
-    const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
-      id: userId,
-      password: newPassword,
-      passwordUpdateTime: new Date(),
-      requireUsername: 'root',
-      excludeStatus: UserStatusEnum.forbidden,
-      nextStatus: UserStatusEnum.active,
-      tx: bridgeClientSessionToDbSession(session, 'main')
-    });
-    if (!updated) throw new Error('Failed to update password');
-  });
+      const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
+        id: userId,
+        password: newPassword,
+        passwordUpdateTime: new Date(),
+        requireUsername: 'root',
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active,
+        tx
+      });
+      if (!updated) throw new Error('Failed to update password');
+    },
+    { repos: [UserRepoToken] }
+  );
 
 /** 未激活账号首次设置密码；仅此路径无需旧密码，并在成功后标记账号已激活。 */
 export const activateAccount = async ({
@@ -174,43 +187,45 @@ export const activateAccount = async ({
   userId: string;
   newPassword: string;
 }) =>
-  mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const userRepo = injectRepo(UserRepoToken);
-    const isActivationPending = await userRepo.existsByIdAndStatus({
-      id: userId,
-      status: UserStatusEnum.inactive,
-      tx
-    });
-    if (!isActivationPending) {
-      throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
-    }
+  runInTransaction(
+    async (tx) => {
+      const userRepo = injectRepo(UserRepoToken);
+      const isActivationPending = await userRepo.existsByIdAndStatus({
+        id: userId,
+        status: UserStatusEnum.inactive,
+        tx
+      });
+      if (!isActivationPending) {
+        throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
+      }
 
-    const updated = await userRepo.updatePasswordWithStatusGuard({
-      id: userId,
-      password: newPassword,
-      passwordUpdateTime: new Date(),
-      expectedStatus: UserStatusEnum.inactive,
-      nextStatus: UserStatusEnum.active,
-      tx
-    });
-    if (!updated) throw new Error('Failed to update password');
-  });
+      const updated = await userRepo.updatePasswordWithStatusGuard({
+        id: userId,
+        password: newPassword,
+        passwordUpdateTime: new Date(),
+        expectedStatus: UserStatusEnum.inactive,
+        nextStatus: UserStatusEnum.active,
+        tx
+      });
+      if (!updated) throw new Error('Failed to update password');
+    },
+    { repos: [UserRepoToken] }
+  );
 
 /** 拒绝与持久化密码不匹配的旧密码；UserRepository 负责把单层摘要对齐为存储格式。 */
 export const assertOldPasswordMatches = async ({
   userId,
   oldPassword,
-  session
+  tx
 }: {
   userId: string;
   oldPassword: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   const matched = await injectRepo(UserRepoToken).existsByIdAndPassword({
     id: userId,
     password: oldPassword,
-    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    tx
   });
   if (!matched) throw new UserError(UserErrEnum.oldPasswordError);
 };

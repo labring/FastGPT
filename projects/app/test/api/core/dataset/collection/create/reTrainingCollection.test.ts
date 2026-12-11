@@ -6,7 +6,7 @@ const {
   mockAuthDatasetCollection,
   mockCreateCollectionAndInsertData,
   mockDelCollection,
-  mockMongoSessionRun,
+  mockRunInTransaction,
   mockCollectionTagsToTagLabel,
   mockAddAuditLog,
   mockGetCollectionCollaborators,
@@ -18,7 +18,7 @@ const {
   mockAuthDatasetCollection: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockDelCollection: vi.fn(),
-  mockMongoSessionRun: vi.fn((fn: (session: string) => unknown) => fn('session')),
+  mockRunInTransaction: vi.fn((fn: (tx: string) => unknown) => fn('tx')),
   mockCollectionTagsToTagLabel: vi.fn(),
   mockAddAuditLog: vi.fn(),
   mockGetCollectionCollaborators: vi.fn(),
@@ -48,10 +48,13 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
   delCollection: mockDelCollection
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mockMongoSessionRun,
-  bridgeClientSessionToDbSession: vi.fn((session: unknown) => session)
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mockRunInTransaction
+  };
+});
 
 vi.mock('@fastgpt/service/core/dataset/collection/utils', () => ({
   collectionTagsToTagLabel: mockCollectionTagsToTagLabel
@@ -177,7 +180,7 @@ describe('reTrainingCollection', () => {
       teamId: 'team-b',
       datasetId: sourceDatasetId,
       collectionId: sourceCollectionId,
-      tx: 'session'
+      tx: 'tx'
     });
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -221,7 +224,7 @@ describe('reTrainingCollection', () => {
       )
     ).rejects.toBe(error);
 
-    expect(mockMongoSessionRun).not.toHaveBeenCalled();
+    expect(mockRunInTransaction).not.toHaveBeenCalled();
     expect(mockDelCollection).not.toHaveBeenCalled();
   });
 });

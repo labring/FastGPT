@@ -9,8 +9,7 @@ import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import type { ClientSession } from '../../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PasswordVerificationUser } from '../verification/password/type';
 import { reportCRMVisitorIdentity, resolveCRMVisitorId } from '../../../marketing/attribution';
 import { createUserSession } from '../../session';
@@ -56,14 +55,14 @@ export const assertPasswordLoginUser = async ({ user }: { user: PasswordLoginUse
  */
 export const getPasswordLoginUser = async ({
   userId,
-  session
+  tx
 }: {
   userId: string;
-  session: ClientSession;
+  tx: DbSession;
 }): Promise<PasswordLoginUser> => {
   const user = await injectRepo(UserRepoToken).findLoginById({
     id: userId,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   if (!user) {
     throw new UserError(UserErrEnum.invalidVerificationCode);
@@ -80,13 +79,13 @@ export const completePasswordLogin = async ({
   username,
   language,
   fastgpt_sem,
-  session
+  tx
 }: {
   user: PasswordLoginUser;
   username: string;
   language: `${LangEnum}`;
   fastgpt_sem?: FastGPTSemType;
-  session: ClientSession;
+  tx: DbSession;
 }) => {
   await assertPasswordLoginUser({ user });
 
@@ -94,14 +93,14 @@ export const completePasswordLogin = async ({
     tmbId: user.lastLoginTmbId,
     userId: user._id,
     isRoot: username === 'root',
-    session,
+    tx,
     createTeamIfUnavailable:
       username !== 'root' && getSystemInstanceConfig().proEnv.teamMode === 'multi'
-        ? ({ userId }) =>
+        ? ({ userId, tx: fallbackTx }) =>
             createUserLoginTeam({
               userId,
               username: user.username,
-              session
+              tx: fallbackTx ?? tx
             })
         : undefined
   });
@@ -117,7 +116,7 @@ export const completePasswordLogin = async ({
       language,
       ...(visitorIdentity.shouldPersist ? { fastgpt_sem: visitorIdentity.fastgptSem } : {})
     },
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
   const updatedUser: PasswordLoginUser = {

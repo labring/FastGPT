@@ -1,6 +1,7 @@
 import { isProVersion } from '../../../common/system/constants';
 import { readChunkImagePrefixIdForRebuild } from './entity';
-import type { ClientSession } from '../../../common/mongo';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -31,7 +32,6 @@ import {
 import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import {
   createCollectionAndInsertData,
   delCollection,
@@ -227,14 +227,13 @@ export const deduplicateTagValues = async (
 export async function ensureDatasetTagMigrationCarrier({
   datasetId,
   teamId,
-  session
+  tx
 }: {
   datasetId: string;
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }) {
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
-  const tx = bridgeClientSessionToDbSession(session);
   const findDefaultTag = () =>
     datasetCollectionTagV2Repo.findMigrationCarrier({
       teamId,
@@ -263,12 +262,8 @@ export async function ensureDatasetTagMigrationCarrier({
     });
   } catch (error) {
     if (!isDbUniqueConflictError(error)) throw error;
-    // MongoDB 事务内发生 E11000 后事务已被中止，禁止再复用原 tx；若并发创建了承载记录则上抛可重试冲突。
-    const inActiveTransaction =
-      session !== undefined && session !== null && typeof session.inTransaction === 'function'
-        ? session.inTransaction()
-        : tx !== undefined;
-    if (inActiveTransaction) {
+    // 事务内发生唯一冲突后禁止复用已中止事务；若并发创建了承载记录则上抛可重试冲突。
+    if (tx !== undefined) {
       const racedCarrier = await datasetCollectionTagV2Repo.findMigrationCarrier({
         teamId,
         datasetId
@@ -296,12 +291,12 @@ export const createOrGetCollectionTags = async ({
   tags,
   datasetId,
   teamId,
-  session
+  tx
 }: {
   tags?: CollectionTagLabelType[];
   datasetId: string;
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<CollectionTagValueType[] | undefined> => {
   if (!tags) return undefined;
   if (tags.length === 0) return [];
@@ -317,7 +312,6 @@ export const createOrGetCollectionTags = async ({
   const tagNames = objectInputs.map((item) => item.tag.trim());
   if (tagNames.some((name) => !name)) throw DatasetErrEnum.tagNameEmpty;
 
-  const tx = bridgeClientSessionToDbSession(session);
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
   const tagDefinitions = tagNames.length
     ? await datasetCollectionTagV2Repo.findByNames({
@@ -352,7 +346,7 @@ export const createOrGetCollectionTags = async ({
   const result: CollectionTagValueType[] = [];
 
   if (defaultValues.length > 0) {
-    const defaultTag = await ensureDatasetTagMigrationCarrier({ datasetId, teamId, session });
+    const defaultTag = await ensureDatasetTagMigrationCarrier({ datasetId, teamId, tx });
     const uniqueDefaultValues = [...new Set(defaultValues)];
     result.push({ tagId: String(defaultTag._id), value: uniqueDefaultValues });
     await datasetCollectionTagV2Repo.addOptions({
@@ -453,53 +447,56 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
   // Check if the original text is the same: skip if same
   const hashRawText = hashStr(rawText);
   if (collection.hashRawText && hashRawText !== collection.hashRawText) {
-    const result = await mongoSessionRun(async (session) => {
-      const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
-        teamId: String(collection.teamId),
-        datasetId: String(collection.datasetId),
-        collectionId: String(collection._id),
-        tx: bridgeClientSessionToDbSession(session)
-      });
-      // 同步同样以新 _id 重建 collection：删除前留存权限快照，创建后写回，避免协作者配置丢失。
-      const collaborators = await getCollectionCollaborators({
-        teamId: collection.teamId,
-        collectionId: String(collection._id),
-        session
-      });
+    const result = await runInTransaction(
+      async (tx) => {
+        const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
+          teamId: String(collection.teamId),
+          datasetId: String(collection.datasetId),
+          collectionId: String(collection._id),
+          tx
+        });
+        // 同步同样以新 _id 重建 collection：删除前留存权限快照，创建后写回，避免协作者配置丢失。
+        const collaborators = await getCollectionCollaborators({
+          teamId: collection.teamId,
+          collectionId: String(collection._id),
+          tx
+        });
 
-      // Delete old collection
-      await delCollection({
-        collections: [collection],
-        delImg: false,
-        delFile: false,
-        session
-      });
+        // Delete old collection
+        await delCollection({
+          collections: [collection],
+          delImg: false,
+          delFile: false,
+          tx
+        });
 
-      // Create new collection
-      const created = await createCollectionAndInsertData({
-        session,
-        dataset,
-        rawText: rawText,
-        createCollectionParams: {
-          ...collection,
-          chunkImagePrefixId,
-          name: title || collection.name,
-          updateTime: new Date(),
-          tags: await collectionTagsToTagLabel({
-            datasetId: collection.datasetId,
-            tags: collection.tags
-          })
-        }
-      });
+        // Create new collection
+        const created = await createCollectionAndInsertData({
+          tx,
+          dataset,
+          rawText: rawText,
+          createCollectionParams: {
+            ...collection,
+            chunkImagePrefixId,
+            name: title || collection.name,
+            updateTime: new Date(),
+            tags: await collectionTagsToTagLabel({
+              datasetId: collection.datasetId,
+              tags: collection.tags
+            })
+          }
+        });
 
-      await carryOverCollectionPermission({
-        teamId: collection.teamId,
-        collectionId: created.collectionId,
-        collaborators,
-        session
-      });
-      return created;
-    });
+        await carryOverCollectionPermission({
+          teamId: collection.teamId,
+          collectionId: created.collectionId,
+          collaborators,
+          tx
+        });
+        return created;
+      },
+      { dialect: 'mongo' }
+    );
 
     if (result.results.insertLen > 0) {
       await enqueueDatasetTrainingBatch({

@@ -11,11 +11,6 @@ import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subt
 import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import type { ClientSession } from '../../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  resolveBridgedDbSession
-} from '../../../../common/mongo/sessionRun';
 import { getFolderParentPathItems } from '../../../../common/parentFolder/ancestorIds';
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 
@@ -84,7 +79,6 @@ export async function findSkillAndAllChildren(params: {
   skillId: string;
   fields: '_id';
   includeDeleted?: boolean;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<Array<{ _id: string }>>;
 export async function findSkillAndAllChildren(params: {
@@ -92,7 +86,6 @@ export async function findSkillAndAllChildren(params: {
   skillId: string;
   fields?: undefined;
   includeDeleted?: boolean;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<AgentSkillDTO[]>;
 export async function findSkillAndAllChildren(params: {
@@ -100,7 +93,6 @@ export async function findSkillAndAllChildren(params: {
   skillId: string;
   fields?: string;
   includeDeleted?: boolean;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<Array<Partial<AgentSkillDTO>>>;
 export async function findSkillAndAllChildren({
@@ -108,21 +100,15 @@ export async function findSkillAndAllChildren({
   skillId,
   fields,
   includeDeleted = false,
-  session,
   tx
 }: {
   teamId: string;
   skillId: string;
   fields?: string;
   includeDeleted?: boolean;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<Array<Partial<AgentSkillDTO>>> {
-  const effectiveTx = resolveBridgedDbSession({
-    session,
-    tx,
-    operationName: 'findSkillAndAllChildren'
-  });
+  const effectiveTx = tx;
 
   // 投影修饰符完整判定表（1:1 对齐旧 Mongoose `AgentSkillsSchema` 无 `select: true/false` 时的 `applyPaths` + MongoDB 投影语义）：
   // 1. 未知/嵌套/非法修饰符（如 `unknownField`、`-+name`）一律 fail-closed 报错；
@@ -242,9 +228,8 @@ export async function createSkillFolder(
     tmbId: string;
     inheritPermission?: boolean;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<AgentSkillDTO & { teamId: string; tmbId: string }> {
-  const effectiveTx = bridgeClientSessionToDbSession(session, 'main');
   const repo = injectRepo(AgentSkillRepoToken);
   const { name, description, parentId, teamId, tmbId, inheritPermission } = data;
 
@@ -254,7 +239,7 @@ export async function createSkillFolder(
       repo.findTreeLinkById({
         id,
         teamId,
-        tx: effectiveTx
+        tx
       }),
     isFolder: true,
     isFolderType: (type) => type === AgentSkillTypeEnum.folder
@@ -275,7 +260,7 @@ export async function createSkillFolder(
       createTime: now,
       updateTime: now
     },
-    tx: effectiveTx
+    tx
   });
 
   return {

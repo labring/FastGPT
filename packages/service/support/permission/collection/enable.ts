@@ -6,8 +6,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
-import type { ClientSession } from '../../../common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getResourceOwnedClbs } from '../controller';
 import { syncRootCollections } from './controller';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -136,16 +136,15 @@ export type EnableDatasetCollectionResult = {
  *
  * 幂等：已启用时直接返回；首次启用失败中断后重跑会重新执行，开关最后置位保证读语义不变。
  */
-const enableWithinSession = async ({
+const enableWithinTx = async ({
   teamId,
   datasetId,
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
-  session: ClientSession;
+  tx: DbSession;
 }): Promise<number> => {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedDatasetId = String(datasetId);
@@ -189,7 +188,7 @@ const enableWithinSession = async ({
     resourceType: PerResourceTypeEnum.dataset,
     teamId,
     resourceId: datasetId,
-    session
+    tx
   });
 
   // 启用态下不应存在独立态 collection（关闭会重置、未启用时创建被拒）；这里防御性保留，
@@ -231,7 +230,7 @@ const enableWithinSession = async ({
         collaborator: { tmbId: String(collection.tmbId) },
         permission: OwnerRoleVal
       })),
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
   }
 
@@ -242,35 +241,38 @@ const enableWithinSession = async ({
     datasetId,
     oldRootClbs: [],
     rootClbs: datasetEffectiveClbs,
-    session
+    tx
   });
 
   // 5. 开关最后置位：失败时读语义保持关闭态，重试即再执行一次。
-  await setDatasetCollectionPermissionEnabled({ datasetId, enabled: true, session });
+  await setDatasetCollectionPermissionEnabled({ datasetId, enabled: true, tx });
   return collections.length;
 };
 
 /**
  * 启用 collection 级权限：物化该 dataset 全部 collection 快照，成功后置位开关。
  *
- * 传入 `session` 时在调用方事务内执行（开启权限同步要求与 dataset 配置同事务），
+ * 传入 `tx` 时在调用方事务内执行（开启权限同步要求与 dataset 配置同事务），
  * 否则自建事务。两种方式都保持「开关最后置位」的幂等语义。
  */
 export const enableDatasetCollectionPermissions = async ({
   teamId,
   datasetId,
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
   /** 可选：外部事务会话；由调用方保证该事务的重试与提交。 */
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<EnableDatasetCollectionResult> => {
   logger.info(`[collectionPermission] enable dataset: datasetId=${datasetId} teamId=${teamId}`);
 
-  const run = (activeSession: ClientSession) =>
-    enableWithinSession({ teamId, datasetId, session: activeSession });
-  const collectionCount = session ? await run(session) : await mongoSessionRun(run);
+  const run = (activeTx: DbSession) => enableWithinTx({ teamId, datasetId, tx: activeTx });
+  const collectionCount = tx
+    ? await run(tx)
+    : await runInTransaction(run, {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken]
+      });
 
   return { collectionCount };
 };
@@ -296,47 +298,49 @@ export const disableDatasetCollectionPermissions = async ({
 }): Promise<DisableDatasetCollectionResult> => {
   logger.info(`[collectionPermission] disable dataset: datasetId=${datasetId} teamId=${teamId}`);
 
-  const collectionCount = await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-    const normalizedTeamId = String(teamId);
-    const normalizedDatasetId = String(datasetId);
-    // 外部权限同步托管时，关闭 collection 权限会让同步无处落 ACL，也会让读路径整体短路。
-    // 且 permissionSync=true ⇒ collectionPermissionEnabled=true 是硬不变量，关闭必须先退出托管。
-    const datasetConfig = await injectRepo(DatasetRepoToken).findApiServerById({
-      datasetId: normalizedDatasetId,
-      teamId: normalizedTeamId,
-      tx
-    });
-    if (datasetConfig && isPermissionSyncDataset(datasetConfig.apiDatasetServer)) {
-      return Promise.reject(DatasetErrEnum.permissionSyncManaged);
-    }
-
-    // 重试时必须包含刚提交的新集合，不能在事务外固定待清理 ID 列表。
-    const collectionIds = await datasetCollectionRepo.listIdsByDatasets({
-      teamId: normalizedTeamId,
-      datasetIds: [normalizedDatasetId],
-      tx
-    });
-    if (collectionIds.length > 0) {
-      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+  const collectionCount = await runInTransaction(
+    async (tx) => {
+      const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+      const normalizedTeamId = String(teamId);
+      const normalizedDatasetId = String(datasetId);
+      // 外部权限同步托管时，关闭 collection 权限会让同步无处落 ACL，也会让读路径整体短路。
+      // 且 permissionSync=true ⇒ collectionPermissionEnabled=true 是硬不变量，关闭必须先退出托管。
+      const datasetConfig = await injectRepo(DatasetRepoToken).findApiServerById({
+        datasetId: normalizedDatasetId,
         teamId: normalizedTeamId,
-        resourceType: PerResourceTypeEnum.collection,
-        resourceIds: collectionIds,
         tx
       });
-    }
+      if (datasetConfig && isPermissionSyncDataset(datasetConfig.apiDatasetServer)) {
+        return Promise.reject(DatasetErrEnum.permissionSyncManaged);
+      }
 
-    // 关闭即清理：collection 回到纯继承，避免重新启用时出现「独立态但无行」的悬空状态。
-    await datasetCollectionRepo.resetInheritPermissionByDataset({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      tx
-    });
+      // 重试时必须包含刚提交的新集合，不能在事务外固定待清理 ID 列表。
+      const collectionIds = await datasetCollectionRepo.listIdsByDatasets({
+        teamId: normalizedTeamId,
+        datasetIds: [normalizedDatasetId],
+        tx
+      });
+      if (collectionIds.length > 0) {
+        await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+          teamId: normalizedTeamId,
+          resourceType: PerResourceTypeEnum.collection,
+          resourceIds: collectionIds,
+          tx
+        });
+      }
 
-    await setDatasetCollectionPermissionEnabled({ datasetId, enabled: false, session });
-    return collectionIds.length;
-  });
+      // 关闭即清理：collection 回到纯继承，避免重新启用时出现「独立态但无行」的悬空状态。
+      await datasetCollectionRepo.resetInheritPermissionByDataset({
+        teamId: normalizedTeamId,
+        datasetId: normalizedDatasetId,
+        tx
+      });
+
+      await setDatasetCollectionPermissionEnabled({ datasetId, enabled: false, tx });
+      return collectionIds.length;
+    },
+    { repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken] }
+  );
 
   return { collectionCount };
 };

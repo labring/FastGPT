@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   getEmbeddingModelData: vi.fn(),
   hasSameValue: vi.fn(),
   createDatasetData: vi.fn(),
-  mongoSessionRun: vi.fn(),
+  runInTransaction: vi.fn(),
   pushGenerateVectorUsage: vi.fn(),
   addAuditLog: vi.fn(),
   getI18nDatasetType: vi.fn()
@@ -64,9 +64,13 @@ vi.mock('@/service/core/dataset/data/data', () => ({
   createDatasetData: mocks.createDatasetData
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mocks.mongoSessionRun
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mocks.runInTransaction
+  };
+});
 
 vi.mock('@/service/support/wallet/usage/push', () => ({
   pushGenerateVectorUsage: mocks.pushGenerateVectorUsage
@@ -82,7 +86,7 @@ import handler from '@/pages/api/core/dataset/data/insertData';
 const collectionId = '68ad85a7463006c963799a06';
 const datasetId = '68ad85a7463006c963799a07';
 const insertId = '68ad85a7463006c963799a08';
-const session = { id: 'session' };
+const tx = { id: 'tx' };
 const embeddingModelData = {
   modelId: '68ad85a7463006c963799a09',
   model: 'embedding-model'
@@ -121,7 +125,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
       name: 'Collection'
     });
     mocks.getEmbeddingModelData.mockReturnValue(embeddingModelData);
-    mocks.mongoSessionRun.mockImplementation((fn) => fn(session));
+    mocks.runInTransaction.mockImplementation((fn) => fn(tx));
     mocks.createDatasetData.mockResolvedValue({ insertId, tokens: 10 });
     mocks.getI18nDatasetType.mockReturnValue('Dataset');
   });
@@ -145,7 +149,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
         ]
       })
     );
-    expect(mocks.mongoSessionRun).toHaveBeenCalledTimes(1);
+    expect(mocks.runInTransaction).toHaveBeenCalledTimes(1);
     expect(mocks.createDatasetData).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId: 'team-id',
@@ -158,7 +162,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
         embeddingModel: embeddingModelData,
         imageIndex: true,
         metadata: { source: 'manual' },
-        session
+        tx
       })
     );
     expect(mocks.pushGenerateVectorUsage).toHaveBeenCalledWith({
@@ -194,7 +198,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
 
     await expect(invokeHandler()).rejects.toBe(error);
 
-    expect(mocks.mongoSessionRun).toHaveBeenCalledTimes(1);
+    expect(mocks.runInTransaction).toHaveBeenCalledTimes(1);
     expect(mocks.pushGenerateVectorUsage).not.toHaveBeenCalled();
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });

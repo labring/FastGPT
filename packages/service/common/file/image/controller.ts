@@ -1,10 +1,9 @@
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import path from 'path';
-import { type ClientSession } from '../../../common/mongo';
 import { serviceEnv } from '../../../env';
-import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
 import { getS3AvatarSource } from '../../s3/sources/avatar';
 import { imageService } from './service';
 
@@ -51,11 +50,11 @@ export const prepareS3AvatarCopy = async ({
 export const copyLegacyMongoAvatar = async ({
   teamId,
   imageUrl,
-  session
+  tx
 }: {
   teamId: string;
   imageUrl?: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<string | undefined> => {
   if (!imageUrl) return;
   if (getS3AvatarSource().extractManagedKey(imageUrl)) {
@@ -70,7 +69,7 @@ export const copyLegacyMongoAvatar = async ({
     const copied = await imageService.copyImage({
       id,
       teamId,
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
     if (!copied) return imageUrl;
     return `${imageRouteBase}${imageBaseUrl}${copied.id}.${copied.mime?.split('/')[1]}`;
@@ -79,7 +78,7 @@ export const copyLegacyMongoAvatar = async ({
   return imageUrl;
 };
 
-export const removeImageByPath = (imagePath?: string, session?: ClientSession) => {
+export const removeImageByPath = (imagePath?: string, tx?: DbSession) => {
   if (!imagePath) return;
 
   const paths = imagePath.split('/');
@@ -93,10 +92,10 @@ export const removeImageByPath = (imagePath?: string, session?: ClientSession) =
   if (isValidEntityId(id)) {
     return imageService.deleteImageById({
       id,
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
   } else if (getS3AvatarSource().extractManagedKey(imagePath)) {
-    return getS3AvatarSource().deleteAvatar(imagePath, session);
+    return getS3AvatarSource().deleteAvatar(imagePath, tx);
   }
 };
 
@@ -107,13 +106,12 @@ export async function readMongoImg({ id }: { id: string }) {
 export async function delImgByRelatedId({
   teamId,
   relateIds,
-  session
+  tx
 }: {
   teamId: string;
   relateIds: string[];
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<number | undefined> {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   if (relateIds.length === 0) return;
 
   return imageService.deleteImagesByRelatedIds({

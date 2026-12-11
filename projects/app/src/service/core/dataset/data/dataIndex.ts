@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import {
   deleteDatasetDataVector,
@@ -11,10 +13,7 @@ import type {
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { countPromptTokens } from '@fastgpt/service/common/string/tiktoken';
 import { text2Chunks } from '@fastgpt/service/worker/function';
@@ -801,45 +800,47 @@ export class DatasetDataIndexOperation {
         throw new Error('同义词配置已变化，请重试索引更新');
       }
 
-      await mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session);
-        const now = new Date();
-        await persistChunkImageReferences({
-          teamId: String(sourceData.teamId),
-          datasetId: String(sourceData.datasetId),
-          collectionId: String(sourceData.collectionId),
-          data: [{ indexes: [{ text: trimText }] }],
-          tx
-        });
-        const modifiedCount = targetIndex
-          ? await datasetDataRepo.replaceCustomIndex({
-              id: String(sourceData.id),
-              oldVectorId: targetIndex.dataId,
-              newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
-              updateTime: now,
-              tx
-            })
-          : await datasetDataRepo.prependCustomIndex({
-              id: String(sourceData.id),
-              newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
-              updateTime: now,
-              tx
-            });
-        if (synonymContext && modifiedCount !== 1) {
-          throw new Error('数据已变化，请重试索引更新');
-        }
-
-        if (targetIndex) {
-          // 先把 Mongo 索引替换成新的向量 id，再删除旧向量，避免检索指向不存在的向量记录。
-          await this.deleteVectors({
-            teamId: sourceData.teamId,
-            datasetId: sourceData.datasetId,
-            idList: [targetIndex.dataId]
+      await runInTransaction(
+        async (tx) => {
+          const now = new Date();
+          await persistChunkImageReferences({
+            teamId: String(sourceData.teamId),
+            datasetId: String(sourceData.datasetId),
+            collectionId: String(sourceData.collectionId),
+            data: [{ indexes: [{ text: trimText }] }],
+            tx
           });
-        }
-      });
+          const modifiedCount = targetIndex
+            ? await datasetDataRepo.replaceCustomIndex({
+                id: String(sourceData.id),
+                oldVectorId: targetIndex.dataId,
+                newIndex: createdIndex,
+                expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+                updateTime: now,
+                tx
+              })
+            : await datasetDataRepo.prependCustomIndex({
+                id: String(sourceData.id),
+                newIndex: createdIndex,
+                expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+                updateTime: now,
+                tx
+              });
+          if (synonymContext && modifiedCount !== 1) {
+            throw new Error('数据已变化，请重试索引更新');
+          }
+
+          if (targetIndex) {
+            // 先把 Mongo 索引替换成新的向量 id，再删除旧向量，避免检索指向不存在的向量记录。
+            await this.deleteVectors({
+              teamId: sourceData.teamId,
+              datasetId: sourceData.datasetId,
+              idList: [targetIndex.dataId]
+            });
+          }
+        },
+        { repos: [DatasetDataRepoToken, DatasetCollectionRepoToken, S3TtlRepoToken] }
+      );
     } catch (error) {
       if (newIndex) {
         await this.deleteVectors({
@@ -881,20 +882,23 @@ export class DatasetDataIndexOperation {
       return Promise.reject('System indexes cannot be deleted separately');
     }
 
-    await mongoSessionRun(async (session) => {
-      await injectRepo(DatasetDataRepoToken).removeCustomIndex({
-        id: String(data.id),
-        vectorId: indexDataId,
-        updateTime: new Date(),
-        tx: bridgeClientSessionToDbSession(session)
-      });
+    await runInTransaction(
+      async (tx) => {
+        await injectRepo(DatasetDataRepoToken).removeCustomIndex({
+          id: String(data.id),
+          vectorId: indexDataId,
+          updateTime: new Date(),
+          tx
+        });
 
-      await this.deleteVectors({
-        teamId: data.teamId,
-        datasetId: data.datasetId,
-        idList: [indexDataId]
-      });
-    });
+        await this.deleteVectors({
+          teamId: data.teamId,
+          datasetId: data.datasetId,
+          idList: [indexDataId]
+        });
+      },
+      { repos: [DatasetDataRepoToken] }
+    );
 
     notifyDatasetCollectionUpdate({
       collectionId: data.collectionId,

@@ -4,7 +4,7 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { onCreateApp, onUpdateAppWorkflow } from './create';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   TransitionWorkflowBodySchema,
@@ -54,20 +54,23 @@ async function handler(
     return TransitionWorkflowResponseSchema.parse({ id: newAppId });
   }
 
-  await mongoSessionRun(async (session) => {
-    await onUpdateAppWorkflow({
-      appId,
-      nodes: draftWorkflow.nodes,
-      edges: draftWorkflow.edges,
-      chatConfig: draftWorkflow.chatConfig,
-      referenceSnapshots: draftWorkflow.referenceSnapshots,
-      resources: draftWorkflow.resources,
-      teamId,
-      tmbId,
-      isRoot,
-      session
-    });
-  });
+  await runInTransaction(
+    async (tx) => {
+      await onUpdateAppWorkflow({
+        appId,
+        nodes: draftWorkflow.nodes,
+        edges: draftWorkflow.edges,
+        chatConfig: draftWorkflow.chatConfig,
+        referenceSnapshots: draftWorkflow.referenceSnapshots,
+        resources: draftWorkflow.resources,
+        teamId,
+        tmbId,
+        isRoot,
+        tx
+      });
+    },
+    { dialect: 'mongo' }
+  );
 
   return TransitionWorkflowResponseSchema.parse(undefined);
 }

@@ -15,6 +15,7 @@ import {
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
@@ -36,19 +37,16 @@ describe('createSkillFolder', () => {
 
   it('uses the caller transaction when the parent has just been created', async () => {
     const scope = fixture();
-    const { mongoSessionRun } = await vi.importActual<
-      typeof import('@fastgpt/service/common/mongo/sessionRun')
-    >('@fastgpt/service/common/mongo/sessionRun');
-    const child = await mongoSessionRun(async (session) => {
-      const parent = await createSkillFolder({ ...scope, name: 'parent' }, session);
+    const child = await runInTransaction(async (tx) => {
+      const parent = await createSkillFolder({ ...scope, name: 'parent' }, tx);
       const createdChild = await createSkillFolder(
         { ...scope, name: 'child', parentId: String(parent._id) },
-        session
+        tx
       );
       const inTxSubtree = await findSkillAndAllChildren({
         teamId: scope.teamId,
         skillId: String(parent._id),
-        session
+        tx
       });
       expect(inTxSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
       return createdChild;

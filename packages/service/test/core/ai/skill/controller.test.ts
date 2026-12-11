@@ -1,7 +1,7 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
@@ -567,20 +567,23 @@ describe('AgentSkill Controller', () => {
       const updateSpy = vi
         .spyOn(skillUpdateModule, 'updateCurrentVersion')
         .mockRejectedValueOnce(new Error('Simulated TransientTransactionError'));
-      vi.mocked(sessionRunModule.mongoSessionRun).mockImplementationOnce(async (fn) => {
-        try {
-          return await fn(null as any);
-        } catch {
-          await Promise.all([
-            deleteAgentSkillDocs({ teamId: testTeamId }),
-            deleteResourcePermissionDocs({
-              teamId: testTeamId,
-              resourceType: PerResourceTypeEnum.agentSkill
-            })
-          ]);
-          return await fn(null as any);
-        }
-      });
+      const origRunInTransaction = dalTransaction.runInTransaction;
+      const txRetrySpy = vi
+        .spyOn(dalTransaction, 'runInTransaction')
+        .mockImplementationOnce(async (fn, options) => {
+          try {
+            return await origRunInTransaction(fn, options);
+          } catch {
+            await Promise.all([
+              deleteAgentSkillDocs({ teamId: testTeamId }),
+              deleteResourcePermissionDocs({
+                teamId: testTeamId,
+                resourceType: PerResourceTypeEnum.agentSkill
+              })
+            ]);
+            return await origRunInTransaction(fn, options);
+          }
+        });
 
       try {
         const skillId = await importSkill({
@@ -600,6 +603,7 @@ describe('AgentSkill Controller', () => {
         expect(saved?.name).toBe('Retried Import Skill');
         expect(updateSpy).toHaveBeenCalledTimes(2);
       } finally {
+        txRetrySpy.mockRestore();
         updateSpy.mockRestore();
       }
     });
@@ -638,12 +642,10 @@ describe('AgentSkill Controller', () => {
       expect(createdVersion?.versionName).toBe('Initial blank workspace');
       expect(createdVersion?.storageKey).toMatch(/\.tar\.zst$/);
 
-      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-        '@fastgpt/service/common/mongo/sessionRun'
-      );
-      const sessionRunSpy = vi
-        .spyOn(sessionRunModule, 'mongoSessionRun')
-        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const origRunInTransaction = dalTransaction.runInTransaction;
+      const txSpy = vi
+        .spyOn(dalTransaction, 'runInTransaction')
+        .mockImplementation((fn, options) => origRunInTransaction(fn, options));
       const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
 
       try {
@@ -657,7 +659,7 @@ describe('AgentSkill Controller', () => {
         expect(await findAgentSkillById(skillId)).toBeNull();
       } finally {
         removeAvatarSpy.mockRestore();
-        sessionRunSpy.mockRestore();
+        txSpy.mockRestore();
       }
     });
 
@@ -671,14 +673,12 @@ describe('AgentSkill Controller', () => {
         tmbId: testTmbId
       });
 
-      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-        '@fastgpt/service/common/mongo/sessionRun'
-      );
+      const origRunInTransaction = dalTransaction.runInTransaction;
       const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
-      const sessionRunSpy = vi
-        .spyOn(sessionRunModule, 'mongoSessionRun')
+      const txSpy = vi
+        .spyOn(dalTransaction, 'runInTransaction')
         .mockImplementationOnce(async (fn, options) => {
-          await actualSessionRun.mongoSessionRun(fn, options);
+          await origRunInTransaction(fn, options);
           throw new Error('ambiguous commit timeout');
         });
 
@@ -714,7 +714,7 @@ describe('AgentSkill Controller', () => {
         );
         expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
       } finally {
-        sessionRunSpy.mockRestore();
+        txSpy.mockRestore();
         deleteObjectSpy.mockRestore();
       }
     });
@@ -730,8 +730,8 @@ describe('AgentSkill Controller', () => {
       });
 
       const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
-      const sessionRunSpy = vi
-        .spyOn(sessionRunModule, 'mongoSessionRun')
+      const txSpy = vi
+        .spyOn(dalTransaction, 'runInTransaction')
         .mockRejectedValueOnce(new Error('tx aborted before commit'));
 
       try {
@@ -750,7 +750,7 @@ describe('AgentSkill Controller', () => {
         expect(failedSkill?.creationError).toBe('tx aborted before commit');
         expect(failedSkill?.currentVersionId).toBeUndefined();
       } finally {
-        sessionRunSpy.mockRestore();
+        txSpy.mockRestore();
         deleteObjectSpy.mockRestore();
       }
     });
@@ -779,12 +779,10 @@ describe('AgentSkill Controller', () => {
 
       await markSkillSubtreeDeleted(String(folder._id));
 
-      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-        '@fastgpt/service/common/mongo/sessionRun'
-      );
-      const sessionRunSpy = vi
-        .spyOn(sessionRunModule, 'mongoSessionRun')
-        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const origRunInTransaction = dalTransaction.runInTransaction;
+      const txSpy = vi
+        .spyOn(dalTransaction, 'runInTransaction')
+        .mockImplementation((fn, options) => origRunInTransaction(fn, options));
       const sandboxCleanupSpy = vi
         .spyOn(sandboxSourceCleanupModule, 'deleteSkillEditSandboxes')
         .mockResolvedValue(undefined);
@@ -840,7 +838,7 @@ describe('AgentSkill Controller', () => {
       } finally {
         removeAvatarSpy.mockRestore();
         sandboxCleanupSpy.mockRestore();
-        sessionRunSpy.mockRestore();
+        txSpy.mockRestore();
       }
     });
   });

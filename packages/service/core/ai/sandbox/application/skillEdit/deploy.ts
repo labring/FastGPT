@@ -5,13 +5,12 @@
  * 上传版本包、创建版本记录，并同步运行实例的 versionId 字段。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '../../../../../common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getEditDebugSandboxId } from '../../../skill/edit/config';
 import { updateCurrentVersion } from '../../../skill/manage';
@@ -85,41 +84,44 @@ export async function saveDeploySkillFromSandbox({
       }
 
       lease.assertValid();
-      const deployResult = await mongoSessionRun(async (session) => {
-        const isVersionLinked = await updateCurrentVersion({
-          skillId,
-          currentVersionId: versionId,
-          runtimeSkills,
-          updateTime: createdAt,
-          session
-        });
-        if (!isVersionLinked) {
-          // skill 可能在打包上传期间被删除。此时不能移除 S3 TTL，让孤儿包继续走 TTL 清理。
-          throw new UserError(SkillErrEnum.unExist);
-        }
-
-        await injectRepo(AgentSkillsVersionRepoToken).create({
-          data: {
-            id: versionId,
+      const deployResult = await runInTransaction(
+        async (tx) => {
+          const isVersionLinked = await updateCurrentVersion({
             skillId,
-            tmbId,
+            currentVersionId: versionId,
+            runtimeSkills,
+            updateTime: createdAt,
+            tx
+          });
+          if (!isVersionLinked) {
+            // skill 可能在打包上传期间被删除。此时不能移除 S3 TTL，让孤儿包继续走 TTL 清理。
+            throw new UserError(SkillErrEnum.unExist);
+          }
+
+          await injectRepo(AgentSkillsVersionRepoToken).create({
+            data: {
+              id: versionId,
+              skillId,
+              tmbId,
+              versionName: resolvedVersionName,
+              storageKey: storageInfo.key,
+              runtimeSkills,
+              createdAt
+            },
+            tx
+          });
+          await removeSkillPackageTTL(storageInfo.key, tx);
+
+          return {
+            skillId,
+            versionId,
             versionName: resolvedVersionName,
             storageKey: storageInfo.key,
-            runtimeSkills,
-            createdAt
-          },
-          tx: bridgeClientSessionToDbSession(session, 'main')
-        });
-        await removeSkillPackageTTL(storageInfo.key, session);
-
-        return {
-          skillId,
-          versionId,
-          versionName: resolvedVersionName,
-          storageKey: storageInfo.key,
-          createdAt: createdAt.toISOString()
-        };
-      });
+            createdAt: createdAt.toISOString()
+          };
+        },
+        { repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken] }
+      );
 
       // 发布新版本成功后，更新运行中沙盒实例的 versionId，保证后续版本切换时能够正确执行版本比对和容器重建
       const updatedSandboxInfo = await injectRepo(SandboxInstanceRepoToken)

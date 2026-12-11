@@ -4,6 +4,7 @@ import type {
   AgentSkillsVersionRepository
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -16,9 +17,7 @@ const sandboxRepoOverrides = vi.hoisted(
 
 const mocks = vi.hoisted(() => ({
   getRunningSkillEditSandbox: vi.fn(),
-  mongoSessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) =>
-    fn({ id: 'mock-session' })
-  ),
+  runInTransaction: vi.fn(),
   packageAndUploadSkillTarZstInSandbox: vi.fn(),
   removeSkillPackageTTL: vi.fn(),
   updateRunningBySandboxId: vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
@@ -30,11 +29,11 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/common/mongo/sessionRun')>();
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
   return {
     ...actual,
-    mongoSessionRun: mocks.mongoSessionRun
+    runInTransaction: mocks.runInTransaction
   };
 });
 
@@ -138,6 +137,15 @@ describe('saveDeploySkillFromSandbox', () => {
       ]
     });
     resetDalRepoOverrides(sandboxRepoOverrides);
+    mocks.runInTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn(
+        createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: {}
+        }).session
+      )
+    );
     sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateRunningBySandboxId;
     mocks.updateCurrentVersion.mockResolvedValue(true);
     mocks.removeSkillPackageTTL.mockResolvedValue(undefined);
@@ -206,7 +214,10 @@ describe('saveDeploySkillFromSandbox', () => {
         }
       ],
       updateTime: expect.any(Date),
-      session: { id: 'mock-session' }
+      tx: expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'main'
+      })
     });
     expect(createVersionMock).toHaveBeenCalledWith({
       data: expect.objectContaining({

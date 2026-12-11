@@ -48,11 +48,11 @@ vi.mock('@fastgpt/dal/redis/caches', async () => {
   };
 });
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/common/mongo/sessionRun')>();
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
   return {
     ...actual,
-    mongoSessionRun: (fn: (session: any) => Promise<any>) => fn({} as any)
+    runInTransaction: (fn: (tx: any) => Promise<any>) => fn({} as any)
   };
 });
 

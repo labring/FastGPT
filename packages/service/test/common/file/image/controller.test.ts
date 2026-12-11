@@ -7,6 +7,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   readMongoImg,
@@ -342,7 +343,7 @@ describe('image controller session bridging & transactions', () => {
     });
   });
 
-  it('commits and rolls back copyLegacyMongoAvatar, removeImageByPath, and delImgByRelatedId inside real ClientSession transactions', async () => {
+  it('commits and rolls back copyLegacyMongoAvatar, removeImageByPath, and delImgByRelatedId inside runInTransaction', async () => {
     const source = await imageRepo.create({
       data: {
         teamId,
@@ -359,42 +360,36 @@ describe('image controller session bridging & transactions', () => {
     });
 
     const sourceUrl = `${imageBaseUrl}${source._id}.png`;
-    const activeSession = await connectionMongo.startSession();
     let committedCopiedUrl: string | undefined;
 
-    try {
-      // 1. 回滚分支：真实副本集事务异常时，拷贝与删除均完整回滚
-      await expect(
-        activeSession.withTransaction(async () => {
-          expect(activeSession.inTransaction()).toBe(true);
-          const copiedUrl = await copyLegacyMongoAvatar({
-            teamId,
-            imageUrl: sourceUrl,
-            session: activeSession
-          });
-          expect(copiedUrl).not.toBe(sourceUrl);
-          await removeImageByPath(sourceUrl, activeSession);
-          await delImgByRelatedId({ teamId, relateIds: ['rel-tx-del'], session: activeSession });
-          throw new Error('abort image tx');
-        })
-      ).rejects.toThrow('abort image tx');
-
-      expect((await imageRepo.findById({ id: source._id }))?._id).toBe(source._id);
-      expect((await imageRepo.findById({ id: toDelete._id }))?._id).toBe(toDelete._id);
-
-      // 2. 提交分支：拷贝持久化，原图与关联图成功删除
-      await activeSession.withTransaction(async () => {
-        committedCopiedUrl = await copyLegacyMongoAvatar({
+    // 1. 回滚分支：真实副本集事务异常时，拷贝与删除均完整回滚
+    await expect(
+      runInTransaction(async (tx) => {
+        const copiedUrl = await copyLegacyMongoAvatar({
           teamId,
           imageUrl: sourceUrl,
-          session: activeSession
+          tx
         });
-        await removeImageByPath(sourceUrl, activeSession);
-        await delImgByRelatedId({ teamId, relateIds: ['rel-tx-del'], session: activeSession });
+        expect(copiedUrl).not.toBe(sourceUrl);
+        await removeImageByPath(sourceUrl, tx);
+        await delImgByRelatedId({ teamId, relateIds: ['rel-tx-del'], tx });
+        throw new Error('abort image tx');
+      })
+    ).rejects.toThrow('abort image tx');
+
+    expect((await imageRepo.findById({ id: source._id }))?._id).toBe(source._id);
+    expect((await imageRepo.findById({ id: toDelete._id }))?._id).toBe(toDelete._id);
+
+    // 2. 提交分支：拷贝持久化，原图与关联图成功删除
+    await runInTransaction(async (tx) => {
+      committedCopiedUrl = await copyLegacyMongoAvatar({
+        teamId,
+        imageUrl: sourceUrl,
+        tx
       });
-    } finally {
-      await activeSession.endSession();
-    }
+      await removeImageByPath(sourceUrl, tx);
+      await delImgByRelatedId({ teamId, relateIds: ['rel-tx-del'], tx });
+    });
 
     const copiedId = committedCopiedUrl!.split('/').pop()!.split('.')[0]!;
     expect((await imageRepo.findById({ id: copiedId }))?.teamId).toBe(teamId);
@@ -402,35 +397,27 @@ describe('image controller session bridging & transactions', () => {
     expect(await imageRepo.findById({ id: toDelete._id })).toBeNull();
   });
 
-  it('passes through ordinary non-transactional ClientSession without starting a transaction', async () => {
-    const session = await connectionMongo.startSession();
-    try {
-      expect(session.inTransaction()).toBe(false);
-
-      const source = await imageRepo.create({
-        data: {
-          teamId,
-          binary: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
-          metadata: { mime: 'image/jpeg', relatedId: 'ordinary-session-rel' }
-        }
-      });
-      const copiedUrl = await copyLegacyMongoAvatar({
+  it('executes copyLegacyMongoAvatar, removeImageByPath, and delImgByRelatedId directly without an explicit transaction', async () => {
+    const source = await imageRepo.create({
+      data: {
         teamId,
-        imageUrl: `${imageBaseUrl}${source._id}.jpeg`,
-        session
-      });
-      expect(copiedUrl).toContain(imageBaseUrl);
+        binary: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+        metadata: { mime: 'image/jpeg', relatedId: 'ordinary-session-rel' }
+      }
+    });
+    const copiedUrl = await copyLegacyMongoAvatar({
+      teamId,
+      imageUrl: `${imageBaseUrl}${source._id}.jpeg`
+    });
+    expect(copiedUrl).toContain(imageBaseUrl);
 
-      const copiedId = copiedUrl!.split('/').pop()!.split('.')[0]!;
-      expect(await imageRepo.findById({ id: copiedId })).not.toBeNull();
+    const copiedId = copiedUrl!.split('/').pop()!.split('.')[0]!;
+    expect(await imageRepo.findById({ id: copiedId })).not.toBeNull();
 
-      await removeImageByPath(copiedUrl, session);
-      expect(await imageRepo.findById({ id: copiedId })).toBeNull();
+    await removeImageByPath(copiedUrl);
+    expect(await imageRepo.findById({ id: copiedId })).toBeNull();
 
-      await delImgByRelatedId({ teamId, relateIds: ['ordinary-session-rel'], session });
-      expect(await imageRepo.findById({ id: source._id })).toBeNull();
-    } finally {
-      await session.endSession();
-    }
+    await delImgByRelatedId({ teamId, relateIds: ['ordinary-session-rel'] });
+    expect(await imageRepo.findById({ id: source._id })).toBeNull();
   });
 });

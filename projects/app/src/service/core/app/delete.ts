@@ -3,10 +3,7 @@ import { AppFolderTypeList } from '@fastgpt/global/core/app/constants';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { findAppAndAllChildren, deleteAppsImmediate } from '@fastgpt/service/core/app/controller';
 import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
@@ -39,16 +36,19 @@ export const deleteApp = async ({
   });
   const deleteIds = deleteAppsList.map((item) => item._id);
 
-  await mongoSessionRun(async (session) => {
-    await injectRepo(AppRepoToken).markDeleted({
-      teamId: String(teamId),
-      appIds: deleteIds.map(String),
-      deleteTime: new Date(),
-      tx: bridgeClientSessionToDbSession(session, 'main')
-    });
-    await deleteAppsImmediate({ teamId, appIds: deleteIds, session });
-    await addAppDeleteJob({ teamId, appId });
-  });
+  await runInTransaction(
+    async (tx) => {
+      await injectRepo(AppRepoToken).markDeleted({
+        teamId: String(teamId),
+        appIds: deleteIds.map(String),
+        deleteTime: new Date(),
+        tx
+      });
+      await deleteAppsImmediate({ teamId, appIds: deleteIds, tx });
+      await addAppDeleteJob({ teamId, appId });
+    },
+    { dialect: 'mongo' }
+  );
 
   addAuditLog({
     tmbId,

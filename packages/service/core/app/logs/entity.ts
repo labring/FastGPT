@@ -9,7 +9,6 @@ import type {
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemAppLogExportStatsDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
-import type { Types } from '../../../common/mongo';
 import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -73,12 +72,12 @@ const queryAppVersionNamesByIds = async (
 
 /** 批量回表查询应用版本名映射。 */
 export const findAppVersionNameMap = (
-  rawVersionIds: Iterable<string | Types.ObjectId | null | undefined>
+  rawVersionIds: Iterable<string | { toString(): string } | null | undefined>
 ): Promise<Map<string, string | null>> => {
   const versionIds = Array.from(
     new Set(
       Array.from(rawVersionIds)
-        .filter((id): id is string | Types.ObjectId => Boolean(id))
+        .filter((id): id is string | { toString(): string } => Boolean(id))
         .map((id) => String(id))
     )
   );
@@ -107,7 +106,9 @@ export const createAppVersionNameLoader = ({
   >();
   let batchIndex = 0;
 
-  const preload = async (rawVersionIds: Iterable<string | Types.ObjectId | null | undefined>) => {
+  const preload = async (
+    rawVersionIds: Iterable<string | { toString(): string } | null | undefined>
+  ) => {
     batchIndex += 1;
     const currentTime = now();
     const queryIdSet = new Set<string>();
@@ -143,7 +144,7 @@ export const createAppVersionNameLoader = ({
     }
   };
 
-  const get = (rawVersionId: string | Types.ObjectId | null | undefined): string => {
+  const get = (rawVersionId: string | { toString(): string } | null | undefined): string => {
     if (!rawVersionId) return '';
     return resolvedMap.get(String(rawVersionId)) ?? '';
   };

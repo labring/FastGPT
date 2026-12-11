@@ -1,4 +1,6 @@
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -48,14 +50,17 @@ async function handler(
   const storageNodes = encodeHttpToolSetNodesForStorage([toolSetRuntimeNode]);
   await beforeUpdateAppFormat({ nodes: [toolSetRuntimeNode], teamId });
 
-  await mongoSessionRun(async (session) => {
-    await updateAppPublishedVersion({
-      appId,
-      nodes: storageNodes,
-      resources: [],
-      session
-    });
-  });
+  await runInTransaction(
+    async (tx) => {
+      await updateAppPublishedVersion({
+        appId,
+        nodes: storageNodes,
+        resources: [],
+        tx
+      });
+    },
+    { repos: [AppRepoToken, AppVersionRepoToken] }
+  );
   updateParentFoldersUpdateTime({
     parentId: app.parentId
   });

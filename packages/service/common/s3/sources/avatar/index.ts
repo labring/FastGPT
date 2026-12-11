@@ -3,6 +3,7 @@ import type { ClientSession } from 'mongoose';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   getFileS3Key,
+  isDbSession,
   isS3ObjectKey,
   removeS3TTL,
   resolveS3TtlTx,
@@ -67,13 +68,17 @@ export class S3AvatarSource extends S3PublicBucket {
     );
   }
 
-  async removeAvatarTTL(avatar: string, session?: ClientSession): Promise<void> {
+  async removeAvatarTTL(
+    avatar: string,
+    // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
+    sessionOrTx?: DbSession | ClientSession
+  ): Promise<void> {
     const key = this.extractManagedKey(avatar);
     if (!key) return;
     await removeS3TTL({
       key,
       bucketName: 'public',
-      session
+      ...(isDbSession(sessionOrTx) ? { tx: sessionOrTx } : { session: sessionOrTx })
     });
   }
 
@@ -134,30 +139,39 @@ export class S3AvatarSource extends S3PublicBucket {
 
   /**
    * 标记头像在宽限期后由 S3 TTL 生命周期任务异步删除，不直接调用 S3 物理删除。
-   * 传入 session 时 TTL 写入与业务变更同事务提交/回滚，避免事务回滚后旧头像被提前删除。
+   * 传入事务会话时 TTL 写入与业务变更同事务提交/回滚，避免事务回滚后旧头像被提前删除。
    */
-  async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
+  async deleteAvatar(
+    avatar: string,
+    // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
+    sessionOrTx?: DbSession | ClientSession
+  ): Promise<void> {
     await this.scheduleAvatarDeletion({
       avatar,
       delayMs: S3_OBJECT_DELETE_DELAY_MS,
-      session
+      ...(isDbSession(sessionOrTx) ? { tx: sessionOrTx } : { session: sessionOrTx })
     });
   }
 
   /**
    * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后预约延迟删除（`deleteAvatar`）。
    * undefined/空字符串沿用原调用约定，表示本次不更新；null 明确表示清空头像。
-   * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一 session 原子提交或回滚。
+   * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一事务会话原子提交或回滚。
    */
-  async refreshAvatar(newAvatar?: string | null, oldAvatar?: string, session?: ClientSession) {
+  async refreshAvatar(
+    newAvatar?: string | null,
+    oldAvatar?: string,
+    // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
+    sessionOrTx?: DbSession | ClientSession
+  ) {
     if (newAvatar === undefined || newAvatar === '' || newAvatar === oldAvatar) return;
 
     if (newAvatar !== null) {
-      await this.removeAvatarTTL(newAvatar, session);
+      await this.removeAvatarTTL(newAvatar, sessionOrTx);
     }
 
     if (oldAvatar) {
-      await this.deleteAvatar(oldAvatar, session);
+      await this.deleteAvatar(oldAvatar, sessionOrTx);
     }
   }
 

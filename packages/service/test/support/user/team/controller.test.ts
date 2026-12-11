@@ -21,8 +21,6 @@ import {
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
-
 const teamRepoOverrides = vi.hoisted<Partial<TeamRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -47,7 +45,7 @@ const [
   { TeamRepoToken },
   { TeamMemberRepoToken },
   { UserRepoToken },
-  { mongoSessionRun },
+  { runInTransaction },
   { resourcePermissionService },
   {
     assertTargetMemberNotRoot,
@@ -70,7 +68,7 @@ const [
   import('@fastgpt/dal/db/repos/team/repo'),
   import('@fastgpt/dal/db/repos/teamMember/repo'),
   import('@fastgpt/dal/db/repos/user/repo'),
-  import('@fastgpt/service/common/mongo/sessionRun'),
+  import('@fastgpt/dal/db/transaction'),
   import('@fastgpt/service/support/permission/resourcePermissionService'),
   import('@fastgpt/service/support/user/team/controller'),
   import('@fastgpt/service/support/permission/teamLimit'),
@@ -104,12 +102,12 @@ describe('createDefaultTeam', () => {
       }
     });
 
-    const member = await mongoSessionRun((session) =>
+    const member = await runInTransaction((tx) =>
       createDefaultTeam({
         userId: String(owner._id),
         teamName: 'Root team',
         avatar: '/root-team.svg',
-        session
+        tx
       })
     );
     const teamId = String(member?.teamId);
@@ -148,11 +146,11 @@ describe('createDefaultTeam', () => {
     );
 
     await expect(
-      mongoSessionRun((session) =>
+      runInTransaction((tx) =>
         createDefaultTeam({
           userId: String(owner._id),
           teamName: 'Rollback root team',
-          session
+          tx
         })
       )
     ).rejects.toThrow('permission write failed');
@@ -188,8 +186,8 @@ describe('createUserLoginTeam', () => {
         data: { username: 'fallback-member', password: 'password' }
       });
 
-      const ownerTmbId = await mongoSessionRun((session) =>
-        createUserLoginTeam({ userId: String(owner._id), username: owner.username, session })
+      const ownerTmbId = await runInTransaction((tx) =>
+        createUserLoginTeam({ userId: String(owner._id), username: owner.username, tx })
       );
       const ownerTmb = await injectRepo(TeamMemberRepoToken).findTeamIdById({ id: ownerTmbId });
       expect(ownerTmb).not.toBeNull();
@@ -234,8 +232,8 @@ describe('createUserLoginTeam', () => {
     });
 
     await expect(
-      mongoSessionRun(async (session) => {
-        await createUserLoginTeam({ userId: String(owner._id), username: owner.username, session });
+      runInTransaction(async (tx) => {
+        await createUserLoginTeam({ userId: String(owner._id), username: owner.username, tx });
         throw new Error('caller transaction failed');
       })
     ).rejects.toThrow('caller transaction failed');
@@ -413,9 +411,9 @@ describe('root cross-team member helpers', () => {
     expect(rootTmbInfo.permission.isOwner).toBe(true);
     expect(rootTmbInfo.permission.hasManagePer).toBe(true);
 
-    // 真实事务内传入 session 读取 tmb 信息（经 runMongoSessionTasks 串行执行）结果一致
-    const txRootTmbInfo = await mongoSessionRun((session) =>
-      getTmbInfoByTmbId({ tmbId: String(tmb._id), session })
+    // 真实事务内传入 tx 读取 tmb 信息（串行执行）结果一致
+    const txRootTmbInfo = await runInTransaction((tx) =>
+      getTmbInfoByTmbId({ tmbId: String(tmb._id), tx })
     );
     expect(txRootTmbInfo.permission.isOwner).toBe(true);
     expect(txRootTmbInfo.permission.hasManagePer).toBe(true);

@@ -5,10 +5,10 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { buildChatSourceAggregateMatch } from '@fastgpt/service/core/chat/source';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import {
   buildChatItemCompactUpdate,
+  buildChatSourceAggregateMatch,
   findLastVisibleInteractiveIndex,
   inspectLegacyUnstatusedInteractive,
   isLegacyInteractiveValue,
