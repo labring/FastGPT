@@ -24,11 +24,11 @@ import type {
   SwitchTeamResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
-import {
-  InvitationUsedTimesLimitReadSchema,
-  type CreateInvitationLinkBodyType,
-  type GetInvitationLinkInfoResponseType,
-  type GetInvitationLinkListResponseType
+import { InvitationUsedTimesLimitReadSchema } from '@fastgpt/global/support/user/team/invitationLink/type';
+import type {
+  CreateInvitationLinkBodyType,
+  GetInvitationLinkInfoResponseType,
+  GetInvitationLinkListResponseType
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import {

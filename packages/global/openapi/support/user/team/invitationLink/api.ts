@@ -1,6 +1,10 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
-import { optionalFallbackEnum, strictEnum } from '../../../../../common/zod/enum';
+import { strictEnum } from '../../../../../common/zod/enum';
+import {
+  InvitationUsedTimesLimitReadSchema,
+  InvitationUsedTimesLimitWriteSchema
+} from '../../../../../support/user/team/invitationLink/type';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 
 const InvitationLinkIdSchema = z.string().min(1).meta({
@@ -15,25 +19,10 @@ const InvitationLinkExpiresWriteSchema = strictEnum(['30m', '7d', '1y'], {
   description: '邀请链接有效期：30 分钟、7 天或 1 年'
 });
 
-const InvitationUsedTimesLimitEnum = {
-  once: 1,
-  unlimited: -1
+const usedTimesLimitMeta = {
+  example: 1,
+  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
 } as const;
-
-export const InvitationUsedTimesLimitWriteSchema = strictEnum(InvitationUsedTimesLimitEnum, {
-  reason: '邀请链接使用次数限制在创建与接受流程不可静默降级，防止旧实例绕过未知次数策略'
-}).meta({
-  example: 1,
-  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-});
-
-/** 邀请链接使用次数限制数字枚举读契约：未知数值降级为 `undefined`，严禁落成字符串 `'unknown'`。 */
-export const InvitationUsedTimesLimitReadSchema = optionalFallbackEnum(
-  InvitationUsedTimesLimitEnum
-).meta({
-  example: 1,
-  description: '使用次数限制，1 表示仅限一人，-1 表示不限次数'
-});
 
 const InvitationLinkMemberSchema = z
   .object({
@@ -56,7 +45,7 @@ const InvitationLinkBaseShape = {
     example: '68ad85a7463006c963799a06',
     description: '所属团队 ID'
   }),
-  usedTimesLimit: InvitationUsedTimesLimitReadSchema,
+  usedTimesLimit: InvitationUsedTimesLimitReadSchema.meta(usedTimesLimitMeta),
   forbidden: z.boolean().optional().meta({ description: '是否已禁用邀请链接' }),
   expires: z.coerce.date().meta({
     example: '2026-08-26T00:00:00.000Z',
@@ -108,7 +97,7 @@ export const CreateInvitationLinkBodySchema = z
       description: '邀请链接描述'
     }),
     expires: InvitationLinkExpiresWriteSchema,
-    usedTimesLimit: InvitationUsedTimesLimitWriteSchema
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.meta(usedTimesLimitMeta)
   })
   .meta({
     example: {
@@ -156,7 +145,7 @@ export const GetInvitationLinkInfoResponseSchema = z
   .object({
     ...InvitationLinkBaseShape,
     // 接受邀请入口对未知次数限制 fail-closed（兼容历史缺省 undefined），避免旧实例放行无法执行的次数策略。
-    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.optional(),
+    usedTimesLimit: InvitationUsedTimesLimitWriteSchema.optional().meta(usedTimesLimitMeta),
     members: z.array(ObjectIdSchema).meta({ description: '已通过邀请链接加入的成员 ID 列表' }),
     teamAvatar: z.string().nullish().meta({ description: '团队头像' }),
     teamName: z.string().meta({ description: '团队名称' }),
