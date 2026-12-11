@@ -122,7 +122,7 @@ const ModelReferenceListModal = ({
                     </MyTooltip>
                   </Flex>
                 </Td>
-                {isApp && <Td overflowWrap={'anywhere'}>{publishedVersionName ?? '—'}</Td>}
+                {isApp && <Td overflowWrap={'anywhere'}>{t(publishedVersionName ?? '—')}</Td>}
                 <Td>
                   <Button
                     as={Link}
