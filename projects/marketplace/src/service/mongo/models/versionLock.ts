@@ -1,6 +1,6 @@
 import { Schema } from 'mongoose';
 import { getMongoModel } from '..';
-import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
+import { defineIndex } from '../indexes';
 
 export type MarketplaceVersionLockSchemaType = {
   _id: string;
