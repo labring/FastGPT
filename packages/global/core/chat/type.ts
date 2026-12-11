@@ -3,7 +3,8 @@ import {
   ChatFileTypeWriteSchema,
   ChatGenerateStatusReadSchema,
   ChatIdSchema,
-  ChatSourceSchema
+  ChatSourceReadSchema,
+  ChatSourceTypeSchema
 } from './schema';
 import { ChatPublishSourceSchema } from './publishSource/type';
 import { SearchDataResponseQuoteListItemSchema } from '../dataset/type';
@@ -147,7 +148,7 @@ export const ChatSchema = z.object({
   userId: ObjectIdSchema,
   teamId: ObjectIdSchema,
   tmbId: ObjectIdSchema,
-  sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app).meta({
+  sourceType: ChatSourceTypeSchema.default(ChatSourceTypeEnum.app).meta({
     description: '会话所属资源类型。旧数据可能缺失，业务查询层按 app 兼容。'
   }),
   appId: ObjectIdSchema.meta({
@@ -160,7 +161,7 @@ export const ChatSchema = z.object({
   customTitle: z.string().optional(),
   top: z.boolean().default(false),
   publishSource: ChatPublishSourceSchema.optional(),
-  source: ChatSourceSchema.meta({
+  source: ChatSourceReadSchema.meta({
     deprecated: true,
     description: '旧调用渠道类型，仅作兼容；使用 publishSource.type'
   }),
@@ -213,7 +214,13 @@ export const UserChatItemFileItemSchema = z.object({
 export type UserChatItemFileItemType = z.infer<typeof UserChatItemFileItemSchema>;
 
 const UserChatItemFileItemReadSchema = UserChatItemFileItemSchema.extend({
-  type: ChatFileTypeReadSchema
+  type: ChatFileTypeReadSchema,
+  // 历史/未知类型无 key 附件在未签发临时链接时可能缺少 url 或显式为 null，读边界归一为空串对齐前端与 OpenAPI `url: string` 契约。
+  url: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? '')
+    .meta({ type: 'string' })
 });
 
 export type ChatFileStoreValue =
@@ -387,6 +394,12 @@ export const ClientAIChatItemSchema = AIChatItemSchema.extend({
 });
 export type ClientAIChatItemType = z.infer<typeof ClientAIChatItemSchema>;
 
+/** 面向客户端公开 API 的 AI 消息读边界契约：保留公开瘦身 interactive 边界，并兼容持久化清空反馈后落库的 `null` 值归一为 `undefined`。 */
+export const ClientAIChatItemReadSchema = ClientAIChatItemSchema.extend({
+  userGoodFeedback: optionalNullToUndefined(z.string()),
+  userBadFeedback: optionalNullToUndefined(z.string())
+});
+
 export const ChatItemValueItemSchema = z.union([
   UserChatItemValueItemSchema,
   SystemChatItemValueItemSchema,
@@ -408,7 +421,7 @@ export const ChatItemDBSchema = ChatItemObjItemSchema.and(
     userId: z.string(),
     teamId: z.string(),
     tmbId: z.string(),
-    sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app),
+    sourceType: ChatSourceTypeSchema.default(ChatSourceTypeEnum.app),
     appId: z.string(),
     time: z.coerce.date(),
     deleteTime: z.coerce.date().nullish()

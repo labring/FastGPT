@@ -523,7 +523,7 @@ const LogChart = ({
                       dataKey: `sourceCountMap.${key}`,
                       label: t(value.name),
                       color: value.color,
-                      customValue: (data) => data.sourceCountMap[key as ChatSourceEnum]
+                      customValue: (data) => data.sourceCountMap[key as ChatSourceEnum] ?? 0
                     }))}
                     blur={!feConfigs?.isPlus}
                   />

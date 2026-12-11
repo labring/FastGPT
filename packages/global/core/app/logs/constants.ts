@@ -110,8 +110,10 @@ export const fakeChartData = {
         feishu: 0,
         official_account: 1,
         wecom: 1,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -134,8 +136,10 @@ export const fakeChartData = {
         feishu: 0,
         official_account: 1,
         wecom: 1,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -158,8 +162,10 @@ export const fakeChartData = {
         feishu: 0,
         official_account: 1,
         wecom: 1,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -182,8 +188,10 @@ export const fakeChartData = {
         feishu: 1,
         official_account: 1,
         wecom: 0,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -206,8 +214,10 @@ export const fakeChartData = {
         feishu: 1,
         official_account: 1,
         wecom: 0,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -230,8 +240,10 @@ export const fakeChartData = {
         feishu: 1,
         official_account: 1,
         wecom: 0,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     },
     {
@@ -254,8 +266,10 @@ export const fakeChartData = {
         feishu: 1,
         official_account: 1,
         wecom: 0,
+        wechat: 0,
         mcp: 0,
-        dingtalk: 0
+        dingtalk: 0,
+        unknown: 0
       }
     }
   ],

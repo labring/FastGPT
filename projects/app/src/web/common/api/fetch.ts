@@ -22,7 +22,11 @@ import type {
   generatingMessageProps,
   StartChatFnProps
 } from '@/components/core/chat/ChatContainer/type';
-import { toChatAuthQueryTarget, type ChatAuthTargetInput } from '@/web/core/chat/utils';
+import {
+  normalizeChatRecordFileTypes,
+  toChatAuthQueryTarget,
+  type ChatAuthTargetInput
+} from '@/web/core/chat/utils';
 import {
   EventStreamContentType,
   fetchEventSource,
@@ -699,7 +703,14 @@ function $resumefetch({
 
           if (event === StreamResumeCompletedEvent) {
             try {
-              completedChat = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
+              const parsedCompleted = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
+              completedChat = {
+                ...parsedCompleted,
+                records: {
+                  ...parsedCompleted.records,
+                  list: parsedCompleted.records.list.map(normalizeChatRecordFileTypes)
+                }
+              };
             } catch (parseErr) {
               error = getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed'));
             }

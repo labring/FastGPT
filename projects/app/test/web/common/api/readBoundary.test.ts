@@ -40,6 +40,13 @@ import {
 } from '@/web/core/plugin/admin/moderation/api';
 import { getUserUsages } from '@/web/support/wallet/usage/api';
 import { createOpenApiTag, getOpenApiKeys, getOpenApiTags } from '@/web/support/openapi/api';
+import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
+import { normalizeChatRecordFileTypes } from '@/web/core/chat/utils';
+import {
+  ChatFileTypeEnum,
+  ChatRoleEnum,
+  ChatSourceEnum
+} from '@fastgpt/global/core/chat/constants';
 
 describe('frontend HTTP read boundary helpers', () => {
   beforeEach(() => {
@@ -66,10 +73,16 @@ describe('frontend HTTP read boundary helpers', () => {
     const malformedList: { total: number; list: { v: number }[] } = JSON.parse(
       '{"total":0,"list":"invalid"}'
     );
+    const nullItemList: { total: number; list: { v: number }[] } = JSON.parse(
+      '{"total":1,"list":[null]}'
+    );
     const nullList: { total: number; list: { v: number }[] } = JSON.parse('null');
     const nullArray: number[] = JSON.parse('null');
     const objectArray: number[] = JSON.parse('{}');
     expect(() => normalizeListResponse(malformedList, (item) => item)).toThrow(
+      i18nT('common:core.chat.error.data_error')
+    );
+    expect(() => normalizeListResponse(nullItemList, (item) => item)).toThrow(
       i18nT('common:core.chat.error.data_error')
     );
     expect(() => normalizeListResponse(nullList, (item) => item)).toThrow(TypeError);
@@ -255,5 +268,68 @@ describe('frontend HTTP read boundary helpers', () => {
     const policy = await getAdminModerationPolicy();
     expect(policy.strategy.suspectedRiskAction).toBe(ModerationRiskActionEnum.blockAndLog);
     expect(policy.strategy.serviceExceptionAction).toBe(ModerationExceptionActionEnum.pass);
+  });
+
+  it('guards null publishSource, non-finite chart counts, and resume chat record file types', async () => {
+    mocks.POST.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'log-1',
+          chatId: 'c-1',
+          source: 'future_source',
+          publishSource: null,
+          updateTime: '2026-11-01T00:00:00.000Z'
+        }
+      ]
+    });
+    const logs = await searchAppChatLogs({
+      appId: 'app-1',
+      dateStart: '2026-11-01T00:00:00.000Z',
+      dateEnd: '2026-11-02T00:00:00.000Z'
+    });
+    expect(logs.list[0].source).toBe(ChatSourceEnum.unknown);
+    expect(logs.list[0].publishSource).toBeUndefined();
+
+    mocks.POST.mockResolvedValueOnce({
+      userData: [
+        {
+          timestamp: 1,
+          summary: {
+            userCount: 1,
+            newUserCount: 1,
+            retentionUserCount: 0,
+            points: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            sourceCountMap: {
+              online: 2,
+              future_a: Number.NaN,
+              future_b: Number.POSITIVE_INFINITY,
+              future_c: 3
+            }
+          }
+        }
+      ],
+      chatData: [],
+      appData: []
+    });
+    const chart = await getAppChartData({
+      appId: 'app-1',
+      dateStart: '2026-11-01T00:00:00.000Z',
+      dateEnd: '2026-11-02T00:00:00.000Z',
+      userTimespan: 'day',
+      chatTimespan: 'day',
+      appTimespan: 'day'
+    } as Parameters<typeof getAppChartData>[0]);
+    expect(chart.userData[0].summary.sourceCountMap).toEqual({
+      [ChatSourceEnum.online]: 2,
+      [ChatSourceEnum.unknown]: 3
+    });
+
+    const normalizedRecord = normalizeChatRecordFileTypes({
+      obj: ChatRoleEnum.Human,
+      value: [{ file: { type: 'future_attachment', name: 'x.bin', url: 'https://x' } }]
+    });
+    expect(normalizedRecord.value[0].file.type).toBe(ChatFileTypeEnum.unknown);
   });
 });

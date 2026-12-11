@@ -13,7 +13,7 @@ import {
 } from '../../../api';
 import {
   ChatHistoryItemResSchema,
-  ClientAIChatItemSchema,
+  ClientAIChatItemReadSchema,
   ClientChatItemMiniSchema,
   UserChatItemReadSchema,
   SystemChatItemSchema,
@@ -246,7 +246,7 @@ const ChatRecordListItemShape = {
 const ChatRecordListItemSchema = z.union([
   UserChatItemReadSchema.extend(ChatRecordListItemShape).loose(),
   SystemChatItemSchema.extend(ChatRecordListItemShape).loose(),
-  ClientAIChatItemSchema.extend(ChatRecordListItemShape).loose()
+  ClientAIChatItemReadSchema.extend(ChatRecordListItemShape).loose()
 ]);
 
 export const GetRecordsV2ResponseSchema = LinkedListResponseSchema(ClientChatItemMiniSchema)

@@ -165,7 +165,7 @@ describe('chat input draft storage', () => {
     expect(readChatInputDraft({ ...identity, chatId: 'future' })).toBeUndefined();
     expect(readChatInputDraft({ ...identity, chatId: 'empty' })).toBeUndefined();
 
-    // 单个跨版本未知附件类型应被过滤，不影响文字草稿与合法附件恢复。
+    // 跨版本未知附件类型应降级为 unknown 保留草稿附件，结构损坏项再按项过滤，不影响文字草稿与合法附件恢复。
     window.sessionStorage.setItem(
       CHAT_INPUT_DRAFT_STORAGE_KEY,
       JSON.stringify({
@@ -176,7 +176,8 @@ describe('chat input draft storage', () => {
             text: 'keep draft text',
             files: [
               file,
-              { key: 'k-future', url: 'https://cdn/a.wav', name: 'a.wav', type: 'audio_v9' }
+              { key: 'k-future', url: 'https://cdn/a.wav', name: 'a.wav', type: 'audio_v9' },
+              { key: '', url: 'https://cdn/broken.bin', name: 'broken.bin', type: 'file' }
             ],
             updatedAt: now
           }
@@ -185,7 +186,15 @@ describe('chat input draft storage', () => {
     );
     expect(readChatInputDraft(identity)).toMatchObject({
       text: 'keep draft text',
-      files: [file]
+      files: [
+        file,
+        {
+          key: 'k-future',
+          url: 'https://cdn/a.wav',
+          name: 'a.wav',
+          type: ChatFileTypeEnum.unknown
+        }
+      ]
     });
   });
 

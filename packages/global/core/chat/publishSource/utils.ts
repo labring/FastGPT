@@ -1,7 +1,7 @@
 import { ChatSourceEnum } from '../constants';
-import { ChatSourceSchema } from '../schema';
+import { ChatSourceReadSchema } from '../schema';
 
-const KNOWN_CHAT_SOURCE_VALUES = ChatSourceSchema.unwrap().options;
+const KNOWN_CHAT_SOURCE_VALUES = ChatSourceReadSchema.unwrap().options;
 
 /**
  * 归一化渠道来源 Mongo 表达式：新分类优先，缺失（含 null）时回退旧 source，

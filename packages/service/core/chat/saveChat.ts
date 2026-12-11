@@ -29,7 +29,7 @@ import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
-import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
   chatValue2RuntimePrompt,
@@ -324,7 +324,7 @@ const pushAppChatLogRound = async ({
 }) => {
   const { errorCount, totalPoints, totalInputTokens, totalOutputTokens, now } =
     getChatDataLogMetrics({ workflowRuntimeSummary });
-  const parsedSource = ChatSourceSchema.parse(source);
+  const parsedSource = ChatSourceReadSchema.parse(source);
   const resolvedPublishSource =
     publishSource !== undefined
       ? {

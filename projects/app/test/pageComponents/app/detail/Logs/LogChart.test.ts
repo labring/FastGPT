@@ -7,7 +7,11 @@ const mocks = vi.hoisted(() => ({
   chartData: undefined as
     | { chatData: { timestamp: number; summary: Record<string, number> }[] }
     | undefined,
-  lines: [] as { title: string; data: { x: string; chatCount: number }[] }[],
+  lines: [] as {
+    title: string;
+    data: { x: string; chatCount: number; sourceCountMap?: Record<string, number> }[];
+    tooltipItems?: { dataKey: string; customValue?: (data: any) => number }[];
+  }[],
   chart: vi.fn().mockResolvedValue({}),
   total: vi.fn().mockResolvedValue({})
 }));
@@ -41,7 +45,11 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
   };
 });
 vi.mock('@fastgpt/web/components/common/charts/LineChartComponent', () => ({
-  default: (props: { title: string; data: { x: string; chatCount: number }[] }) => {
+  default: (props: {
+    title: string;
+    data: { x: string; chatCount: number; sourceCountMap?: Record<string, number> }[];
+    tooltipItems?: { dataKey: string; customValue?: (data: any) => number }[];
+  }) => {
     mocks.lines.push(props);
     return null;
   }
@@ -60,6 +68,8 @@ vi.mock('@fastgpt/web/components/common/TagFilter', () => ({
 }));
 
 import LogChart from '@/pageComponents/app/detail/Logs/LogChart';
+import { fakeChartData } from '@fastgpt/global/core/app/logs/constants';
+import { ChatSourceMap } from '@fastgpt/global/core/chat/constants';
 
 describe('LogChart selected date range', () => {
   beforeEach(() => {
@@ -146,4 +156,29 @@ describe('LogChart selected date range', () => {
       );
     }
   );
+
+  it('defaults missing sparse sourceCountMap keys to 0 in tooltip customValue and keeps fakeChartData keys complete', () => {
+    const range = { from: new Date(2026, 10, 2), to: new Date(2026, 10, 3, 23, 59, 59, 999) };
+    renderToStaticMarkup(
+      React.createElement(LogChart, {
+        appId: 'app',
+        dateRange: range,
+        setDateRange: vi.fn(),
+        sourceFilter: { mode: 'all', values: [] },
+        setSourceFilter: vi.fn()
+      })
+    );
+    const sourceChart = mocks.lines.find(({ title }) => title === 'app:logs_source_count')!;
+    const sparsePoint = { sourceCountMap: { online: 3 } };
+    for (const item of sourceChart.tooltipItems ?? []) {
+      const val = item.customValue?.(sparsePoint);
+      expect(typeof val).toBe('number');
+      expect(Number.isNaN(val)).toBe(false);
+    }
+    for (const row of fakeChartData.user) {
+      for (const key of Object.keys(ChatSourceMap)) {
+        expect(row.sourceCountMap).toHaveProperty(key);
+      }
+    }
+  });
 });

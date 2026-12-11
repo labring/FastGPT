@@ -4,8 +4,14 @@ import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/sour
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  AppLogErrorFilterWriteSchema,
+  AppLogFeedbackTypeWriteSchema,
+  AppLogSearchTypeWriteSchema
+} from '@fastgpt/global/core/app/logs/type';
 import { isUnselectedLogUserFilter } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
@@ -32,7 +38,6 @@ import {
   ChatLogPushReadSchema,
   ChatMetadataReadSchema,
   ChatPublishSourceGuardReadSchema,
-  ChatSourceTypeSchema,
   ChatTitleStateReadSchema,
   ChatVariablesReadSchema,
   ChatWorkflowBuilderTaskSlotReadSchema,
@@ -155,7 +160,10 @@ const assertValidTaskHashKey = (taskHashKey: string): string => {
 
 const AppLogFilterArgsSchema = z.object({
   dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema
+  dateEnd: PersistedDateSchema,
+  feedbackType: AppLogFeedbackTypeWriteSchema.optional(),
+  errorFilter: AppLogErrorFilterWriteSchema.optional(),
+  searchType: AppLogSearchTypeWriteSchema.optional()
 });
 
 /** Chat 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，物理集合名保持 `chats`）。 */
@@ -344,9 +352,12 @@ export class MongoChatRepository
     if (appOid === null) {
       return null;
     }
-    const parsedDates = AppLogFilterArgsSchema.parse({
+    const parsedFilter = AppLogFilterArgsSchema.parse({
       dateStart: filter.dateStart,
-      dateEnd: filter.dateEnd
+      dateEnd: filter.dateEnd,
+      feedbackType: filter.feedbackType,
+      errorFilter: filter.errorFilter,
+      searchType: filter.searchType
     });
 
     if (
@@ -368,10 +379,10 @@ export class MongoChatRepository
 
     const goodField = filter.unreadOnly ? 'hasUnreadGoodFeedback' : 'hasGoodFeedback';
     const badField = filter.unreadOnly ? 'hasUnreadBadFeedback' : 'hasBadFeedback';
-    if (filter.feedbackType === 'has_feedback') {
+    if (parsedFilter.feedbackType === 'has_feedback') {
       conditions.push({ $or: [{ [goodField]: true }, { [badField]: true }] });
-    } else if (filter.feedbackType === 'good' || filter.feedbackType === 'bad') {
-      conditions.push({ [filter.feedbackType === 'good' ? goodField : badField]: true });
+    } else if (parsedFilter.feedbackType === 'good' || parsedFilter.feedbackType === 'bad') {
+      conditions.push({ [parsedFilter.feedbackType === 'good' ? goodField : badField]: true });
     }
 
     if (filter.tmbIds?.length || filter.outLinkUids?.length) {
@@ -392,14 +403,14 @@ export class MongoChatRepository
       conditions.push(users.length > 0 ? { $or: users } : { _id: { $in: [] } });
     }
 
-    if (filter.chatSearch && (filter.searchType === 'chatId' || filter.chatSearch.trim())) {
-      if (filter.searchType === 'chatId') {
+    if (filter.chatSearch && (parsedFilter.searchType === 'chatId' || filter.chatSearch.trim())) {
+      if (parsedFilter.searchType === 'chatId') {
         conditions.push({ chatId: filter.chatSearch });
       } else {
         const regex = new RegExp(replaceRegChars(filter.chatSearch), 'i');
         conditions.push({
           $or: [
-            ...(filter.searchType === 'title' ? [] : [{ chatId: regex }]),
+            ...(parsedFilter.searchType === 'title' ? [] : [{ chatId: regex }]),
             { title: regex },
             { customTitle: regex }
           ]
@@ -409,8 +420,8 @@ export class MongoChatRepository
 
     const baseWhere: FilterQuery<ChatMongoDoc> = {
       appId: appOid,
-      updateTime: { $gte: parsedDates.dateStart, $lte: parsedDates.dateEnd },
-      ...(filter.errorFilter === 'has_error' ? { errorCount: { $gt: 0 } } : {}),
+      updateTime: { $gte: parsedFilter.dateStart, $lte: parsedFilter.dateEnd },
+      ...(parsedFilter.errorFilter === 'has_error' ? { errorCount: { $gt: 0 } } : {}),
       $and: conditions
     };
 
