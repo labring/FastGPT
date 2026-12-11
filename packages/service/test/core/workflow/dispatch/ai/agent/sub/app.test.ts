@@ -18,7 +18,11 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
-import { getWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  getWorkflowFileContext,
+  hasAppCycle,
+  isInsideToolCall
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 
 const mocks = vi.hoisted(() => ({
@@ -59,11 +63,11 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 }));
 
 import {
-  dispatchApp as dispatchAppWithoutContext,
-  dispatchPlugin as dispatchPluginWithoutContext
+  dispatchPlugin as dispatchPluginWithoutContext,
+  dispatchSubAgentTool as dispatchSubAgentToolWithoutContext
 } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/app';
 
-const dispatchApp = createTestWorkflowDispatch(dispatchAppWithoutContext);
+const dispatchApp = createTestWorkflowDispatch(dispatchSubAgentToolWithoutContext);
 const dispatchPlugin = createTestWorkflowDispatch(dispatchPluginWithoutContext);
 
 const createVariableState = () =>
@@ -145,12 +149,11 @@ describe('agent sub app dispatchPlugin', () => {
     });
     await dispatchSystemWorkflow();
     const childProps = mocks.runWorkflow.mock.calls[0][0];
-    expect(getCapturedTestWorkflowContext(childProps).runtimeControl).toMatchObject({
-      mode: 'test',
-      maxRunTimes: 20,
-      workflowDispatchDeep: 0,
-      isToolCall: true
-    });
+    const childControl = getCapturedTestWorkflowContext(childProps).runtimeControl;
+    expect(childControl.mode).toBe('test');
+    expect(childControl.budget.remainingSteps).toBe(20);
+    expect(isInsideToolCall(childControl)).toBe(true);
+    expect(hasAppCycle(childControl, 'commercial-system-workflow')).toBe(true);
     for (const key of ['mode', 'maxRunTimes', 'workflowDispatchDeep', 'isToolCall']) {
       expect(childProps).not.toHaveProperty(key);
     }
@@ -547,9 +550,9 @@ describe('agent sub app dispatchPlugin', () => {
     const previousInterrupt = {
       interruptId: 'int_select_1',
       scopePath: 'root/child',
+      rootEntryNodeId: 'select_1',
       sourceNodeId: 'select_1',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -558,9 +561,9 @@ describe('agent sub app dispatchPlugin', () => {
     const nextInterrupt = {
       interruptId: 'int_input_2',
       scopePath: 'root/child',
+      rootEntryNodeId: 'input_2',
       sourceNodeId: 'input_2',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: 'Fill', inputForm: [] }
@@ -706,9 +709,9 @@ describe('agent sub app dispatchApp', () => {
     const previousInterrupt = {
       interruptId: 'int_select_1',
       scopePath: 'root/child',
+      rootEntryNodeId: 'select_1',
       sourceNodeId: 'select_1',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -717,9 +720,9 @@ describe('agent sub app dispatchApp', () => {
     const nextInterrupt = {
       interruptId: 'int_input_2',
       scopePath: 'root/child',
+      rootEntryNodeId: 'input_2',
       sourceNodeId: 'input_2',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: 'Fill', inputForm: [] }
@@ -773,6 +776,7 @@ describe('agent sub app dispatchApp', () => {
     });
 
     const result = await dispatchApp({
+      callId: 'call_child_1',
       app: {
         id: 'child-app',
         name: 'Child App',
@@ -824,10 +828,10 @@ describe('agent sub app dispatchApp', () => {
         versionId: 'app-fixed-version'
       })
     );
-    expect(result.response).toBe('child answer');
+    expect(result.response).toBe('');
     expect(result.nodeResponse).toMatchObject({
       moduleType: FlowNodeTypeEnum.appModule,
-      toolRes: 'child answer'
+      toolRes: ''
     });
     expect(result.assistantMessages).toBeUndefined();
     expect(result.interactive).toEqual([nextInterrupt]);
@@ -857,6 +861,7 @@ describe('agent sub app dispatchApp', () => {
     });
 
     await dispatchApp({
+      callId: 'call_child_2',
       app: {
         id: 'child-app',
         name: 'Child App'
@@ -908,6 +913,7 @@ describe('agent sub app dispatchApp', () => {
     });
 
     const result = await dispatchApp({
+      callId: 'call_child_3',
       app: { id: 'child-app', name: 'Child ChatAgent' },
       runningAppInfo: {
         sourceType: ChatSourceTypeEnum.app,
@@ -936,7 +942,7 @@ describe('agent sub app dispatchApp', () => {
         expect.objectContaining({ text: { content: 'analyze this file' } })
       ])
     );
-    expect(getCapturedTestWorkflowContext(callArgs).runtimeControl.isToolCall).toBe(true);
+    expect(isInsideToolCall(getCapturedTestWorkflowContext(callArgs).runtimeControl)).toBe(true);
     expect(result.response).toBe('final child agent answer');
   });
 });
@@ -1023,7 +1029,9 @@ describe('Agent nested workflow memory isolation', () => {
           externalProvider: {},
           query: []
         };
-        return type === 'app' ? dispatchApp(props) : dispatchPlugin(props);
+        return type === 'app'
+          ? dispatchApp({ ...props, callId: `call_${id}` })
+          : dispatchPlugin(props);
       };
 
       await Promise.all([callTool('clone_A'), callTool('clone_B')]);

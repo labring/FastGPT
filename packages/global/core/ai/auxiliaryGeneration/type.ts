@@ -5,7 +5,6 @@ import { ChatFileTypeEnum } from '../../chat/constants';
 import { SelectedAgentSkillItemTypeSchema } from '../../app/formEdit/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalNullToUndefined } from '../../../common/zod';
-import { InteractiveActionSchema } from '../../workflow/template/system/interactive/type';
 import { ChatAgentHelperTypeEnum } from './constants';
 
 export const AuxiliaryGenerationChatFileSchema = z.object({
@@ -90,9 +89,6 @@ export const ChatAgentHelperCompletionsParamsSchema = z
     }),
     interruptId: optionalNullToUndefined(z.string().min(1)).meta({
       description: '交互断点续跑时传入的服务端中断 ID'
-    }),
-    interruptAction: optionalNullToUndefined(InteractiveActionSchema).meta({
-      description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点）'
     })
   })
   .superRefine(({ messages }, ctx) => {

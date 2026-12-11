@@ -22,7 +22,6 @@ import dayjs from 'dayjs';
 import { type ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { addMonths, addDays } from 'date-fns';
-import { readFromSecondary } from '../../../common/mongo/utils';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -315,11 +314,11 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 };
 
 /**
- * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式要求主库。
+ * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）。
  */
 export const getTeamStandPlan = async ({
   teamId,
-  readPreference = readFromSecondary.readPreference
+  readPreference
 }: {
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
@@ -327,7 +326,7 @@ export const getTeamStandPlan = async ({
   const plans = await getTeamSubscriptionRepo().listByTeam({
     teamId: String(teamId),
     type: SubTypeEnum.standard,
-    readPreference
+    ...(readPreference !== undefined ? { readPreference } : { useReadReplica: true })
   });
   const { resolvedStandard } = resolveTeamStandardPlan({ plans });
 

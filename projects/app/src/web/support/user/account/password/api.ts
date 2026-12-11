@@ -1,5 +1,7 @@
 import { POST } from '@/web/common/api/request';
+import { assertResponseObject } from '@/web/common/api/readBoundary';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { AccountVerificationMethodReadSchema } from '@fastgpt/global/support/user/account/verification/type';
 import type {
   CreatePasswordVerificationBody,
   CreatePasswordVerificationResponse,
@@ -13,11 +15,24 @@ export const createPasswordVerification = (body: CreatePasswordVerificationBody)
     data: body
   });
 
-export const authorizePasswordChange = (body: PasswordAuthorizationBody) =>
-  POST<PasswordAuthorizationResponse>({
-    url: '/proApi/support/user/account/password/authorization',
-    data: body
-  });
+export const authorizePasswordChange = async (
+  body: PasswordAuthorizationBody
+): Promise<PasswordAuthorizationResponse> => {
+  const response = assertResponseObject(
+    await POST<PasswordAuthorizationResponse>({
+      url: '/proApi/support/user/account/password/authorization',
+      data: body
+    }),
+    'password authorization'
+  );
+  if (response.status !== 'verificationRequired') {
+    return response;
+  }
+  return {
+    ...response,
+    method: AccountVerificationMethodReadSchema.parse(response.method)
+  };
+};
 
 /** 沿用现有登录协议，只向服务端提交新密码的 SHA-256 摘要和一次性改密 Session。 */
 export const updatePassword = ({

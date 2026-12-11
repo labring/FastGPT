@@ -190,6 +190,8 @@ const CHAT_COMPLETIONS_V2_SPEC: OperationSpec = {
     'detail',
     'retainDatasetCite',
     'showSkillReferences',
+    'interruptId',
+    'interruptAction',
     'customUid',
     'authProxy'
   ]
@@ -401,7 +403,31 @@ const CHAT_RECORDS_GET_RESPONSE_DATA_SPEC: OperationSpec = {
   identityCarrier: 'query',
   pathParams: [],
   queryParams: ['appId', 'chatId', 'dataId', 'customUid', 'authProxy'],
-  bodyParams: []
+  bodyParams: [],
+  legacyScalarArrayFields: [
+    {
+      parentPath: ['*', 'quoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
+    },
+    {
+      parentPath: ['*', 'retrievalResults', '*'],
+      field: 'score',
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
+    }
+  ]
 };
 
 const CHAT_RECORDS_LIST_SPEC: OperationSpec = {
@@ -451,6 +477,41 @@ const CHAT_RECORDS_LIST_BY_ANCHOR_SPEC: OperationSpec = {
     'prevId',
     'nextId',
     'initialId'
+  ],
+  legacyScalarArrayFields: [
+    {
+      parentPath: ['list', '*', 'totalQuoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
+    },
+    {
+      parentPath: ['list', '*', 'responseData', '*', 'quoteList', '*'],
+      field: 'score',
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
+    },
+    {
+      parentPath: ['list', '*', 'responseData', '*', 'retrievalResults', '*'],
+      field: 'score',
+      legacyField: 'legacyScore',
+      defaultEmptyStringFields: [
+        {
+          field: 'updateTime',
+          whenPresent: 'q'
+        }
+      ]
+    }
   ]
 };
 

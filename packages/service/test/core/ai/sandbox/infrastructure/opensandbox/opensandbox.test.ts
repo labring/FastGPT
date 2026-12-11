@@ -760,67 +760,6 @@ describe('opensandbox client and lifecycle helpers', () => {
     await disconnectSandbox(reuseClient);
   });
 
-  it('deletes legacy unlabeled containers only when allowLegacyUnlabeled is enabled', async () => {
-    // Default delete(): strict listBySessionId returns [], direct getSandboxInfo sees unlabeled container and rejects
-    mocks.managerListSandboxInfos.mockResolvedValueOnce({
-      items: [],
-      pagination: { hasNextPage: false }
-    });
-    mocks.managerGetSandboxInfo.mockResolvedValueOnce({
-      id: 'remote-legacy-unlabeled',
-      metadata: { sessionId: 'sb-legacy' },
-      status: { state: 'Running' },
-      createdAt: new Date('2026-01-01T00:00:00.000Z')
-    });
-
-    const legacyClient = createRuntimeOpenSandboxClient({
-      sandboxId: 'sb-legacy',
-      remoteSandboxId: 'remote-legacy-unlabeled'
-    });
-    await expect(legacyClient.delete()).rejects.toThrow('OpenSandbox managed ownership mismatch');
-    expect(mocks.managerListSandboxInfos).toHaveBeenLastCalledWith({
-      metadata: { app: 'fastgpt', sessionId: 'sb-legacy' },
-      pageSize: 100,
-      page: 1
-    });
-    expect(mocks.managerKillSandbox).not.toHaveBeenCalled();
-
-    // allowLegacyUnlabeled: true lists by sessionId without app filter and deletes the unlabeled container
-    mocks.managerListSandboxInfos.mockResolvedValueOnce({
-      items: [
-        {
-          id: 'remote-legacy-unlabeled',
-          metadata: { sessionId: 'sb-legacy' },
-          status: { state: 'Running' },
-          createdAt: '2026-01-01T00:00:00.000Z'
-        }
-      ],
-      pagination: { hasNextPage: false }
-    });
-    mocks.managerGetSandboxInfo
-      .mockResolvedValueOnce({
-        id: 'remote-legacy-unlabeled',
-        metadata: { sessionId: 'sb-legacy' },
-        status: { state: 'Running' },
-        createdAt: new Date('2026-01-01T00:00:00.000Z')
-      })
-      .mockRejectedValueOnce(
-        new mocks.MockSandboxApiException({
-          message: 'sandbox not found',
-          statusCode: 404,
-          error: { code: 'DOCKER::SANDBOX_NOT_FOUND' }
-        })
-      );
-
-    await legacyClient.delete({ allowLegacyUnlabeled: true });
-    expect(mocks.managerListSandboxInfos).toHaveBeenLastCalledWith({
-      metadata: { sessionId: 'sb-legacy' },
-      pageSize: 100,
-      page: 1
-    });
-    expect(mocks.managerKillSandbox).toHaveBeenCalledExactlyOnceWith('remote-legacy-unlabeled');
-  });
-
   it('falls back to listBySessionId in getInfo, fails connectRunning on 404 remoteSandboxId, and forwards operationId on Stopped rebuild', async () => {
     mocks.managerGetSandboxInfo.mockRejectedValueOnce(
       new mocks.MockSandboxApiException({ message: 'not found', statusCode: 404 })

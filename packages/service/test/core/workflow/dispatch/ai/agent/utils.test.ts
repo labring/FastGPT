@@ -13,13 +13,17 @@ import {
 import { READ_FILES_TOOL_NAME } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { createReadFilesTool } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/readFile';
 
-const { dispatchAgentDatasetSearchMock, dispatchToolMock, dispatchAppMock, dispatchPluginMock } =
-  vi.hoisted(() => ({
-    dispatchAgentDatasetSearchMock: vi.fn(),
-    dispatchToolMock: vi.fn(),
-    dispatchAppMock: vi.fn(),
-    dispatchPluginMock: vi.fn()
-  }));
+const {
+  dispatchAgentDatasetSearchMock,
+  dispatchToolMock,
+  dispatchSubAgentToolMock,
+  dispatchPluginMock
+} = vi.hoisted(() => ({
+  dispatchAgentDatasetSearchMock: vi.fn(),
+  dispatchToolMock: vi.fn(),
+  dispatchSubAgentToolMock: vi.fn(),
+  dispatchPluginMock: vi.fn()
+}));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool/utils', () => ({
   getAgentRuntimeTools: vi.fn(async () => [])
@@ -34,8 +38,8 @@ vi.mock('@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch/ai/agent/sub/app', () => ({
-  dispatchApp: dispatchAppMock,
-  dispatchPlugin: dispatchPluginMock
+  dispatchPlugin: dispatchPluginMock,
+  dispatchSubAgentTool: dispatchSubAgentToolMock
 }));
 
 describe('Agent read_files tool protocol', () => {
@@ -168,8 +172,18 @@ describe('Agent read_files tool protocol', () => {
     expect(workflowStreamResponse).not.toHaveBeenCalled();
   });
 
-  it('omits built-in history for workflow sub-apps while preserving history business inputs for plugins', async () => {
-    dispatchAppMock.mockResolvedValue({ response: 'app ok' });
+  it('omits built-in history for workflow sub-apps, forwards resumeAgentId/subAgentRef, and preserves history for plugins', async () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 2,
+      status: 'completed' as const
+    };
+    const formatModelResponse = vi.fn((text: string) => `<wrapped>${text}</wrapped>`);
+    dispatchSubAgentToolMock.mockResolvedValue({
+      response: 'app ok',
+      subAgentRef,
+      formatModelResponse
+    });
     dispatchPluginMock.mockResolvedValue({ response: 'plugin ok' });
 
     const subApps = new Map<string, any>([
@@ -180,8 +194,31 @@ describe('Agent read_files tool protocol', () => {
           id: 'child-app',
           name: 'Child App',
           avatar: '',
-          agentGeneratedInputKeys: ['userChatInput', 'topic'],
+          agentGeneratedInputKeys: ['userChatInput', 'topic', 'resumeAgentId'],
+          supportsResumeAgentId: true,
           params: { [NodeInputKeyEnum.forbidStream]: true, [NodeInputKeyEnum.history]: 6 }
+        }
+      ],
+      [
+        'biz-resume-var-workflow',
+        {
+          type: 'workflow',
+          id: 'biz-resume-var-workflow',
+          name: 'Plain Workflow With Business resumeAgentId',
+          avatar: '',
+          agentGeneratedInputKeys: ['userChatInput', 'resumeAgentId'],
+          params: {}
+        }
+      ],
+      [
+        'biz-resume-fixed-workflow',
+        {
+          type: 'workflow',
+          id: 'biz-resume-fixed-workflow',
+          name: 'Workflow With Fixed resumeAgentId',
+          avatar: '',
+          agentGeneratedInputKeys: ['userChatInput'],
+          params: { resumeAgentId: 'fixed-biz-id' }
         }
       ],
       [
@@ -197,13 +234,19 @@ describe('Agent read_files tool protocol', () => {
       ]
     ]);
     const executeTool = createExecuteToolForTest({
+      stream: true,
       getSubApp: (id: string) => subApps.get(id)
     });
 
-    await executeTool({
+    const appResult = await executeTool({
       callId: 'call_child_app',
       toolId: 'child-app',
-      args: JSON.stringify({ userChatInput: 'hello', history: 10, topic: 'sales' })
+      args: JSON.stringify({
+        userChatInput: 'hello',
+        history: 10,
+        topic: 'sales',
+        resumeAgentId: '68ad85a7463006c963799a05'
+      })
     });
     await executeTool({
       callId: 'call_plugin_tool',
@@ -211,17 +254,64 @@ describe('Agent read_files tool protocol', () => {
       args: JSON.stringify({ history: 'order audit history' })
     });
 
-    expect(dispatchAppMock).toHaveBeenCalledWith(
+    expect(dispatchSubAgentToolMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        callId: 'call_child_app',
+        stream: true,
         userChatInput: 'hello',
+        resumeAgentId: '68ad85a7463006c963799a05',
         customAppVariables: { topic: 'sales' }
       })
     );
+    expect(appResult.subAgentRef).toEqual(subAgentRef);
+    expect(appResult.formatModelResponse).toBe(formatModelResponse);
     expect(dispatchPluginMock).toHaveBeenCalledWith(
       expect.objectContaining({
         customAppVariables: { history: 'order audit history' }
       })
     );
+
+    // Silent AgentNode (isResponseAnswerText: false) must disable sub-agent streaming even when request stream=true
+    dispatchSubAgentToolMock.mockClear();
+    const silentExecuteTool = createExecuteToolForTest({
+      stream: true,
+      params: { model: 'gpt-4', isResponseAnswerText: false },
+      getSubApp: (id: string) => subApps.get(id)
+    });
+    await silentExecuteTool({
+      callId: 'call_silent_child',
+      toolId: 'child-app',
+      args: JSON.stringify({ userChatInput: 'quiet' })
+    });
+    expect(dispatchSubAgentToolMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: 'call_silent_child',
+        stream: false
+      })
+    );
+
+    // 未由系统注入 resumeAgentId 控制参数的工具（普通工作流或已有同名业务变量的 ChatAgent），无论固定绑定还是模型传参都原样保留业务变量
+    dispatchSubAgentToolMock.mockClear();
+    await executeTool({
+      callId: 'call_biz_model',
+      toolId: 'biz-resume-var-workflow',
+      args: JSON.stringify({ userChatInput: 'run', resumeAgentId: 'biz-model-value' })
+    });
+    await executeTool({
+      callId: 'call_biz_fixed',
+      toolId: 'biz-resume-fixed-workflow',
+      args: JSON.stringify({ userChatInput: 'run' })
+    });
+    expect(dispatchSubAgentToolMock.mock.calls[0][0]).toMatchObject({
+      callId: 'call_biz_model',
+      customAppVariables: { resumeAgentId: 'biz-model-value' }
+    });
+    expect(dispatchSubAgentToolMock.mock.calls[0][0].resumeAgentId).toBeUndefined();
+    expect(dispatchSubAgentToolMock.mock.calls[1][0]).toMatchObject({
+      callId: 'call_biz_fixed',
+      customAppVariables: { resumeAgentId: 'fixed-biz-id' }
+    });
+    expect(dispatchSubAgentToolMock.mock.calls[1][0].resumeAgentId).toBeUndefined();
   });
 
   it('passes structured tool content from dispatchTool to the agent loop result', async () => {

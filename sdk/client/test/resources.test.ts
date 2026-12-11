@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FastGPT } from '../src/index';
+import type { DatasetsSearchRes } from '../src/generated/types';
 import { parseJsonRecord } from './testUtils';
 
 describe('Generated Domain Resources End-to-End Transport Coverage', () => {
@@ -233,5 +234,212 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
       void client.datasets.collections.update({ datasetId: 'ds-1', name: 'x' });
     };
     expect(typeof _compileTimeNegativeChecks).toBe('function');
+  });
+
+  it('preserves v0.1.0 score array access and normalizes legacy numeric chat quote scores', async () => {
+    const client = new FastGPT({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'fastgpt-personal-key',
+      defaultAppId: '68ad85a7463006c963799a05',
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes('/core/chat/record/getResData')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              data: [
+                {
+                  id: 'node-1',
+                  nodeId: 'node-1',
+                  moduleType: 'datasetSearchNode',
+                  moduleName: '检索',
+                  quoteList: [
+                    {
+                      id: 'q1',
+                      q: '历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'legacy.md',
+                      chunkIndex: 0,
+                      score: 0.75
+                    },
+                    {
+                      id: 'q2',
+                      q: '零分历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'zero.md',
+                      chunkIndex: 1,
+                      score: 0
+                    },
+                    {
+                      id: 'q3',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'brief-legacy.md',
+                      chunkIndex: 2,
+                      score: 0.42
+                    },
+                    {
+                      id: 'q4',
+                      q: '现行数组正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      updateTime: '2026-01-01T00:00:00.000Z',
+                      sourceName: 'modern.md',
+                      chunkIndex: 3,
+                      score: [{ type: 'embedding', value: 0.91, index: 0 }]
+                    }
+                  ],
+                  retrievalResults: [
+                    {
+                      id: 'r1',
+                      q: '检索候选正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'ret.md',
+                      chunkIndex: 0,
+                      score: 0.63
+                    }
+                  ]
+                }
+              ]
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              list: [
+                {
+                  dataId: 'ai-1',
+                  obj: 'AI',
+                  value: [],
+                  totalQuoteList: [
+                    {
+                      id: 'q5',
+                      q: '锚点历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'anchor.md',
+                      chunkIndex: 1,
+                      score: 0.75
+                    },
+                    {
+                      id: 'q6',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'anchor-modern.md',
+                      chunkIndex: 2,
+                      score: [{ type: 'reRank', value: 0.95, index: 0 }]
+                    }
+                  ],
+                  responseData: [
+                    {
+                      id: 'node-2',
+                      nodeId: 'node-2',
+                      moduleType: 'datasetSearchNode',
+                      moduleName: '检索',
+                      quoteList: [
+                        {
+                          id: 'q7',
+                          q: '锚点详情历史正文',
+                          datasetId: 'ds-1',
+                          collectionId: 'col-1',
+                          sourceName: 'anchor-node.md',
+                          chunkIndex: 0,
+                          score: 0
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              total: 1,
+              hasMorePrev: false,
+              hasMoreNext: false,
+              prevCursor: null,
+              nextCursor: null
+            }
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    });
+
+    const resData = await client.chat.records.getResponseData({ chatId: 'c1', dataId: 'ai-1' });
+    const quotes = resData[0]?.quoteList ?? [];
+    expect(quotes).toHaveLength(4);
+
+    // v0.1.0 消费者兼容回归：按 'q' in quote 收窄后可直接调用 quote.score.map(...) 与 quote.updateTime.slice(0, 10)
+    const v010MappedScores = quotes.map((quote) => {
+      if ('q' in quote) {
+        return {
+          date: quote.updateTime.slice(0, 10),
+          values: quote.score.map((item) => item.value)
+        };
+      }
+      return {
+        date: null,
+        values: quote.score.map((item) => item.value)
+      };
+    });
+    expect(v010MappedScores).toEqual([
+      { date: '', values: [] },
+      { date: '', values: [] },
+      { date: null, values: [] },
+      { date: '2026-01-01', values: [0.91] }
+    ]);
+    expect('updateTime' in quotes[2]!).toBe(false);
+
+    expect(quotes[0]?.legacyScore).toBe(0.75);
+    expect(quotes[1]?.legacyScore).toBe(0);
+    expect(quotes[2]?.legacyScore).toBe(0.42);
+    expect(quotes[3]?.legacyScore).toBeUndefined();
+    expect(resData[0]?.retrievalResults?.[0]?.score).toEqual([]);
+    expect(resData[0]?.retrievalResults?.[0]?.legacyScore).toBe(0.63);
+    expect(
+      resData[0]?.retrievalResults?.[0] && 'q' in resData[0].retrievalResults[0]
+        ? resData[0].retrievalResults[0].updateTime
+        : undefined
+    ).toBe('');
+
+    const anchorRes = await client.chat.records.listByAnchor({ chatId: 'c1' });
+    const aiItem = anchorRes.list[0];
+    const anchorQuotes = aiItem?.obj === 'AI' ? (aiItem.totalQuoteList ?? []) : [];
+    const anchorV010 = anchorQuotes.map((quote) =>
+      'q' in quote
+        ? { date: quote.updateTime.slice(0, 10), values: quote.score.map((item) => item.value) }
+        : { date: null, values: quote.score.map((item) => item.value) }
+    );
+    expect(anchorV010).toEqual([
+      { date: '', values: [] },
+      { date: null, values: [0.95] }
+    ]);
+    const anchorQuote0 = anchorQuotes[0];
+    expect(anchorQuote0 && 'q' in anchorQuote0 ? anchorQuote0.q : undefined).toBe('锚点历史正文');
+    expect(anchorQuote0?.legacyScore).toBe(0.75);
+    expect(anchorQuotes[1]?.legacyScore).toBeUndefined();
+
+    const anchorNodeQuotes =
+      aiItem?.obj === 'AI' ? (aiItem.responseData?.[0]?.quoteList ?? []) : [];
+    const anchorNodeQuote = anchorNodeQuotes[0];
+    expect(anchorNodeQuote?.score).toEqual([]);
+    expect(anchorNodeQuote?.legacyScore).toBe(0);
+    expect(
+      anchorNodeQuote && 'q' in anchorNodeQuote ? anchorNodeQuote.updateTime.slice(0, 10) : null
+    ).toBe('');
+
+    const _searchScoreTypeCheck = (item: DatasetsSearchRes['list'][number]) => {
+      const values: number[] = item.score.map((entry) => entry.value);
+      // @ts-expect-error DatasetsSearchRes score remains strict score object array
+      const invalidScalar: number = item.score;
+      // @ts-expect-error DatasetsSearchRes does not expose legacyScore
+      const invalidLegacy = item.legacyScore;
+      return { values, invalidScalar, invalidLegacy };
+    };
+    expect(typeof _searchScoreTypeCheck).toBe('function');
   });
 });

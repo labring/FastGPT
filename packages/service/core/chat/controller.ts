@@ -11,6 +11,7 @@ import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   AdminFbkSchema,
+  type AIChatItemValueItemType,
   type ChatHistoryItemResType,
   type HistoricalChatItemType,
   type HistoricalChatItemWithResponsesType
@@ -95,6 +96,45 @@ export type GetChatItemsResult<THistory> = {
 type CompleteChatItemFieldPattern =
   | `${string}obj${string}value${string}`
   | `${string}value${string}obj${string}`;
+
+/**
+ * 裁剪对外可见的 AI 响应值数组：剥离仅用于服务端恢复的 `inputContext`、`contextCheckpointTail`、
+ * `contextPrunedToolCalls`、`tool.content` 图片载荷与 `internalOnly` 工具敏感参数/响应，
+ * 供普通历史读取与子 Agent 懒加载 API 共用。
+ */
+export function sanitizeVisibleAIResponseValues(
+  values: readonly AIChatItemValueItemType[]
+): AIChatItemValueItemType[];
+export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unknown[];
+export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unknown[] {
+  return values.map((value) => {
+    if (!isPlainRecord(value)) return value;
+    const {
+      inputContext: _inputContext,
+      contextCheckpointTail: _contextCheckpointTail,
+      contextPrunedToolCalls: _contextPrunedToolCalls,
+      ...rest
+    } = value;
+    const next: Record<string, unknown> = { ...rest };
+    if (Array.isArray(next.tools)) {
+      next.tools = next.tools.map((tool) => {
+        if (!isPlainRecord(tool)) return tool;
+        const { content: _content, ...publicTool } = tool;
+        return tool.internalOnly
+          ? { ...publicTool, params: '', response: '', hideDetails: true }
+          : publicTool;
+      });
+    }
+    if (Array.isArray(next.toolResponses)) {
+      next.toolResponses = next.toolResponses.map((response) => {
+        if (!isPlainRecord(response)) return response;
+        const { content: _content, ...publicResponse } = response;
+        return publicResponse;
+      });
+    }
+    return next;
+  });
+}
 
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
@@ -192,27 +232,12 @@ export async function getChatItems({
 
       if (item.obj !== ChatRoleEnum.AI) return;
 
+      if (!includeInternalContext) {
+        item.value = sanitizeVisibleAIResponseValues(item.value);
+      }
+
       item.value.forEach((value) => {
         if (!isPlainRecord(value)) return;
-        if (!includeInternalContext) {
-          delete value.inputContext;
-          delete value.contextCheckpointTail;
-          delete value.contextPrunedToolCalls;
-        }
-        if (!includeInternalContext && Array.isArray(value.tools)) {
-          value.tools = value.tools.map((tool) => {
-            if (!isPlainRecord(tool) || !tool.internalOnly) return tool;
-            const { content: _content, ...publicTool } = tool;
-            return { ...publicTool, params: '', response: '', hideDetails: true };
-          });
-        }
-        if (!includeInternalContext && Array.isArray(value.toolResponses)) {
-          value.toolResponses = value.toolResponses.map((response) => {
-            if (!isPlainRecord(response)) return response;
-            const { content: _content, ...publicResponse } = response;
-            return publicResponse;
-          });
-        }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
         if (!value.plan) return;
@@ -249,35 +274,30 @@ export async function getChatItems({
   const findAnchor = async ({
     dataId,
     role,
-    fields,
     allowUnpaired = false
   }: {
     dataId: string;
     role: ChatRoleEnum;
-    fields?: readonly ChatItemSelectableField[];
     allowUnpaired?: boolean;
   }): Promise<ChatItemProjectedDTO | null> => {
     if (!completeRound) {
       return chatItemRepo.findByDataId({
         ...chatScope,
         includeDeleted,
-        dataId,
-        fields
+        dataId
       });
     }
     const item = await chatItemRepo.findByDataId({
       ...chatScope,
       includeDeleted,
       dataId,
-      obj: role,
-      fields
+      obj: role
     });
     if (item || !allowUnpaired) return item;
     return chatItemRepo.findByDataId({
       ...chatScope,
       includeDeleted,
-      dataId,
-      fields
+      dataId
     });
   };
 
@@ -423,30 +443,41 @@ export async function getChatItems({
       const surroundingLimit = completeRound ? Math.max(0, limit - 1) : limit;
       const halfLimit = Math.floor(surroundingLimit / 2);
       const ceilLimit = Math.ceil(surroundingLimit / 2);
+      const prevFetchLimit = halfLimit + 1;
+      const nextFetchLimit = ceilLimit + 1;
 
-      const targetItem = await findAnchor({
+      // 仅按最小身份投影（_id）定位锚点，避免锚点自身 value/obj 损坏时阻断周边合法消息查询；
+      // 锚点载荷与前后页统一经 listByChat 读取，沿用逐条隔离策略。
+      const targetAnchor = await findAnchor({
         dataId: initialId,
-        role: ChatRoleEnum.AI,
-        fields: selectableFields
+        role: ChatRoleEnum.AI
       });
-      if (!targetItem) return Promise.reject(new UserError('Target item not found'));
+      if (!targetAnchor) return Promise.reject(new UserError('Target item not found'));
 
-      const [prevItems, nextItems, count] = await Promise.all([
+      const [prevItems, targetItems, nextItems, count] = await Promise.all([
         chatItemRepo.listByChat({
           ...chatScope,
           includeDeleted,
           fields: selectableFields,
           sortDirection: 'desc',
-          idRange: { lt: targetItem._id },
-          limit: halfLimit + 1
+          idRange: { lt: targetAnchor._id },
+          limit: prevFetchLimit
         }),
         chatItemRepo.listByChat({
           ...chatScope,
           includeDeleted,
           fields: selectableFields,
           sortDirection: 'asc',
-          idRange: { gt: targetItem._id },
-          limit: ceilLimit + 1
+          idRange: { gte: targetAnchor._id, lte: targetAnchor._id },
+          limit: 1
+        }),
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'asc',
+          idRange: { gt: targetAnchor._id },
+          limit: nextFetchLimit
         }),
         chatItemRepo.countByChat({
           ...chatScope,
@@ -454,15 +485,64 @@ export async function getChatItems({
         })
       ]);
 
+      if (targetItems.length > 0) {
+        return {
+          histories: [
+            ...prevItems.slice(0, halfLimit).reverse(),
+            ...targetItems,
+            ...nextItems.slice(0, ceilLimit)
+          ],
+          total: count,
+          hasMorePrev: prevItems.length > halfLimit,
+          hasMoreNext: nextItems.length > ceilLimit
+        };
+      }
+
+      // 锚点本身损坏被隔离时，不再扣减锚点名额，将整页额度按双侧可用消息均衡并向剩余有消息的一侧溢出，
+      // 确保 pageSize=1/2 且坏锚点位于首尾时仍返回合法消息与可用翻页游标。
+      const pageBudget = Math.max(0, limit);
+      const expandedFetchLimit = pageBudget + 1;
+      const [prevCandidates, nextCandidates] = await Promise.all([
+        prevItems.length === prevFetchLimit && prevFetchLimit < expandedFetchLimit
+          ? chatItemRepo.listByChat({
+              ...chatScope,
+              includeDeleted,
+              fields: selectableFields,
+              sortDirection: 'desc',
+              idRange: { lt: targetAnchor._id },
+              limit: expandedFetchLimit
+            })
+          : prevItems,
+        nextItems.length === nextFetchLimit && nextFetchLimit < expandedFetchLimit
+          ? chatItemRepo.listByChat({
+              ...chatScope,
+              includeDeleted,
+              fields: selectableFields,
+              sortDirection: 'asc',
+              idRange: { gt: targetAnchor._id },
+              limit: expandedFetchLimit
+            })
+          : nextItems
+      ]);
+
+      const basePrev = Math.floor(pageBudget / 2);
+      const baseNext = pageBudget - basePrev;
+      const takePrevBase = Math.min(prevCandidates.length, basePrev);
+      const takeNextBase = Math.min(nextCandidates.length, baseNext);
+      const spare = pageBudget - takePrevBase - takeNextBase;
+      const extraPrev = Math.min(prevCandidates.length - takePrevBase, spare);
+      const extraNext = Math.min(nextCandidates.length - takeNextBase, spare - extraPrev);
+      const takePrev = takePrevBase + extraPrev;
+      const takeNext = takeNextBase + extraNext;
+
       return {
         histories: [
-          ...prevItems.slice(0, halfLimit).reverse(),
-          targetItem,
-          ...nextItems.slice(0, ceilLimit)
-        ].filter(Boolean),
+          ...prevCandidates.slice(0, takePrev).reverse(),
+          ...nextCandidates.slice(0, takeNext)
+        ],
         total: count,
-        hasMorePrev: prevItems.length > halfLimit,
-        hasMoreNext: nextItems.length > ceilLimit
+        hasMorePrev: prevCandidates.length > takePrev,
+        hasMoreNext: nextCandidates.length > takeNext
       };
     }
   })();
@@ -539,7 +619,7 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
-  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，避免合成 preview responseData 误触发库 ID 格式约束。
+  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，将新旧格式 interactive 投影为扁平 PersistedInteractiveCard。
   const normalizedHistories = normalizeChatItemsInteractive({
     histories,
     hasMoreNext

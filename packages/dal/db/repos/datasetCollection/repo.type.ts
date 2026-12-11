@@ -314,16 +314,6 @@ export type DatasetCollectionPermissionSourceDTO = z.infer<
   typeof DatasetCollectionPermissionSourceReadSchema
 >;
 
-/** 历史 SYSTEM_ROOT 哨兵集合清理窄 Read Schema。 */
-export const DatasetCollectionLegacySentinelReadSchema = DatasetCollectionReadSchema.pick({
-  _id: true,
-  teamId: true,
-  inheritPermission: true
-});
-export type DatasetCollectionLegacySentinelDTO = z.infer<
-  typeof DatasetCollectionLegacySentinelReadSchema
->;
-
 /** 集合子树基础信息窄 Read Schema（对应 `findCollectionAndChild` 默认视图）。 */
 export const DatasetCollectionBasicMetaReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -741,7 +731,7 @@ export type LegacyApiFileFolderMigrationRepoItem = {
 
 /** 列表查询父级范围（数据库无关）。 */
 export type DatasetCollectionListParentScope =
-  | { kind: 'root'; legacySystemRootIds?: readonly string[] }
+  | { kind: 'root' }
   | { kind: 'parent'; parentId: string }
   | { kind: 'parents'; parentIds: readonly string[] };
 
@@ -752,7 +742,6 @@ export type DatasetCollectionListFilter = {
   selectFolder?: boolean;
   parentScope?: DatasetCollectionListParentScope;
   nameContains?: string;
-  excludeApiFileId?: string;
   tagFilters?: readonly CollectionTagFilterItem[];
   allowedCollectionIds?: readonly string[];
 };
@@ -854,7 +843,6 @@ export type DatasetCollectionRepository = {
       teamId: string;
       datasetId: string;
       id: string;
-      excludeApiFileId?: string;
       folderOnly?: boolean;
     } & DbReadOptions
   ) => Promise<DatasetCollectionPathNodeDTO | null>;
@@ -1042,28 +1030,11 @@ export type DatasetCollectionRepository = {
       migrations: readonly LegacyApiFileFolderMigrationRepoItem[];
     } & DbWriteOptions
   ) => Promise<{ matchedCount: number }>;
-  listIdsByApiFileId: (
-    params: { teamId: string; datasetId: string; apiFileId: string } & DbReadOptions
-  ) => Promise<string[]>;
   reEnableSyncFolders: (
     params: { teamId: string; datasetId: string; folderIds: readonly string[] } & DbWriteOptions
   ) => Promise<void>;
   reEnableAllPausedApiFolders: (
     params: { teamId: string; datasetId: string } & DbWriteOptions
-  ) => Promise<void>;
-  findLegacySystemRootSentinels: (
-    params: { datasetId: string; apiFileId: string } & DbReadOptions
-  ) => Promise<DatasetCollectionLegacySentinelDTO[]>;
-  reparentLegacySystemRootChildren: (
-    params: {
-      datasetId: string;
-      sentinelIds: readonly string[];
-      independentSentinelIds: readonly string[];
-      preserveIndependentSnapshot: boolean;
-    } & DbWriteOptions
-  ) => Promise<number>;
-  unsetLegacySystemRootParentRef: (
-    params: { datasetId: string; apiFileParentId: string } & DbWriteOptions
   ) => Promise<void>;
 
   /* ---- 检索、列表、归档、审计与标签 ---- */

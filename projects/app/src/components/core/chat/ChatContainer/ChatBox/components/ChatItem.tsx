@@ -84,6 +84,7 @@ const ChatItem = (props: Props) => {
   const boxBodyProps = useContextSelector(ChatBoxContext, (v) => v.boxBodyProps);
   const chatType = useContextSelector(ChatBoxContext, (v) => v.chatType);
   const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
+  const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
   const isHumanMessage = chat.obj === ChatRoleEnum.Human;
   const { isPc } = useSystem();
 
@@ -137,7 +138,9 @@ const ChatItem = (props: Props) => {
       const groups = getAIChatDisplayGroups({
         chatValue: chat.value,
         isLastChild,
-        isChatting
+        isChatting,
+        showRunningStatus,
+        showSkillReferences
       });
       // 仅有提问交互时，也要保留 AI 的错误和反馈位置。
       if (hasFooterContent && groups.length === 0) {
@@ -147,13 +150,22 @@ const ChatItem = (props: Props) => {
     }
 
     return [];
-  }, [chat.obj, chat.value, hasFooterContent, isChatting, isLastChild]);
+  }, [
+    chat.obj,
+    chat.value,
+    hasFooterContent,
+    isChatting,
+    isLastChild,
+    showRunningStatus,
+    showSkillReferences
+  ]);
   const lastAiGroupIndex = displayGroups.findLastIndex((group) => group.type === 'ai');
   const hasValidAiContent = useMemo(() => {
     if (chat.obj !== ChatRoleEnum.AI) return false;
 
-    return chat.value.some((item) => !shouldFilterAiValue(item));
-  }, [chat.obj, chat.value]);
+    const visibility = { showRunningStatus, showSkillReferences };
+    return chat.value.some((item) => !shouldFilterAiValue(item, visibility));
+  }, [chat.obj, chat.value, showRunningStatus, showSkillReferences]);
 
   const setCiteModalData = useContextSelector(ChatItemContext, (v) => v.setCiteModalData);
   const onOpenCiteModal = useMemoizedFn((item?: OnOpenCiteModalProps) => {

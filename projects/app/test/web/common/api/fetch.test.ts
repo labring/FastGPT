@@ -424,3 +424,142 @@ describe('buildStreamFetchBody', () => {
     });
   });
 });
+
+describe('handleEventSourceData subAgentEvent', () => {
+  it('routes whitelisted sub-agent inner events through onmessage without enqueueing or char-splitting, and drops forbidden events', () => {
+    const onmessage = vi.fn();
+    const enqueue = vi.fn();
+    const onerror = vi.fn();
+
+    // Answer with reasoning + text must emit both chunks via onmessage without char-splitting
+    handleEventSourceData({
+      event: SseResponseEventEnum.subAgentEvent,
+      data: JSON.stringify({
+        toolCallPath: ['call_B', 'call_C'],
+        event: SseResponseEventEnum.answer,
+        responseValueId: 'ans_sub_1',
+        data: { choices: [{ delta: { reasoning_content: 'think', content: 'hello world' } }] }
+      }),
+      onmessage,
+      enqueue,
+      onerror,
+      splitAnswerTextByCharacter: true
+    });
+
+    // Reasoning-only delta must emit only reasoningText (no empty text)
+    handleEventSourceData({
+      event: SseResponseEventEnum.subAgentEvent,
+      data: JSON.stringify({
+        toolCallPath: ['call_B'],
+        event: SseResponseEventEnum.answer,
+        data: { choices: [{ delta: { reasoning_content: 'only reason' } }] }
+      }),
+      onmessage,
+      enqueue,
+      onerror
+    });
+
+    // Whitelisted toolCall inside subAgentEvent
+    handleEventSourceData({
+      event: SseResponseEventEnum.subAgentEvent,
+      data: JSON.stringify({
+        toolCallPath: ['call_B'],
+        event: SseResponseEventEnum.toolCall,
+        data: {
+          tool: {
+            id: 'inner_t1',
+            toolName: 'Search',
+            toolAvatar: '',
+            functionName: 'search',
+            params: '{}'
+          }
+        }
+      }),
+      onmessage,
+      enqueue,
+      onerror
+    });
+
+    // Forbidden inner events and empty paths must be dropped silently
+    for (const ignored of [
+      {
+        toolCallPath: ['call_B'],
+        event: SseResponseEventEnum.error,
+        data: { message: 'must not leak' }
+      },
+      {
+        toolCallPath: ['call_B'],
+        event: SseResponseEventEnum.flowNodeStatus,
+        data: { status: 'running', name: 'Node' }
+      },
+      {
+        toolCallPath: [],
+        event: SseResponseEventEnum.answer,
+        data: { choices: [{ delta: { content: 'orphan' } }] }
+      }
+    ]) {
+      handleEventSourceData({
+        event: SseResponseEventEnum.subAgentEvent,
+        data: JSON.stringify(ignored),
+        onmessage,
+        enqueue,
+        onerror
+      });
+    }
+
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(onerror).not.toHaveBeenCalled();
+    expect(onmessage.mock.calls.map(([arg]) => arg)).toEqual([
+      {
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_B', 'call_C'],
+          message: {
+            responseValueId: 'ans_sub_1',
+            event: SseResponseEventEnum.answer,
+            reasoningText: 'think'
+          }
+        }
+      },
+      {
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_B', 'call_C'],
+          message: {
+            responseValueId: 'ans_sub_1',
+            event: SseResponseEventEnum.answer,
+            text: 'hello world'
+          }
+        }
+      },
+      {
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_B'],
+          message: {
+            responseValueId: undefined,
+            event: SseResponseEventEnum.answer,
+            reasoningText: 'only reason'
+          }
+        }
+      },
+      {
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_B'],
+          message: {
+            responseValueId: undefined,
+            event: SseResponseEventEnum.toolCall,
+            tool: {
+              id: 'inner_t1',
+              toolName: 'Search',
+              toolAvatar: '',
+              functionName: 'search',
+              params: '{}'
+            }
+          }
+        }
+      }
+    ]);
+  });
+});

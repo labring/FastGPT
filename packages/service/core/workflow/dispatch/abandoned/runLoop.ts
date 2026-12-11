@@ -18,7 +18,7 @@ import {
   removeUnfinishedInteractiveHistories
 } from '../utils';
 import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
-import { getWorkflowContext, runWithContext } from '../context';
+import { getWorkflowContext, pushWorkflowCallFrame, runWithContext } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.nestedInputArray]: Array<any>;
@@ -96,9 +96,12 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     const bodyCheckpointContext = checkpointContext?.forkScope('body', {
       bypass: !isResumeIteration
     });
-    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计与断点作用域。
+    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计、容器栈帧与断点作用域。
     const iterationContext = parentContext.getChildContext({
       checkpointContext: bodyCheckpointContext,
+      runtimeControl: {
+        callStack: pushWorkflowCallFrame(parentContext.runtimeControl, { kind: 'container' })
+      },
       nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         ...(props.nodeResponseParentId !== undefined

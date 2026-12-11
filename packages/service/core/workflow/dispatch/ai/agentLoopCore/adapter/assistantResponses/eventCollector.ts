@@ -1,6 +1,7 @@
-import type {
-  AIChatItemValueItemType,
-  ToolModuleResponseItemType
+import {
+  SubAgentToolRefSchema,
+  type AIChatItemValueItemType,
+  type ToolModuleResponseItemType
 } from '@fastgpt/global/core/chat/type';
 import type { AgentLoopEvent } from '../../../../../../ai/llm/agentLoop/domain/event';
 import type { AgentLoopCoreToolDisplayInfo } from '../../domain/toolInfo';
@@ -15,7 +16,6 @@ import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isInlineImageDataUri } from '@fastgpt/global/common/file/image/utils';
 import { ChatCompletionToolMessageContentPartSchema } from '@fastgpt/global/core/ai/llm/type';
 import { WorkflowBuilderPreviewInteractiveSchema } from '@fastgpt/global/core/workflow/builder/type';
-import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 
 // 记录用于恢复的工具图片时保留小型内联图片；超过上限的 base64 仍参与当前请求，
 // 但不写入 ChatItem，避免单条 MongoDB 文档超过 16MB。
@@ -220,13 +220,19 @@ export const createAgentLoopCoreAssistantEventCollector = ({
       }
       case 'tool_run_end': {
         const content = getPersistedToolContent(event.content);
+        const parsedSubAgentRef =
+          event.subAgentRef !== undefined
+            ? SubAgentToolRefSchema.safeParse(event.subAgentRef)
+            : undefined;
+        const subAgentRef = parsedSubAgentRef?.success ? parsedSubAgentRef.data : undefined;
         if (event.resumed) {
           assistantResponses.push({
             toolResponses: [
               {
                 id: event.call.id,
                 response: event.response,
-                ...(content?.length ? { content } : {})
+                ...(content?.length ? { content } : {}),
+                ...(subAgentRef ? { subAgentRef } : {})
               }
             ],
             hideInUI: true
@@ -253,6 +259,7 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         tool.params = event.call.function.arguments;
         tool.response = event.response;
         if (content?.length) tool.content = content;
+        if (subAgentRef) tool.subAgentRef = subAgentRef;
         if (event.hideInUI) tool.hideInUI = true;
         if (event.internalOnly) tool.internalOnly = true;
         refreshVisibility(group);
@@ -292,7 +299,6 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         group.interactive = {
           ...interactive,
           interruptId: interactive.params.toolCallId,
-          continuationMode: getInteractiveContinuationMode(interactive.type),
           status: 'pending'
         };
         group.toolCallIds ??= [event.call.id];

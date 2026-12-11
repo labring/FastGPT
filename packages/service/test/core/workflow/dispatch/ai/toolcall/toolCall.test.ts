@@ -5,7 +5,10 @@ import {
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  getWorkflowContext,
+  isInsideToolCall
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
@@ -499,7 +502,9 @@ describe('runToolCall compression node responses', () => {
       })
     );
     expect(
-      getCapturedTestWorkflowContext(runWorkflowMock.mock.calls[0][0]).runtimeControl.isToolCall
+      isInsideToolCall(
+        getCapturedTestWorkflowContext(runWorkflowMock.mock.calls[0][0]).runtimeControl
+      )
     ).toBe(true);
     expect(workflowStreamResponse).toHaveBeenCalledWith({
       event: 'answer',
@@ -529,7 +534,6 @@ describe('runToolCall compression node responses', () => {
         rootEntryNodeId: 'toolcall_node',
         sourceNodeId: 'search',
         priority: 1 as const,
-        continuationMode: 'submit' as const,
         prompt: {
           type: 'userSelect' as const,
           params: { description: 'Choose', userSelectOptions: [] }
@@ -1166,7 +1170,9 @@ describe('runToolCall compression node responses', () => {
       status: 'active'
     });
     expect(workflowCall).not.toHaveProperty('isToolCall');
-    expect(getCapturedTestWorkflowContext(workflowCall).runtimeControl.isToolCall).toBe(true);
+    expect(isInsideToolCall(getCapturedTestWorkflowContext(workflowCall).runtimeControl)).toBe(
+      true
+    );
     expect(workflowCall.runtimeNodes).not.toBe(runtimeNodes);
     expect(workflowCall.runtimeEdges).not.toBe(runtimeEdges);
     expect(runtimeNodes[0]).not.toHaveProperty('isEntry');

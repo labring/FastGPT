@@ -57,7 +57,6 @@ const answeredAsk: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }> = {
       interactive: {
         type: 'agentAsk',
         interruptId: 'int-ask-1',
-        continuationMode: 'query',
         status: 'submitted',
         params: {
           toolCallId: 'ask-1',
@@ -236,7 +235,6 @@ describe('ChatItem interactive replies', () => {
               interactive: {
                 ...preview,
                 interruptId: 'int-preview-1',
-                continuationMode: 'query',
                 status: 'submitted'
               }
             }

@@ -1826,6 +1826,45 @@ describe('ChatItemResponseRepository contract suite', () => {
           }
         }
       });
+
+      it('rebinds chatId atomically inside and outside transactions', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const [teamId, appId] = [createEntityId(), createEntityId()];
+        const base = { sourceType: ChatSourceTypeEnum.app, sourceId: appId };
+
+        await repo.createMany({
+          items: [
+            {
+              ...base,
+              teamId,
+              chatId: 'rebind-old',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n1', totalPoints: 2 })
+            },
+            {
+              ...base,
+              teamId,
+              chatId: 'rebind-other',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n2', totalPoints: 4 })
+            }
+          ]
+        });
+
+        expect(
+          await runInTransaction(
+            (tx) =>
+              repo.rebindChatId({ ...base, oldChatId: 'rebind-old', newChatId: 'rebind-new', tx }),
+            { repos: [ChatItemResponseRepoToken] }
+          )
+        ).toBe(1);
+
+        const list = (chatId: string) =>
+          repo.listByChatItemDataIds({ ...base, chatId, chatItemDataIds: ['ai-1'] });
+        expect(await list('rebind-old')).toEqual([]);
+        expect(await list('rebind-new')).toHaveLength(1);
+        expect(await list('rebind-other')).toHaveLength(1);
+      });
     });
   }
 });

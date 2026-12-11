@@ -1,19 +1,14 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
-import { GroupMemberRoleReadSchema } from '@fastgpt/global/support/permission/memberGroup/type';
+import {
+  GroupMemberRoleReadSchema,
+  GroupMemberRoleWriteSchema
+} from '@fastgpt/global/support/permission/memberGroup/type';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
-export const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
-  `${GroupMemberRole}`,
-  ...`${GroupMemberRole}`[]
-];
-export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
-  reason: '群组成员角色直接控制鉴权与写库，不可静默降级'
-});
-export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
+export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleWriteSchema>;
 
 /**
  * 群组成员关系领域读模型契约：
@@ -24,7 +19,7 @@ export const GroupMemberReadSchema = z.object({
   _id: EntityIdSchema,
   groupId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  role: nullishToDefault(GroupMemberRoleSchema, GroupMemberRole.member)
+  role: nullishToDefault(GroupMemberRoleWriteSchema, GroupMemberRole.member)
 });
 export type GroupMemberDTO = z.infer<typeof GroupMemberReadSchema>;
 
@@ -41,14 +36,14 @@ export type GroupMemberDisplayDTO = z.infer<typeof GroupMemberDisplayReadSchema>
 export const CreateGroupMemberWriteSchema = z.object({
   groupId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
-  role: GroupMemberRoleSchema.default(GroupMemberRole.member)
+  role: GroupMemberRoleWriteSchema.default(GroupMemberRole.member)
 });
 export type CreateGroupMemberWriteInput = z.input<typeof CreateGroupMemberWriteSchema>;
 
 /** 替换群组全量成员时的单条成员严进写模型。 */
 export const ReplaceGroupMemberItemWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
-  role: GroupMemberRoleSchema
+  role: GroupMemberRoleWriteSchema
 });
 export type ReplaceGroupMemberItemWriteInput = z.input<typeof ReplaceGroupMemberItemWriteSchema>;
 
@@ -74,6 +69,21 @@ export type GroupMemberRepository = {
       tmbIds?: readonly string[];
     } & DbReadOptions
   ) => Promise<GroupMemberDTO[]>;
+
+  /**
+   * 查询指定成员在指定群组中的展示/容错关系（跨版本未知角色归一为 `'unknown'` 而非抛 `DbRecordCorruptedError`）。
+   * 调用方必须显式拒绝 `'unknown'` 角色，不可放行权限。
+   */
+  findDisplayByGroupAndTmb: (
+    params: { groupId: string; tmbId: string } & DbReadOptions
+  ) => Promise<GroupMemberDisplayDTO | null>;
+
+  /** 按群组 ID 列表分片查询展示/编辑视图的成员关系（保留跨版本未知角色为 `'unknown'`）。 */
+  listDisplayByGroupIds: (
+    params: {
+      groupIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<GroupMemberDisplayDTO[]>;
 
   /**
    * 按群组查询展示/编辑视图的成员关系（保留跨版本未知角色为 `'unknown'`，不因严格校验静默丢行）。

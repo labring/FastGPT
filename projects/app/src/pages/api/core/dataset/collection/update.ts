@@ -281,7 +281,7 @@ async function handler(req: ApiRequestProps) {
       );
     }
 
-    // 单独暂停任意目录同步新增时，统一关闭知识库全量同步总开关并拆除存量 SYSTEM_ROOT 哨兵，
+    // 单独暂停任意目录同步新增时，统一关闭知识库全量同步总开关，
     // 避免哨兵残留导致 syncState/detail/Pro 继续将其视作整库全量同步；
     // 恢复目录同步时同样递增 syncScopeVersion，使所有范围变更与在途建档在同一 Dataset 文档上串行化。
     if (syncChildren === false) {

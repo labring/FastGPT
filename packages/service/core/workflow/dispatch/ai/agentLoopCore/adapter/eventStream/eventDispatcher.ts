@@ -1,3 +1,4 @@
+import { SubAgentToolRefSchema } from '@fastgpt/global/core/chat/type';
 import type { AgentLoopEvent } from '../../../../../../ai/llm/agentLoop/interface';
 import type { AgentLoopCoreEventStream } from './type';
 
@@ -87,9 +88,15 @@ export const createAgentLoopCoreEventDispatcher = ({
           if (!pendingToolCallMap.has(event.call.id) && !announcedActivityIds.has(event.call.id)) {
             eventStream.streamToolCall(event.call);
           }
+          const parsedSubAgentRef =
+            event.subAgentRef !== undefined
+              ? SubAgentToolRefSchema.safeParse(event.subAgentRef)
+              : undefined;
+          const subAgentRef = parsedSubAgentRef?.success ? parsedSubAgentRef.data : undefined;
           eventStream.streamToolResponse({
             toolCallId: event.call.id,
-            response: event.response
+            response: event.response,
+            ...(subAgentRef ? { subAgentRef } : {})
           });
         }
         return;

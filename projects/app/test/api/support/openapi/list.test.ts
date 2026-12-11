@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import type { GetApiKeyListResponseType } from '@fastgpt/global/openapi/support/openapi/api';
 import {
   TeamMemberCollectionName,
   TeamMemberStatusEnum
@@ -18,10 +19,13 @@ import {
   insertRawOpenApiDoc,
   insertRawOpenApiDocs
 } from '@test/utils/openApiFixture';
+import type { MockReqType } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 
 const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 const openApiRepo = injectRepo(OpenApiRepoToken);
+const callList = (props?: MockReqType<Record<string, never>, Record<string, unknown>>) =>
+  Call<Record<string, never>, Record<string, unknown>, GetApiKeyListResponseType>(handler, props);
 
 describe('support/openapi/list', () => {
   it('团队级 APIKey 列表对有复制权限的记录返回脱敏值和复制权限', async () => {
@@ -40,7 +44,7 @@ describe('support/openapi/list', () => {
       name: 'team key'
     });
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user
     });
 
@@ -78,7 +82,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: manager
     });
 
@@ -92,14 +96,12 @@ describe('support/openapi/list', () => {
   it('应用列表包括其他成员的绑定 Key，个人列表不包括应用 Key', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [member] = members;
-    await connectionMongo.connection
-      .collection(TeamMemberCollectionName)
-      .updateOne(
-        { _id: new Types.ObjectId(member.tmbId) },
-        {
-          $set: { name: '归属成员', avatar: '/imgs/owner.png', status: TeamMemberStatusEnum.leave }
-        }
-      );
+    await connectionMongo.connection.collection(TeamMemberCollectionName).updateOne(
+      { _id: new Types.ObjectId(member.tmbId) },
+      {
+        $set: { name: '归属成员', avatar: '/imgs/owner.png', status: TeamMemberStatusEnum.leave }
+      }
+    );
     const app = await MongoApp.create({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -135,7 +137,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: owner,
       query: {
         type: 'app',
@@ -157,7 +159,7 @@ describe('support/openapi/list', () => {
       avatar: '/imgs/owner.png',
       status: 'leave'
     });
-    const personal = await Call(handler, { auth: owner, query: { appId: String(app._id) } });
+    const personal = await callList({ auth: owner, query: { appId: String(app._id) } });
     expect(personal.data.map((item) => item.name)).toEqual(['new global key']);
   });
 
@@ -172,7 +174,7 @@ describe('support/openapi/list', () => {
       name: 'team auth proxy key'
     });
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user
     });
 
@@ -202,7 +204,7 @@ describe('support/openapi/list', () => {
     await connectionMongo.connection
       .collection(TeamMemberCollectionName)
       .deleteOne({ _id: new Types.ObjectId(member.tmbId) });
-    const result = await Call(handler, {
+    const result = await callList({
       auth: owner,
       query: { type: 'app', appId: String(app._id) }
     });
@@ -210,6 +212,45 @@ describe('support/openapi/list', () => {
     expect(result.data).toHaveLength(1);
     expect(result.data[0].sourceMember).toBeUndefined();
     expect(result.data[0]).not.toHaveProperty('tmbName');
+  });
+
+  it('归属成员存在但缺失 name 字段时仍返回 200 并回落格式化 sourceMember', async () => {
+    const {
+      owner,
+      members: [member]
+    } = await getFakeUsers(1);
+    const app = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'legacy-member-name-app',
+      type: AppTypeEnum.simple
+    });
+    await createOpenApiKey({
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId: String(app._id),
+      apiKey: 'legacy-member-name-key'
+    });
+    await connectionMongo.connection.collection(TeamMemberCollectionName).updateOne(
+      { _id: new Types.ObjectId(member.tmbId) },
+      {
+        $unset: { name: '' },
+        $set: { avatar: '/imgs/legacy-member.png', status: 'future_status' }
+      }
+    );
+
+    const result = await callList({
+      auth: owner,
+      query: { type: 'app', appId: String(app._id) }
+    });
+    expect(result.code).toBe(200);
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0].sourceMember).toEqual({
+      name: 'unknown',
+      avatar: '/imgs/legacy-member.png',
+      status: 'unknown'
+    });
   });
 
   it('returns tags and filters APIKeys by keyword and tags', async () => {
@@ -255,7 +296,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: {
         keyword: 'customer',
@@ -269,7 +310,7 @@ describe('support/openapi/list', () => {
     expect(result.data[0].tagIds).toEqual([String(prodTag._id), String(customerTag._id)]);
     expect(result.data[0].tags.map((tag) => tag.name)).toEqual(['生产环境', '客户 A']);
 
-    const commaQueryResult = await Call(handler, {
+    const commaQueryResult = await callList({
       auth: user,
       query: {
         tags: `${prodTag._id},${customerTag._id}`
@@ -298,7 +339,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: {
         keyword: 'search-value'
@@ -310,7 +351,7 @@ describe('support/openapi/list', () => {
     expect(result.data[0].name).toBe('normal name');
     expect(result.data[0].apiKey).toBe('******cret');
 
-    const discontinuousResult = await Call(handler, {
+    const discontinuousResult = await callList({
       auth: user,
       query: {
         keyword: 'searchsecret'
@@ -320,7 +361,7 @@ describe('support/openapi/list', () => {
     expect(discontinuousResult.code).toBe(200);
     expect(discontinuousResult.data).toHaveLength(0);
 
-    const shortKeyFragmentResult = await Call(handler, {
+    const shortKeyFragmentResult = await callList({
       auth: user,
       query: {
         keyword: 'val'
@@ -358,7 +399,7 @@ describe('support/openapi/list', () => {
       name: 'existing appName key'
     });
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: { type: 'app', appId: String(app._id) }
     });
@@ -410,7 +451,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: {
         appId: String(app._id),
@@ -491,7 +532,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: {
         appId: String(app._id),
@@ -527,7 +568,7 @@ describe('support/openapi/list', () => {
       }
     ]);
 
-    const result = await Call(handler, {
+    const result = await callList({
       auth: user,
       query: {}
     });

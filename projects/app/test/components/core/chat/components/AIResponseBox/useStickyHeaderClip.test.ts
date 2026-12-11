@@ -144,4 +144,23 @@ describe('useStickyHeaderClip', () => {
     window.dispatchEvent(new dom.window.Event('resize'));
     expect(measure).not.toHaveBeenCalled();
   });
+
+  it('skips DOM measurements, observers, and CSS variables inside [data-no-sticky-clip]', async () => {
+    measure.mockClear();
+    observe.mockClear();
+    await act(async () =>
+      root.render(
+        React.createElement(
+          'div',
+          { 'data-no-sticky-clip': '' },
+          React.createElement(Harness, { detailKey: 'nested' })
+        )
+      )
+    );
+    const nestedContent = document.getElementById('detail')!;
+    expect(measure).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    expect(nestedContent.style.getPropertyValue('--processing-clip-top')).toBe('');
+    expect(nestedContent.style.getPropertyValue('--processing-clip-height')).toBe('');
+  });
 });

@@ -1,37 +1,57 @@
-import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
-import type { DispatchSubAppResponse } from '../../type';
-import { createSystemToolResourceContext } from '../../../../context/resource';
-import { loadChildWorkflowWithResource } from '../../../../../resource/service';
-import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { RunWorkflowProps } from '../../../../type';
-import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool.repo';
-import type { AppToolRuntimeType } from '@fastgpt/global/core/app/tool/type';
-import { runChildAppWorkflow } from '../../../../child/runApp';
-import { runPluginWorkflow } from '../../../../plugin/run';
+import z from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { appData2FlowNodeIO } from '@fastgpt/global/common/app/workflow';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { filterWorkflowToolInputVariables } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import {
-  computedAppToolUsage,
-  getAppToolOwnUsage,
-  getAppToolOutputError
-} from '../../../../../../app/tool/runtime/utils';
+  chatValue2RuntimePrompt,
+  mergeResumedAssistantValues,
+  runtimePrompt2ChatsValue,
+  wrapSubAgentToolMessage
+} from '@fastgpt/global/core/chat/adapt';
+import { ChatSourceTypeEnum, type SubAgentRunStatus } from '@fastgpt/global/core/chat/constants';
+import {
+  AIChatItemValueSchema,
+  type AIChatItemValueItemType,
+  type SubAgentToolRefType
+} from '@fastgpt/global/core/chat/type';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  SUB_AGENT_INNER_SSE_EVENT_SET,
+  workflowSseEvent,
+  type SubAgentInnerSseEventEnum,
+  type SubAgentInnerSsePayloadMap,
+  type WorkflowResponseType
+} from '@fastgpt/global/core/workflow/runtime/sse';
+import { loadChildWorkflowWithResource } from '../../../../../resource/service';
+import { ChildWorkflowCheckpointStateSchema, executeChildWorkflow } from '../../../../child/runApp';
+import {
+  getWorkflowContext,
+  getWorkflowSandboxContext,
+  hasAppCycle,
+  pushWorkflowCallFrame,
+  type WorkflowExecutionBudget
+} from '../../../../context';
+import {
+  loadPluginWorkflowTool,
+  runPluginWorkflow,
+  settlePluginWorkflowResult
+} from '../../../../plugin/run';
+import type { RunWorkflowProps } from '../../../../type';
+import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
+import type { DispatchSubAppResponse, SubAppDispatchBaseProps } from '../../type';
+import {
+  extractSubAgentFinalAnswer,
+  loadSubAgentPriorHistories,
+  resolveSubAgentSessionForRun
+} from './session';
 
-type Props = Pick<
-  RunWorkflowProps,
-  | 'lang'
-  | 'requestOrigin'
-  | 'timezone'
-  | 'externalProvider'
-  | 'uid'
-  | 'chatId'
-  | 'responseChatItemId'
-  | 'usageId'
-  | 'runningAppInfo'
-  | 'runningUserInfo'
-  | 'retainDatasetCite'
-  | 'nodeResponseParentId'
-  | 'query'
-> & {
+type DispatchPluginProps = SubAppDispatchBaseProps & {
   app: {
     name: string;
     avatar?: string;
@@ -41,122 +61,23 @@ type Props = Pick<
     /** 系统 Workflow Tool 的 commercial id；存在时跳过用户态 App 鉴权。 */
     systemToolId?: string;
   };
-  userChatInput: string;
-  customAppVariables: Record<string, any>;
 };
 
-export const dispatchApp = async (props: Props): Promise<DispatchSubAppResponse> => {
-  const { app, customAppVariables, userChatInput, ...data } = props;
-  const { flowUsages, workflowSuspendResult, resolvedVariables, text, runtimeSummary } =
-    await runChildAppWorkflow({
-      ...data,
-      appId: app.id,
-      versionId: app.version,
-      resourceType: 'tool',
-      userChatInput,
-      rawVariables: customAppVariables
-    });
+/** Agent 工具分发插件工作流（个人插件与商业版系统工具），固定禁流并复用 `runPluginWorkflow` + `settlePluginWorkflowResult`。 */
+export const dispatchPlugin = async (
+  props: DispatchPluginProps
+): Promise<DispatchSubAppResponse> => {
+  const { runningAppInfo, runningUserInfo, app, customAppVariables, ...data } = props;
 
-  // AgentV2 子应用固定关闭 stream；子流程 transcript 不属于父 Agent 的上下文，
-  // 仅通过 response/nodeResponse/usage/interactive 返回，避免 child answer 被重复拼入最终回答。
-  const hasModerationBlock = !!runtimeSummary.hasModerationBlock;
-  const isSuspended = Boolean(workflowSuspendResult);
-  const finalText = hasModerationBlock ? MODERATION_BLOCKED_REPLACE_TEXT : text;
-  return {
-    response: finalText,
-    ...(!hasModerationBlock && !isSuspended && !!runtimeSummary.errorCount
-      ? { errorMessage: runtimeSummary.errorText || 'Run workflow failed' }
-      : {}),
-    usages: flowUsages,
-    nodeSummary: runtimeSummaryToNodeSummary(runtimeSummary),
-    interactive: workflowSuspendResult?.pendingInterrupts,
-    nodeResponse: {
-      moduleType: FlowNodeTypeEnum.appModule,
-      moduleName: app.name,
-      moduleLogo: app.avatar,
-      totalPoints: 0,
-      toolInput: {
-        userChatInput,
-        ...resolvedVariables
-      },
-      toolRes: finalText,
-      childResponseCount: runtimeSummary.childResponseCount
-    }
-  };
-};
-
-export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppResponse> => {
-  const { runningAppInfo, runningUserInfo, app, customAppVariables, userChatInput, ...data } =
-    props;
-  // plugin 子应用不接收普通 userChatInput；这里解构只为了避免透传给 runWorkflow。
-  void userChatInput;
-
-  const { workflowTool, externalProviderTmbId, billingTool, resourceContext } = await (async () => {
-    if (app.systemToolId) {
-      const systemToolRuntime = await SystemToolRepo.getInstance().getSystemToolWorkflowRuntime({
-        pluginId: app.systemToolId,
-        version: app.version
-      });
-
-      const resolvedTool: AppToolRuntimeType = {
-        id: systemToolRuntime.id,
-        teamId: systemToolRuntime.teamId,
-        tmbId: systemToolRuntime.tmbId,
-        name: systemToolRuntime.name,
-        avatar: systemToolRuntime.avatar || '',
-        showStatus: true,
-        currentCost: systemToolRuntime.currentCost ?? 0,
-        systemKeyCost: systemToolRuntime.systemKeyCost ?? 0,
-        nodes: systemToolRuntime.nodes,
-        edges: systemToolRuntime.edges,
-        chatConfig: systemToolRuntime.chatConfig ?? {},
-        hasTokenFee: !!systemToolRuntime.hasTokenFee,
-        associatedPluginId: systemToolRuntime.associatedPluginId
-      };
-
-      return {
-        workflowTool: resolvedTool,
-        // 系统 Workflow 没有调用者可访问的 App 记录，沿用当前工作流的用户上下文。
-        externalProviderTmbId: systemToolRuntime.tmbId ?? runningAppInfo.tmbId,
-        billingTool: systemToolRuntime,
-        // 系统工具由管理员发布：内部静态资源直接写入快照免鉴权，未命中快照的资源仍按运行人鉴权。
-        resourceContext: createSystemToolResourceContext({
-          nodes: systemToolRuntime.nodes,
-          chatConfig: systemToolRuntime.chatConfig
-        })
-      };
-    }
-
-    // 个人工具按资源快照或运行人校验 App 权限，并切换到工具自身的 Version 快照。
-    const { appData, childVersion, resourceContext } = await loadChildWorkflowWithResource({
-      appId: app.id,
-      versionId: app.version,
-      tmbId: runningUserInfo.tmbId,
-      type: 'tool'
-    });
-
-    const resolvedTool: AppToolRuntimeType = {
-      id: String(appData._id),
-      teamId: appData.teamId,
-      tmbId: appData.tmbId,
-      name: appData.name,
-      avatar: appData.avatar || '',
-      showStatus: true,
-      currentCost: 0,
-      systemKeyCost: 0,
-      nodes: childVersion.nodes,
-      edges: childVersion.edges,
-      chatConfig: childVersion.chatConfig,
-      hasTokenFee: false
-    };
-
-    return {
-      workflowTool: resolvedTool,
-      externalProviderTmbId: appData.tmbId,
-      billingTool: undefined,
-      resourceContext
-    };
-  })();
+  const isCommercial = Boolean(app.systemToolId);
+  const { workflowTool, resourceContext, externalProviderTmbId } = await loadPluginWorkflowTool({
+    source: isCommercial ? AppToolSourceEnum.commercial : AppToolSourceEnum.personal,
+    appId: app.id,
+    pluginId: app.systemToolId ?? app.id,
+    version: app.version,
+    tmbId: runningUserInfo.tmbId,
+    lang: data.lang
+  });
 
   const {
     assistantResponses = [],
@@ -174,7 +95,7 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
     workflowTool,
     workflowToolResourceContext: resourceContext,
     rawVariables: customAppVariables,
-    externalProviderTmbId,
+    externalProviderTmbId: externalProviderTmbId ?? runningAppInfo.tmbId,
     histories: [],
     stream: false,
     forbidStream: true,
@@ -184,21 +105,26 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
     mergeMemoryToParent: true
   });
 
-  const hasModerationBlock = !!runtimeSummary.hasModerationBlock;
-  const pluginOutput = isSuspended ? undefined : runtimeSummary.pluginOutput;
-  const pluginOutputError =
-    billingTool && !isSuspended
-      ? getAppToolOutputError({ plugin: billingTool, pluginOutput })
-      : undefined;
-  const { text: assistantText } = chatValue2RuntimePrompt(assistantResponses);
-  const filteredPluginOutput = pluginOutput
-    ? Object.keys(pluginOutput)
-        .filter((key) => outputFilterMap[key])
-        .reduce<Record<string, any>>((acc, key) => {
-          acc[key] = pluginOutput[key];
-          return acc;
-        }, {})
-    : undefined;
+  const hasModerationBlock = Boolean(runtimeSummary.hasModerationBlock);
+  const {
+    pluginOutput,
+    pluginOutputError,
+    filteredPluginOutput,
+    errorText: errorMessage,
+    usagePoints,
+    ownUsagePoints,
+    childUsagePoints
+  } = await settlePluginWorkflowResult({
+    workflowTool,
+    isCommercial,
+    runtimeSummary,
+    flowUsages,
+    childrenPoints,
+    outputFilterMap,
+    isSuspended,
+    isToolModerationBlocked: hasModerationBlock,
+    treatMissingOutputAsError: true
+  });
 
   const response = hasModerationBlock
     ? MODERATION_BLOCKED_REPLACE_TEXT
@@ -209,37 +135,11 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
             : filteredPluginOutput
         )
       : isSuspended
-        ? assistantText
+        ? chatValue2RuntimePrompt(assistantResponses).text
         : 'Run workflow tool failed';
 
-  // 先判挂起再判 !pluginOutput，根除子插件交互暂停时误报错误并清零计费的缺陷。
-  const errorMessage =
-    hasModerationBlock || isSuspended
-      ? undefined
-      : !!runtimeSummary.errorCount
-        ? runtimeSummary.errorText || 'Run workflow tool failed'
-        : !pluginOutput
-          ? 'Run workflow tool failed'
-          : pluginOutputError;
-
-  const usagePoints = billingTool
-    ? isSuspended
-      ? billingTool.hasTokenFee
-        ? childrenPoints
-        : 0
-      : await computedAppToolUsage({
-          plugin: billingTool,
-          childrenUsage: flowUsages,
-          error: !!errorMessage
-        })
-    : childrenPoints;
-  const ownUsagePoints =
-    billingTool && !isSuspended
-      ? getAppToolOwnUsage({ plugin: billingTool, error: !!errorMessage })
-      : 0;
-  const childUsagePoints = Math.max(0, usagePoints - ownUsagePoints);
   const runtimeNodeSummary = runtimeSummaryToNodeSummary(
-    app.systemToolId
+    isCommercial
       ? {
           ...runtimeSummary,
           // System workflow internals are invisible to the caller and must not affect its
@@ -255,20 +155,11 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
     if (childUsagePoints) summary.totalPoints = childUsagePoints;
     return Object.keys(summary).length > 0 ? summary : undefined;
   })();
-  const usages = billingTool
-    ? [
-        {
-          moduleName: app.name,
-          totalPoints: usagePoints
-        }
-      ]
-    : flowUsages;
 
-  // AgentV2 插件子流程同样固定关闭 stream，不把 child transcript 透传给父 Agent。
   return {
     response,
     ...(errorMessage ? { errorMessage } : {}),
-    usages,
+    usages: isCommercial ? [{ moduleName: app.name, totalPoints: usagePoints }] : flowUsages,
     nodeSummary,
     interactive: workflowSuspendResult?.pendingInterrupts,
     nodeResponse: {
@@ -282,4 +173,441 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
       ...(errorMessage ? { errorText: errorMessage } : {})
     }
   };
+};
+
+type SubAgentStreamScope = {
+  stream: WorkflowResponseType;
+  close: () => void;
+};
+
+/**
+ * 为嵌套子 Agent / 子工作流工具创建单点隔离流式包装器：
+ * - 严格 7 事件白名单，拦截 flowNodeStatus / error / updateVariables / interactive / flowNodeResponse / [DONE]；
+ * - 内层已包装的 `subAgentEvent` 直接扁平透传，绝不二次套壳；
+ * - 内置 `closed` 闸门，工具退出后立即封口拦截迟到帧。
+ */
+export const createSubAgentStreamScope = ({
+  parentStream,
+  toolCallPath
+}: {
+  parentStream: WorkflowResponseType;
+  toolCallPath: readonly string[];
+}): SubAgentStreamScope => {
+  let closed = false;
+  const pathCopy = [...toolCallPath];
+
+  const stream: WorkflowResponseType = (eventItem) => {
+    if (closed || typeof eventItem.data === 'string' || !eventItem.event) return;
+
+    // 多层嵌套子 Agent 已包装好的信封直接扁平透传，避免重复套壳。
+    if (eventItem.event === SseResponseEventEnum.subAgentEvent) {
+      parentStream(eventItem);
+      return;
+    }
+
+    if (!SUB_AGENT_INNER_SSE_EVENT_SET.has(eventItem.event)) return;
+
+    const innerEvent = eventItem.event as SubAgentInnerSseEventEnum;
+    // 子流程内部若包含旧 ToolCall 节点，剥离其 displayOnly 标记，保证子信封内层结构纯净。
+    const data =
+      innerEvent === SseResponseEventEnum.toolCall && 'displayOnly' in eventItem.data
+        ? ({ tool: eventItem.data.tool } as SubAgentInnerSsePayloadMap[typeof innerEvent])
+        : (eventItem.data as SubAgentInnerSsePayloadMap[typeof innerEvent]);
+
+    parentStream(
+      workflowSseEvent.subAgentEvent({
+        toolCallPath: pathCopy,
+        event: innerEvent,
+        ...(eventItem.id ? { responseValueId: eventItem.id } : {}),
+        data
+      })
+    );
+  };
+
+  return {
+    stream,
+    close: () => {
+      closed = true;
+    }
+  };
+};
+
+const SubAgentCheckpointStateSchema = ChildWorkflowCheckpointStateSchema.extend({
+  subSessionId: z.string().min(1).optional(),
+  runSeq: z.number().int().min(1).optional(),
+  parentRunSeq: z.number().int().min(1).optional(),
+  accumulatedSteps: z.array(AIChatItemValueSchema).optional()
+});
+
+/** 同请求内并发重复续跑同一 `resumeAgentId` 的轻量占用表（随请求 `budget` 自动回收）。 */
+const activeResumeSessionsByBudget = new WeakMap<WorkflowExecutionBudget, Set<string>>();
+
+type DispatchSubAgentToolProps = SubAppDispatchBaseProps & {
+  callId: string;
+  stream?: boolean;
+  app: {
+    name: string;
+    avatar?: string;
+    id: string;
+    version?: string;
+  };
+  userChatInput: string;
+  resumeAgentId?: string;
+};
+
+/**
+ * Tool 模式子应用 / 子 Agent 统一执行编排器：
+ * - 环路与同请求并发重复 `resumeAgentId` 前置校验（步数与全局深度统一由共享 `budget.remainingSteps` 与 `runWorkflow` 栈深兜底）；
+ * - 非商业 Tool 子 Agent 放开实时流，经 `createSubAgentStreamScope` 单信封推流并显式 `emit: false` 阻断 `flowNodeResponse` 泄露；
+ * - `chatAgent` 隔离 `WorkflowMemoryContext.fromRecord({})`，暂停中间态留驻 `chat_checkpoints`，仅在终态一次性写入 `chat_subagent_items` 单文档。
+ */
+export const dispatchSubAgentTool = async (
+  props: DispatchSubAgentToolProps
+): Promise<DispatchSubAppResponse> => {
+  const {
+    callId,
+    app,
+    customAppVariables,
+    userChatInput,
+    resumeAgentId,
+    stream: parentStreamEnabled,
+    ...data
+  } = props;
+  const parentContext = getWorkflowContext();
+  const parentCheckpointContext = parentContext.checkpointContext;
+  const isResumingChild = Boolean(parentCheckpointContext?.isOnResumePath());
+  const restoredState = isResumingChild
+    ? parentCheckpointContext?.readNodeState(SubAgentCheckpointStateSchema)
+    : undefined;
+  const isPaymentPauseResume =
+    parentCheckpointContext?.answeringInterrupt?.prompt.type === 'paymentPause';
+  const normalizedResumeId = resumeAgentId?.trim() || undefined;
+
+  const buildNodeResponse = (
+    toolRes: string,
+    toolInput: Record<string, any>,
+    childResponseCount?: number
+  ): NonNullable<DispatchSubAppResponse['nodeResponse']> => ({
+    moduleType: FlowNodeTypeEnum.appModule,
+    moduleName: app.name,
+    moduleLogo: app.avatar,
+    totalPoints: 0,
+    toolInput,
+    toolRes,
+    ...(childResponseCount !== undefined ? { childResponseCount } : {})
+  });
+  const reject = (
+    message: string,
+    variables: Record<string, any> = customAppVariables
+  ): DispatchSubAppResponse => ({
+    response: message,
+    errorMessage: message,
+    usages: [],
+    nodeResponse: buildNodeResponse(message, { userChatInput, ...variables })
+  });
+
+  // 1. 前置护栏校验（非断点恢复路径校验跨 App 环路与同请求并发重复续跑）
+  let acquiredResumeKey: string | undefined;
+  const budget = parentContext.runtimeControl.budget;
+  const releaseResumeLock = (key?: string) => {
+    if (key) activeResumeSessionsByBudget.get(budget)?.delete(key);
+  };
+  if (!isResumingChild) {
+    if (hasAppCycle(parentContext.runtimeControl, app.id)) {
+      return reject(
+        `Sub-agent invocation rejected: recursive call cycle detected for app "${app.name}" (${app.id}).`
+      );
+    }
+    if (normalizedResumeId && parentContext.runtimeControl.persistSubagent) {
+      const key = normalizedResumeId.toLowerCase();
+      const active = activeResumeSessionsByBudget.get(budget) ?? new Set<string>();
+      if (active.has(key)) {
+        return reject(
+          `[Sub-agent busy] Sub-agent "${normalizedResumeId}" is already executing in this request. Wait for the active call to finish or omit resumeAgentId to start a new sub-agent.`,
+          { ...customAppVariables, resumeAgentId: normalizedResumeId }
+        );
+      }
+      active.add(key);
+      activeResumeSessionsByBudget.set(budget, active);
+      acquiredResumeKey = key;
+    }
+  }
+
+  try {
+    // 2. 加载目标子应用并解析输入变量/文件
+    const { appData, childVersion, resourceContext } = await loadChildWorkflowWithResource({
+      appId: app.id,
+      versionId: app.version,
+      tmbId: data.runningUserInfo.tmbId,
+      type: 'tool'
+    });
+    const isChatAgent = appData.type === AppTypeEnum.chatAgent;
+    const targetAppId = String(appData._id);
+
+    const resolvedVariables = filterWorkflowToolInputVariables({
+      inputs: appData2FlowNodeIO({ chatConfig: childVersion.chatConfig, isChatAgent }).inputs,
+      variables: customAppVariables
+    });
+    const { fileUrlList, ...childrenAppVariables } = resolvedVariables;
+    const resolvedInputFiles = Array.isArray(fileUrlList)
+      ? await parentContext.fileContext.prepareFiles({
+          files: fileUrlList.map((url: string) => ({ url }))
+        })
+      : [];
+    const freshQuery = runtimePrompt2ChatsValue({ files: resolvedInputFiles, text: userChatInput });
+    const theQuery = isResumingChild && !isPaymentPauseResume ? data.query : freshQuery;
+    const toolInput = {
+      userChatInput,
+      ...resolvedVariables,
+      ...(normalizedResumeId ? { resumeAgentId: normalizedResumeId } : {})
+    };
+
+    const rootContext = getWorkflowSandboxContext({
+      sourceType: data.runningAppInfo.sourceType,
+      sourceId: data.runningAppInfo.sourceId,
+      teamId: data.runningAppInfo.teamId,
+      userId: data.uid,
+      chatId: data.chatId,
+      responseChatItemId: data.responseChatItemId
+    });
+    const subAgentScope =
+      isChatAgent &&
+      parentContext.runtimeControl.persistSubagent &&
+      rootContext.chatId &&
+      rootContext.responseChatItemId
+        ? { ...rootContext, responseChatItemId: rootContext.responseChatItemId }
+        : undefined;
+
+    let subSessionId = restoredState?.subSessionId;
+    let runSeq = restoredState?.runSeq;
+    let parentRunSeq = restoredState?.parentRunSeq;
+    let inputHistories: RunWorkflowProps['histories'] = [];
+
+    if (isChatAgent && !isResumingChild) {
+      if (subAgentScope) {
+        const sessionRes = await resolveSubAgentSessionForRun({
+          scope: subAgentScope,
+          targetAppId,
+          resumeAgentId: normalizedResumeId
+        });
+        if (!sessionRes.ok) {
+          return reject(sessionRes.errorMessage, toolInput);
+        }
+        subSessionId = sessionRes.subSessionId;
+        runSeq = sessionRes.runSeq;
+        parentRunSeq = sessionRes.parentRunSeq;
+        inputHistories = sessionRes.histories;
+      } else if (normalizedResumeId) {
+        return reject(
+          'Sub-agent resumeAgentId is unavailable in non-persistent mode (debug/evaluation/no-history). Omit resumeAgentId to run statelessly.',
+          toolInput
+        );
+      }
+    } else if (isPaymentPauseResume && subAgentScope && subSessionId && (runSeq ?? 0) > 1) {
+      // 续跑轮在子 AgentNode 写入断点前触发 paymentPause 时，充值恢复需重建 runSeq < N 的有效因果链历史。
+      inputHistories = await loadSubAgentPriorHistories({
+        scope: subAgentScope,
+        targetAppId,
+        subSessionId,
+        beforeRunSeq: runSeq!,
+        parentRunSeq
+      });
+    }
+
+    const mergeSteps = (incoming: AIChatItemValueItemType[]) =>
+      isResumingChild
+        ? mergeResumedAssistantValues({
+            existing: restoredState?.accumulatedSteps ?? [],
+            incoming
+          })
+        : incoming;
+
+    const toolCallPath = [...(parentContext.runtimeControl.toolCallPath ?? []), callId];
+    const subStreamScope =
+      parentStreamEnabled && parentContext.workflowStreamResponse
+        ? createSubAgentStreamScope({
+            parentStream: parentContext.workflowStreamResponse,
+            toolCallPath
+          })
+        : undefined;
+
+    let workflowResult: Awaited<ReturnType<typeof executeChildWorkflow>>;
+    try {
+      workflowResult = await executeChildWorkflow({
+        ...data,
+        childRunningAppInfo: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: targetAppId,
+          teamId: String(appData.teamId),
+          tmbId: String(appData.tmbId),
+          name: appData.name,
+          isChildApp: true
+        },
+        childVersion,
+        resourceContext,
+        query: theQuery,
+        histories: inputHistories,
+        inputVariables: childrenAppVariables,
+        // chatAgent 记忆完全归属 chat_subagent_items，彻底隔离父 chatitems.memories；普通 workflow 维持 app:${id} 记忆。
+        memoryScope: isChatAgent ? { isolated: true } : { segment: `app:${targetAppId}` },
+        restoredCheckpointState: restoredState,
+        stream: Boolean(parentStreamEnabled && subStreamScope),
+        workflowStreamResponse: subStreamScope?.stream,
+        runtimeControlOverrides: {
+          callStack: pushWorkflowCallFrame(parentContext.runtimeControl, {
+            kind: 'tool',
+            appId: targetAppId
+          }),
+          toolCallPath
+        },
+        // 显式关闭子流程的 flowNodeResponse SSE 发射（仍保持 record: true 写详情库），阻断脱敏漏网。
+        nodeResponseScopeOverrides: { emit: false },
+        getCheckpointExtraState: (result) => {
+          const accumulatedSteps = mergeSteps(result.assistantResponses);
+          return {
+            ...(subSessionId ? { subSessionId } : {}),
+            ...(runSeq !== undefined ? { runSeq } : {}),
+            ...(parentRunSeq !== undefined ? { parentRunSeq } : {}),
+            ...(isChatAgent && accumulatedSteps.length > 0 ? { accumulatedSteps } : {})
+          };
+        }
+      });
+    } finally {
+      subStreamScope?.close();
+    }
+
+    if (!isChatAgent) {
+      parentContext.memoryContext.merge(workflowResult.system_memories);
+    }
+
+    const { runtimeSummary, isSuspended, isStopping: isStopped } = workflowResult;
+
+    // 3. 挂起路径：暂停态全量步骤留驻 chat_checkpoints，零子表写入、不发 runningRef。
+    if (isSuspended) {
+      return {
+        response: '',
+        usages: workflowResult.flowUsages,
+        nodeSummary: runtimeSummaryToNodeSummary(runtimeSummary),
+        interactive: workflowResult.workflowSuspendResult?.pendingInterrupts,
+        nodeResponse: buildNodeResponse('', toolInput, runtimeSummary.childResponseCount)
+      };
+    }
+
+    // 4. 终态路径（completed / failed / stopped）：单次纯追加落盘 1-run-1-doc。
+    const mergedSteps = mergeSteps(workflowResult.assistantResponses);
+    const hasModerationBlock = Boolean(runtimeSummary.hasModerationBlock);
+    const hasError = !hasModerationBlock && runtimeSummary.errorCount > 0;
+    const status: SubAgentRunStatus = isStopped ? 'stopped' : hasError ? 'failed' : 'completed';
+
+    const finalText = hasModerationBlock
+      ? MODERATION_BLOCKED_REPLACE_TEXT
+      : (() => {
+          if (isChatAgent) {
+            const extracted = extractSubAgentFinalAnswer(mergedSteps, status);
+            if (hasError) {
+              const errorReason = runtimeSummary.errorText || 'Run workflow failed';
+              return extracted ? `${extracted}\n\n[Sub-agent error]: ${errorReason}` : errorReason;
+            }
+            return (
+              extracted ||
+              (typeof workflowResult.toolResponse === 'string' ? workflowResult.toolResponse : '')
+            );
+          }
+          return chatValue2RuntimePrompt(workflowResult.assistantResponses).text;
+        })();
+
+    // 单点收口句柄：将终态落盘与同请求续跑占用统一延续至父层审核裁决完成，成功/拒绝/停止/异常出口幂等释放。
+    const canPersistRun = Boolean(
+      !hasModerationBlock && subAgentScope && subSessionId && runSeq !== undefined
+    );
+    const moderationText = canPersistRun
+      ? Array.from(
+          new Set(
+            [
+              ...mergedSteps.flatMap((step) => [
+                step.reasoning?.content?.trim(),
+                step.text?.content?.trim()
+              ]),
+              finalText.trim()
+            ].filter((item): item is string => Boolean(item))
+          )
+        ).join('\n\n')
+      : undefined;
+
+    let settled = false;
+    const settleResumeKey = canPersistRun ? acquiredResumeKey : undefined;
+    if (canPersistRun) acquiredResumeKey = undefined;
+    const settleAfterModeration: DispatchSubAppResponse['settleAfterModeration'] = canPersistRun
+      ? async (shouldCommit: boolean) => {
+          if (settled) return;
+          settled = true;
+          try {
+            if (!shouldCommit) return;
+            await injectRepo(ChatSubagentItemRepoToken).insertRun({
+              run: {
+                teamId: subAgentScope!.teamId,
+                subSessionId: subSessionId!,
+                targetAppId,
+                rootSourceType: subAgentScope!.sourceType,
+                rootSourceId: subAgentScope!.sourceId,
+                rootChatId: subAgentScope!.chatId,
+                rootChatItemDataId: subAgentScope!.responseChatItemId,
+                runSeq: runSeq!,
+                // 线性续跑（parentRunSeq === runSeq - 1）省略落盘，仅在回退分叉时持久化 parentRunSeq。
+                ...(parentRunSeq !== undefined && parentRunSeq !== runSeq! - 1
+                  ? { parentRunSeq }
+                  : {}),
+                status,
+                input: freshQuery,
+                steps: mergedSteps
+              }
+            });
+          } catch (error) {
+            if (isDbUniqueConflictError(error)) {
+              const conflict = reject(
+                `[Sub-agent busy] Sub-agent "${subSessionId}" completed concurrently. Retry or omit resumeAgentId to start a new sub-agent.`,
+                toolInput
+              );
+              return {
+                response: conflict.response,
+                errorMessage: conflict.errorMessage,
+                nodeResponse: conflict.nodeResponse
+              };
+            }
+            throw error;
+          } finally {
+            releaseResumeLock(settleResumeKey);
+          }
+        }
+      : undefined;
+
+    const subAgentRef: SubAgentToolRefType | undefined = canPersistRun
+      ? { subSessionId: subSessionId!, runSeq: runSeq!, status }
+      : undefined;
+
+    const subNodeSummary = runtimeSummaryToNodeSummary(runtimeSummary);
+    // 终态落盘依赖父层工具审核统一门控：避免子流程内层工具曾标记 hasToolResultModerated 时跳过父层对最终组装回复的审核。
+    if (canPersistRun && subNodeSummary) {
+      delete subNodeSummary.hasToolResultModerated;
+    }
+
+    return {
+      response: finalText,
+      ...(hasError ? { errorMessage: runtimeSummary.errorText || 'Run workflow failed' } : {}),
+      usages: workflowResult.flowUsages,
+      nodeSummary: subNodeSummary,
+      ...(subAgentRef
+        ? {
+            subAgentRef,
+            formatModelResponse: (compressedText: string) =>
+              wrapSubAgentToolMessage(compressedText, subAgentRef)
+          }
+        : {}),
+      ...(moderationText !== undefined ? { moderationText } : {}),
+      ...(settleAfterModeration ? { settleAfterModeration } : {}),
+      nodeResponse: buildNodeResponse(finalText, toolInput, runtimeSummary.childResponseCount)
+    };
+  } finally {
+    releaseResumeLock(acquiredResumeKey);
+  }
 };

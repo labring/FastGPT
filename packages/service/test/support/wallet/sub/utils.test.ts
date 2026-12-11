@@ -1033,28 +1033,34 @@ describe('getTeamStandPlan', () => {
     expect(result[SubTypeEnum.standard]?.name).toBe('Basic Plan');
   });
 
-  it.each([
-    [undefined, 'secondaryPreferred'],
-    ['primary', 'primary'],
-    ['primaryPreferred', 'primaryPreferred'],
-    ['secondary', 'secondary'],
-    ['secondaryPreferred', 'secondaryPreferred'],
-    ['nearest', 'nearest']
-  ] as const)(
-    '原样透传 getTeamStandPlan 的 readPreference=%s 到仓储（期望 %s）',
-    async (inputReadPreference, expectedReadPreference) => {
+  it('未传读偏好时默认启用 useReadReplica: true 查询标准套餐', async () => {
+    const listMock = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
+    teamSubRepoOverrides.listByTeam = listMock;
+
+    await getTeamStandPlan({ teamId: mockTeamId });
+
+    expect(listMock).toHaveBeenCalledWith({
+      teamId: mockTeamId,
+      type: SubTypeEnum.standard,
+      useReadReplica: true
+    });
+  });
+
+  it.each(['primary', 'primaryPreferred', 'secondary', 'secondaryPreferred', 'nearest'] as const)(
+    '原样透传 getTeamStandPlan 的 readPreference=%s 到仓储',
+    async (inputReadPreference) => {
       const listMock = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
       teamSubRepoOverrides.listByTeam = listMock;
 
       await getTeamStandPlan({
         teamId: mockTeamId,
-        ...(inputReadPreference !== undefined ? { readPreference: inputReadPreference } : {})
+        readPreference: inputReadPreference
       });
 
       expect(listMock).toHaveBeenCalledWith({
         teamId: mockTeamId,
         type: SubTypeEnum.standard,
-        readPreference: expectedReadPreference
+        readPreference: inputReadPreference
       });
     }
   );

@@ -355,7 +355,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         updateDataset: false
       });
     } else if (syncAll === false) {
-      // 升级过渡期兼容：与目录暂停/删除共用同一关闭入口，同步拆除存量 SYSTEM_ROOT 哨兵（保留子节点与独立权限快照）。
       await disableApiDatasetSyncAllInSession({
         teamId: datasetTeamId,
         datasetId: id,

@@ -4,11 +4,17 @@ import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/r
 import { normalizeTeamTmbRead } from './team/readBoundary';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UserUpdateParams } from '@/types/user';
-import type { UserType } from '@fastgpt/global/support/user/type';
+import { normalizeAccountCancellationSummary } from '@/web/support/user/account/cancellation/readBoundary';
+import {
+  UserStatusReadSchema,
+  UserTagsReadSchema,
+  type UserType
+} from '@fastgpt/global/support/user/type';
 import {
   SearchMemberStatusReadSchema,
   type SearchMembersOrgsGroupsResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
+import { TeamMemberRoleReadSchema } from '@fastgpt/global/support/user/team/type';
 import type {
   PreLoginResponseType,
   LoginByCodeRequestBodyType,
@@ -31,7 +37,10 @@ import type {
 } from '@fastgpt/global/openapi/support/user/inform/api';
 import type { UpdatePasswordByCodeBodyType } from '@fastgpt/global/openapi/support/user/account/password/api';
 import type { UpdateContactBodyType } from '@fastgpt/global/openapi/support/user/account/update/api';
-import type { CaptchaVerificationPurpose } from '@fastgpt/global/support/user/account/verification/type';
+import {
+  AccountContactChannelReadSchema,
+  type CaptchaVerificationPurpose
+} from '@fastgpt/global/support/user/account/verification/type';
 import type {
   GetImgCaptchaResponse,
   VerifyPuzzleCaptchaBody,
@@ -39,25 +48,6 @@ import type {
 } from '@fastgpt/global/openapi/support/user/account/captcha/api';
 
 export type UserVerificationPurpose = CaptchaVerificationPurpose;
-
-const normalizeUserTeamRead = <T extends { team: UserType['team'] }>(user: T, label: string): T => {
-  const validUser = assertResponseObject(user, label);
-  return {
-    ...validUser,
-    team: normalizeTeamTmbRead(validUser.team, `${label}.team`)
-  };
-};
-
-const normalizeLoginSuccessRead = (
-  response: LoginSuccessResponseType,
-  label: string
-): LoginSuccessResponseType => {
-  const valid = assertResponseObject(response, label);
-  return {
-    ...valid,
-    user: normalizeUserTeamRead(valid.user, `${label}.user`)
-  };
-};
 
 /* ===== Auth code ===== */
 export const sendAuthCode = (data: SendAuthCodeBodyType) =>
@@ -72,6 +62,47 @@ export const getCaptchaPic = (username: string, purpose: UserVerificationPurpose
 export const verifyPuzzleCaptcha = (data: VerifyPuzzleCaptchaBody) =>
   POST<VerifyPuzzleCaptchaResponse>({ url: '/support/user/account/captcha/verify', data });
 
+/** 归一化登录/会话接口返回的用户读模型，兼容跨版本 status、tags、账号注销状态与 team 读字段。 */
+const normalizeUserRead = <
+  T extends {
+    status: unknown;
+    tags?: unknown;
+    accountCancellation?: { status: unknown } | undefined;
+    team: UserType['team'];
+  }
+>(
+  user: T,
+  label: string
+): T => {
+  const validUser = assertResponseObject(user, label);
+
+  return {
+    ...validUser,
+    status: UserStatusReadSchema.parse(validUser.status),
+    ...(validUser.tags !== undefined ? { tags: UserTagsReadSchema.parse(validUser.tags) } : {}),
+    ...(validUser.accountCancellation !== undefined
+      ? {
+          accountCancellation: normalizeAccountCancellationSummary(
+            validUser.accountCancellation,
+            `${label}.accountCancellation`
+          )
+        }
+      : {}),
+    team: normalizeTeamTmbRead(validUser.team, `${label}.team`)
+  };
+};
+
+const normalizeLoginSuccessRead = (
+  response: LoginSuccessResponseType,
+  label: string
+): LoginSuccessResponseType => {
+  const validResponse = assertResponseObject(response, label);
+  return {
+    ...validResponse,
+    user: normalizeUserRead(validResponse.user, `${label}.user`)
+  };
+};
+
 /* ===== login ===== */
 export const getPreLogin = (username: string) =>
   GET<PreLoginResponseType>({
@@ -80,7 +111,7 @@ export const getPreLogin = (username: string) =>
   });
 
 export const getTokenLogin = async (): Promise<UserType> =>
-  normalizeUserTeamRead(
+  normalizeUserRead(
     await GET<UserType>({
       url: '/support/user/account/tokenLogin',
       params: {},
@@ -125,7 +156,12 @@ export const postLogin = async ({
     }),
     'loginByPassword'
   );
-  if ('status' in response) return response;
+  if ('status' in response) {
+    return {
+      ...response,
+      channel: AccountContactChannelReadSchema.parse(response.channel)
+    };
+  }
   return normalizeLoginSuccessRead(response, 'loginByPassword');
 };
 export const postLoginByCode = async (
@@ -246,6 +282,7 @@ export const getSearchMembersOrgsGroups = async (
       ? {
           members: normalizeArrayResponse(response.members, (member) => ({
             ...member,
+            role: TeamMemberRoleReadSchema.parse(member.role),
             status: SearchMemberStatusReadSchema.parse(member.status)
           }))
         }

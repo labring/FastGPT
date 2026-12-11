@@ -39,14 +39,16 @@ vi.mock('@fastgpt/service/support/user/team/utils', async (importOriginal) => ({
 
 /** 资源加载边界返回固定工作流，内部实际执行 runWorkflow 和所有节点。 */
 const childResource = ({
+  appId = 'childapp',
   nodes,
   edges
 }: {
+  appId?: string;
   nodes: RuntimeNodeItemType[];
   edges: RuntimeEdgeItemType[];
 }) => ({
   appData: {
-    _id: 'childapp',
+    _id: appId,
     name: 'Child App',
     avatar: '',
     teamId: '654a4107c32f3bf5f998452f',
@@ -639,10 +641,12 @@ describe('child workflow data transfer without mocking runWorkflow', () => {
         childResource(
           appId === 'childapp'
             ? {
+                appId,
                 nodes: [start, plugin],
                 edges: [graphEdge({ source: 'childstart', target: 'childplugin' })]
               }
             : {
+                appId,
                 nodes: [input, code],
                 edges: [graphEdge({ source: 'plugininput', target: 'grandchildcode' })]
               }

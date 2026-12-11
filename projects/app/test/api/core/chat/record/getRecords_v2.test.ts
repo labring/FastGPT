@@ -22,7 +22,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { insertChatItemResponseDocs } from '@test/utils/chatItemResponseFixture';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -505,16 +504,17 @@ describe('getRecords_v2 skill edit target', () => {
     const nestedInteractive = (aiItem as any).value[1].interactive;
     const topForm = topInteractive.params.inputForm;
     const nestedForm = nestedInteractive.params.inputForm;
-    expect(topForm.map((item: any) => item.valueType)).toEqual(['number', 'string']);
+    expect(topForm[0]).not.toHaveProperty('valueType');
+    expect(topForm[1]).not.toHaveProperty('valueType');
     expect(topForm[0].min).toBeUndefined();
     expect(topForm[0].max).toBe(0);
-    // 存量 childrenInteractive 包装在读边界扁平投影为 ClientInteractiveCard，零运行态字段泄漏
+    // 存量 childrenInteractive 包装在读边界扁平投影为 ClientInteractiveCard，零运行态/画布态字段泄漏
     expect(nestedInteractive.type).toBe('userInput');
     expect(nestedInteractive.params).not.toHaveProperty('childrenResponse');
     expect(nestedInteractive).not.toHaveProperty('entryNodeIds');
     expect(nestedInteractive).not.toHaveProperty('memoryEdges');
     expect(nestedInteractive).not.toHaveProperty('nodeOutputs');
-    expect(nestedForm.map((item: any) => item.valueType)).toEqual(['boolean']);
+    expect(nestedForm[0]).not.toHaveProperty('valueType');
   });
 
   it('preserves legacy numeric quote scores in getRecords_v2 preview totalQuoteList across sparse increments', async () => {
@@ -633,47 +633,15 @@ describe('getRecords_v2 skill edit target', () => {
           interactive: {
             type: 'userSelect',
             interruptId: 'select-active',
-            continuationMode: 'submit',
             status: 'pending',
+            parentToolCallId: 'internal-parent-tool-1',
             params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
           }
         }
       ]
     });
 
-    const activeCkpt = await workflowCheckpointService.saveSuspendedCheckpoint({
-      teamId: testUser.teamId,
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: appId,
-      chatId: reconcileChatId,
-      aiChatItemDataId: 'turn-1',
-      scopes: {},
-      pendingInterrupts: [
-        {
-          interruptId: 'select-active',
-          scopePath: 'root',
-          continuationMode: 'submit',
-          priority: 1,
-          rootEntryNodeId: 'select_1',
-          sourceNodeId: 'select_1',
-          prompt: {
-            type: 'userSelect',
-            params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
-          }
-        }
-      ]
-    });
-
-    const v2Active = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
-      auth: testUser,
-      body: { appId, chatId: reconcileChatId, pageSize: 10 }
-    });
-    expect(v2Active.code).toBe(200);
-    expect((v2Active.data.list[0] as any).value[0].interactive.status).toBe('pending');
-
-    await workflowCheckpointService.deleteById({ id: activeCkpt._id });
-
-    const [v2Expired, paginatedExpired] = await Promise.all([
+    const [v2Active, paginatedActive] = await Promise.all([
       Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
         auth: testUser,
         body: { appId, chatId: reconcileChatId, pageSize: 10 }
@@ -683,8 +651,19 @@ describe('getRecords_v2 skill edit target', () => {
         body: { appId, chatId: reconcileChatId, offset: 0, pageSize: 10 }
       })
     ]);
-    expect((v2Expired.data.list[0] as any).value[0].interactive.status).toBe('expired');
-    expect(paginatedExpired.data.list[0].value[0].interactive.status).toBe('expired');
+    expect(v2Active.code).toBe(200);
+    expect((v2Active.data.list[0] as any).value[0].interactive).toEqual({
+      type: 'userSelect',
+      interruptId: 'select-active',
+      status: 'pending',
+      params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
+    });
+    expect(paginatedActive.data.list[0].value[0].interactive).toEqual({
+      type: 'userSelect',
+      interruptId: 'select-active',
+      status: 'pending',
+      params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
+    });
   });
 
   it('normalizes legacy non-record AI value entries (string/null) without failing getRecords_v2', async () => {
@@ -863,5 +842,263 @@ describe('getRecords_v2 skill edit target', () => {
         url: 'https://example.com/cross-version.bin'
       }
     });
+  });
+
+  it('keeps consecutive getPaginationRecords pages duplicate-free with unknown role rows and isolates corrupted initialId anchors in getRecords_v2', async () => {
+    const app = await MongoApp.create({
+      name: 'Corrupted Pagination & Anchor App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const edgeChatId = getNanoid();
+    const base = {
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: edgeChatId
+    };
+
+    await insertChatDoc({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: edgeChatId,
+      source: ChatSourceEnum.online,
+      title: 'Corrupted Pagination Chat'
+    });
+
+    // 顺序插入：[h1, a1, bad-anchor(AI, value非数组), h2, bad-role(未知obj), a2]
+    await insertChatItemDoc({
+      ...base,
+      dataId: 'h1',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'q1' } }]
+    });
+    await insertChatItemDoc({
+      ...base,
+      dataId: 'a1',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'ans1' } }]
+    });
+    const badAnchor = await insertChatItemDoc({
+      ...base,
+      dataId: 'bad-anchor',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'will-be-corrupted' } }]
+    });
+    await updateOneChatItemDoc({ _id: badAnchor._id }, { $set: { value: 'corrupted-non-array' } });
+    await insertChatItemDoc({
+      ...base,
+      dataId: 'h2',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'q2' } }]
+    });
+    await insertChatItemDoc({
+      ...base,
+      dataId: 'bad-role',
+      obj: 'FutureUnknownRole',
+      value: [{ type: 'text', text: { content: 'future' } }]
+    });
+    await insertChatItemDoc({
+      ...base,
+      dataId: 'a2',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'ans2' } }]
+    });
+
+    // 1. getPaginationRecords 连续两页（pageSize=2）：第一页含 bad-role，第二页不得重复返回 h2，total 仅计入 4 条可读消息
+    const page1 = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: edgeChatId, offset: 0, pageSize: 2 }
+    });
+    const page2 = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: edgeChatId, offset: 2, pageSize: 2 }
+    });
+    expect(page1.code).toBe(200);
+    expect(page2.code).toBe(200);
+    expect(page1.data.total).toBe(4);
+    expect(page2.data.total).toBe(4);
+    expect(page1.data.list.map((item: { dataId: string }) => item.dataId)).toEqual(['h2', 'a2']);
+    expect(page2.data.list.map((item: { dataId: string }) => item.dataId)).toEqual(['h1', 'a1']);
+
+    // 2. getRecords_v2 以损坏 value 的 bad-anchor 作为 initialId：不得 500，正常隔离锚点并返回周边合法消息
+    const aroundCorruptedAnchor = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(
+      handler,
+      {
+        auth: testUser,
+        body: {
+          appId,
+          chatId: edgeChatId,
+          initialId: 'bad-anchor',
+          pageSize: 4
+        }
+      }
+    );
+    expect(aroundCorruptedAnchor.code).toBe(200);
+    expect(aroundCorruptedAnchor.data.total).toBe(4);
+    expect(aroundCorruptedAnchor.data.list.map((item) => item.dataId)).toEqual([
+      'h1',
+      'a1',
+      'h2',
+      'a2'
+    ]);
+
+    // 3. 损坏锚点位于会话尾部：pageSize=1 与 pageSize=2 均不得返回空页或断游标，且可通过 prevCursor 续翻前页
+    const tailChatId = getNanoid();
+    const tailBase = { ...base, chatId: tailChatId };
+    await insertChatDoc({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: tailChatId,
+      source: ChatSourceEnum.online,
+      title: 'Corrupted Tail Anchor Chat'
+    });
+    await insertChatItemDoc({
+      ...tailBase,
+      dataId: 'th1',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'tq1' } }]
+    });
+    await insertChatItemDoc({
+      ...tailBase,
+      dataId: 'ta1',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'tans1' } }]
+    });
+    await insertChatItemDoc({
+      ...tailBase,
+      dataId: 'th2',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'tq2' } }]
+    });
+    const tailBadAnchor = await insertChatItemDoc({
+      ...tailBase,
+      dataId: 'tail-bad-ai',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'corrupt-me' } }]
+    });
+    await updateOneChatItemDoc(
+      { _id: tailBadAnchor._id },
+      { $set: { value: 'corrupted-tail-non-array' } }
+    );
+
+    const tailPage1 = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: tailChatId, initialId: 'tail-bad-ai', pageSize: 1 }
+    });
+    expect(tailPage1.code).toBe(200);
+    expect(tailPage1.data.total).toBe(3);
+    expect(tailPage1.data.list.map((item) => item.dataId)).toEqual(['th2']);
+    expect(tailPage1.data.hasMorePrev).toBe(true);
+    expect(tailPage1.data.hasMoreNext).toBe(false);
+    expect(tailPage1.data.prevCursor).toBe('th2');
+
+    const tailPage1Prev = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: {
+        appId,
+        chatId: tailChatId,
+        prevId: tailPage1.data.prevCursor!,
+        pageSize: 2
+      }
+    });
+    expect(tailPage1Prev.code).toBe(200);
+    expect(tailPage1Prev.data.list.map((item) => item.dataId)).toEqual(['th1', 'ta1']);
+    expect(tailPage1Prev.data.hasMorePrev).toBe(false);
+
+    const tailPageSize2 = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: tailChatId, initialId: 'tail-bad-ai', pageSize: 2 }
+    });
+    expect(tailPageSize2.code).toBe(200);
+    expect(tailPageSize2.data.total).toBe(3);
+    expect(tailPageSize2.data.list.map((item) => item.dataId)).toEqual(['th1', 'ta1', 'th2']);
+    expect(tailPageSize2.data.hasMorePrev).toBe(false);
+    expect(tailPageSize2.data.hasMoreNext).toBe(false);
+
+    // 4. 损坏锚点位于会话头部：pageSize=1 与 pageSize=2 均返回可读后续消息与有效 nextCursor，并可续翻后续页
+    const headChatId = getNanoid();
+    const headBase = { ...base, chatId: headChatId };
+    await insertChatDoc({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: headChatId,
+      source: ChatSourceEnum.online,
+      title: 'Corrupted Head Anchor Chat'
+    });
+    const headBadAnchor = await insertChatItemDoc({
+      ...headBase,
+      dataId: 'head-bad-ai',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'corrupt-me' } }]
+    });
+    await updateOneChatItemDoc(
+      { _id: headBadAnchor._id },
+      { $set: { value: 'corrupted-head-non-array' } }
+    );
+    await insertChatItemDoc({
+      ...headBase,
+      dataId: 'hh1',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'hq1' } }]
+    });
+    await insertChatItemDoc({
+      ...headBase,
+      dataId: 'ha1',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'hans1' } }]
+    });
+    await insertChatItemDoc({
+      ...headBase,
+      dataId: 'hh2',
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'hq2' } }]
+    });
+
+    const headPage1 = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: headChatId, initialId: 'head-bad-ai', pageSize: 1 }
+    });
+    expect(headPage1.code).toBe(200);
+    expect(headPage1.data.total).toBe(3);
+    expect(headPage1.data.list.map((item) => item.dataId)).toEqual(['hh1', 'ha1']);
+    expect(headPage1.data.hasMorePrev).toBe(false);
+    expect(headPage1.data.hasMoreNext).toBe(true);
+    expect(headPage1.data.nextCursor).toBe('ha1');
+
+    const headPage1Next = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: {
+        appId,
+        chatId: headChatId,
+        nextId: headPage1.data.nextCursor!,
+        pageSize: 2
+      }
+    });
+    expect(headPage1Next.code).toBe(200);
+    expect(headPage1Next.data.list.map((item) => item.dataId)).toEqual(['hh2']);
+    expect(headPage1Next.data.hasMoreNext).toBe(false);
+
+    const headPageSize2 = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: headChatId, initialId: 'head-bad-ai', pageSize: 2 }
+    });
+    expect(headPageSize2.code).toBe(200);
+    expect(headPageSize2.data.total).toBe(3);
+    expect(headPageSize2.data.list.map((item) => item.dataId)).toEqual(['hh1', 'ha1']);
+    expect(headPageSize2.data.hasMorePrev).toBe(false);
+    expect(headPageSize2.data.hasMoreNext).toBe(true);
+    expect(headPageSize2.data.nextCursor).toBe('ha1');
   });
 });

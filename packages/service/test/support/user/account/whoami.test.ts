@@ -235,6 +235,23 @@ describe('getWhoamiDetail', () => {
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
+
+    // 跨版本未知账号状态（如 future_locked）按 fail-closed 拒绝 token 会话查询。
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(owner.userId) }, { $set: { status: 'future_locked' } });
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.token,
+          isRoot: false,
+          session: makeLifecycle(`${owner.userId}:unknown-status`, 1000)
+        }
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
   });
 
   it('returns personal API Key details with masked secret, permissions, and quota calculations', async () => {
@@ -331,6 +348,28 @@ describe('getWhoamiDetail', () => {
           remainingPoints: 0
         }
       }
+    });
+
+    // 跨版本未知账号状态同样拒绝个人 API Key 访问。
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(owner.userId) }, { $set: { status: 'future_locked' } });
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyId: String(keyDoc._id),
+          apiKeyType: ApiKeyTypeEnum.personal,
+          isRoot: false
+        }
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: owner.userId,
+      data: { status: UserStatusEnum.active }
     });
 
     // 个人 API Key 创建者离职后应被拒绝。

@@ -6,14 +6,14 @@ import type {
   GetCollectionQuoteResType,
   GetRecordsV2BodyType,
   GetRecordsV2ResponseType,
-  GetResDataQueryType
+  GetResDataQueryType,
+  GetSubAgentItemsQueryType,
+  GetSubAgentItemsResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { GET, POST, DELETE } from '@/web/common/api/request';
 import { normalizeListResponse } from '@/web/common/api/readBoundary';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatFileTypeReadSchema } from '@fastgpt/global/core/chat/schema';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { toChatAuthQueryInput } from '@/web/core/chat/utils';
+import { normalizeChatRecordFileTypes, toChatAuthQueryInput } from '@/web/core/chat/utils';
 
 /**
  * get detail responseData by dataId, chat target and chatId
@@ -32,25 +32,7 @@ export const getChatRecords = async (
     url: '/core/chat/record/getRecords_v2',
     data
   });
-  return normalizeListResponse(response, (item) => {
-    if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
-      return item;
-    }
-    return {
-      ...item,
-      value: item.value.map((val) =>
-        val.file
-          ? {
-              ...val,
-              file: {
-                ...val.file,
-                type: ChatFileTypeReadSchema.parse(val.file.type)
-              }
-            }
-          : val
-      )
-    };
-  });
+  return normalizeListResponse(response, normalizeChatRecordFileTypes);
 };
 
 /** 删除消息使用 JSON Body，外链鉴权数据保持对象形态。 */
@@ -62,3 +44,10 @@ export const getQuoteDataList = (data: GetQuoteBodyType) =>
 
 export const getCollectionQuote = (data: GetCollectionQuoteBodyType) =>
   POST<GetCollectionQuoteResType>({ url: `/core/chat/record/getCollectionQuote`, data });
+
+/** 按根会话权限懒加载指定子 Agent 单轮执行步骤。 */
+export const getSubAgentItems = (data: GetSubAgentItemsQueryType) =>
+  GET<GetSubAgentItemsResponseType>({
+    url: '/core/chat/subagent/items',
+    params: toChatAuthQueryInput(data)
+  });

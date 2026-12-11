@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
@@ -137,12 +138,18 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
       };
     }
     const [groupMember, tmb] = await Promise.all([
-      injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId: String(groupId), tmbId }),
+      injectRepo(GroupMemberRepoToken).findDisplayByGroupAndTmb({
+        groupId: String(groupId),
+        tmbId
+      }),
       getTmbInfoByTmbId({ tmbId })
     ]);
 
-    // Team admin or role check
-    if (tmb.permission.hasManagePer || (groupMember && role.includes(groupMember.role))) {
+    // Team admin or role check (unknown cross-version group role fails closed with 403)
+    if (
+      tmb.permission.hasManagePer ||
+      (groupMember && groupMember.role !== UNKNOWN_ENUM_VALUE && role.includes(groupMember.role))
+    ) {
       return {
         ...result,
         permission: tmb.permission,

@@ -6,21 +6,12 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberStatusReadSchema } from '@fastgpt/global/support/user/team/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 历史兼容成员状态（已弃用，仍保留读取与等值分桶分页支持）。 */
 export const LEGACY_TEAM_MEMBER_WAITING_STATUS = 'waiting' as const;
-
-/** 存储层允许出现的全部成员状态值（含历史 `'waiting'` 兼容值）。 */
-const TEAM_MEMBER_STORED_STATUS_VALUES = [
-  TeamMemberStatusEnum.active,
-  TeamMemberStatusEnum.pendingLeave,
-  TeamMemberStatusEnum.leave,
-  TeamMemberStatusEnum.forbidden,
-  LEGACY_TEAM_MEMBER_WAITING_STATUS
-] as const;
-export type TeamMemberStoredStatus = (typeof TEAM_MEMBER_STORED_STATUS_VALUES)[number];
 
 /** 全部状态视图下的固定等值分组顺序：活跃 -> 待确认离开 -> 离职 -> 停用 -> 历史待确认。 */
 export const ORDERED_TEAM_MEMBER_STATUSES = [
@@ -31,7 +22,11 @@ export const ORDERED_TEAM_MEMBER_STATUSES = [
   LEGACY_TEAM_MEMBER_WAITING_STATUS
 ] as const;
 
-const TeamMemberStatusFieldReadSchema = optionalFallbackEnum(TEAM_MEMBER_STORED_STATUS_VALUES);
+/** 存储层允许出现的全部成员状态值（含历史 `'waiting'` 兼容值）。 */
+export type TeamMemberStoredStatus = (typeof ORDERED_TEAM_MEMBER_STATUSES)[number];
+
+// 保留字段缺省（undefined）与显式未知值（'unknown'）的区分，避免下游将未知/锁定状态误判为缺省 active。
+const TeamMemberStatusFieldReadSchema = TeamMemberStatusReadSchema.optional();
 const TeamMemberRoleFieldReadSchema = optionalFallbackEnum(TeamMemberRoleEnum);
 
 const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
@@ -63,7 +58,7 @@ const tolerantMemberNameSchema = z
  * - 统一将 `_id`/`teamId`/`userId` 归一化为小写 24-hex `EntityId`；
  * - 刻意排除内部排序键 `nameSortKey` 与已废弃字段 `defaultTeam`，防止泄露至业务出参；
  * - 历史非字符串或缺失 `name`/`avatar` 按字段独立降级，避免列表/分页/导出静默跳过有效成员；
- * - 历史 `status`/`role` 未知或缺失值经 `optionalFallbackEnum` 降级为 `undefined`，保留 `'waiting'` 历史值。
+ * - 历史 `role` 未知或缺失值经 `optionalFallbackEnum` 降级为 `undefined`；`status` 保留缺省 `undefined` 与历史 `'waiting'`，显式未知值归一为 `'unknown'`。
  */
 const TeamMemberBaseReadSchema = z.object({
   _id: EntityIdSchema,

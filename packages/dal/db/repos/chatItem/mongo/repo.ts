@@ -4,6 +4,7 @@ import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/sour
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
 import {
   WorkflowBuilderVersionSchema,
@@ -34,7 +35,6 @@ import {
   ChatItemRefReadSchema,
   ChatItemRoleSchema,
   ChatItemSelectableFieldSchema,
-  ChatItemSourceTypeSchema,
   ChatItemTimeReadSchema,
   ChatItemUserFeedbackReadSchema,
   ChatItemValueReadSchema,
@@ -74,6 +74,24 @@ import { chatItemMongoCollection, type ChatItemMongoDoc } from './schema';
 const DEFAULT_CITED_COLLECTION_WINDOW_LIMIT = 50;
 
 const NonNegativeIntSchema = z.number().int().nonnegative();
+const VALID_CHAT_ITEM_ROLES = Object.values(ChatRoleEnum);
+
+/**
+ * 历史消息可读性过滤条件（与 `ChatItemProjectedReadSchema` 对 `obj` / `value` 的读契约及完整消息外壳校验 1:1 对齐）：
+ * - `obj` 须为标量合法角色字符串（`Human` / `AI` / `System`）；
+ * - `value` 须为数组。
+ * 统一用于 `listByChat`、`countByChat` 与 `existsInIdDirection`，确保分页 `offset`、`limit`、`total` 与 `hasMore*`
+ * 基于同一可读消息集合计算，避免偏移分页跨页重复、游标探针被坏行截断及 `total` 虚高。
+ */
+const READABLE_CHAT_ITEM_EXPR = {
+  $expr: {
+    $and: [
+      { $eq: [{ $type: '$obj' }, 'string'] },
+      { $in: ['$obj', { $literal: VALID_CHAT_ITEM_ROLES }] },
+      { $eq: [{ $type: '$value' }, 'array'] }
+    ]
+  }
+} as const;
 
 /** 安全合并已有过滤条件（可能含 `app` 来源 `$or`）与新增 `$or` 分支，保留顶层索引前缀字段。 */
 const mergeFilterWithOr = (
@@ -166,7 +184,7 @@ export class MongoChatItemRepository
     sourceType,
     sourceId
   }: ChatItemSourceScope): FilterQuery<ChatItemMongoDoc> | null {
-    const validSourceType = ChatItemSourceTypeSchema.parse(sourceType);
+    const validSourceType = ChatSourceTypeSchema.parse(sourceType);
     const sourceOid = this.tryOid(sourceId);
     if (sourceOid === null) {
       return null;
@@ -365,7 +383,8 @@ export class MongoChatItemRepository
         {
           ...sourceFilter,
           chatId,
-          dataId: buildEqOrInFilter(chunk)
+          dataId: buildEqOrInFilter(chunk),
+          deleteTime: null
         },
         {
           $set: { deleteTime: validDeleteTime }
@@ -823,7 +842,13 @@ export class MongoChatItemRepository
       return 0;
     }
 
-    return this.model.countDocuments(scopeFilter, readOpts);
+    return this.model.countDocuments(
+      {
+        ...scopeFilter,
+        ...READABLE_CHAT_ITEM_EXPR
+      },
+      readOpts
+    );
   }
 
   async findByDataId({
@@ -1018,26 +1043,28 @@ export class MongoChatItemRepository
       return [];
     }
 
-    const filter: FilterQuery<ChatItemMongoDoc> =
-      idCondition !== undefined ? { ...scopeFilter, _id: idCondition } : scopeFilter;
-
-    // 保留旧版无界与大窗口语义：仅当显式传入正整数 limit/offset 时下发，不借 clampQueryLimit 截断。
-    const queryOptions: MongoReadOpts & {
-      sort: { _id: 1 | -1 };
-      skip?: number;
-      limit?: number;
-    } = {
-      ...readOpts,
-      sort: { _id: sortDirection === 'asc' ? 1 : -1 }
+    const queryFilter: FilterQuery<ChatItemMongoDoc> = {
+      ...scopeFilter,
+      ...(idCondition !== undefined ? { _id: idCondition } : {}),
+      ...READABLE_CHAT_ITEM_EXPR
     };
-    if (offset !== undefined && Number.isFinite(offset) && offset > 0) {
-      queryOptions.skip = Math.trunc(offset);
-    }
-    if (limit !== undefined && Number.isFinite(limit) && limit > 0) {
-      queryOptions.limit = Math.trunc(limit);
-    }
+    const sort: { _id: 1 | -1 } = { _id: sortDirection === 'asc' ? 1 : -1 };
+    const safeOffset =
+      offset !== undefined && Number.isFinite(offset) && offset > 0
+        ? Math.trunc(offset)
+        : undefined;
+    const targetLimit =
+      limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
 
-    const docs = await this.model.find(filter, projection, queryOptions).lean();
+    const docs = await this.model
+      .find(queryFilter, projection, {
+        ...readOpts,
+        sort,
+        ...(safeOffset !== undefined ? { skip: safeOffset } : {}),
+        ...(targetLimit !== undefined ? { limit: targetLimit } : {})
+      })
+      .lean();
+
     return this.parseList(docs, ChatItemProjectedReadSchema);
   }
 
@@ -1124,6 +1151,7 @@ export class MongoChatItemRepository
       .exists({
         ...scopeFilter,
         ...(validObj !== undefined ? { obj: validObj } : {}),
+        ...READABLE_CHAT_ITEM_EXPR,
         _id: direction === 'before' ? { $lt: anchorOid } : { $gt: anchorOid }
       })
       .setOptions(readOpts);
@@ -1421,21 +1449,18 @@ export class MongoChatItemRepository
     interruptIds,
     fromStatus,
     toStatus,
-    pendingInterruptCount,
     tx
   }: ChatItemChatScope & {
     aiChatItemDataId: string;
     interruptIds: readonly string[];
     fromStatus: InteractiveCardStatus;
     toStatus: InteractiveCardStatus;
-    pendingInterruptCount?: number;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateInteractiveCardStatusWriteSchema.parse({
       interruptIds,
       fromStatus,
-      toStatus,
-      pendingInterruptCount
+      toStatus
     });
     const scopeFilter = this.buildChatScopeFilter({
       sourceType,
@@ -1448,26 +1473,15 @@ export class MongoChatItemRepository
       return false;
     }
 
-    const update =
-      parsed.pendingInterruptCount !== undefined && parsed.pendingInterruptCount > 1
-        ? {
-            $set: {
-              'value.$[card].interactive.status': parsed.toStatus,
-              'value.$[card].interactive.pendingInterruptCount': parsed.pendingInterruptCount
-            }
-          }
-        : {
-            $set: { 'value.$[card].interactive.status': parsed.toStatus },
-            $unset: { 'value.$[card].interactive.pendingInterruptCount': '' }
-          };
-
     const res = await this.model.updateOne(
       {
         ...scopeFilter,
         dataId: aiChatItemDataId,
         obj: ChatRoleEnum.AI
       },
-      update,
+      {
+        $set: { 'value.$[card].interactive.status': parsed.toStatus }
+      },
       {
         ...txOpts,
         arrayFilters: [

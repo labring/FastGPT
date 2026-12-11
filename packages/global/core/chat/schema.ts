@@ -1,6 +1,16 @@
 import z from 'zod';
 import { fallbackEnum, fallbackNumericEnum, strictEnum } from '../../common/zod/enum';
-import { ChatFileTypeEnum, ChatGenerateStatusEnum, ChatSourceEnum } from './constants';
+import {
+  ChatFileTypeEnum,
+  ChatGenerateStatusEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from './constants';
+
+/** 会话来源类型严格枚举：决定物理隔离域与唯一索引前缀，读写边界均不可静默降级。 */
+export const ChatSourceTypeSchema = strictEnum(ChatSourceTypeEnum, {
+  reason: '会话来源类型决定资源隔离域与索引前缀，读写边界不可静默降级'
+});
 
 /** 对话来源读契约：历史渠道名称、缺失值及未知来源统一归为 unknown；显式传回退值保持名义类型与 `.unwrap().options`。 */
 export const ChatSourceReadSchema = fallbackEnum(ChatSourceEnum, ChatSourceEnum.unknown);
@@ -9,9 +19,6 @@ export const ChatSourceReadSchema = fallbackEnum(ChatSourceEnum, ChatSourceEnum.
 export const ChatSourceWriteSchema = strictEnum(ChatSourceEnum, {
   reason: '对话来源写入与查询筛选必须使用受支持的渠道类型，避免脏写入或静默放宽筛选范围'
 });
-
-/** @deprecated 兼容别名，指向 `ChatSourceReadSchema`，供存量调用方平滑过渡。 */
-export const ChatSourceSchema = ChatSourceReadSchema;
 
 /**
  * 会话生成状态数字枚举读契约：未知数值回退为 `done`（1），

@@ -576,7 +576,6 @@ describe('getHistories', () => {
             interactive: {
               type: 'agentAsk',
               interruptId: 'ask_1',
-              continuationMode: 'query',
               status: 'pending',
               params: {
                 toolCallId: 'ask_1',
@@ -616,7 +615,6 @@ describe('getHistories', () => {
             interactive: {
               type: 'userSelect',
               interruptId: 'int_tool_select',
-              continuationMode: 'submit',
               status: 'pending',
               parentToolCallId: 'tool_1',
               params: {
@@ -645,7 +643,6 @@ describe('getHistories', () => {
             interactive: {
               type: 'agentAsk',
               interruptId: 'ask_1',
-              continuationMode: 'query',
               status: 'submitted',
               params: {
                 toolCallId: 'ask_1',
@@ -715,7 +712,6 @@ describe('getHistories', () => {
           interactive: {
             type: 'agentAsk',
             interruptId: 'ask-1',
-            continuationMode: 'query',
             status: 'pending',
             params: {
               toolCallId: 'ask-1',

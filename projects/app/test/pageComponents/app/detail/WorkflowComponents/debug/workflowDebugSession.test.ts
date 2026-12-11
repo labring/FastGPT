@@ -176,7 +176,6 @@ describe('createNextWorkflowDebugData', () => {
         {
           interruptId: 'int-debug-1',
           scopePath: 'root/node-1',
-          continuationMode: 'submit' as const,
           priority: 1 as const,
           rootEntryNodeId: 'node-1',
           sourceNodeId: 'node-1',

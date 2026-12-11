@@ -14,7 +14,9 @@ import {
   GetRecordsV2BodyRawSchema,
   GetRecordsV2ResponseSchema,
   GetChatSpeechBodySchema,
-  AudioTranscriptionsFormRawSchema
+  AudioTranscriptionsFormRawSchema,
+  GetSubAgentItemsQueryRawSchema,
+  GetSubAgentItemsResponseSchema
 } from './api';
 
 export const ChatRecordPath: OpenAPIPath = {
@@ -196,6 +198,24 @@ export const ChatRecordPath: OpenAPIPath = {
       responses: {
         200: {
           description: '成功返回二进制音频数据流'
+        }
+      }
+    }
+  },
+  '/core/chat/subagent/items': {
+    get: {
+      summary: '获取子 Agent 执行步骤记录',
+      description: '按根会话权限懒加载指定子 Agent 单轮执行步骤',
+      tags: [DevApiTagsMap.chatRecord],
+      parameters: createChatTargetQueryParameters(GetSubAgentItemsQueryRawSchema),
+      responses: {
+        200: {
+          description: '成功返回子 Agent 执行步骤列表',
+          content: {
+            'application/json': {
+              schema: GetSubAgentItemsResponseSchema
+            }
+          }
         }
       }
     }

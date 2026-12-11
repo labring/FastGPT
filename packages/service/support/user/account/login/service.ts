@@ -3,7 +3,7 @@ import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import type { FastGPTSemType } from '@fastgpt/global/support/marketing/type';
-import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { isUserStatusAllowedForAuth } from '@fastgpt/global/support/user/utils';
 import { getUserDetail } from '../../controller';
 import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
@@ -36,7 +36,7 @@ export type PasswordLoginUser = Omit<PasswordVerificationUser, 'password'>;
  * 该检查必须发生在创建登录 Challenge 之前，避免禁用账号获得可继续使用的 Challenge。
  */
 export const assertPasswordLoginUser = async ({ user }: { user: PasswordLoginUser }) => {
-  if (user.status === UserStatusEnum.forbidden) {
+  if (!isUserStatusAllowedForAuth(user.status)) {
     return Promise.reject('Invalid account!');
   }
 

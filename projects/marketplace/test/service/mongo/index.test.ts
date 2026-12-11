@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/env', () => ({ marketplaceEnv: mocks.env }));
-vi.mock('@fastgpt/service/common/mongo/indexManager', () => ({
-  MongoIndexManager: { syncModelIndexes: mocks.sync }
+vi.mock('../../../src/service/mongo/indexes', () => ({
+  syncMarketplaceModelIndexes: mocks.sync
 }));
 vi.mock('../../../src/service/logger', () => ({
   getLogger: () => mocks.logger,

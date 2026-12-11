@@ -213,3 +213,7 @@ export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
 
 /** 判断当前 chatId 是否为不落库的无状态运行标记。 */
 export const isSkipSaveChatId = (chatId?: string) => chatId === NO_RECORD_CHAT_ID;
+
+/** 子 Agent 单轮运行的终态状态（供 `SubAgentToolRefSchema` 与 `chat_subagent_items` 共用）。 */
+export const SUB_AGENT_RUN_STATUS_VALUES = ['completed', 'failed', 'stopped'] as const;
+export type SubAgentRunStatus = (typeof SUB_AGENT_RUN_STATUS_VALUES)[number];

@@ -5,6 +5,7 @@ import {
   normalizeListResponse
 } from '@/web/common/api/readBoundary';
 import { normalizeOptionalSourceMember } from '@/web/support/user/team/readBoundary';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import type {
   getLogKeysQuery,
@@ -26,7 +27,8 @@ const normalizeSourceCountMap = (raw: Record<string, number>): Record<string, nu
   const normalized: Record<string, number> = {};
   for (const [key, count] of Object.entries(validMap)) {
     const source = ChatSourceReadSchema.parse(key);
-    normalized[source] = (normalized[source] ?? 0) + (typeof count === 'number' ? count : 0);
+    normalized[source] =
+      (normalized[source] ?? 0) + (typeof count === 'number' && Number.isFinite(count) ? count : 0);
   }
   return normalized;
 };
@@ -62,12 +64,14 @@ export const searchAppChatLogs = async (
       : {}),
     ...(item.publishSource !== undefined
       ? {
-          publishSource: {
-            ...item.publishSource,
-            ...(item.publishSource.type !== undefined
-              ? { type: ChatSourceReadSchema.parse(item.publishSource.type) }
-              : {})
-          }
+          publishSource: isPlainRecord(item.publishSource)
+            ? {
+                ...item.publishSource,
+                ...(item.publishSource.type !== undefined
+                  ? { type: ChatSourceReadSchema.parse(item.publishSource.type) }
+                  : {})
+              }
+            : undefined
         }
       : {})
   }));

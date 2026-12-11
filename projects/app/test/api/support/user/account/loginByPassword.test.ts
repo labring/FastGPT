@@ -12,7 +12,6 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
   TeamMemberCollectionName,
@@ -246,9 +245,9 @@ describe('loginByPassword API', () => {
       persistedStatus: 'legacy_invalid_status'
     }
   ])(
-    'preserves baseline login behavior when persisted status is $label',
+    'rejects login fail-closed when persisted status is $label',
     async ({ username, persistedStatus }) => {
-      // 独立账号避免触发同账号限流配额，直接写入历史脏 status 复现预登录消费后的返回路径。
+      // 独立账号避免触发同账号限流配额，显式无效/未知 status 按 fail-closed 拒绝登录。
       const userRepo = injectRepo(UserRepoToken);
       const legacyUser = await userRepo.create({
         data: {
@@ -297,25 +296,63 @@ describe('loginByPassword API', () => {
         }
       );
 
-      expect(res.code).toBe(200);
-      expect(res.error).toBeUndefined();
-      expect(res.data.user.status).toBe(UNKNOWN_ENUM_VALUE);
-      expect(res.data.token).toEqual(expect.any(String));
-      expect(res.data.token.length).toBeGreaterThan(0);
-
-      await expect(
-        getTmpDataCollection().findOne({
-          dataId: getDataId({ scene: 'login', type: 'password', key: username })
-        })
-      ).resolves.toBeNull();
-      expect(setCookie).toHaveBeenCalled();
-      expect(pushTrack.login).toHaveBeenCalledWith({
-        type: 'password',
-        uid: String(legacyUser._id)
-      });
-      expect(addAuditLog).toHaveBeenCalled();
+      expect(res.code).toBe(500);
+      expect(res.error).toBe('Invalid account!');
+      expect(setCookie).not.toHaveBeenCalled();
+      expect(pushTrack.login).not.toHaveBeenCalled();
+      expect(addAuditLog).not.toHaveBeenCalled();
     }
   );
+
+  it('allows login when persisted status is omitted (legacy default active)', async () => {
+    const username = 'legacy-omitted-status-user';
+    const userRepo = injectRepo(UserRepoToken);
+    const legacyUser = await userRepo.create({
+      data: {
+        username,
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
+    });
+    const legacyTeam = await MongoTeam.create({
+      name: `Team ${username}`,
+      ownerId: legacyUser._id
+    });
+    await initTeamFreePlan({
+      teamId: String(legacyTeam._id)
+    });
+    const legacyTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(legacyTeam._id),
+        userId: String(legacyUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
+    });
+    await userRepo.updateProfileById({
+      id: legacyUser._id,
+      data: { lastLoginTmbId: String(legacyTmb._id) }
+    });
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(legacyUser._id) }, { $unset: { status: '' } });
+    await saveLoginCode(username);
+    vi.clearAllMocks();
+
+    const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(loginApi.default, {
+      body: {
+        username,
+        password: 'testpassword',
+        code: '123456',
+        language: 'zh-CN'
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
+    expect(res.data.user.status).toBe(UserStatusEnum.active);
+    expect(setCookie).toHaveBeenCalled();
+  });
 
   it('should allow a pending cancellation user to recover a login session', async () => {
     await connectionMongo.connection

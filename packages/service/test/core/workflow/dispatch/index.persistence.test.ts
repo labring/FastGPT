@@ -961,9 +961,7 @@ describe('runWorkflow node response persistence', () => {
     expect(interactive).toEqual(
       expect.objectContaining({
         type: 'userSelect',
-        sourceNodeId: 'select_node',
         interruptId: expect.any(String),
-        continuationMode: 'submit',
         status: 'pending'
       })
     );
@@ -989,7 +987,6 @@ describe('runWorkflow node response persistence', () => {
       rootEntryNodeId: 'tool_call_node',
       sourceNodeId: 'select_node',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       parentToolCallId: 'call_search',
       prompt: {
         type: 'userSelect' as const,
@@ -1076,9 +1073,6 @@ describe('runWorkflow node response persistence', () => {
         expect.objectContaining({
           type: 'userSelect',
           interruptId: 'int_child_select',
-          sourceNodeId: 'select_node',
-          parentToolCallId: 'call_search',
-          continuationMode: 'submit',
           status: 'pending'
         })
       );

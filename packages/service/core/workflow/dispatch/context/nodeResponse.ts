@@ -30,7 +30,7 @@ export type WorkflowNodeResponseActivity = {
   publishedResponseCount: number;
 };
 
-type WorkflowNodeResponseScopeOptions = {
+export type WorkflowNodeResponseScopeOptions = {
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
   defaultParentId?: string;
   record?: boolean;

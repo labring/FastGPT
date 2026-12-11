@@ -1,4 +1,3 @@
-import { type UserInformSchema } from '@fastgpt/global/support/user/inform/type';
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -6,7 +5,10 @@ import { CloseIcon } from '@chakra-ui/icons';
 import { readInform } from '@/web/support/user/inform/api';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import Markdown from '@/components/Markdown';
-import type { GetUnreadInformResponseType } from '@fastgpt/global/openapi/support/user/inform/api';
+import type {
+  GetUnreadInformResponseType,
+  UserInformItemType
+} from '@fastgpt/global/openapi/support/user/inform/api';
 
 type ImportantInformQueryResult = {
   isError?: boolean;
@@ -20,7 +22,7 @@ const ImportantInform = ({
   queryError,
   onResolved
 }: {
-  informs: UserInformSchema[];
+  informs: UserInformItemType[];
   refetch: () => Promise<ImportantInformQueryResult>;
   enabled?: boolean;
   queryError: boolean;

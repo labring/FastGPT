@@ -8,9 +8,11 @@ import cn.fastgpt.sdk.transport.MultipartPayloadSource;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -653,8 +655,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -783,11 +786,42 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -903,11 +937,12 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -962,19 +997,50 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -1008,7 +1074,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1> asVariant1() {
@@ -1413,8 +1479,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -1543,11 +1610,42 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -1663,11 +1761,12 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -1722,19 +1821,50 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -1768,7 +1898,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1> asVariant1() {
@@ -3720,164 +3850,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectMemoryEdgesItem() {}
-
-    /**
-     * 连线起点节点 ID
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 连线起点输出桩 ID
-     */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
-    }
-
-    /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
-    }
-
-    /**
-     * 节点输出键名，用于被下游节点引用
-     */
-    @JsonProperty("key")
-    public String key() {
-      return key;
-    }
-
-    /**
-     * 节点输出值
-     */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectParamsUserSelectOptionsItem {
     @JsonProperty("key")
     private String key;
@@ -3960,71 +3932,33 @@ public final class ChatRecordsListByAnchorRes {
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelect {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
     @JsonProperty("type")
     private String type;
 
     @JsonProperty("params")
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectParams params;
 
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("continuationMode")
+    private String continuationMode;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("sourceNodeId")
+    private String sourceNodeId;
+
+    @JsonProperty("parentToolCallId")
+    private String parentToolCallId;
+
+    @JsonProperty("pendingInterruptCount")
+    private Long pendingInterruptCount;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelect() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelectSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
 
     /**
      * Fixed value: "userSelect".
@@ -4039,162 +3973,54 @@ public final class ChatRecordsListByAnchorRes {
       return params;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputMemoryEdgesItem() {}
-
     /**
-     * 连线起点节点 ID
+     * 服务端签发的不透明交互 ID
      */
-    @JsonProperty("source")
-    public String source() {
-      return source;
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
     }
 
     /**
-     * 连线起点输出桩 ID
+     * 续跑模式：submit 原位合并 / query 新建轮次
+     * Allowed values: "submit", "query".
      */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
+    @JsonProperty("continuationMode")
+    public String continuationMode() {
+      return continuationMode;
     }
 
     /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "cancelled", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
+    /**
+     * 仅用于前端表单结果回填展示，服务端绝不信任
+     */
+    @JsonProperty("sourceNodeId")
+    public String sourceNodeId() {
+      return sourceNodeId;
     }
 
     /**
-     * 节点输出键名，用于被下游节点引用
+     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
      */
-    @JsonProperty("key")
-    public String key() {
-      return key;
+    @JsonProperty("parentToolCallId")
+    public String parentToolCallId() {
+      return parentToolCallId;
     }
 
     /**
-     * 节点输出值
+     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
      */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
+    @JsonProperty("pendingInterruptCount")
+    public Long pendingInterruptCount() {
+      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4582,71 +4408,33 @@ public final class ChatRecordsListByAnchorRes {
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInput {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
     @JsonProperty("type")
     private String type;
 
     @JsonProperty("params")
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParams params;
 
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("continuationMode")
+    private String continuationMode;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("sourceNodeId")
+    private String sourceNodeId;
+
+    @JsonProperty("parentToolCallId")
+    private String parentToolCallId;
+
+    @JsonProperty("pendingInterruptCount")
+    private Long pendingInterruptCount;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInput() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
 
     /**
      * Fixed value: "userInput".
@@ -4661,1362 +4449,54 @@ public final class ChatRecordsListByAnchorRes {
       return params;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveMemoryEdgesItem() {}
-
     /**
-     * 连线起点节点 ID
+     * 服务端签发的不透明交互 ID
      */
-    @JsonProperty("source")
-    public String source() {
-      return source;
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
     }
 
     /**
-     * 连线起点输出桩 ID
+     * 续跑模式：submit 原位合并 / query 新建轮次
+     * Allowed values: "submit", "query".
      */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
+    @JsonProperty("continuationMode")
+    public String continuationMode() {
+      return continuationMode;
     }
 
     /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "cancelled", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
+    /**
+     * 仅用于前端表单结果回填展示，服务端绝不信任
+     */
+    @JsonProperty("sourceNodeId")
+    public String sourceNodeId() {
+      return sourceNodeId;
     }
 
     /**
-     * 节点输出键名，用于被下游节点引用
+     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
      */
-    @JsonProperty("key")
-    public String key() {
-      return key;
+    @JsonProperty("parentToolCallId")
+    public String parentToolCallId() {
+      return parentToolCallId;
     }
 
     /**
-     * 节点输出值
+     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
      */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveParams {
-    @JsonProperty("childrenResponse")
-    private Map<String, Object> childrenResponse;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveParams() {}
-
-    /**
-     * 子工作流交互响应
-     */
-    @JsonProperty("childrenResponse")
-    public Map<String, Object> childrenResponse() {
-      return childrenResponse;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInteractive ChildrenInteractive variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractive {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
-    @JsonProperty("type")
-    private String type;
-
-    @JsonProperty("params")
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveParams params;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractive() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
-
-    /**
-     * Fixed value: "childrenInteractive".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
-    }
-
-    @JsonProperty("params")
-    public ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractiveParams params() {
-      return params;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveMemoryEdgesItem() {}
-
-    /**
-     * 连线起点节点 ID
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 连线起点输出桩 ID
-     */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
-    }
-
-    /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
-    }
-
-    /**
-     * 节点输出键名，用于被下游节点引用
-     */
-    @JsonProperty("key")
-    public String key() {
-      return key;
-    }
-
-    /**
-     * 节点输出值
-     */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveParams {
-    @JsonProperty("toolCallId")
-    private String toolCallId;
-
-    @JsonProperty("childrenResponse")
-    private Map<String, Object> childrenResponse;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveParams() {}
-
-    /**
-     * 父模型的原始工具调用 ID，子流程续跑结果回填到此调用
-     */
-    @JsonProperty("toolCallId")
-    public String toolCallId() {
-      return toolCallId;
-    }
-
-    /**
-     * 子工作流交互响应
-     */
-    @JsonProperty("childrenResponse")
-    public Map<String, Object> childrenResponse() {
-      return childrenResponse;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInteractive ToolChildrenInteractive variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractive {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
-    @JsonProperty("type")
-    private String type;
-
-    @JsonProperty("params")
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveParams params;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractive() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
-
-    /**
-     * Fixed value: "toolChildrenInteractive".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
-    }
-
-    @JsonProperty("params")
-    public ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractiveParams params() {
-      return params;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveMemoryEdgesItem() {}
-
-    /**
-     * 连线起点节点 ID
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 连线起点输出桩 ID
-     */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
-    }
-
-    /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
-    }
-
-    /**
-     * 节点输出键名，用于被下游节点引用
-     */
-    @JsonProperty("key")
-    public String key() {
-      return key;
-    }
-
-    /**
-     * 节点输出值
-     */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveParams {
-    @JsonProperty("loopResult")
-    private List<Object> loopResult;
-
-    @JsonProperty("childrenResponse")
-    private Map<String, Object> childrenResponse;
-
-    @JsonProperty("currentIndex")
-    private Double currentIndex;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveParams() {}
-
-    /**
-     * 各轮响应
-     */
-    @JsonProperty("loopResult")
-    public List<Object> loopResult() {
-      return loopResult;
-    }
-
-    /**
-     * 子工作流交互响应
-     */
-    @JsonProperty("childrenResponse")
-    public Map<String, Object> childrenResponse() {
-      return childrenResponse;
-    }
-
-    @JsonProperty("currentIndex")
-    public Double currentIndex() {
-      return currentIndex;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInteractive LoopInteractive variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractive {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
-    @JsonProperty("type")
-    private String type;
-
-    @JsonProperty("params")
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveParams params;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractive() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
-
-    /**
-     * Fixed value: "loopInteractive".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
-    }
-
-    @JsonProperty("params")
-    public ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractiveParams params() {
-      return params;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveMemoryEdgesItem() {}
-
-    /**
-     * 连线起点节点 ID
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 连线起点输出桩 ID
-     */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
-    }
-
-    /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
-    }
-
-    /**
-     * 节点输出键名，用于被下游节点引用
-     */
-    @JsonProperty("key")
-    public String key() {
-      return key;
-    }
-
-    /**
-     * 节点输出值
-     */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveParams {
-    @JsonProperty("loopHistory")
-    private List<Map<String, Object>> loopHistory;
-
-    @JsonProperty("childrenResponse")
-    private Map<String, Object> childrenResponse;
-
-    @JsonProperty("iteration")
-    private Double iteration;
-
-    @JsonProperty("pendingIterationSummary")
-    private Map<String, Object> pendingIterationSummary;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveParams() {}
-
-    /**
-     * 各轮快照
-     */
-    @JsonProperty("loopHistory")
-    public List<Map<String, Object>> loopHistory() {
-      return loopHistory;
-    }
-
-    /**
-     * 子工作流交互响应
-     */
-    @JsonProperty("childrenResponse")
-    public Map<String, Object> childrenResponse() {
-      return childrenResponse;
-    }
-
-    @JsonProperty("iteration")
-    public Double iteration() {
-      return iteration;
-    }
-
-    /**
-     * 待执行轮次的摘要
-     */
-    @JsonProperty("pendingIterationSummary")
-    public Map<String, Object> pendingIterationSummary() {
-      return pendingIterationSummary;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInteractive LoopRunInteractive variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractive {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
-    @JsonProperty("type")
-    private String type;
-
-    @JsonProperty("params")
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveParams params;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractive() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
-
-    /**
-     * Fixed value: "loopRunInteractive".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
-    }
-
-    @JsonProperty("params")
-    public ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractiveParams params() {
-      return params;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseMemoryEdgesItem() {}
-
-    /**
-     * 连线起点节点 ID
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 连线起点输出桩 ID
-     */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
-    }
-
-    /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
-    }
-
-    /**
-     * 节点输出键名，用于被下游节点引用
-     */
-    @JsonProperty("key")
-    public String key() {
-      return key;
-    }
-
-    /**
-     * 节点输出值
-     */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
+    @JsonProperty("pendingInterruptCount")
+    public Long pendingInterruptCount() {
+      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -6072,71 +4552,33 @@ public final class ChatRecordsListByAnchorRes {
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPause {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
     @JsonProperty("type")
     private String type;
 
     @JsonProperty("params")
     private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseParams params;
 
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("continuationMode")
+    private String continuationMode;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("sourceNodeId")
+    private String sourceNodeId;
+
+    @JsonProperty("parentToolCallId")
+    private String parentToolCallId;
+
+    @JsonProperty("pendingInterruptCount")
+    private Long pendingInterruptCount;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPause() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
 
     /**
      * Fixed value: "paymentPause".
@@ -6151,162 +4593,54 @@ public final class ChatRecordsListByAnchorRes {
       return params;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskMemoryEdgesItem() {}
-
     /**
-     * 连线起点节点 ID
+     * 服务端签发的不透明交互 ID
      */
-    @JsonProperty("source")
-    public String source() {
-      return source;
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
     }
 
     /**
-     * 连线起点输出桩 ID
+     * 续跑模式：submit 原位合并 / query 新建轮次
+     * Allowed values: "submit", "query".
      */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
+    @JsonProperty("continuationMode")
+    public String continuationMode() {
+      return continuationMode;
     }
 
     /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "cancelled", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
+    /**
+     * 仅用于前端表单结果回填展示，服务端绝不信任
+     */
+    @JsonProperty("sourceNodeId")
+    public String sourceNodeId() {
+      return sourceNodeId;
     }
 
     /**
-     * 节点输出键名，用于被下游节点引用
+     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
      */
-    @JsonProperty("key")
-    public String key() {
-      return key;
+    @JsonProperty("parentToolCallId")
+    public String parentToolCallId() {
+      return parentToolCallId;
     }
 
     /**
-     * 节点输出值
+     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
      */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
+    @JsonProperty("pendingInterruptCount")
+    public Long pendingInterruptCount() {
+      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -6368,71 +4702,33 @@ public final class ChatRecordsListByAnchorRes {
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAsk {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
     @JsonProperty("type")
     private String type;
 
     @JsonProperty("params")
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskParams params;
 
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("continuationMode")
+    private String continuationMode;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("sourceNodeId")
+    private String sourceNodeId;
+
+    @JsonProperty("parentToolCallId")
+    private String parentToolCallId;
+
+    @JsonProperty("pendingInterruptCount")
+    private Long pendingInterruptCount;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAsk() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAskSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
 
     /**
      * Fixed value: "agentAsk".
@@ -6447,162 +4743,54 @@ public final class ChatRecordsListByAnchorRes {
       return params;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewMemoryEdgesItem {
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("sourceHandle")
-    private String sourceHandle;
-
-    @JsonProperty("target")
-    private String target;
-
-    @JsonProperty("targetHandle")
-    private String targetHandle;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewMemoryEdgesItem() {}
-
     /**
-     * 连线起点节点 ID
+     * 服务端签发的不透明交互 ID
      */
-    @JsonProperty("source")
-    public String source() {
-      return source;
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
     }
 
     /**
-     * 连线起点输出桩 ID
+     * 续跑模式：submit 原位合并 / query 新建轮次
+     * Allowed values: "submit", "query".
      */
-    @JsonProperty("sourceHandle")
-    public String sourceHandle() {
-      return sourceHandle;
+    @JsonProperty("continuationMode")
+    public String continuationMode() {
+      return continuationMode;
     }
 
     /**
-     * 连线终点节点 ID
-     */
-    @JsonProperty("target")
-    public String target() {
-      return target;
-    }
-
-    /**
-     * 连线终点输入桩 ID
-     */
-    @JsonProperty("targetHandle")
-    public String targetHandle() {
-      return targetHandle;
-    }
-
-    /**
-     * Allowed values: "waiting", "active", "skipped".
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "cancelled", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
     }
 
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewNodeOutputsItem {
-    @JsonProperty("nodeId")
-    private String nodeId;
-
-    @JsonProperty("key")
-    private String key;
-
-    @JsonProperty("value")
-    private Object value;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewNodeOutputsItem() {}
-
-    @JsonProperty("nodeId")
-    public String nodeId() {
-      return nodeId;
+    /**
+     * 仅用于前端表单结果回填展示，服务端绝不信任
+     */
+    @JsonProperty("sourceNodeId")
+    public String sourceNodeId() {
+      return sourceNodeId;
     }
 
     /**
-     * 节点输出键名，用于被下游节点引用
+     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
      */
-    @JsonProperty("key")
-    public String key() {
-      return key;
+    @JsonProperty("parentToolCallId")
+    public String parentToolCallId() {
+      return parentToolCallId;
     }
 
     /**
-     * 节点输出值
+     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
      */
-    @JsonProperty("value")
-    public Object value() {
-      return value;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewSkipNodeQueueItem {
-    @JsonProperty("id")
-    private String id;
-
-    @JsonProperty("skippedNodeIdList")
-    private List<String> skippedNodeIdList;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewSkipNodeQueueItem() {}
-
-    @JsonProperty("id")
-    public String id() {
-      return id;
-    }
-
-    @JsonProperty("skippedNodeIdList")
-    public List<String> skippedNodeIdList() {
-      return skippedNodeIdList;
+    @JsonProperty("pendingInterruptCount")
+    public Long pendingInterruptCount() {
+      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -6664,71 +4852,33 @@ public final class ChatRecordsListByAnchorRes {
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreview {
-    @JsonProperty("entryNodeIds")
-    private List<String> entryNodeIds;
-
-    @JsonProperty("interactiveId")
-    private String interactiveId;
-
-    @JsonProperty("nodeResponseId")
-    private String nodeResponseId;
-
-    @JsonProperty("memoryEdges")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewMemoryEdgesItem> memoryEdges;
-
-    @JsonProperty("nodeOutputs")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewNodeOutputsItem> nodeOutputs;
-
-    @JsonProperty("skipNodeQueue")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewSkipNodeQueueItem> skipNodeQueue;
-
-    @JsonProperty("usageId")
-    private String usageId;
-
     @JsonProperty("type")
     private String type;
 
     @JsonProperty("params")
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewParams params;
 
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("continuationMode")
+    private String continuationMode;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("sourceNodeId")
+    private String sourceNodeId;
+
+    @JsonProperty("parentToolCallId")
+    private String parentToolCallId;
+
+    @JsonProperty("pendingInterruptCount")
+    private Long pendingInterruptCount;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreview() {}
-
-    @JsonProperty("entryNodeIds")
-    public List<String> entryNodeIds() {
-      return entryNodeIds;
-    }
-
-    @JsonProperty("interactiveId")
-    public String interactiveId() {
-      return interactiveId;
-    }
-
-    @JsonProperty("nodeResponseId")
-    public String nodeResponseId() {
-      return nodeResponseId;
-    }
-
-    @JsonProperty("memoryEdges")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewMemoryEdgesItem> memoryEdges() {
-      return memoryEdges;
-    }
-
-    @JsonProperty("nodeOutputs")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewNodeOutputsItem> nodeOutputs() {
-      return nodeOutputs;
-    }
-
-    @JsonProperty("skipNodeQueue")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewSkipNodeQueueItem> skipNodeQueue() {
-      return skipNodeQueue;
-    }
-
-    @JsonProperty("usageId")
-    public String usageId() {
-      return usageId;
-    }
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -6741,6 +4891,56 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("params")
     public ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreviewParams params() {
       return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 续跑模式：submit 原位合并 / query 新建轮次
+     * Allowed values: "submit", "query".
+     */
+    @JsonProperty("continuationMode")
+    public String continuationMode() {
+      return continuationMode;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 仅用于前端表单结果回填展示，服务端绝不信任
+     */
+    @JsonProperty("sourceNodeId")
+    public String sourceNodeId() {
+      return sourceNodeId;
+    }
+
+    /**
+     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+     */
+    @JsonProperty("parentToolCallId")
+    public String parentToolCallId() {
+      return parentToolCallId;
+    }
+
+    /**
+     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
+     */
+    @JsonProperty("pendingInterruptCount")
+    public Long pendingInterruptCount() {
+      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -6798,66 +4998,6 @@ public final class ChatRecordsListByAnchorRes {
       }
       try {
         return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInput.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isChildrenInteractive() {
-      return rawJson != null && rawJson.isObject() && "childrenInteractive".equals(rawJson.path("type").asText(""));
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractive> asChildrenInteractive() {
-      if (!isChildrenInteractive()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractive.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isToolChildrenInteractive() {
-      return rawJson != null && rawJson.isObject() && "toolChildrenInteractive".equals(rawJson.path("type").asText(""));
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractive> asToolChildrenInteractive() {
-      if (!isToolChildrenInteractive()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractive.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isLoopInteractive() {
-      return rawJson != null && rawJson.isObject() && "loopInteractive".equals(rawJson.path("type").asText(""));
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractive> asLoopInteractive() {
-      if (!isLoopInteractive()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractive.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isLoopRunInteractive() {
-      return rawJson != null && rawJson.isObject() && "loopRunInteractive".equals(rawJson.path("type").asText(""));
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractive> asLoopRunInteractive() {
-      if (!isLoopRunInteractive()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractive.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -7038,6 +5178,9 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+   */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemPlanStatus {
     @JsonProperty("status")
@@ -7689,6 +5832,7 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("plan")
     private ChatRecordsListByAnchorResListItemAiValueItemPlan plan;
 
+    @Deprecated
     @JsonProperty("planStatus")
     private ChatRecordsListByAnchorResListItemAiValueItemPlanStatus planStatus;
 
@@ -7815,6 +5959,11 @@ public final class ChatRecordsListByAnchorRes {
       return plan;
     }
 
+    /**
+     * 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
     @JsonProperty("planStatus")
     public ChatRecordsListByAnchorResListItemAiValueItemPlanStatus planStatus() {
       return planStatus;
@@ -8072,7 +6221,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)
-     * Allowed values: "entry", "model_input", "output".
+     * Allowed values: "entry", "model_input", "output", "unknown".
      */
     @JsonProperty("stage")
     public String stage() {
@@ -8089,7 +6238,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 裁决结果
-     * Allowed values: "pass", "suspected", "block", "error".
+     * Allowed values: "pass", "suspected", "block", "error", "unknown".
      */
     @JsonProperty("verdict")
     public String verdict() {
@@ -8098,7 +6247,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 执行动作
-     * Allowed values: "pass", "block", "replace".
+     * Allowed values: "pass", "block", "replace", "unknown".
      */
     @JsonProperty("actionTaken")
     public String actionTaken() {
@@ -8241,8 +6390,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -8371,11 +6521,42 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -8491,11 +6672,12 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -8550,19 +6732,50 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -8596,7 +6809,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1> asVariant1() {
@@ -8764,8 +6977,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -8894,11 +7108,42 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -9014,11 +7259,12 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -9073,19 +7319,50 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -9119,7 +7396,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1> asVariant1() {
@@ -10550,8 +8827,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -10680,11 +8958,42 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -10800,11 +9109,12 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -10859,19 +9169,50 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -10905,7 +9246,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1> asVariant1() {

@@ -53,5 +53,10 @@
   "migrations.20261025_token_prices_per_million.name": "迁移系统模型价格至百万单位",
   "migrations.20261025_token_prices_per_million.description": "后台一次读取系统模型并批量写入 pricing，Token/TTS 单价乘以 1000，STT 原价复制；保留根级原值，已有合法 pricing 跳过。团队模型不计费，不阻塞启动；失败后修复数据并重试。",
   "migrations.20261025_token_prices_per_million.models": "更新系统模型单价",
-  "migrations.20261025_token_prices_per_million.result": "已迁移 {{migratedCount}} 个系统模型至 pricing，旧价格原值和团队模型保持不变。"
+  "migrations.20261025_token_prices_per_million.result": "已迁移 {{migratedCount}} 个系统模型至 pricing，旧价格原值和团队模型保持不变。",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.name": "迁移会话交互断点并瘦身历史消息",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.description": "后台自动分批扫描历史对话消息，将可恢复的活跃末尾交互断点迁入 chat_checkpoints 表，无法恢复的旧嵌套交互标记为已过期，并清理历史消息中的旧交互运行态字段与旧断点记忆以释放存储空间。",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.result": "已扫描 {{scannedItems}} 条消息：迁移活跃断点 {{migratedCheckpoints}} 条，过期归档末尾交互 {{expiredTails}} 条，瘦身交互卡片消息 {{shrunkItems}} 条，清理旧断点记忆 {{prunedMemoryItems}} 条。",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "迁移活跃交互断点并清理历史运行态数据",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "校验会话断点与消息瘦身结果"
 }

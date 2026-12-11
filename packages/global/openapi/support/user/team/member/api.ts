@@ -8,6 +8,7 @@ import { PermissionSchema } from '../../../../../support/permission/controller';
 import { TeamMemberStatusEnum } from '../../../../../support/user/team/constant';
 import { TeamMemberNameSchema } from '../../../../../support/user/team/memberName';
 import {
+  TeamMemberRoleReadSchema,
   TeamMemberStatusReadSchema,
   TeamMemberStatusWriteSchema,
   TeamTmbItemSchema
@@ -185,7 +186,7 @@ export const TeamMemberListItemSchema = z
         '成员名是否已由显式来源设置；为 false 时 memberName 是待确认的回落展示名，不是用户提交值'
     }),
     avatar: z.string().nullish().meta({ description: '团队成员头像' }),
-    role: z.string().optional().meta({ description: '团队成员角色，owner 表示所有者' }),
+    role: TeamMemberRoleReadSchema.meta({ description: '团队成员角色，owner 表示所有者' }),
     status: TeamMemberListStatusReadSchema,
     contact: z.string().nullish().meta({ description: '成员联系方式' }),
     createTime: z.coerce.date().meta({ description: '加入团队时间' }),

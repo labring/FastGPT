@@ -33,7 +33,10 @@ export const normalizeListResponse = <TRes extends { list: readonly unknown[] }>
   }
   return {
     ...response,
-    list: response.list.map((item) => normalizeItem(item as ListItemOf<TRes>))
+    list: response.list.map((item) => {
+      const validItem = assertResponseObject(item, 'list item');
+      return normalizeItem(validItem as ListItemOf<TRes>);
+    })
   };
 };
 

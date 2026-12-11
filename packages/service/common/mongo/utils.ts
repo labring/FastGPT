@@ -7,13 +7,6 @@ export const readFromSecondary = {
   } // local | majority | linearizable | available
 };
 
-export const writePrimary = {
-  writeConcern: {
-    w: 1,
-    journal: false
-  }
-};
-
 /** 逐条读取游标，下载取消时主动关闭底层查询。 */
 export async function* iterateCursor<T>(
   cursor: AsyncIterable<T> & { close: () => Promise<void> },

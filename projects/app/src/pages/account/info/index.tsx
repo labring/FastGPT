@@ -45,6 +45,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getIsMemberSyncMode } from '@/web/common/system/utils';
 import { accountPageRootStyles, accountTitleTextStyles } from '@/pageComponents/account/styles';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AccountCancellationConfirmModal } from '@/pageComponents/account/cancel/AccountCancellationConfirmModal';
 import { usePasswordChangeStore } from '@/web/support/user/account/password/store';
 import { canManagePasswordFromAccountInfo } from '@/pageComponents/account/info/password';
@@ -850,6 +851,11 @@ const Other = ({ onOpenContact }: { onOpenContact: () => void }) => {
     manual: false,
     refreshDeps: [userInfo?._id]
   });
+  const canStartAccountCancellation =
+    accountCancellationStatus?.status === 'none' &&
+    accountCancellationStatus.canRequestCancellation &&
+    !!accountCancellationStatus.verificationMethod &&
+    accountCancellationStatus.verificationMethod !== UNKNOWN_ENUM_VALUE;
 
   const { runAsync: onFeedback } = useRequest(
     async () => {
@@ -930,9 +936,7 @@ const Other = ({ onOpenContact }: { onOpenContact: () => void }) => {
             <Box flex={1}>{t('common:question_feedback')}</Box>
           </Flex>
         )}
-        {(accountCancellationStatus?.status === 'pending' ||
-          (accountCancellationStatus?.status === 'none' &&
-            accountCancellationStatus.canRequestCancellation)) && (
+        {(accountCancellationStatus?.status === 'pending' || canStartAccountCancellation) && (
           <Flex
             {...ButtonStyles}
             onClick={() => {
@@ -955,17 +959,16 @@ const Other = ({ onOpenContact }: { onOpenContact: () => void }) => {
           </Flex>
         )}
       </Grid>
-      {accountCancellationStatus?.status === 'none' &&
-        accountCancellationStatus.canRequestCancellation && (
-          <AccountCancellationConfirmModal
-            isOpen={isCancellationConfirmOpen}
-            onClose={onCloseCancellationConfirm}
-            onConfirm={() => {
-              onCloseCancellationConfirm();
-              void router.push('/account/cancel?confirmed=1');
-            }}
-          />
-        )}
+      {canStartAccountCancellation && (
+        <AccountCancellationConfirmModal
+          isOpen={isCancellationConfirmOpen}
+          onClose={onCloseCancellationConfirm}
+          onConfirm={() => {
+            onCloseCancellationConfirm();
+            void router.push('/account/cancel?confirmed=1');
+          }}
+        />
+      )}
     </Box>
   );
 };

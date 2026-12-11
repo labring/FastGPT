@@ -3,17 +3,26 @@ import {
   ChatFileTypeWriteSchema,
   ChatGenerateStatusReadSchema,
   ChatIdSchema,
-  ChatSourceSchema
+  ChatSourceReadSchema,
+  ChatSourceTypeSchema
 } from './schema';
 import { ChatPublishSourceSchema } from './publishSource/type';
 import { SearchDataResponseQuoteListItemSchema } from '../dataset/type';
-import { type ChatFileTypeEnum, ChatRoleEnum, ChatSourceTypeEnum } from './constants';
+import {
+  type ChatFileTypeEnum,
+  ChatRoleEnum,
+  ChatSourceTypeEnum,
+  SUB_AGENT_RUN_STATUS_VALUES
+} from './constants';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
 import { VariableItemTypeSchema } from '../app/variable/type';
 import { DispatchNodeResponseSchema } from '../workflow/runtime/type';
-import { ClientInteractiveCardSchema } from '../workflow/template/system/interactive/type';
+import {
+  ClientInteractiveCardSchema,
+  PersistedInteractiveCardSchema
+} from '../workflow/template/system/interactive/type';
 import { FlowNodeInputItemTypeSchema } from '../workflow/type/io';
 import z from 'zod';
 import {
@@ -22,8 +31,10 @@ import {
   AgentPlanReadSchema,
   AgentPlanStatusSchema
 } from '../ai/agent/type';
+import { EntityIdStringSchema } from '../../common/string/entityId';
 import { ObjectIdSchema } from '../../common/type/mongo';
-import { BoolSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
+import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
+import { requiredFallbackEnum } from '../../common/zod/enum';
 import { WorkflowBuilderVersionSchema } from '../workflow/builder/type';
 import { ChatAgentBuilderVersionSchema } from '../ai/auxiliaryGeneration/chatAgentBuilderVersion';
 import { UserChatSelectSchema } from './input/type';
@@ -43,6 +54,19 @@ export const ChatHistoryItemResSchema = DispatchNodeResponseSchema.extend({
 });
 export type ChatHistoryItemResType = z.infer<typeof ChatHistoryItemResSchema>;
 
+export const SubAgentToolRefSchema = z.object({
+  subSessionId: EntityIdStringSchema.meta({
+    description: '子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）'
+  }),
+  runSeq: IntSchema.min(1).meta({
+    description: '本次工具调用对应的子 Agent 单调运行轮次号'
+  }),
+  status: requiredFallbackEnum(SUB_AGENT_RUN_STATUS_VALUES).meta({
+    description: '本次子 Agent 调用的运行状态'
+  })
+});
+export type SubAgentToolRefType = z.infer<typeof SubAgentToolRefSchema>;
+
 /* One tool run response  */
 export type ToolRunResponseItemType = any;
 /* tool module response */
@@ -57,6 +81,9 @@ export const ToolModuleResponseItemSchema = z.object({
     .array(ChatCompletionToolMessageContentPartSchema)
     .optional()
     .meta({ description: '工具实际返回给模型的结构化内容' }),
+  subAgentRef: SubAgentToolRefSchema.optional().meta({
+    description: '子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑'
+  }),
   hideDetails: BoolSchema.optional().meta({ description: '仅展示工具信息，不提供参数或响应详情' }),
   hideInUI: z.boolean().optional().meta({ description: '隐藏内部工具展示，仍保留模型上下文' }),
   internalOnly: z
@@ -122,7 +149,7 @@ export const ChatSchema = z.object({
   userId: ObjectIdSchema,
   teamId: ObjectIdSchema,
   tmbId: ObjectIdSchema,
-  sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app).meta({
+  sourceType: ChatSourceTypeSchema.default(ChatSourceTypeEnum.app).meta({
     description: '会话所属资源类型。旧数据可能缺失，业务查询层按 app 兼容。'
   }),
   appId: ObjectIdSchema.meta({
@@ -135,7 +162,7 @@ export const ChatSchema = z.object({
   customTitle: z.string().optional(),
   top: z.boolean().default(false),
   publishSource: ChatPublishSourceSchema.optional(),
-  source: ChatSourceSchema.meta({
+  source: ChatSourceReadSchema.meta({
     deprecated: true,
     description: '旧调用渠道类型，仅作兼容；使用 publishSource.type'
   }),
@@ -188,7 +215,13 @@ export const UserChatItemFileItemSchema = z.object({
 export type UserChatItemFileItemType = z.infer<typeof UserChatItemFileItemSchema>;
 
 const UserChatItemFileItemReadSchema = UserChatItemFileItemSchema.extend({
-  type: ChatFileTypeReadSchema
+  type: ChatFileTypeReadSchema,
+  // 历史/未知类型无 key 附件在未签发临时链接时可能缺少 url 或显式为 null，读边界归一为空串对齐前端与 OpenAPI `url: string` 契约。
+  url: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? '')
+    .meta({ type: 'string' })
 });
 
 export type ChatFileStoreValue =
@@ -287,7 +320,10 @@ export const AIChatItemValueSchema = z.object({
         content: z
           .array(ChatCompletionToolMessageContentPartSchema)
           .optional()
-          .meta({ description: '子工具恢复时返回给模型的结构化内容' })
+          .meta({ description: '子工具恢复时返回给模型的结构化内容' }),
+        subAgentRef: SubAgentToolRefSchema.optional().meta({
+          description: '子 Agent 工具恢复完成后回填的执行引用指针'
+        })
       })
     )
     .optional()
@@ -308,7 +344,7 @@ export const AIChatItemValueSchema = z.object({
     .nullish(),
   tools: z.array(ToolModuleResponseItemSchema).nullish(),
   skills: z.array(SkillModuleResponseItemSchema).nullish(),
-  interactive: ClientInteractiveCardSchema.optional(),
+  interactive: PersistedInteractiveCardSchema.optional(),
   plan: AgentPlanReadSchema.nullish(),
   planStatus: AgentPlanStatusSchema.nullish().meta({
     deprecated: true,
@@ -336,6 +372,12 @@ export const AIChatItemValueSchema = z.object({
 
 export type AIChatItemValueItemType = z.infer<typeof AIChatItemValueSchema>;
 
+/** 面向客户端公开 API 的 AI 消息片段（interactive 使用公开 ClientInteractiveCardSchema，不含服务端内部 parentToolCallId）。 */
+export const ClientAIChatItemValueSchema = AIChatItemValueSchema.extend({
+  interactive: ClientInteractiveCardSchema.optional()
+});
+export type ClientAIChatItemValueItemType = z.infer<typeof ClientAIChatItemValueSchema>;
+
 export const AIChatItemSchema = z.object({
   obj: z.literal(ChatRoleEnum.AI),
   value: z.array(AIChatItemValueSchema),
@@ -353,6 +395,18 @@ export const AIChatItemSchema = z.object({
   })
 });
 export type AIChatItemType = z.infer<typeof AIChatItemSchema>;
+
+/** 面向客户端公开 API 的 AI 聊天项（不含服务端内部 parentToolCallId）。 */
+export const ClientAIChatItemSchema = AIChatItemSchema.extend({
+  value: z.array(ClientAIChatItemValueSchema)
+});
+export type ClientAIChatItemType = z.infer<typeof ClientAIChatItemSchema>;
+
+/** 面向客户端公开 API 的 AI 消息读边界契约：保留公开瘦身 interactive 边界，并兼容持久化清空反馈后落库的 `null` 值归一为 `undefined`。 */
+export const ClientAIChatItemReadSchema = ClientAIChatItemSchema.extend({
+  userGoodFeedback: optionalNullToUndefined(z.string()),
+  userBadFeedback: optionalNullToUndefined(z.string())
+});
 
 export const ChatItemValueItemSchema = z.union([
   UserChatItemValueItemSchema,
@@ -375,7 +429,7 @@ export const ChatItemDBSchema = ChatItemObjItemSchema.and(
     userId: z.string(),
     teamId: z.string(),
     tmbId: z.string(),
-    sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app),
+    sourceType: ChatSourceTypeSchema.default(ChatSourceTypeEnum.app),
     appId: z.string(),
     time: z.coerce.date(),
     deleteTime: z.coerce.date().nullish()
@@ -542,3 +596,14 @@ export type HistoricalChatItemWithResponsesType =
   | HistoricalUserChatItemType
   | HistoricalSystemChatItemType
   | HistoricalAIChatItemWithResponsesType;
+
+/** 面向客户端公开 API 的精简历史消息项（出站与入站均剥离服务端内部 parentToolCallId）。 */
+export const ClientChatItemMiniSchema = z
+  .union([UserChatItemSchema, SystemChatItemSchema, ClientAIChatItemSchema])
+  .and(
+    z.object({
+      dataId: z.string().optional()
+    })
+  )
+  .and(ResponseTagItemSchema);
+export type ClientChatItemMiniType = z.infer<typeof ClientChatItemMiniSchema>;

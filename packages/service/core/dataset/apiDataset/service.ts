@@ -11,7 +11,6 @@ import {
   type BulkMoveCollectionParentItem,
   type DatasetModelAuthContext
 } from '../collection/controller';
-import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -31,7 +30,6 @@ import {
 } from './tree';
 import {
   buildApiFileParentUpdates,
-  LEGACY_SYSTEM_ROOT_API_FILE_ID,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
   planLegacyApiFileFolders,
@@ -50,103 +48,10 @@ import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
 const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-
-export type CleanDatasetLegacySystemRootResult = {
-  sentinels: number;
-  reparented: number;
-};
-
-/**
- * 在已有事务内清理单个 API 知识库的历史 SYSTEM_ROOT 哨兵集合：
- * 1. 若知识库启用了集合级权限且哨兵为独立权限（inheritPermission=false），将直接继承态子节点
- *    标记为 inheritPermission=false 以保留其既有物化快照，防止重挂到根后发生权限漂移；
- * 2. 将哨兵下的直接子节点重挂到知识库根（parentId=null），并移除残留 apiFileParentId='SYSTEM_ROOT'；
- * 3. 删除哨兵自身的 ResourcePermission 记录，避免孤儿权限行；
- * 4. 按调用方需求决定是否回填 Dataset.syncAll = true（手动清理迁移传 true；主动关闭 syncAll / 删文件传 false）；
- * 5. 删除哨兵集合。
- *
- * 重复执行安全：目标已清理时只读返回零变更。
- */
-export const cleanDatasetLegacySystemRootInSession = async ({
-  datasetId,
-  tx,
-  backfillSyncAll = false
-}: {
-  datasetId: string;
-  tx?: DbSession;
-  backfillSyncAll?: boolean;
-}): Promise<CleanDatasetLegacySystemRootResult> => {
-  // 活跃事务内强制串行读取，防止 MongoDB Driver v6+ 同一 ClientSession 并发命令竞态与 OceanBase 单连接冲突。
-  const [sentinels, dataset] = await runTransactionalReadPair({
-    tx,
-    runFirst: () =>
-      datasetCollectionRepo.findLegacySystemRootSentinels({
-        datasetId,
-        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-        tx
-      }),
-    runSecond: () =>
-      datasetRepo.findLegacySystemRootMetaById({
-        datasetId,
-        tx
-      })
-  });
-
-  const sentinelIds = sentinels.map((s) => s._id);
-  let reparented = 0;
-
-  if (sentinelIds.length > 0) {
-    const independentSentinelIds = sentinels
-      .filter((s) => s.inheritPermission === false)
-      .map((s) => s._id);
-
-    // 启用集合级权限且哨兵自身是独立权限时，保留子节点当前物化快照而不自动改继承 Dataset ACL
-    reparented = await datasetCollectionRepo.reparentLegacySystemRootChildren({
-      datasetId,
-      sentinelIds,
-      independentSentinelIds,
-      preserveIndependentSnapshot: dataset?.collectionPermissionEnabled === true,
-      tx
-    });
-
-    const teamIds = Array.from(
-      new Set(
-        [...sentinels.map((s) => s.teamId), ...(dataset ? [dataset.teamId] : [])].filter(Boolean)
-      )
-    );
-
-    if (teamIds.length > 0) {
-      await injectRepo(ResourcePermissionRepoToken).deleteByResourceIdsForTeams({
-        teamIds: teamIds.map(String),
-        resourceType: PerResourceTypeEnum.collection,
-        resourceIds: sentinelIds.map(String),
-        tx
-      });
-    }
-
-    if (backfillSyncAll && dataset) {
-      await datasetRepo.markSyncAllEnabled({ datasetId: dataset._id, tx });
-    }
-
-    await datasetCollectionRepo.deleteByIds({ collectionIds: sentinelIds, tx });
-  }
-
-  await datasetCollectionRepo.unsetLegacySystemRootParentRef({
-    datasetId,
-    apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-    tx
-  });
-
-  return {
-    sentinels: sentinelIds.length,
-    reparented
-  };
-};
 
 /**
  * 递增 API 知识库的同步范围版本，用于在事务内把范围变更与 Pro 自动建档串行化到同一 Dataset 文档。
@@ -168,23 +73,20 @@ export const bumpApiDatasetSyncScopeVersionInSession = async ({
 };
 
 /**
- * 在同一事务内关闭 API 知识库整库全量同步，并同步拆除存量 SYSTEM_ROOT 哨兵（保留存活子节点与独立权限快照）。
- * 统一供 dataset/update（关闭 syncAll）、collection/update（暂停目录）与 collection/delete（删除 API 集合）复用，
- * 避免哨兵残留导致 syncState/detail/Pro 继续将其判定为 syncAll = true。
+ * 在同一事务内关闭 API 知识库整库全量同步。
+ * 统一供 dataset/update（关闭 syncAll）、collection/update（暂停目录）与 collection/delete（删除 API 集合）复用。
  * 无论 syncAll 原值是否为 true，都递增 syncScopeVersion 以在同一 Dataset 文档上与在途自动建档串行化。
  */
 export const disableApiDatasetSyncAllInSession = async ({
   teamId,
   datasetId,
   tx,
-  updateDataset = true,
-  cleanLegacySystemRoot = true
+  updateDataset = true
 }: {
   teamId: string;
   datasetId: string;
   tx?: DbSession;
   updateDataset?: boolean;
-  cleanLegacySystemRoot?: boolean;
 }) => {
   await datasetRepo.updateSyncScope({
     teamId,
@@ -192,13 +94,6 @@ export const disableApiDatasetSyncAllInSession = async ({
     ...(updateDataset ? { syncAll: false } : {}),
     tx
   });
-  if (cleanLegacySystemRoot) {
-    await cleanDatasetLegacySystemRootInSession({
-      datasetId,
-      tx,
-      backfillSyncAll: false
-    });
-  }
 };
 
 /**
@@ -323,13 +218,8 @@ export const createApiDatasetCollection = async ({
       permission: DatasetPermission;
     };
   }): Promise<CreateApiCollectionV2ResponseType> => {
-  // 升级过渡期兼容：旧导入页面（<= v4.17.5）全选整库时会传入 apiFileId='SYSTEM_ROOT' 哨兵。
-  // 在入口边界将其归一为 syncAll=true 并剥离哨兵，防止 SYSTEM_ROOT 流入普通节点建树或再次写入库中。
-  const hasLegacySystemRootSelection = apiFiles.some(
-    (item) => item.id === LEGACY_SYSTEM_ROOT_API_FILE_ID
-  );
-  const effectiveSyncAll = Boolean(syncAll) || hasLegacySystemRootSelection;
-  const sanitizedApiFiles = apiFiles.filter((item) => item.id !== LEGACY_SYSTEM_ROOT_API_FILE_ID);
+  const effectiveSyncAll = Boolean(syncAll);
+  const sanitizedApiFiles = apiFiles;
 
   if (!effectiveSyncAll && sanitizedApiFiles.length === 0) {
     return { successCount: 0, failedCount: 0 };
@@ -372,7 +262,7 @@ export const createApiDatasetCollection = async ({
   );
 
   // 2. 构造建树种子：
-  //    - syncAll=true：直接拉取远端根目录全部节点展开整棵树，不再创建 SYSTEM_ROOT 哨兵；
+  //    - syncAll=true：直接拉取远端根目录全部节点展开整棵树；
   //    - 局部导入：若携带 ancestorPaths，则自顶向下调用 listFiles 校验每条祖先链，
   //      为未显式选中的祖先生成 syncChildren=false 的占位种子，保证本地树镜像远端目录结构。
   const buildImportSeeds = async (): Promise<{
@@ -426,8 +316,7 @@ export const createApiDatasetCollection = async ({
 
     for (const item of verifiedApiFiles) {
       const rawPath = ancestorPaths?.[item.id];
-      const path =
-        rawPath?.filter((id) => Boolean(id) && id !== LEGACY_SYSTEM_ROOT_API_FILE_ID) ?? [];
+      const path = rawPath?.filter(Boolean) ?? [];
       if (path.length === 0) {
         explicitTreeSeeds.push({
           ...item,
@@ -548,27 +437,10 @@ export const createApiDatasetCollection = async ({
   );
   const folderPlan = planApiFileFolders({ records, idMap });
 
-  // 升级过渡期兼容：若库内仍存在未迁移的 SYSTEM_ROOT 哨兵且未指定落位目录，
-  // 保持顶层记录继续挂在哨兵下（与 Pro 同步逻辑对称），避免触发多余的移动与权限变更，等待手动迁移一次性无损重挂。
-  const legacySystemRootCollection = localCollections.find(
-    (item) => item.apiFileId === LEGACY_SYSTEM_ROOT_API_FILE_ID
-  );
-  const legacySystemRootId = legacySystemRootCollection
-    ? String(legacySystemRootCollection._id)
-    : undefined;
-  const effectiveRootParentIds = new Map(legacyPlan.rootParentIds);
-  if (legacySystemRootId && !targetParentId) {
-    for (const record of records) {
-      if (record.parentDirId === null && !effectiveRootParentIds.has(record.sourceId)) {
-        effectiveRootParentIds.set(record.sourceId, legacySystemRootId);
-      }
-    }
-  }
-
   const parentOptions = {
     idMap,
     targetParentId,
-    rootParentIds: effectiveRootParentIds,
+    rootParentIds: legacyPlan.rootParentIds,
     syncAll: effectiveSyncAll
   };
   /** 只有已落库父目录可用于实际写入，父层失败时保持跳过语义。 */
@@ -597,7 +469,7 @@ export const createApiDatasetCollection = async ({
     collections: existCollections,
     idMap: plannedIdMap,
     targetParentId,
-    rootParentIds: effectiveRootParentIds,
+    rootParentIds: legacyPlan.rootParentIds,
     syncAll: effectiveSyncAll
   });
   const newFolders = folderPlan.map(({ record, id }) => ({
@@ -607,7 +479,7 @@ export const createApiDatasetCollection = async ({
         record,
         idMap: plannedIdMap,
         targetParentId,
-        rootParentIds: effectiveRootParentIds,
+        rootParentIds: legacyPlan.rootParentIds,
         syncAll: effectiveSyncAll
       }).parentId ?? null
   }));
@@ -632,7 +504,7 @@ export const createApiDatasetCollection = async ({
       record,
       idMap: plannedIdMap,
       targetParentId,
-      rootParentIds: effectiveRootParentIds,
+      rootParentIds: legacyPlan.rootParentIds,
       syncAll: effectiveSyncAll
     }).parentId;
     if (parentId === undefined) continue;

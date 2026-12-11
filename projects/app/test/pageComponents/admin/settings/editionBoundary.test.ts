@@ -175,7 +175,7 @@ describe('configuration form edition boundary', () => {
       mocks.authOverrides = {
         loginProviders: {
           phone: { accessKeyId: 'ak', signName: 'sign' },
-          sms: { register: { zh: 'LEGACY_REGISTER_TPL' }, login: { zh: 'LOGIN_TPL' } }
+          sms: { login: { zh: 'LOGIN_TPL' } }
         }
       };
       mocks.authSecretKeys = new Set(['loginProviders.phone.accessKeySecret']);
@@ -184,7 +184,6 @@ describe('configuration form edition boundary', () => {
       expect(mocks.formLabels.includes('admin:login_code_chinese_template')).toBe(visible);
       expect(mocks.formLabels).not.toContain('admin:registration_code_chinese_template');
 
-      // 保存 auth 配置时不再提交已弃用的 sms.register，服务端局部合并自动保留库内历史模板以便回滚。
       if (isPro) {
         const config = resolveSystemInstanceConfig({ auth: mocks.authOverrides as any });
         await mocks.save!({
@@ -551,7 +550,6 @@ describe('configuration form edition boundary', () => {
       loginProviders: {
         wecom: { providerSecret: 'keep-hidden-secret' },
         sms: {
-          register: { zh: 'LEGACY_REGISTER_TPL' },
           modelDeprecation: { zh: 'MODEL_DEP_TPL' }
         }
       }

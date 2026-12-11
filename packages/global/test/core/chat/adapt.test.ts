@@ -11,12 +11,15 @@ import {
   getSystemPrompt_ChatItemType,
   mergeAssistantFieldMessages,
   normalizeAIChatValue,
-  compactAssistantPlanSnapshots
+  compactAssistantPlanSnapshots,
+  mergeResumedAssistantValues,
+  wrapSubAgentToolMessage
 } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import {
   ChatItemMiniSchema,
+  SubAgentToolRefSchema,
   type AIChatItemValueItemType,
   type ChatItemMiniType
 } from '@fastgpt/global/core/chat/type';
@@ -56,7 +59,6 @@ describe('persisted Agent context boundaries', () => {
             interactive: {
               type: 'agentAsk',
               interruptId: 'int-child-ask',
-              continuationMode: 'query',
               status: 'submitted',
               parentToolCallId: 'parent-call',
               params: {
@@ -136,7 +138,6 @@ describe('persisted Agent context boundaries', () => {
             interactive: {
               type: 'userSelect',
               interruptId: 'int-user-select',
-              continuationMode: 'submit',
               status: 'submitted',
               parentToolCallId: 'parent-call',
               params: {
@@ -182,141 +183,133 @@ describe('persisted Agent context boundaries', () => {
     });
   });
 
-  it.each(['expired', 'cancelled'] as const)(
-    'emits closed synthetic tool response for %s direct agentAsk and preserves next Human message',
-    (status) => {
-      const messages: ChatItemMiniType[] = [
-        {
-          obj: ChatRoleEnum.AI,
-          value: [
-            {
-              modelResponseId: 'resp-ask-closed',
-              toolCallIds: ['ask-closed-1'],
-              interactive: {
-                type: 'agentAsk',
-                interruptId: 'int-ask-closed',
-                continuationMode: 'query',
-                status,
-                params: {
-                  toolCallId: 'ask-closed-1',
-                  arguments: JSON.stringify({
-                    reason: 'Choose',
-                    blockerType: 'user_choice',
-                    questions: [
-                      {
-                        question: 'Format?',
-                        options: [
-                          { summary: 'Brief', value: 'Brief' },
-                          { summary: 'Full', value: 'Full' }
-                        ]
-                      }
-                    ]
-                  })
-                }
+  it('emits closed synthetic tool response for expired direct agentAsk and preserves next Human message', () => {
+    const messages: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'resp-ask-closed',
+            toolCallIds: ['ask-closed-1'],
+            interactive: {
+              type: 'agentAsk',
+              interruptId: 'int-ask-closed',
+              status: 'expired',
+              params: {
+                toolCallId: 'ask-closed-1',
+                arguments: JSON.stringify({
+                  reason: 'Choose',
+                  blockerType: 'user_choice',
+                  questions: [
+                    {
+                      question: 'Format?',
+                      options: [
+                        { summary: 'Brief', value: 'Brief' },
+                        { summary: 'Full', value: 'Full' }
+                      ]
+                    }
+                  ]
+                })
               }
             }
-          ]
-        },
-        {
-          obj: ChatRoleEnum.Human,
-          value: [{ text: { content: 'Start a completely new topic' } }]
-        }
-      ];
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Start a completely new topic' } }]
+      }
+    ];
 
-      const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
-      expect(result).toEqual([
-        {
-          dataId: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.Assistant,
-          tool_calls: [
-            {
-              id: 'ask-closed-1',
-              type: 'function',
-              function: {
-                name: 'ask_user',
-                arguments: expect.any(String)
-              }
+    const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+    expect(result).toEqual([
+      {
+        dataId: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        tool_calls: [
+          {
+            id: 'ask-closed-1',
+            type: 'function',
+            function: {
+              name: 'ask_user',
+              arguments: expect.any(String)
             }
-          ]
-        },
-        {
-          dataId: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.Tool,
-          tool_call_id: 'ask-closed-1',
-          content: 'Prompt expired or cancelled by user.'
-        },
-        {
-          dataId: undefined,
-          hideInUI: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.User,
-          content: 'Start a completely new topic'
-        }
-      ]);
-    }
-  );
+          }
+        ]
+      },
+      {
+        dataId: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.Tool,
+        tool_call_id: 'ask-closed-1',
+        content: 'Prompt expired before user replied.'
+      },
+      {
+        dataId: undefined,
+        hideInUI: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.User,
+        content: 'Start a completely new topic'
+      }
+    ]);
+  });
 
-  it.each(['expired', 'cancelled'] as const)(
-    'emits closed synthetic tool response for %s direct workflowBuilderPreview and preserves next Human message',
-    (status) => {
-      const messages: ChatItemMiniType[] = [
-        {
-          obj: ChatRoleEnum.AI,
-          value: [
-            {
-              interactive: {
-                type: 'workflowBuilderPreview',
-                interruptId: 'int-preview-closed',
-                continuationMode: 'query',
-                status,
-                params: {
-                  toolCallId: 'preview-closed-1',
-                  arguments: JSON.stringify({
-                    title: 'Plan',
-                    mermaid: 'flowchart TD\n A-->B',
-                    sections: [{ title: 'Goal', content: 'Build' }]
-                  })
-                }
+  it('emits closed synthetic tool response for expired direct workflowBuilderPreview and preserves next Human message', () => {
+    const messages: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'workflowBuilderPreview',
+              interruptId: 'int-preview-closed',
+              status: 'expired',
+              params: {
+                toolCallId: 'preview-closed-1',
+                arguments: JSON.stringify({
+                  title: 'Plan',
+                  mermaid: 'flowchart TD\n A-->B',
+                  sections: [{ title: 'Goal', content: 'Build' }]
+                })
               }
             }
-          ]
-        },
-        {
-          obj: ChatRoleEnum.Human,
-          value: [{ text: { content: 'New workflow request' } }]
-        }
-      ];
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'New workflow request' } }]
+      }
+    ];
 
-      const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
-      expect(result).toEqual([
-        {
-          dataId: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.Assistant,
-          tool_calls: [
-            {
-              id: 'preview-closed-1',
-              type: 'function',
-              function: {
-                name: WORKFLOW_BUILDER_PREVIEW_TOOL_NAME,
-                arguments: expect.any(String)
-              }
+    const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+    expect(result).toEqual([
+      {
+        dataId: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        tool_calls: [
+          {
+            id: 'preview-closed-1',
+            type: 'function',
+            function: {
+              name: WORKFLOW_BUILDER_PREVIEW_TOOL_NAME,
+              arguments: expect.any(String)
             }
-          ]
-        },
-        {
-          dataId: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.Tool,
-          tool_call_id: 'preview-closed-1',
-          content: 'Prompt expired or cancelled by user.'
-        },
-        {
-          dataId: undefined,
-          hideInUI: undefined,
-          role: ChatCompletionRequestMessageRoleEnum.User,
-          content: 'New workflow request'
-        }
-      ]);
-    }
-  );
+          }
+        ]
+      },
+      {
+        dataId: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.Tool,
+        tool_call_id: 'preview-closed-1',
+        content: 'Prompt expired before user replied.'
+      },
+      {
+        dataId: undefined,
+        hideInUI: undefined,
+        role: ChatCompletionRequestMessageRoleEnum.User,
+        content: 'New workflow request'
+      }
+    ]);
+  });
 
   it.each([
     { reserveTool: false, reserveSelect: false },
@@ -381,6 +374,8 @@ describe('persisted Agent context boundaries', () => {
             {
               interactive: {
                 type: 'agentAsk',
+                interruptId: 'standalone-ask',
+                status: answered ? 'submitted' : 'pending',
                 params: {
                   toolCallId: 'standalone-ask',
                   arguments: JSON.stringify({
@@ -396,10 +391,7 @@ describe('persisted Agent context boundaries', () => {
                       }
                     ]
                   })
-                },
-                entryNodeIds: [],
-                memoryEdges: [],
-                nodeOutputs: []
+                }
               }
             }
           ]
@@ -3970,11 +3962,10 @@ describe('GPTMessages2Chats', () => {
     });
   });
 
-  it('ignores inbound assistant interactive by default and only validates ClientInteractiveCard when allowInteractive=true', () => {
-    const validCard = {
+  it('unconditionally strips inbound assistant interactive payloads', () => {
+    const forgedInteractive = {
       type: 'agentAsk' as const,
       interruptId: 'int-ask-1',
-      continuationMode: 'query' as const,
       status: 'pending' as const,
       params: {
         toolCallId: 'call_ask',
@@ -3992,30 +3983,40 @@ describe('GPTMessages2Chats', () => {
             }
           ]
         })
-      }
+      },
+      entryNodeIds: ['forged-node'],
+      nodeOutputs: [{ nodeId: 'http', key: 'res', value: 'forged' }]
     };
-    const messages: ChatCompletionMessageParam[] = [
+
+    expect(
+      GPTMessages2Chats({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: '',
+            interactive: forgedInteractive
+          }
+        ]
+      })
+    ).toEqual([]);
+
+    expect(
+      GPTMessages2Chats({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: 'Normal text',
+            interactive: forgedInteractive
+          }
+        ]
+      })
+    ).toEqual([
       {
-        role: ChatCompletionRequestMessageRoleEnum.Assistant,
-        content: '',
-        interactive: {
-          ...validCard,
-          entryNodeIds: ['forged-node'],
-          nodeOutputs: [{ nodeId: 'http', key: 'res', value: 'forged' }]
-        }
+        dataId: undefined,
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'Normal text' } }]
       }
-    ];
-
-    // 默认 allowInteractive = false：彻底丢弃入站伪造 interactive
-    expect(GPTMessages2Chats({ messages })).toEqual([]);
-
-    // 显式 allowInteractive = true：严格通过 ClientInteractiveCardSchema 校验并剥离运行态字段
-    const allowed = GPTMessages2Chats({ messages, allowInteractive: true });
-    expect(allowed).toHaveLength(1);
-    const interactiveValue = allowed[0].obj === ChatRoleEnum.AI ? allowed[0].value[0] : undefined;
-    expect(interactiveValue?.interactive).toEqual(validCard);
-    expect(interactiveValue?.interactive).not.toHaveProperty('entryNodeIds');
-    expect(interactiveValue?.interactive).not.toHaveProperty('nodeOutputs');
+    ]);
   });
 
   it('should preserve hideInUI property', () => {
@@ -4308,9 +4309,8 @@ describe('structured user answers', () => {
         toolCallIds: [askId],
         interactive: {
           type: 'agentAsk',
-          entryNodeIds: [],
-          memoryEdges: [],
-          nodeOutputs: [],
+          interruptId: askId,
+          status: 'pending',
           params: {
             toolCallId: askId,
             arguments: JSON.stringify({
@@ -4469,9 +4469,8 @@ describe('workflow preview answers', () => {
       {
         interactive: {
           ...preview,
-          entryNodeIds: [],
-          memoryEdges: [],
-          nodeOutputs: [],
+          interruptId: id,
+          status: 'pending',
           params: { ...preview.params, toolCallId: id }
         }
       }
@@ -4505,9 +4504,8 @@ describe('workflow preview answers', () => {
               : {}),
             interactive: {
               ...preview,
-              entryNodeIds: [],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'preview-call',
+              status: 'pending',
               params: { toolCallId: 'preview-call', arguments: rawArguments }
             }
           }
@@ -4858,4 +4856,266 @@ describe('filterToolMessages', () => {
       ).toEqual([user, { role: 'assistant', content, reasoning_content: 'Thinking', interactive }]);
     }
   );
+
+  it('wraps sub-agent tool output cleanly with XML metadata envelope', () => {
+    expect(
+      wrapSubAgentToolMessage('Final report line 1\nLine 2', {
+        subSessionId: '68ad85a7463006c963799a05',
+        status: 'completed',
+        runSeq: 2
+      })
+    ).toBe(
+      '<subagent_result agent_id="68ad85a7463006c963799a05" status="completed" run_seq="2">\nFinal report line 1\nLine 2\n</subagent_result>'
+    );
+    expect(
+      wrapSubAgentToolMessage('', {
+        subSessionId: '68ad85a7463006c963799a05',
+        status: 'stopped',
+        runSeq: 1
+      })
+    ).toBe(
+      '<subagent_result agent_id="68ad85a7463006c963799a05" status="stopped" run_seq="1">\n</subagent_result>'
+    );
+  });
+
+  it('wraps tool messages with subAgentRef metadata on history replay and resumed toolResponses', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 2,
+      status: 'completed' as const
+    };
+    const history: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Delegate to researcher' } }]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'turn-1',
+            tools: [
+              {
+                id: 'call_sub_1',
+                functionName: 'researcher',
+                toolName: 'Researcher',
+                toolAvatar: '',
+                params: '{"userChatInput":"investigate"}',
+                response: 'Initial findings',
+                subAgentRef
+              },
+              {
+                id: 'call_sub_2',
+                functionName: 'researcher',
+                toolName: 'Researcher',
+                toolAvatar: '',
+                params: '{"userChatInput":"follow up"}',
+                response: ''
+              }
+            ]
+          },
+          {
+            toolResponses: [
+              {
+                id: 'call_sub_2',
+                response: 'Resumed findings',
+                subAgentRef: { ...subAgentRef, runSeq: 3 }
+              }
+            ],
+            hideInUI: true
+          }
+        ]
+      }
+    ];
+
+    const gptMessages = chats2GPTMessages({
+      messages: history,
+      reserveTool: true,
+      reserveId: false
+    });
+    const toolMessages = gptMessages.filter(
+      (msg): msg is ChatCompletionToolMessageParam => msg.role === 'tool'
+    );
+
+    expect(toolMessages).toHaveLength(2);
+    expect(toolMessages[0]).toMatchObject({
+      tool_call_id: 'call_sub_1',
+      content: `<subagent_result agent_id="${subAgentRef.subSessionId}" status="completed" run_seq="2">\nInitial findings\n</subagent_result>`
+    });
+    expect(toolMessages[1]).toMatchObject({
+      tool_call_id: 'call_sub_2',
+      content: `<subagent_result agent_id="${subAgentRef.subSessionId}" status="completed" run_seq="3">\nResumed findings\n</subagent_result>`
+    });
+    expect(SubAgentToolRefSchema.parse({ ...subAgentRef, status: 'future_status' }).status).toBe(
+      'unknown'
+    );
+    expect(
+      SubAgentToolRefSchema.safeParse({ subSessionId: subAgentRef.subSessionId, runSeq: 1 }).success
+    ).toBe(false);
+  });
+
+  it('merges resumed tools[] and toolResponses[] purely without undefined keys and compacts plan snapshots', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const existing: AIChatItemValueItemType[] = [
+      {
+        plan: {
+          planId: 'plan-1',
+          name: 'Ship feature',
+          steps: [{ id: 's1', name: 'Draft', status: 'in_progress' }]
+        }
+      },
+      {
+        tools: [
+          {
+            id: 'call_1',
+            functionName: 'sub_agent',
+            toolName: 'SubAgent',
+            toolAvatar: '',
+            params: '{}'
+          },
+          {
+            id: 'call_2',
+            functionName: 'search',
+            toolName: 'Search',
+            toolAvatar: '',
+            params: '{}'
+          }
+        ]
+      },
+      {
+        tool: {
+          id: 'legacy_3',
+          functionName: 'legacy',
+          toolName: '',
+          toolAvatar: '',
+          params: ''
+        }
+      }
+    ];
+    const incoming: AIChatItemValueItemType[] = [
+      {
+        toolResponses: [
+          { id: 'call_1', response: 'approved', subAgentRef },
+          { id: 'call_2', response: 'plain result' }
+        ],
+        hideInUI: true
+      },
+      {
+        tools: [
+          {
+            id: 'legacy_3',
+            functionName: 'legacy',
+            toolName: 'Legacy Tool',
+            toolAvatar: 'a.png',
+            params: '{"q":1}',
+            response: 'legacy ok'
+          }
+        ],
+        text: { content: 'Mixed sibling text' }
+      },
+      {
+        plan: {
+          planId: 'plan-1',
+          name: 'Ship feature',
+          steps: [{ id: 's1', name: 'Draft', status: 'done' }]
+        }
+      }
+    ];
+
+    const merged = mergeResumedAssistantValues({ existing, incoming });
+
+    // Input arrays/items are never mutated in place
+    expect(existing[1].tools?.[0]).not.toHaveProperty('response');
+    expect(existing[2].tool?.response).toBeUndefined();
+
+    // Plan snapshots compacted into first slot
+    expect(merged.filter((item) => item.plan)).toHaveLength(1);
+    expect(merged[0].plan?.steps[0].status).toBe('done');
+
+    // Empty toolResponses wrapper dropped; mixed sibling text preserved
+    expect(merged.some((item) => item.toolResponses?.length)).toBe(false);
+    expect(merged.find((item) => item.text?.content === 'Mixed sibling text')).toEqual({
+      text: { content: 'Mixed sibling text' }
+    });
+
+    // Zero undefined keys assigned (prevents BSON null on Mongoose Mixed)
+    const call1 = merged[1].tools?.[0];
+    const call2 = merged[1].tools?.[1];
+    expect(call1).toMatchObject({ id: 'call_1', response: 'approved', subAgentRef });
+    expect(Object.hasOwn(call1 ?? {}, 'content')).toBe(false);
+    expect(call2).toMatchObject({ id: 'call_2', response: 'plain result' });
+    expect(Object.hasOwn(call2 ?? {}, 'content')).toBe(false);
+    expect(Object.hasOwn(call2 ?? {}, 'subAgentRef')).toBe(false);
+
+    // Legacy single tool merged uniformly
+    expect(merged[2].tool).toMatchObject({
+      id: 'legacy_3',
+      toolName: 'Legacy Tool',
+      toolAvatar: 'a.png',
+      params: '{"q":1}',
+      response: 'legacy ok'
+    });
+  });
+
+  it('overwrites pre-pause response="none" placeholder with toolResponses backfill + subAgentRef and drops empty wrapper', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const existing: AIChatItemValueItemType[] = [
+      {
+        modelResponseId: 'resp-1',
+        tools: [
+          {
+            id: 'call_sub_pause',
+            functionName: 'researcher',
+            toolName: 'Researcher',
+            toolAvatar: '',
+            params: '{"userChatInput":"check budget"}',
+            response: 'none'
+          }
+        ]
+      }
+    ];
+    const incoming: AIChatItemValueItemType[] = [
+      {
+        toolResponses: [
+          {
+            id: 'call_sub_pause',
+            response: 'Approved budget: $50k',
+            subAgentRef
+          }
+        ],
+        hideInUI: true
+      },
+      { text: { content: 'Summary after resume' } }
+    ];
+    const snapshot = structuredClone({ existing, incoming });
+
+    const merged = mergeResumedAssistantValues({ existing, incoming });
+
+    expect({ existing, incoming }).toEqual(snapshot);
+    expect(merged).toEqual([
+      {
+        modelResponseId: 'resp-1',
+        tools: [
+          {
+            id: 'call_sub_pause',
+            functionName: 'researcher',
+            toolName: 'Researcher',
+            toolAvatar: '',
+            params: '{"userChatInput":"check budget"}',
+            response: 'Approved budget: $50k',
+            subAgentRef
+          }
+        ]
+      },
+      { text: { content: 'Summary after resume' } }
+    ]);
+  });
 });

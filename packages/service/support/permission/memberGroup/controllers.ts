@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { MemberGroupSummaryDTO } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import type { ClientSession } from '../../../common/mongo';
@@ -77,12 +78,18 @@ export const authGroupMemberRole = async ({
   }
   const normalizedGroupId = coerceLegacyEntityId(groupId);
   const [groupMember, tmb] = await Promise.all([
-    injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId: normalizedGroupId, tmbId }),
+    injectRepo(GroupMemberRepoToken).findDisplayByGroupAndTmb({
+      groupId: normalizedGroupId,
+      tmbId
+    }),
     getTmbInfoByTmbId({ tmbId })
   ]);
 
-  // Team admin or role check
-  if (tmb.permission.hasManagePer || (groupMember && role.includes(groupMember.role))) {
+  // 团队管理员直接放行；群组成员按严格角色集合校验，跨版本未知角色 fail-closed 拒权（403）而非抛 500。
+  if (
+    tmb.permission.hasManagePer ||
+    (groupMember && groupMember.role !== UNKNOWN_ENUM_VALUE && role.includes(groupMember.role))
+  ) {
     return {
       ...result,
       permission: tmb.permission,

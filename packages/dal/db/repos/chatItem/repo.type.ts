@@ -4,12 +4,12 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
 import {
-  ClientInteractiveCardSchema,
-  InteractiveCardStatusSchema,
+  InteractiveCardStatusWriteSchema,
+  PersistedInteractiveCardWriteSchema,
   type InteractiveCardStatus
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
@@ -17,11 +17,6 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 批量写入与 `$in` 查询/删除分片上限。 */
 export const CHAT_ITEM_CHUNK_SIZE = 500;
-
-/** 聊天消息来源类型严格枚举（决定物理隔离域与索引前缀，不可静默降级）。 */
-export const ChatItemSourceTypeSchema = strictEnum(ChatSourceTypeEnum, {
-  reason: '聊天消息来源类型决定资源隔离域与索引前缀，读写边界不可静默降级'
-});
 
 /** 聊天消息角色严格枚举（决定轮次配对、交互续跑与权限归属，不可静默降级）。 */
 export const ChatItemRoleSchema = strictEnum(ChatRoleEnum, {
@@ -90,7 +85,7 @@ const ChatItemBaseReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   userId: optionalNullToUndefined(EntityIdSchema),
-  sourceType: nullishToDefault(ChatItemSourceTypeSchema, ChatSourceTypeEnum.app),
+  sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
   sourceId: EntityIdSchema,
   chatId: z.string(),
   dataId: z.string(),
@@ -293,8 +288,10 @@ export const ChatItemProjectedReadSchema = z
   .object({
     _id: EntityIdSchema,
     dataId: optionalNullToUndefined(z.string()).catch(undefined),
-    obj: ChatItemRoleSchema.optional().catch(undefined),
-    value: z.array(z.unknown()).optional().catch(undefined),
+    // 保留“未投影该字段（缺键）”为 optional，但已投影且非法的角色/内容外壳不再 .catch(undefined)，
+    // 让 parseList 按 Warn & Skip 隔离单条损坏行，避免残缺外壳流入上层触发整会话 500。
+    obj: ChatItemRoleSchema.optional(),
+    value: z.array(z.unknown()).optional(),
     memories: PlainRecordSchema.optional().catch(undefined),
     adminFeedback: z.unknown().optional(),
     userGoodFeedback: z.string().nullish().catch(undefined),
@@ -402,7 +399,7 @@ export const CreateChatItemWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   userId: EntityIdStringSchema.optional(),
-  sourceType: ChatItemSourceTypeSchema,
+  sourceType: ChatSourceTypeSchema,
   sourceId: EntityIdStringSchema,
   chatId: ChatIdSchema.min(1),
   dataId: z.string().min(1).optional(),
@@ -462,16 +459,15 @@ export type UpdateUserFeedbackWriteInput = z.input<typeof UpdateUserFeedbackWrit
 /** 尾部旧版交互卡下标级补丁项（`interactive: null` 表示删除该下标的非法交互字段）。 */
 export const ChatItemInteractiveEntryPatchSchema = z.object({
   index: z.number().int().nonnegative(),
-  interactive: ClientInteractiveCardSchema.nullable()
+  interactive: PersistedInteractiveCardWriteSchema.nullable()
 });
 export type ChatItemInteractiveEntryPatch = z.input<typeof ChatItemInteractiveEntryPatchSchema>;
 
 /** 交互卡片原子状态流转写契约。 */
 export const UpdateInteractiveCardStatusWriteSchema = z.object({
   interruptIds: z.array(z.string().min(1)),
-  fromStatus: InteractiveCardStatusSchema,
-  toStatus: InteractiveCardStatusSchema,
-  pendingInterruptCount: z.number().int().positive().optional()
+  fromStatus: InteractiveCardStatusWriteSchema,
+  toStatus: InteractiveCardStatusWriteSchema
 });
 
 export type ChatItemSourceScope = {
@@ -739,7 +735,6 @@ export type ChatItemRepository = {
       interruptIds: readonly string[];
       fromStatus: InteractiveCardStatus;
       toStatus: InteractiveCardStatus;
-      pendingInterruptCount?: number;
     } & DbWriteOptions
   ) => Promise<boolean>;
 

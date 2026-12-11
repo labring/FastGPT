@@ -47,11 +47,6 @@ export type SandboxLifecycleStep = {
 type SandboxLifecycleSteps = {
   status: SandboxTransitionalStatusType;
   steps: readonly SandboxLifecycleStep[];
-  /**
-   * 滚动升级兼容：允许识别已废弃的历史阶段（例如曾持久化的 `archiveDeleted`），
-   * 直接衔接到终态提交而不重放前置步骤。
-   */
-  legacyTerminalPhases?: readonly string[];
 };
 export type SandboxLifecycleDefinition = SandboxLifecycleSteps & {
   finish: {
@@ -154,9 +149,6 @@ async function executeSandboxLifecycle<T>(
       ...definition.steps.map((step) => step.toPhase)
     ];
     let phaseIndex = phases.indexOf(operation.phase);
-    if (phaseIndex < 0 && definition.legacyTerminalPhases?.includes(operation.phase)) {
-      phaseIndex = definition.steps.length;
-    }
     if (phaseIndex < 0) throw new Error(`Unsupported ${operationType} phase: ${operation.phase}`);
     for (const [stepIndex, step] of definition.steps.entries()) {
       if (phaseIndex > stepIndex) continue;

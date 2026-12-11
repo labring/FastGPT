@@ -491,6 +491,19 @@ describe('getUsers API', () => {
     // Should not find share-user
     const shareUser2 = res2.data.list.find((u) => u.outLinkUid === 'share-user');
     expect(shareUser2).toBeUndefined();
+
+    // Preserves published v4.18.1 string[] contract for sources: mixed known + future channel passes validation and matches known source
+    const resMixed = await Call<GetLogUsersBody, EmptyQuery, GetLogUsersResponse>(getUsers.default, {
+      auth: authUser,
+      body: {
+        appId: testAppId,
+        dateStart,
+        dateEnd,
+        sources: ['online', 'future_channel']
+      }
+    });
+    expect(resMixed.code).toBe(200);
+    expect(resMixed.data.list.map((u) => u.outLinkUid)).toEqual(['online-user']);
   });
 
   it('should paginate users and search beyond the first 100 users', async () => {

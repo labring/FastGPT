@@ -3,6 +3,10 @@ import { MongoTeam } from './team/teamSchema';
 import { getTeamMemberMap } from './team/utils';
 import { type ClientSession } from '../../common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberStatusReadSchema,
+  type TeamMemberStatusReadType
+} from '@fastgpt/global/support/user/team/type';
 
 /* export dataset limit */
 export const updateExportDatasetLimit = async (teamId: string) => {
@@ -139,9 +143,13 @@ export async function addSourceMember<T extends { tmbId?: string }>({
 export const formatSourceMember = (member: {
   name?: string | null;
   avatar?: string | null;
-  status?: TeamMemberStatusEnum | null;
+  status?: TeamMemberStatusReadType | null;
 }): SourceMemberType => ({
   name: member.name?.trim() ? member.name : 'unknown',
   avatar: member.avatar,
-  status: member.status ?? TeamMemberStatusEnum.active
+  // 仅历史缺省 undefined 按默认 active 处理；显式 null / 'unknown' / 'waiting' 经读契约保留，绝不误提权为 active。
+  status:
+    member.status === undefined
+      ? TeamMemberStatusEnum.active
+      : TeamMemberStatusReadSchema.parse(member.status)
 });

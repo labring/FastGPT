@@ -8,8 +8,9 @@ import {
 } from '../../../../common/system/config/frontendProjection';
 import { resolveSystemInstanceConfig } from '../../../../common/system/config/schema';
 
-const createAuth = (overrides: Parameters<typeof resolveSystemInstanceConfig>[0]['auth']) =>
-  resolveSystemInstanceConfig({ auth: overrides }).auth;
+const createAuth = (
+  overrides: NonNullable<Parameters<typeof resolveSystemInstanceConfig>[0]>['auth']
+) => resolveSystemInstanceConfig({ auth: overrides }).auth;
 
 describe('buildOauthFeConfig', () => {
   it('projects configured OAuth providers and hides providers with incomplete credentials', () => {
@@ -44,7 +45,7 @@ describe('buildOauthFeConfig', () => {
       loginProviders: { wechat: { appId: 'wechat-id', appSecret: '' } }
     });
 
-    expect(buildOauthFeConfig(auth).wechat).toBeUndefined();
+    expect(buildOauthFeConfig(auth)?.wechat).toBeUndefined();
   });
 });
 
@@ -55,14 +56,13 @@ describe('buildLoginMethods', () => {
       phone: { accessKeyId: 'ak', accessKeySecret: 'sk', signName: 'sign' },
       sms: {
         login: { zh: 'LOGIN' },
-        register: { zh: 'REGISTER' },
         resetPassword: { zh: 'RESET' },
         bindNotification: { zh: 'BIND' }
       }
     }
   });
 
-  it('derives login methods from email switch and SMS login template without falling back to deprecated register template', () => {
+  it('derives login methods from email switch and SMS login template', () => {
     expect(buildLoginMethods({ auth: createAuth({}) })).toEqual([]);
     expect(
       buildLoginMethods({ auth: createAuth({ loginProviders: { email: { register: true } } }) })
@@ -85,6 +85,7 @@ describe('buildLoginMethods', () => {
         })
       })
     ).toEqual([]);
+    // 已弃用的 sms.register 不应作为手机号登录开关回落。
     expect(
       buildLoginMethods({
         auth: createAuth({
@@ -115,18 +116,18 @@ describe('buildLoginMethods', () => {
       bind_notification_method: ['email', 'phone']
     });
 
-    const registerOnlyAuth = createAuth({
+    const emailOnlyAuth = createAuth({
       loginProviders: {
         phone: { accessKeyId: 'ak', accessKeySecret: 'sk', signName: 'sign' },
-        sms: { login: { zh: '' }, register: { zh: 'REGISTER' } }
+        sms: { login: { zh: '' } }
       }
     });
-    expect(buildAuthMethodProjection({ auth: registerOnlyAuth }).login_method).toEqual([]);
+    expect(buildAuthMethodProjection({ auth: emailOnlyAuth }).login_method).toEqual([]);
 
     const loginOnlyAuth = createAuth({
       loginProviders: {
         phone: { accessKeyId: 'ak', accessKeySecret: 'sk', signName: 'sign' },
-        sms: { login: { zh: 'LOGIN' }, register: { zh: '' } }
+        sms: { login: { zh: 'LOGIN' } }
       }
     });
     expect(buildAuthMethodProjection({ auth: loginOnlyAuth }).login_method).toEqual(['phone']);

@@ -294,7 +294,6 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
       attachClientInteractiveCard(collector.assistantResponses, {
         ...ask,
         interruptId: askId,
-        continuationMode: 'query',
         status: 'pending'
       });
       const compacted = compactAssistantPlanSnapshots(collector.assistantResponses);

@@ -216,10 +216,22 @@ export abstract class MongoRepositoryBase<
     return readMongoServerTime(this.model.db);
   }
 
-  protected txOpts(tx?: DbSession): MongoTxOpts {
+  protected txOpts(
+    tx?: DbSession,
+    options?: { timeoutMs?: number; operationName?: string }
+  ): MongoTxOpts & { maxTimeMS?: number } {
     this.assertRuntimeOpen(`execute write on Mongo collection "${this.tableName}"`);
     const session = unwrapMongoSession(tx, this.datasource);
-    return session !== undefined ? { session } : {};
+    const baseOpts: MongoTxOpts = session !== undefined ? { session } : {};
+    const timeoutMs = options?.timeoutMs;
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
+      throw new RangeError(
+        `${options?.operationName ?? 'operation'} timeoutMs must be a positive integer, got ${timeoutMs}`
+      );
+    }
+    return timeoutMs !== undefined && !this.isInActiveTransaction(baseOpts)
+      ? { ...baseOpts, maxTimeMS: timeoutMs }
+      : baseOpts;
   }
 
   /**
@@ -662,7 +674,10 @@ export abstract class MongoRepositoryBase<
     return res.deletedCount ?? 0;
   }
 
-  protected async deleteManyCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
+  protected async deleteManyCount(
+    filter: FilterQuery<TDoc>,
+    txOpts: MongoTxOpts & { maxTimeMS?: number }
+  ): Promise<number> {
     const res = await this.model.deleteMany(filter, txOpts);
     return res.deletedCount ?? 0;
   }
@@ -677,7 +692,7 @@ export abstract class MongoRepositoryBase<
     values: readonly TValue[];
     buildFilter: (chunkFilter: TValue | { $in: TValue[] }) => FilterQuery<TDoc>;
     chunkSize?: number;
-    txOpts: MongoTxOpts;
+    txOpts: MongoTxOpts & { maxTimeMS?: number };
   }): Promise<number> {
     let deleted = 0;
     for (const chunk of this.chunkBatch(values, chunkSize)) {

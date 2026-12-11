@@ -32,7 +32,12 @@ import {
   readCustomOutputSnapshot
 } from './service';
 import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
-import { getWorkflowContext, isWorkflowStopping, runWithContext } from '../context';
+import {
+  getWorkflowContext,
+  isWorkflowStopping,
+  pushWorkflowCallFrame,
+  runWithContext
+} from '../context';
 import { createRuntimeReferenceGraph } from '../utils/runtime';
 
 type Props = ModuleDispatchProps<{
@@ -243,12 +248,18 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       }
     });
     const iterationVariableState = iterationStateSnapshot.variableContext;
-    const iterationContext = getWorkflowContext().getChildContext({
+    const currentWorkflowContext = getWorkflowContext();
+    const iterationContext = currentWorkflowContext.getChildContext({
       workflowStreamResponse: iterationStateSnapshot.workflowStreamResponse,
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
       checkpointContext: bodyCheckpointContext,
-      nodeResponseSink: getWorkflowContext().nodeResponseSink.getChildContext({
+      runtimeControl: {
+        callStack: pushWorkflowCallFrame(currentWorkflowContext.runtimeControl, {
+          kind: 'container'
+        })
+      },
+      nodeResponseSink: currentWorkflowContext.nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         defaultParentId: iterationResponseId
       })

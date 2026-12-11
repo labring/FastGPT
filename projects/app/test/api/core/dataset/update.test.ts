@@ -952,54 +952,6 @@ describe('update dataset', () => {
     const unchanged = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
     expect(unchanged?.parentId ?? null).toBeNull();
   });
-
-  it('cleans legacy SYSTEM_ROOT sentinel and reparents children when disabling syncAll', async () => {
-    const { owner } = await getFakeUsers(1);
-    const dataset = await injectRepo(DatasetRepoToken).create({
-      data: {
-        teamId: String(owner.teamId),
-        tmbId: String(owner.tmbId),
-        name: 'legacy-syncall-dataset',
-        type: DatasetTypeEnum.apiDataset,
-        syncAll: false,
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-        }
-      }
-    });
-    const sentinel = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      tmbId: String(owner.tmbId),
-      datasetId: dataset._id,
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
-    });
-    const child = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      tmbId: String(owner.tmbId),
-      datasetId: dataset._id,
-      name: 'top-doc',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-1',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id
-    });
-
-    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
-      auth: owner,
-      body: { id: String(dataset._id), syncAll: false }
-    });
-
-    expect(res.code).toBe(200);
-    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
-    await expect(
-      injectRepo(DatasetCollectionRepoToken).findById({ id: sentinel._id })
-    ).resolves.toBeNull();
-    const savedChild = await injectRepo(DatasetCollectionRepoToken).findById({ id: child._id });
-    expect(savedChild?.parentId).toBeNull();
-    expect(savedChild?.apiFileParentId).toBeUndefined();
-  });
 });
 
 describe('dataset permission sync switch', () => {
