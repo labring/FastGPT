@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/app/folder/create';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findOneAppDoc, getAppCollection, insertAppDoc } from '@test/utils/appFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -18,49 +18,49 @@ describe('POST /api/core/app/folder/create ancestorIds', () => {
     await expect(createFolder('App root', AppTypeEnum.folder)).resolves.toMatchObject({
       code: 200
     });
-    const appRoot = await MongoApp.findOne({
+    const appRoot = await findOneAppDoc({
       teamId: owner.teamId,
       name: 'App root',
       type: AppTypeEnum.folder
-    }).lean();
+    });
     expect(appRoot?.ancestorIds?.map(String)).toEqual([]);
 
     await expect(
       createFolder('App child', AppTypeEnum.folder, String(appRoot?._id))
     ).resolves.toMatchObject({ code: 200 });
-    const appChild = await MongoApp.findOne({
+    const appChild = await findOneAppDoc({
       teamId: owner.teamId,
       name: 'App child',
       type: AppTypeEnum.folder
-    }).lean();
+    });
     expect(appChild?.ancestorIds?.map(String)).toEqual([String(appRoot?._id)]);
 
     await expect(createFolder('Tool root', AppTypeEnum.toolFolder)).resolves.toMatchObject({
       code: 200
     });
-    const toolRoot = await MongoApp.findOne({
+    const toolRoot = await findOneAppDoc({
       teamId: owner.teamId,
       name: 'Tool root',
       type: AppTypeEnum.toolFolder
-    }).lean();
+    });
     expect(toolRoot?.ancestorIds?.map(String)).toEqual([]);
     await expect(
       createFolder('Tool child', AppTypeEnum.toolFolder, String(toolRoot?._id))
     ).resolves.toMatchObject({ code: 200 });
-    const toolChild = await MongoApp.findOne({
+    const toolChild = await findOneAppDoc({
       teamId: owner.teamId,
       name: 'Tool child',
       type: AppTypeEnum.toolFolder
-    }).lean();
+    });
     expect(toolChild?.ancestorIds?.map(String)).toEqual([String(toolRoot?._id)]);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Leaf app',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    expect(await MongoApp.collection.findOne({ _id: app._id })).not.toHaveProperty('ancestorIds');
+    expect(await getAppCollection().findOne({ _id: app._id })).not.toHaveProperty('ancestorIds');
   });
 
   it('rejects cross-tree folder creation', async () => {
@@ -71,13 +71,13 @@ describe('POST /api/core/app/folder/create ancestorIds', () => {
         body: { name, type, parentId, intro: '' }
       });
 
-    const appRoot = await MongoApp.create({
+    const appRoot = await insertAppDoc({
       name: 'app-root',
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const toolRoot = await MongoApp.create({
+    const toolRoot = await insertAppDoc({
       name: 'tool-root',
       type: AppTypeEnum.toolFolder,
       teamId: owner.teamId,

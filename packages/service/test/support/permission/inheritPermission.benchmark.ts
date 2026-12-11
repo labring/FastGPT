@@ -11,14 +11,15 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import {
   ResourcePermissionService,
   resourcePermissionService
 } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { APP_COLLECTION_NAME } from '@test/utils/appFixture';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
 import {
   countResourcePermissionDocs,
@@ -85,7 +86,11 @@ const runMeasuredSync = async ({
   oldCollaborators: CollaboratorItemType[];
   newCollaborators: CollaboratorItemType[];
 }) => {
-  const findSpy = vi.spyOn(MongoApp, 'find');
+  const findSpy = vi.fn(appResourceTreePermissionAdapter.findDirectChildren);
+  const trackedAdapter = {
+    ...appResourceTreePermissionAdapter,
+    findDirectChildren: findSpy
+  };
   const realRepo = injectRepo(ResourcePermissionRepoToken);
   const patchSpy = vi.fn<PatchResources>((params) => realRepo.patchResources(params));
   const trackedRepo = new Proxy(realRepo, {
@@ -100,7 +105,7 @@ const runMeasuredSync = async ({
       await mongoSessionRun(async (session) => {
         await trackedService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
-          resourceModel: MongoApp,
+          resourceTreeAdapter: trackedAdapter,
           resourceType: PER,
           oldCollaborators,
           newCollaborators,
@@ -134,8 +139,8 @@ const createAppsBulk = async (
   const tmbId = String(users.owner.tmbId);
   const docs = apps.map((app) => ({
     _id: new Types.ObjectId(),
-    teamId,
-    tmbId,
+    teamId: new Types.ObjectId(teamId),
+    tmbId: new Types.ObjectId(tmbId),
     name: app.name,
     type: app.type,
     parentId: app.parentId ? new Types.ObjectId(app.parentId) : null,
@@ -151,7 +156,7 @@ const createAppsBulk = async (
   }));
 
   await mongoSessionRun(async (session) => {
-    await MongoApp.insertMany(docs, { session });
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany(docs, { session });
     await getResourcePermissionCollection().insertMany(aclRows, { session });
   });
 
@@ -281,7 +286,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
       await mongoSessionRun(async (session) => {
         await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
-          resourceModel: MongoApp,
+          resourceTreeAdapter: appResourceTreePermissionAdapter,
           resourceType: PER,
           oldCollaborators: [ownerClb],
           newCollaborators: initialAcl,
@@ -402,7 +407,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
     await mongoSessionRun(async (session) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PER,
         oldCollaborators: [{ tmbId: String(users.owner.tmbId), permission: OwnerRoleVal }],
         newCollaborators: acl,
@@ -456,7 +461,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
       await mongoSessionRun(async (session) => {
         await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
-          resourceModel: MongoApp,
+          resourceTreeAdapter: appResourceTreePermissionAdapter,
           resourceType: PER,
           oldCollaborators: [ownerClb],
           newCollaborators: fullAcl,

@@ -13,7 +13,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   findOneChatItemDoc,
@@ -58,7 +58,7 @@ describe('updateUserFeedback api test', () => {
     testUser = await getUser(`test-user-update-feedback-${Math.random()}`);
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

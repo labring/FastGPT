@@ -15,7 +15,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamManageRoleVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { findOneChatItemDoc, insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -44,7 +44,7 @@ describe('hidden application chat permissions', () => {
       resourceId: null,
       permission: TeamManageRoleVal
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Hidden application',
       type: AppTypeEnum.hidden,
       teamId: owner.teamId,

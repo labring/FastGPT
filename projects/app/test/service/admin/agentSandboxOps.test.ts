@@ -5,7 +5,7 @@ import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/a
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteAppDocs, insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
@@ -32,7 +32,7 @@ const cleanup = async () => {
       connectionMongo.connection
         .collection(TeamMemberCollectionName)
         .deleteMany({ _id: { $in: createdIds.tmbs } }),
-    createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
+    createdIds.apps.length && deleteAppDocs({ _id: { $in: createdIds.apps } }),
     createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
   ]);
   Object.values(createdIds).forEach((arr) => {
@@ -73,7 +73,7 @@ describe('admin agentSandboxOps enrichment service', () => {
         nameSortKey: buildTeamMemberNameSortKey('Alice Member')
       }
     });
-    const activeApp = await MongoApp.create({
+    const activeApp = await insertAppDoc({
       teamId: team._id,
       tmbId: member._id,
       name: 'Research Agent',

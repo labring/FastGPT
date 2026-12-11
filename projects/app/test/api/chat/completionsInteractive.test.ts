@@ -12,7 +12,8 @@ import {
   chatCheckpointService,
   WORKFLOW_INTERRUPT_EXPIRED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { getUser } from '@test/datas/users';
@@ -105,18 +106,20 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
   beforeEach(async () => {
     vi.clearAllMocks();
     testUser = await getUser(`completions-int-${getNanoid(6)}`);
-    const app = await MongoApp.create({
-      name: 'Interactive App',
-      type: AppTypeEnum.workflow,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId
+    const app = await injectRepo(AppRepoToken).create({
+      data: {
+        name: 'Interactive App',
+        type: AppTypeEnum.workflow,
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId
+      }
     });
-    appId = String(app._id);
+    appId = app._id;
 
     authMocks.authChatCompletionHeaderRequest.mockResolvedValue({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
-      app: app.toObject(),
+      app,
       responseDetail: true,
       showCite: true,
       authType: 'apikey',

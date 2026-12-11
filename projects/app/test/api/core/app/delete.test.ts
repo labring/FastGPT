@@ -4,7 +4,16 @@ import type { AppDeleteJobData } from '@fastgpt/service/core/app/delete';
 import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
 import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
 import handler from '@/pages/api/core/app/del';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import {
+  countAppDocs,
+  deleteAppDocs,
+  deleteOneAppDoc,
+  findOneAppDoc,
+  getAppCollection,
+  insertAppDoc,
+  updateManyAppDocs,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   bridgeClientSessionToDbSession,
@@ -183,7 +192,7 @@ describe('App Delete API Integration', () => {
 
   it('should successfully delete an app and mark it for deletion', async () => {
     // Create a test app first
-    const testApp = await MongoApp.create({
+    const testApp = await insertAppDoc({
       name: 'Test App for Deletion',
       teamId: rootUser.teamId,
       tmbId: rootUser.tmbId,
@@ -274,7 +283,7 @@ describe('App Delete API Integration', () => {
     expect(Array.isArray(result.data)).toBe(true);
 
     // Verify the app is marked for deletion
-    const deletedApp = await MongoApp.findOne({ _id: testApp._id });
+    const deletedApp = await findOneAppDoc({ _id: testApp._id });
     expect(deletedApp?.deleteTime).not.toBeNull();
 
     // Verify external/quick refs and app_records are removed immediately without waiting for queue processing
@@ -305,13 +314,13 @@ describe('App Delete API Integration', () => {
     );
 
     // Cleanup
-    await MongoApp.deleteOne({ _id: testApp._id });
+    await deleteOneAppDoc({ _id: testApp._id });
     await mcpKeyRepo.deleteById({ id: mcpKey._id });
   });
 
   it('should handle folder deletion correctly', async () => {
     // Create a folder
-    const testFolder = await MongoApp.create({
+    const testFolder = await insertAppDoc({
       name: 'Test Folder',
       teamId: rootUser.teamId,
       tmbId: rootUser.tmbId,
@@ -320,7 +329,7 @@ describe('App Delete API Integration', () => {
     });
 
     // Create a child app in the folder
-    const childApp = await MongoApp.create({
+    const childApp = await insertAppDoc({
       name: 'Child App',
       teamId: rootUser.teamId,
       tmbId: rootUser.tmbId,
@@ -350,13 +359,13 @@ describe('App Delete API Integration', () => {
 
     // Cleanup
     await mongoSessionRun(async (session) => {
-      await MongoApp.deleteOne({ _id: testFolder._id }, { session });
-      await MongoApp.deleteOne({ _id: childApp._id }, { session });
+      await getAppCollection().deleteOne({ _id: testFolder._id }, { session });
+      await getAppCollection().deleteOne({ _id: childApp._id }, { session });
     });
   });
 
   it('should immediately remove system tool association when deleting a workflow tool app', async () => {
-    const workflowToolApp = await MongoApp.create({
+    const workflowToolApp = await insertAppDoc({
       name: 'Workflow Tool App for API Delete',
       teamId: rootUser.teamId,
       tmbId: rootUser.tmbId,
@@ -393,7 +402,7 @@ describe('App Delete API Integration', () => {
     expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
 
     await connectionMongo.connection.db?.collection('system_plugin_tools').deleteOne({ pluginId });
-    await MongoApp.deleteOne({ _id: workflowToolApp._id });
+    await deleteOneAppDoc({ _id: workflowToolApp._id });
   });
 
   it('should handle non-existent app gracefully', async () => {
@@ -420,7 +429,7 @@ describe('App Delete Data Cleanup Verification', () => {
     teamId = rootUser.teamId;
 
     // 创建测试应用
-    testApp = await MongoApp.create({
+    testApp = await insertAppDoc({
       name: 'Test App for Full Deletion',
       teamId: teamId,
       tmbId: rootUser.tmbId,
@@ -444,7 +453,7 @@ describe('App Delete Data Cleanup Verification', () => {
       await verifyTestDataExists(appId, teamId);
 
       // 2. 标记应用为删除状态（模拟 API 调用后的状态）
-      await MongoApp.updateOne({ _id: appId }, { deleteTime: new Date() });
+      await updateOneAppDoc({ filter: { _id: appId }, update: { deleteTime: new Date() } });
 
       // 3. 执行删除处理器（模拟队列任务执行）
       const mockJob = {
@@ -458,20 +467,20 @@ describe('App Delete Data Cleanup Verification', () => {
       await verifyAllDataDeleted(appId, teamId);
 
       // 5. 验证应用本身被删除
-      const deletedApp = await MongoApp.findOne({ _id: appId });
+      const deletedApp = await findOneAppDoc({ _id: appId });
       expect(deletedApp).toBeNull();
     });
 
     it('should handle deletion of nested apps and their data', async () => {
       // 创建父子应用结构
-      const parentApp = await MongoApp.create({
+      const parentApp = await insertAppDoc({
         name: 'Parent App',
         teamId: teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.simple
       });
 
-      const childApp = await MongoApp.create({
+      const childApp = await insertAppDoc({
         name: 'Child App',
         teamId: teamId,
         tmbId: rootUser.tmbId,
@@ -483,10 +492,10 @@ describe('App Delete Data Cleanup Verification', () => {
       await createAllRelatedTestData(String(childApp._id), teamId);
 
       // 删除队列只清理已经由 API 事务标记的父子应用。
-      await MongoApp.updateMany(
-        { _id: { $in: [parentApp._id, childApp._id] } },
-        { deleteTime: new Date() }
-      );
+      await updateManyAppDocs({
+        filter: { _id: { $in: [parentApp._id, childApp._id] } },
+        update: { deleteTime: new Date() }
+      });
 
       // 执行删除（应该级联删除子应用）
       const mockJob = {
@@ -497,34 +506,34 @@ describe('App Delete Data Cleanup Verification', () => {
       await appDeleteProcessor(mockJob);
 
       // 验证父应用和子应用都被删除
-      expect(await MongoApp.countDocuments({ _id: parentApp._id })).toBe(0);
-      expect(await MongoApp.countDocuments({ _id: childApp._id })).toBe(0);
+      expect(await countAppDocs({ _id: parentApp._id })).toBe(0);
+      expect(await countAppDocs({ _id: childApp._id })).toBe(0);
 
       // 验证子应用的相关数据也被删除
       await verifyAllDataDeleted(String(childApp._id), teamId);
 
       // 清理
-      await MongoApp.deleteMany({
+      await deleteAppDocs({
         _id: { $in: [parentApp._id, childApp._id] },
         teamId
       });
     });
 
     it('should reject external cleanup when a nested app is not marked for deletion', async () => {
-      const parentApp = await MongoApp.create({
+      const parentApp = await insertAppDoc({
         name: 'Safety Parent App',
         teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.simple
       });
-      const childApp = await MongoApp.create({
+      const childApp = await insertAppDoc({
         name: 'Safety Child App',
         teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.simple,
         parentId: parentApp._id
       });
-      await MongoApp.updateOne({ _id: parentApp._id }, { deleteTime: new Date() });
+      await updateOneAppDoc({ filter: { _id: parentApp._id }, update: { deleteTime: new Date() } });
 
       await expect(
         appDeleteProcessor({
@@ -533,14 +542,14 @@ describe('App Delete Data Cleanup Verification', () => {
         })
       ).rejects.toThrow('App delete safety check mismatch');
 
-      expect(await MongoApp.countDocuments({ _id: parentApp._id })).toBe(1);
-      expect(await MongoApp.countDocuments({ _id: childApp._id })).toBe(1);
-      await MongoApp.deleteMany({ _id: { $in: [parentApp._id, childApp._id] } });
+      expect(await countAppDocs({ _id: parentApp._id })).toBe(1);
+      expect(await countAppDocs({ _id: childApp._id })).toBe(1);
+      await deleteAppDocs({ _id: { $in: [parentApp._id, childApp._id] } });
     });
 
     it('should handle batch deletion of multiple apps', async () => {
       // 创建多个应用
-      const app2 = await MongoApp.create({
+      const app2 = await insertAppDoc({
         name: 'Test App 2',
         teamId: teamId,
         tmbId: rootUser.tmbId,
@@ -551,7 +560,10 @@ describe('App Delete Data Cleanup Verification', () => {
       await createAllRelatedTestData(app2Id, teamId);
 
       // 标记两个应用为删除状态
-      await MongoApp.updateMany({ _id: { $in: [appId, app2Id] } }, { deleteTime: new Date() });
+      await updateManyAppDocs({
+        filter: { _id: { $in: [appId, app2Id] } },
+        update: { deleteTime: new Date() }
+      });
 
       // 删除第一个应用
       const mockJob1 = {
@@ -563,18 +575,18 @@ describe('App Delete Data Cleanup Verification', () => {
 
       // 验证第一个应用的数据被删除
       await verifyAllDataDeleted(appId, teamId);
-      expect(await MongoApp.countDocuments({ _id: appId })).toBe(0);
+      expect(await countAppDocs({ _id: appId })).toBe(0);
 
       // 第二个应用的数据应该仍然存在
       await verifyTestDataExists(app2Id, teamId);
 
       // 清理
       await cleanupTestData(app2Id, teamId);
-      await MongoApp.deleteOne({ _id: app2Id });
+      await deleteOneAppDoc({ _id: app2Id });
     });
 
     it('should remove system tool association when deleting a workflow tool app', async () => {
-      const workflowToolApp = await MongoApp.create({
+      const workflowToolApp = await insertAppDoc({
         name: 'Workflow Tool App',
         teamId,
         tmbId: rootUser.tmbId,
@@ -595,7 +607,10 @@ describe('App Delete Data Cleanup Verification', () => {
         }
       });
 
-      await MongoApp.updateOne({ _id: workflowToolAppId }, { deleteTime: new Date() });
+      await updateOneAppDoc({
+        filter: { _id: workflowToolAppId },
+        update: { deleteTime: new Date() }
+      });
 
       await appDeleteProcessor({
         data: { teamId, appId: workflowToolAppId },
@@ -606,7 +621,7 @@ describe('App Delete Data Cleanup Verification', () => {
       expect(systemTool).not.toBeNull();
       expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
       expect(systemTool?.customConfig?.name).toBe('System Workflow Tool');
-      expect(await MongoApp.countDocuments({ _id: workflowToolAppId })).toBe(0);
+      expect(await countAppDocs({ _id: workflowToolAppId })).toBe(0);
 
       await connectionMongo.connection.db
         ?.collection('system_plugin_tools')
@@ -616,13 +631,13 @@ describe('App Delete Data Cleanup Verification', () => {
     it('should clean up cross-team root log keys as well as app owner log keys on permanent app deletion', async () => {
       const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const ownerAuth = await getUser(`app-log-keys-owner-${uniqueSuffix}`);
-      const targetApp = await MongoApp.create({
+      const targetApp = await insertAppDoc({
         name: 'Cross Team Target App',
         teamId: ownerAuth.teamId,
         tmbId: ownerAuth.tmbId,
         type: AppTypeEnum.simple
       });
-      const siblingApp = await MongoApp.create({
+      const siblingApp = await insertAppDoc({
         name: 'Cross Team Sibling App',
         teamId: ownerAuth.teamId,
         tmbId: ownerAuth.tmbId,
@@ -673,7 +688,10 @@ describe('App Delete Data Cleanup Verification', () => {
           await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: siblingAppId })
         ).not.toBeNull();
 
-        await MongoApp.updateOne({ _id: targetApp._id }, { deleteTime: new Date() });
+        await updateOneAppDoc({
+          filter: { _id: targetApp._id },
+          update: { deleteTime: new Date() }
+        });
 
         await appDeleteProcessor({
           data: { teamId: ownerAuth.teamId, appId: targetAppId },
@@ -692,7 +710,7 @@ describe('App Delete Data Cleanup Verification', () => {
       } finally {
         await appLogKeysService.deleteByAppId({ appId: targetAppId });
         await appLogKeysService.deleteByAppId({ appId: siblingAppId });
-        await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
+        await deleteAppDocs({ _id: { $in: [targetApp._id, siblingApp._id] } });
         await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: ownerAuth.teamId });
         await injectRepo(TeamRepoToken).deleteById({ id: ownerAuth.teamId });
         await connectionMongo.connection

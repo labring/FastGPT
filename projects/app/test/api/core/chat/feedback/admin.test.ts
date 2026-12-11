@@ -20,7 +20,7 @@ import {
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   clearChatItemCollection,
   findChatItemDocById,
@@ -45,7 +45,7 @@ describe('adminUpdate api test', () => {
     testUser = await getUser('test-user-admin-feedback');
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

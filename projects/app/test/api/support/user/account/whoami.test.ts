@@ -9,7 +9,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -103,7 +103,7 @@ describe('GET /api/support/user/account/whoami', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Docs Assistant',
@@ -193,7 +193,7 @@ describe('GET /api/support/user/account/whoami', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Cancel Test App',

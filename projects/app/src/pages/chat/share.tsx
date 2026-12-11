@@ -16,8 +16,8 @@ import { LANG_KEY, SHARE_LANG_KEY } from '@fastgpt/web/i18n/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getInitOutLinkChatInfo } from '@/web/core/chat/api';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 import NextHead from '@/components/common/NextHead';
@@ -774,11 +774,8 @@ export async function getServerSideProps(context: any) {
       const outLink = await injectRepo(OutLinkRepoToken).findPublicShareMetaByShareId({ shareId });
       if (!outLink) return undefined;
 
-      // 应用层按 appId 显式投影回表，1:1 保持原 `.populate('associatedApp')` 语义并解除跨集合虚拟引用。
-      const associatedApp = await MongoApp.findOne(
-        { _id: outLink.appId },
-        { name: 1, avatar: 1, intro: 1 }
-      ).lean();
+      // 应用层按 appId 显式回表，1:1 保持原 `.populate('associatedApp')` 语义并解除跨集合虚拟引用。
+      const associatedApp = await injectRepo(AppRepoToken).findById({ id: outLink.appId });
 
       return {
         outLink,

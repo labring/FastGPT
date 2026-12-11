@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/core/app/tool/httpTool/type';
 import { contentTypeMap, ContentTypes } from '@fastgpt/global/core/workflow/constants';
 import { isInternalAddress, PRIVATE_URL_TEXT } from '../../common/system/utils';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { replaceEditorVariable } from '../workflow/dispatch/utils/replaceEditorVariable';
 import FormData from 'form-data';
@@ -223,7 +223,7 @@ export const runHTTPTool = async ({
 };
 
 /** Read the current HTTP tool list from a toolset app. */
-export const getHTTPToolList = async (app: AppSchemaType, workflow?: AppPublishedWorkflow) => {
+export const getHTTPToolList = async (app: AppEntityType, workflow?: AppPublishedWorkflow) => {
   if (app.type !== AppTypeEnum.httpToolSet) return [];
 
   const nodes = decodeHttpToolSetNodesFromStorage(

@@ -7,7 +7,7 @@ import deleteKey from '@/pages/api/support/openapi/delete';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   deleteResourcePermissionDocs,
   insertResourcePermissionDoc,
@@ -41,7 +41,7 @@ let appId: string;
 beforeEach(async () => {
   const { owner, members } = await getFakeUsers(2);
   admins = members;
-  const app = await MongoApp.create({
+  const app = await insertAppDoc({
     name: 'shared management',
     type: 'simple',
     teamId: owner.teamId,

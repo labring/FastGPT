@@ -381,8 +381,18 @@ export const ReferencedAppsResponseSchema = z
   });
 export type ReferencedAppsResponse = z.infer<typeof ReferencedAppsResponseSchema>;
 
+/**
+ * 应用持久化实体视图（供后端服务与仓储共享）：
+ * 保留 `avatar` 与 `updateTime` 的可选原语义（不捏造默认图标或伪造更新时间），
+ * 同时兼容完整的 `AppSchemaType` 传参；HTTP 边界仍由 OpenAPI 响应 Schema 补全展示默认值。
+ */
+export type AppEntityType = Omit<AppSchemaType, 'avatar' | 'updateTime'> & {
+  avatar?: string;
+  updateTime?: Date;
+};
+
 /** 鉴权得到的 App 行：Mongo 元数据 + 权限。工作流图在 Version 上。 */
-export type AppWithPermissionType = AppSchemaType & {
+export type AppWithPermissionType = AppEntityType & {
   permission: AppPermission;
 };
 

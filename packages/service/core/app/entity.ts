@@ -1,97 +1,9 @@
-import type { FilterQuery, PipelineStage } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { CreateDerivedPublishedAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
-import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
-import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
-import { MongoApp } from './schema';
-
-type AppListQuery = {
-  filter: FilterQuery<AppSchemaType>;
-  fields: string;
-  sort?: AppListSortEnum;
-  pinnedFirst?: boolean;
-  offset?: number;
-  limit?: number;
-};
-
-// SXF 特有功能
-const getPinnedListStages = ({
-  fields,
-  sort,
-  offset = 0,
-  limit
-}: AppListQuery): PipelineStage.FacetPipelineStage[] => [
-  {
-    $addFields: {
-      _pinRank: { $cond: [{ $eq: ['$isPinned', true] }, 1, 0] },
-      ...(!sort && {
-        _listSortTime: { $cond: [{ $eq: ['$isPinned', true] }, '$pinnedAt', '$updateTime'] }
-      })
-    }
-  },
-  {
-    $sort: {
-      _pinRank: -1,
-      ...(sort ? appListSortMongoMap[sort] : { _listSortTime: -1 as const }),
-      _id: -1
-    }
-  },
-  ...(offset ? [{ $skip: offset }] : []),
-  ...(limit ? [{ $limit: limit }] : []),
-  {
-    $project: Object.fromEntries(
-      fields
-        .trim()
-        .split(/\s+/)
-        .map((field) => [field, 1])
-    )
-  }
-];
-
-/** Reads a legacy array, sorting both pin groups in a single query when requested. */
-export const findAppsForList = async (options: AppListQuery) => {
-  const { filter, fields, sort, pinnedFirst = false, offset = 0, limit } = options;
-  if (!pinnedFirst) {
-    return MongoApp.find(filter, fields, {
-      limit,
-      sort: { ...appListSortMongoMap[sort ?? AppListSortEnum.updateTimeDesc], _id: -1 },
-      skip: offset
-    }).lean();
-  }
-
-  return MongoApp.aggregate<AppSchemaType>([
-    { $match: MongoApp.find(filter).cast(MongoApp) },
-    ...getPinnedListStages(options)
-  ]);
-};
-
-/** Reads a page and its total from the same input stream when pin ordering is enabled. */
-export const findAppsPage = async (options: AppListQuery & { limit: number }) => {
-  if (!options.pinnedFirst) {
-    const [list, total] = await Promise.all([
-      findAppsForList(options),
-      MongoApp.countDocuments(options.filter)
-    ]);
-    return { list, total };
-  }
-
-  const [page] = await MongoApp.aggregate<{
-    list: AppSchemaType[];
-    count: { total: number }[];
-  }>([
-    { $match: MongoApp.find(options.filter).cast(MongoApp) },
-    {
-      $facet: {
-        list: getPinnedListStages(options),
-        count: [{ $count: 'total' }]
-      }
-    }
-  ]);
-  return { list: page?.list ?? [], total: page?.count[0]?.total ?? 0 };
-};
+import type { AppEntityType, AppResourcesType } from '@fastgpt/global/core/app/type';
 
 export class PublishedAppVersionConflictError extends Error {}
 
@@ -113,15 +25,14 @@ export const createPublishedAppVersionIfCurrent = async ({
   >;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
-}): Promise<Pick<AppSchemaType, '_id' | 'name' | 'avatar' | 'type'>> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  if (!session) throw new Error('Publishing an app version requires a MongoDB transaction');
+}): Promise<Pick<AppEntityType, '_id' | 'name' | 'avatar' | 'type'>> => {
+  if (!tx) throw new Error('Publishing an app version requires a MongoDB transaction');
 
-  const expected = { _id: appId, teamId, deleteTime: null, publishedVersionId: expectedVersionId };
-  const app = await MongoApp.findOne(expected, { _id: 1, name: 1, avatar: 1, type: 1 })
-    .session(session)
-    .lean();
-  if (!app) throw new PublishedAppVersionConflictError('Published version changed');
+  const appRepo = injectRepo(AppRepoToken);
+  const app = await appRepo.findActiveById({ id: appId, teamId, tx });
+  if (!app || app.publishedVersionId !== expectedVersionId) {
+    throw new PublishedAppVersionConflictError('Published version changed');
+  }
 
   // 在事务快照内重读当前发布版本的最新原始资源快照，避免并发原地清理先提交后被旧基线覆盖复活，也保留可恢复的历史工具项。
   const appVersionRepo = injectRepo(AppVersionRepoToken);
@@ -143,19 +54,22 @@ export const createPublishedAppVersionIfCurrent = async ({
   if (!createdVersionId) {
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
-  const { modifiedCount } = await MongoApp.updateOne(
-    expected,
-    {
-      $set: {
-        publishedVersionId: createdVersionId,
-        updateTime: time,
-        'pluginData.nodeVersion': createdVersionId
-      }
-    },
-    { session }
-  );
-  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
-  return app;
+  const pointerUpdated = await appRepo.casUpdatePublishedVersionPointer({
+    teamId,
+    appId,
+    expectedVersionId,
+    newVersionId: createdVersionId,
+    updateTime: time,
+    tx
+  });
+  if (!pointerUpdated) throw new PublishedAppVersionConflictError('Published version changed');
+
+  return {
+    _id: app._id,
+    name: app.name,
+    avatar: app.avatar,
+    type: app.type
+  };
 };
 
 /** 在调用方事务内校验并竞争当前发布指针后，基于最新快照原地应用资源差量（用于清理脏快照，不新增版本）。 */
@@ -172,24 +86,27 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
 }): Promise<void> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  if (!session) {
+  if (!tx) {
     throw new Error('Updating published app version resources requires a MongoDB transaction');
   }
 
-  const expected = { _id: appId, teamId, deleteTime: null, publishedVersionId: expectedVersionId };
-  const app = await MongoApp.findOne(expected, { _id: 1, updateTime: 1 }).session(session).lean();
-  if (!app) throw new PublishedAppVersionConflictError('Published version changed');
+  const appRepo = injectRepo(AppRepoToken);
+  const app = await appRepo.findActiveById({ id: appId, teamId, tx });
+  if (!app || app.publishedVersionId !== expectedVersionId) {
+    throw new PublishedAppVersionConflictError('Published version changed');
+  }
 
   // 与并发发布及并发原地清理竞争同一 App 文档写锁，避免快照隔离下覆盖已提交的清理结果或误改归档版本。
   const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
   const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
-  const { modifiedCount } = await MongoApp.updateOne(
-    expected,
-    { $set: { updateTime: nextUpdateTime } },
-    { session }
-  );
-  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
+  const touched = await appRepo.casTouchUpdateTimeForPublishedVersion({
+    teamId,
+    appId,
+    expectedVersionId,
+    nextUpdateTime,
+    tx
+  });
+  if (!touched) throw new PublishedAppVersionConflictError('Published version changed');
 
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({

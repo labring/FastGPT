@@ -49,7 +49,7 @@ import {
   toolData2FlowNodeIO
 } from '@fastgpt/global/common/app/workflow';
 import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { getAppVersionById } from '../../../../../../app/version/controller';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -271,7 +271,7 @@ export const getAgentRuntimeTools = async ({
     app,
     versionId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     versionId?: string;
   }) => {
     const version = await getAppVersionById({
@@ -297,7 +297,7 @@ export const getAgentRuntimeTools = async ({
     app,
     versionId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     versionId?: string;
   }): Promise<AgentRuntimeNode> => {
     if (AppFolderTypeList.includes(app.type)) {
@@ -376,7 +376,7 @@ export const getAgentRuntimeTools = async ({
     app,
     pluginId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     pluginId: string;
   }): Promise<AgentRuntimeNode> => {
     const { toolName } = splitToolsetToolPluginId(pluginId);
@@ -410,7 +410,7 @@ export const getAgentRuntimeTools = async ({
     app,
     pluginId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     pluginId: string;
   }): Promise<AgentRuntimeNode> => {
     const { toolName } = splitToolsetToolPluginId(pluginId);
@@ -451,7 +451,7 @@ export const getAgentRuntimeTools = async ({
     toolId: string;
     versionId?: string;
     metadataLocale?: localeType;
-    app?: AppSchemaType;
+    app?: AppEntityType;
   }): Promise<AgentRuntimeNode> => {
     // Agent 运行时只需要节点执行和 schema 信息，不能依赖面向前端展示的 preview controller。
     if (idSource === AppToolSourceEnum.systemTool || idSource === AppToolSourceEnum.commercial) {
@@ -508,7 +508,7 @@ export const getAgentRuntimeTools = async ({
     app,
     toolSetId
   }: {
-    app?: AppSchemaType;
+    app?: AppEntityType;
     toolSetId?: string;
   }) => {
     if (!app || !toolSetId || String(app._id) === toolSetId) return app;

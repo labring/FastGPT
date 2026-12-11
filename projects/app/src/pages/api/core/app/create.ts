@@ -1,6 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
@@ -37,10 +37,10 @@ import {
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -242,13 +242,20 @@ export const onCreateApp = async ({
   const isFolder = quotaResource === 'appFolder';
   const appCheckType = isFolder ? 'folder' : quotaResource;
 
+  const appRepo = injectRepo(AppRepoToken);
+  const resolveOptionalCreateParentId = (value?: ParentIdType): string | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    return isValidEntityId(value) ? value : undefined;
+  };
+
   // 普通应用与工具分属两棵目录树，父文件夹类型必须是同一棵树内的文件夹。
   await validateParentFolderType({ parentId, childType: type });
 
   const folderTree = getAppFolderTree(type);
   await checkCreateResourceParent({
     parentId,
-    findResource: (id) => MongoApp.findOne({ _id: id, teamId }, '_id parentId type').lean(),
+    findResource: (id) => appRepo.findFolderStructureNode({ id: String(id), teamId }),
     isFolder,
     isFolderType: (parentType) =>
       AppFolderTypeList.includes(parentType as AppTypeEnum) &&
@@ -318,14 +325,17 @@ export const onCreateApp = async ({
       });
 
       return mongoSessionRun(async (txSession) => {
+        const tx = bridgeClientSessionToDbSession(txSession, 'main');
         const ancestorIds = isFolder
           ? await getFolderAncestorIdsFromParentId({
               parentId: parentId ? String(parentId) : null,
               findFolder: (id) =>
-                MongoApp.findOne({ _id: id, teamId, type })
-                  .select('_id parentId')
-                  .session(txSession)
-                  .lean()
+                appRepo.findFolderParentLink({
+                  id: String(id),
+                  teamId,
+                  type,
+                  tx
+                })
             })
           : undefined;
 
@@ -338,25 +348,23 @@ export const onCreateApp = async ({
               })
             : preparedAvatar;
 
-        const [createdApp] = await MongoApp.create(
-          [
-            {
-              ...parseParentIdInMongo(parentId),
-              ...(ancestorIds ? { ancestorIds } : {}),
-              avatar: finalAvatar,
-              name,
-              intro,
-              teamId,
-              tmbId,
-              type,
-              version: 'v2',
-              pluginData,
-              templateId,
-              inheritPermission: inheritPermission ?? true
-            }
-          ],
-          { session: txSession, ordered: true }
-        );
+        const createdApp = await appRepo.create({
+          data: {
+            parentId: resolveOptionalCreateParentId(parentId),
+            ...(ancestorIds ? { ancestorIds } : {}),
+            avatar: finalAvatar ?? undefined,
+            name: name ?? '',
+            intro: intro ?? undefined,
+            teamId,
+            tmbId,
+            type,
+            version: 'v2',
+            pluginData,
+            templateId,
+            inheritPermission: inheritPermission ?? true
+          },
+          tx
+        });
 
         const appId = String(createdApp._id);
 
@@ -373,18 +381,13 @@ export const onCreateApp = async ({
               isPublish: true,
               resources: preparedVersion.resources
             },
-            tx: bridgeClientSessionToDbSession(txSession, 'main')
+            tx
           });
-          await MongoApp.updateOne(
-            { _id: appId },
-            {
-              $set: {
-                publishedVersionId: version._id,
-                'pluginData.nodeVersion': version._id
-              }
-            },
-            { session: txSession }
-          );
+          await appRepo.updatePublishedVersionAndNodeVersion({
+            id: appId,
+            versionId: version._id,
+            tx
+          });
         }
 
         await createResourceDefaultCollaborators({
@@ -480,12 +483,9 @@ export const onUpdateAppWorkflow = async ({
     tx: bridgeClientSessionToDbSession(session, 'main')
   });
 
-  return MongoApp.findByIdAndUpdate(
-    appId,
-    {
-      type: AppTypeEnum.workflow,
-      updateTime: new Date()
-    },
-    { session }
-  );
+  return injectRepo(AppRepoToken).updateTypeById({
+    id: appId,
+    type: AppTypeEnum.workflow,
+    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+  });
 };

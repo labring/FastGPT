@@ -1,9 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import type { ClientSession } from '../../common/mongo';
-import { MongoApp } from './schema';
+import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 
 /**
  * App 目录树。普通应用与工具各自维护一棵独立的文件夹树，互不作为对方的父级。
@@ -62,12 +64,13 @@ export const validateParentFolderType = async ({
   const childTree = getAppFolderTree(childType);
   if (!childTree) return;
 
-  const parentApp = await MongoApp.findById(parentId, 'type')
-    .session(session ?? null)
-    .lean();
-  if (!parentApp) throw CommonErrEnum.invalidParams;
+  const parentType = await injectRepo(AppRepoToken).findTypeById({
+    id: String(parentId),
+    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+  });
+  if (!parentType) throw CommonErrEnum.invalidParams;
 
-  if (parentApp.type !== getFolderTypeOfTree(childTree)) {
+  if (parentType !== getFolderTypeOfTree(childTree)) {
     return Promise.reject(AppErrEnum.parentFolderTypeMismatch);
   }
 };

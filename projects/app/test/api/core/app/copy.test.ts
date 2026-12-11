@@ -28,7 +28,15 @@ import {
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
+import {
+  countAppDocs,
+  deleteOneAppDoc,
+  findAppById,
+  insertAppDoc,
+  insertAppDocs,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 import { getAppDraftVersion } from '@fastgpt/service/core/app/version/controller';
 import {
   countAppVersionDocs,
@@ -107,7 +115,7 @@ describe('Copy', () => {
       sourceHandle: 'source',
       targetHandle: 'target'
     };
-    await MongoApp.updateOne({ _id: appId }, { type: AppTypeEnum.workflow });
+    await updateOneAppDoc({ filter: { _id: appId }, update: { type: AppTypeEnum.workflow } });
     const datasetRepo = injectRepo(DatasetRepoToken);
     const [readableDataset, privateDataset] = await Promise.all([
       datasetRepo.create({
@@ -233,7 +241,7 @@ describe('Copy', () => {
     expect(res3.code).toBe(500);
 
     await mongoSessionRun(async (session) => {
-      const folder = await MongoApp.findById(folderId).lean();
+      const folder = await findAppById(folderId);
       if (!folder) throw new Error('Test folder was not created');
 
       const oldCollaborators = await getResourceOwnedClbs({
@@ -244,8 +252,12 @@ describe('Copy', () => {
       });
 
       await resourcePermissionService.updateResourceCollaborators({
-        resource: folder,
-        resourceModel: MongoApp,
+        resource: {
+          _id: String(folder._id),
+          type: String(folder.type),
+          teamId: String(folder.teamId)
+        },
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators,
         newCollaborators: [
@@ -289,7 +301,7 @@ describe('Copy', () => {
 
   it('preserves a historical invalid version and prevents copying its parent cycle', async () => {
     const { owner } = await getFakeUsers(0);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Historical Loop',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
@@ -317,7 +329,7 @@ describe('Copy', () => {
       name: 'UserConfigError',
       message: 'Circular workflow parent: loop'
     });
-    expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
+    expect(await countAppDocs({ teamId: owner.teamId })).toBe(1);
     expect((await findOneAppVersionDoc({ _id: origin._id }))?.nodes[0].parentNodeId).toBe('loop');
   });
 
@@ -331,7 +343,7 @@ describe('Copy', () => {
         { auth: owner, body: { name: 'source', type, nodes: [] } }
       );
       expect(created.code).toBe(200);
-      await MongoApp.insertMany(
+      await insertAppDocs(
         Array.from({ length: 8 }, () => ({
           teamId: owner.teamId,
           tmbId: owner.tmbId,
@@ -348,7 +360,7 @@ describe('Copy', () => {
       expect((await copy()).code).toBe(200);
       const countResources = () =>
         Promise.all([
-          MongoApp.countDocuments({ teamId: owner.teamId }),
+          countAppDocs({ teamId: owner.teamId }),
           countAppVersionDocs(),
           countResourcePermissionDocs()
         ]);
@@ -364,7 +376,7 @@ describe('Copy', () => {
         body: { name: 'eleventh', type, nodes: [] }
       });
       expect(createDenied.error).toBe(TeamErrEnum.appAmountNotEnough);
-      await MongoApp.create({
+      await insertAppDoc({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
         name: 'legacy excess',
@@ -379,7 +391,7 @@ describe('Copy', () => {
     async (type) => {
       configureAgentQuota();
       const { owner } = await getFakeUsers(0);
-      await MongoApp.insertMany(
+      await insertAppDocs(
         Array.from({ length: 10 }, () => ({
           teamId: owner.teamId,
           tmbId: owner.tmbId,
@@ -448,7 +460,7 @@ describe('Copy', () => {
           inputSchema: JSON.stringify(inputSchema)
         });
       }
-      await MongoApp.insertMany(
+      await insertAppDocs(
         Array.from({ length: 998 }, () => ({
           teamId: owner.teamId,
           tmbId: owner.tmbId,
@@ -457,7 +469,7 @@ describe('Copy', () => {
         }))
       );
       expect((await copy()).error).toBe(TeamErrEnum.pluginAmountNotEnough);
-      expect(await MongoApp.countDocuments({ teamId: owner.teamId, type })).toBe(1000);
+      expect(await countAppDocs({ teamId: owner.teamId, type })).toBe(1000);
     }
   );
 
@@ -466,7 +478,7 @@ describe('Copy', () => {
     async (type) => {
       configureAgentQuota();
       const { owner } = await getFakeUsers(0);
-      await MongoApp.insertMany(
+      await insertAppDocs(
         Array.from({ length: 10 }, () => ({
           teamId: owner.teamId,
           tmbId: owner.tmbId,
@@ -486,7 +498,7 @@ describe('Copy', () => {
           body: { appId: sourceId }
         });
       expect((await copy()).code).toBe(200);
-      await MongoApp.insertMany(
+      await insertAppDocs(
         Array.from({ length: getTestInstanceConfig().resource.appFolderMaxAmount - 2 }, () => ({
           teamId: owner.teamId,
           tmbId: owner.tmbId,
@@ -495,7 +507,7 @@ describe('Copy', () => {
         }))
       );
       expect((await copy()).error).toBe(TeamErrEnum.appFolderAmountNotEnough);
-      expect(await MongoApp.countDocuments({ teamId: owner.teamId, type })).toBe(
+      expect(await countAppDocs({ teamId: owner.teamId, type })).toBe(
         getTestInstanceConfig().resource.appFolderMaxAmount
       );
     }
@@ -550,14 +562,14 @@ describe('Copy', () => {
       expect(txFailRes.code).toBe(500);
       expect(txFailRes.error).toBeInstanceOf(Error);
       expect((txFailRes.error as Error).message).toBe('lease lost during legacy avatar copy');
-      expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
+      expect(await countAppDocs({ teamId: owner.teamId })).toBe(1);
     } finally {
       sessionRunSpy.mockRestore();
       leaseLostSpy.mockRestore();
     }
 
     // 2. 配额拒绝：未进入落库事务，不复制旧版 Mongo 图片。
-    await MongoApp.insertMany(
+    await insertAppDocs(
       Array.from({ length: 9 }, () => ({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -572,13 +584,13 @@ describe('Copy', () => {
     expect(quotaFailRes.error).toBe(TeamErrEnum.appAmountNotEnough);
 
     // 腾出 1 个配额后复制成功，校验最终仅有「原图 + 成功副本」2 条图片记录（前两次失败均产生 0 条孤儿）。
-    await MongoApp.deleteOne({ teamId: owner.teamId, name: 'existing-agent' });
+    await deleteOneAppDoc({ teamId: owner.teamId, name: 'existing-agent' });
     const successRes = await Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(
       copyapi.default,
       { auth: owner, body: { appId: sourceId } }
     );
     expect(successRes.code).toBe(200);
-    const copiedApp = await MongoApp.findById(successRes.data.appId).lean();
+    const copiedApp = await findAppById(successRes.data.appId);
     expect(copiedApp?.avatar).toContain(imageBaseUrl);
     expect(copiedApp?.avatar).not.toBe(legacyAvatarUrl);
     expect(await imageRepo.deleteByTeam({ teamId: owner.teamId })).toBe(2);

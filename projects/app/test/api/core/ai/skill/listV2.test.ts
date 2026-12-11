@@ -35,7 +35,7 @@ import {
   insertAgentSkillDoc,
   insertAgentSkillDocs
 } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneAppVersionDoc, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   insertResourcePermissionDoc,
@@ -245,7 +245,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
         parentId: folderId
       }
     ]);
-    await MongoApp.create({
+    await insertAppDoc({
       _id: appId,
       name: 'App referencing skill',
       type: AppTypeEnum.workflow,

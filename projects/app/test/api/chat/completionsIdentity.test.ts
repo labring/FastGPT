@@ -15,7 +15,7 @@ import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { countChatDocs, findOneChatDoc, insertRawChatDocs } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -70,7 +70,7 @@ describe.each([
       ]
     });
     proxyId = proxy._id;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: team._id,
       tmbId: member._id,
       name: 'Identity app',

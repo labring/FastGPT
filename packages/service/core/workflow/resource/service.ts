@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -11,10 +12,9 @@ import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AppResourceType, AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppEntityType, AppResourceType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import mongoose from '../../../common/mongo';
 import { authAppByTmbId } from '../../../support/permission/app/auth';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
@@ -22,7 +22,6 @@ import { authSkillByTmbId } from '../../../support/permission/skill/auth';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
-import { MongoApp } from '../../app/schema';
 import { getAppVersionById } from '../../app/version/controller';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
@@ -253,17 +252,11 @@ export const loadWorkflowAppResource = async ({
     return app;
   }
 
-  let app: AppSchemaType | null = null;
-  try {
-    app = await MongoApp.findOne({
-      _id: appId,
-      deleteTime: null,
-      ...(context ? getSnapshotTeamFilter(context) : {})
-    }).lean();
-  } catch (error) {
-    if (!(error instanceof mongoose.Error.CastError)) throw error;
-    throw new WorkflowResourceError(`App resource is unavailable: ${type}:${appId}`);
-  }
+  const snapshotTeam = context ? getSnapshotTeamFilter(context) : {};
+  const app: AppEntityType | null = await injectRepo(AppRepoToken).findActiveById({
+    id: appId,
+    ...(snapshotTeam.teamId ? { teamId: snapshotTeam.teamId } : {})
+  });
   if (!app) throw new WorkflowResourceError(`App resource is unavailable: ${type}:${appId}`);
   return app;
 };

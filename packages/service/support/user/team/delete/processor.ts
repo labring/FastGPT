@@ -1,7 +1,7 @@
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
-import { MongoApp } from '../../../../core/app/schema';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
@@ -87,7 +87,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 充值记录不删除
 
       const [remainingApps, remainingDatasets] = await Promise.all([
-        MongoApp.countDocuments({ teamId }),
+        injectRepo(AppRepoToken).count({ teamId: String(teamId) }),
         injectRepo(DatasetRepoToken).count({ teamId: String(teamId) })
       ]);
       if (remainingApps > 0 || remainingDatasets > 0) {

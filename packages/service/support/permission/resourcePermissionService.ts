@@ -31,7 +31,7 @@ import {
   getCollaboratorId,
   sumPer
 } from '@fastgpt/global/support/permission/utils';
-import type { ClientSession, Model } from '../../common/mongo';
+import type { ClientSession } from '../../common/mongo';
 import {
   bridgeClientSessionToDbSession,
   bridgeDbSessionToClientSession
@@ -44,8 +44,6 @@ import {
   shouldInheritResourcePermission,
   toInheritedCollaborators
 } from './resourcePermissionPolicy';
-
-type ResourceModel = Model<any>;
 
 export type ResourcePermissionMatchLogic = 'or' | 'and';
 
@@ -97,28 +95,14 @@ export type WritableResourceTreePermissionAdapter = ResourceTreePermissionAdapte
   setInheritPermission: NonNullable<ResourceTreePermissionAdapter['setInheritPermission']>;
 };
 
-/** 过渡期二选一来源：新调用方注入 `resourceTreeAdapter`，未迁资源暂保留 `resourceModel` 兼容重载。 */
-export type ResourceTreePermissionSource =
-  | {
-      resourceTreeAdapter: ResourceTreePermissionAdapter;
-      resourceModel?: never;
-    }
-  | {
-      /** 存量调用方透传的裸 Model；待 App/Skill/Dataset/Collection 全部迁入 DAL 后移除。 */
-      resourceModel: ResourceModel;
-      resourceTreeAdapter?: never;
-    };
+/** 资源树权限来源：统一由已迁移领域仓储注入 `resourceTreeAdapter`。 */
+export type ResourceTreePermissionSource = {
+  resourceTreeAdapter: ResourceTreePermissionAdapter;
+};
 
-export type WritableResourceTreePermissionSource =
-  | {
-      resourceTreeAdapter: WritableResourceTreePermissionAdapter;
-      resourceModel?: never;
-    }
-  | {
-      /** 存量调用方透传的裸 Model；待 App/Skill/Dataset/Collection 全部迁入 DAL 后移除。 */
-      resourceModel: ResourceModel;
-      resourceTreeAdapter?: never;
-    };
+export type WritableResourceTreePermissionSource = {
+  resourceTreeAdapter: WritableResourceTreePermissionAdapter;
+};
 
 /**
  * 权限树多步写入的必填事务会话契约：要求调用方处于外层事务中，至少传入 `session` 或 `tx` 之一，
@@ -199,104 +183,34 @@ export const runWithResourcePermissionTx = <T>({
   return runInTransaction(fn, { repos: [ResourcePermissionRepoToken] });
 };
 
-const assertResourceTreeSource = ({
-  resourceTreeAdapter,
-  resourceModel,
-  requireWritable,
-  operationName
-}: {
-  resourceTreeAdapter?: ResourceTreePermissionAdapter;
-  resourceModel?: ResourceModel;
-  requireWritable: boolean;
-  operationName: string;
-}): void => {
-  if (resourceTreeAdapter !== undefined && resourceModel !== undefined) {
-    throw new Error(
-      `${operationName} accepts either resourceTreeAdapter or resourceModel, not both`
-    );
-  }
-  if (resourceTreeAdapter === undefined && resourceModel === undefined) {
-    throw new Error(`${operationName} requires resourceTreeAdapter or resourceModel`);
-  }
-  if (
-    requireWritable &&
-    resourceTreeAdapter !== undefined &&
-    typeof resourceTreeAdapter.setInheritPermission !== 'function'
-  ) {
-    throw new Error(`${operationName} requires resourceTreeAdapter.setInheritPermission`);
-  }
-};
-
-/** 兼容未迁资源（App/Skill/Dataset/Collection）的无状态过渡适配器，待全量迁入 DAL 后移除。 */
-const createMongooseResourceTreeAdapter = (
-  resourceModel: ResourceModel
-): WritableResourceTreePermissionAdapter => ({
-  findCollectionDatasetId: async ({ teamId, collectionId, tx }) => {
-    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
-    const doc = await resourceModel
-      .findOne({ _id: collectionId, teamId }, { datasetId: 1 })
-      .lean<{ datasetId?: string } | null>()
-      .session(mongoSession ?? null);
-    return doc?.datasetId ? String(doc.datasetId) : undefined;
-  },
-  findDirectChildren: ({ teamId, datasetId, parentIds, tx }) => {
-    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
-    return resourceModel
-      .find(
-        {
-          teamId,
-          ...(datasetId ? { datasetId } : {}),
-          parentId: { $in: parentIds }
-        },
-        { _id: 1, parentId: 1, inheritPermission: 1 }
-      )
-      .lean<ResourceTreePermissionDescendant[]>()
-      .session(mongoSession ?? null);
-  },
-  setInheritPermission: async ({ teamId, resourceId, inheritPermission, tx }) => {
-    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
-    await resourceModel.updateOne(
-      { _id: resourceId, teamId },
-      { inheritPermission },
-      mongoSession ? { session: mongoSession } : undefined
-    );
-  }
-});
-
 const resolveResourceTreeAdapter = ({
   resourceTreeAdapter,
-  resourceModel,
   operationName
 }: {
   resourceTreeAdapter?: ResourceTreePermissionAdapter;
-  resourceModel?: ResourceModel;
   operationName: string;
 }): ResourceTreePermissionAdapter => {
-  assertResourceTreeSource({
-    resourceTreeAdapter,
-    resourceModel,
-    requireWritable: false,
-    operationName
-  });
-  return resourceTreeAdapter ?? createMongooseResourceTreeAdapter(resourceModel!);
+  if (resourceTreeAdapter === undefined) {
+    throw new Error(`${operationName} requires resourceTreeAdapter`);
+  }
+  return resourceTreeAdapter;
 };
 
 const resolveWritableResourceTreeAdapter = ({
   resourceTreeAdapter,
-  resourceModel,
   operationName
 }: {
   resourceTreeAdapter?: WritableResourceTreePermissionAdapter;
-  resourceModel?: ResourceModel;
   operationName: string;
 }): WritableResourceTreePermissionAdapter => {
-  assertResourceTreeSource({
+  const adapter = resolveResourceTreeAdapter({
     resourceTreeAdapter,
-    resourceModel,
-    requireWritable: true,
     operationName
   });
-  return resourceTreeAdapter ?? createMongooseResourceTreeAdapter(resourceModel!);
+  if (typeof adapter.setInheritPermission !== 'function') {
+    throw new Error(`${operationName} requires resourceTreeAdapter.setInheritPermission`);
+  }
+  return adapter as WritableResourceTreePermissionAdapter;
 };
 
 const intersectSets = (sets: Set<string>[]): Set<string> => {
@@ -1254,7 +1168,6 @@ export class ResourcePermissionService {
   async syncResourceTreePermissions({
     resource,
     resourceTreeAdapter,
-    resourceModel,
     resourceType,
     oldParentCollaborators,
     newParentCollaborators,
@@ -1277,7 +1190,6 @@ export class ResourcePermissionService {
     });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
-      resourceModel,
       operationName: 'syncResourceTreePermissions'
     });
 
@@ -1303,7 +1215,6 @@ export class ResourcePermissionService {
   async updateResourceCollaborators({
     resource,
     resourceTreeAdapter,
-    resourceModel,
     resourceType,
     oldCollaborators,
     newCollaborators,
@@ -1326,7 +1237,6 @@ export class ResourcePermissionService {
     });
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
-      resourceModel,
       operationName: 'updateResourceCollaborators'
     });
 
@@ -1381,7 +1291,6 @@ export class ResourcePermissionService {
     resource,
     newParentId,
     resourceTreeAdapter,
-    resourceModel,
     resourceType,
     newParentCollaborators,
     oldParentCollaborators: oldParentCollaboratorsOverride,
@@ -1406,7 +1315,6 @@ export class ResourcePermissionService {
     });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
-      resourceModel,
       operationName: 'moveResourcePermissions'
     });
 
@@ -1466,7 +1374,6 @@ export class ResourcePermissionService {
   async resumeResourcePermissionInheritance({
     resource,
     resourceTreeAdapter,
-    resourceModel,
     resourceType,
     parentResourceType,
     parentResourceId,
@@ -1489,7 +1396,6 @@ export class ResourcePermissionService {
     // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
-      resourceModel,
       operationName: 'resumeResourcePermissionInheritance'
     });
 

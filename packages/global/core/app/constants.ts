@@ -59,12 +59,6 @@ export const AppListSortSchema = strictEnum(APP_LIST_SORT_VALUES, {
 export type AppListSortEnum = z.infer<typeof AppListSortSchema>;
 export const AppListSortEnum = AppListSortSchema.enum;
 
-export const appListSortMongoMap: Record<AppListSortEnum, Record<string, 1 | -1>> = {
-  [AppListSortEnum.updateTimeDesc]: { updateTime: -1 },
-  [AppListSortEnum.createTimeDesc]: { createTime: -1 },
-  [AppListSortEnum.createTimeAsc]: { createTime: 1 }
-};
-
 export const defaultTTSConfig: AppTTSConfigType = { type: 'web' };
 
 export const defaultAutoExecuteConfig: AppAutoExecuteConfigType = {

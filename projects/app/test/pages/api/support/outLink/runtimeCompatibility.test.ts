@@ -8,7 +8,7 @@ import type {
   OutLinkListResponseType
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/authLink';
@@ -36,7 +36,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
 
   it('accepts explicit app: null on create/update APIs and distinguishes omitted app from explicit clear', async () => {
     const rootUser = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'App for Null App Config',
       type: 'simple',
       teamId: rootUser.teamId,
@@ -143,7 +143,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
   it('preserves baseline cross-team ownership and query scopes across create, list, and count when managed by root', async () => {
     const rootUser = await getRootUser();
     const otherOwner = await getUser('outlink-cross-team-list-owner');
-    const foreignApp = await MongoApp.create({
+    const foreignApp = await insertAppDoc({
       name: 'Foreign Team App',
       type: 'simple',
       teamId: otherOwner.teamId,
@@ -265,13 +265,13 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
         teamId: String(rootUser.teamId),
         appIds: [String(foreignApp._id)]
       });
-      await MongoApp.deleteOne({ _id: foreignApp._id });
+      await deleteOneAppDoc({ _id: foreignApp._id });
     }
   });
 
   it('preserves runtime absence semantics on legacy share rows while keeping explicit false and list display defaults', async () => {
     const owner = await getUser('legacy-share-runtime-owner');
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Legacy Share Runtime App',
       type: 'simple',
       teamId: owner.teamId,

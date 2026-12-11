@@ -6,7 +6,7 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getRootUser, getUser } from '@test/datas/users';
 import { getOutLinkCollection } from '@test/utils/outLinkFixture';
@@ -30,9 +30,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 describe('OutLink Count API', () => {
   let rootUser: Awaited<ReturnType<typeof getRootUser>>;
-  let testApp: { _id: string };
-  let otherApp: { _id: string };
-  let emptyApp: { _id: string };
+  let testApp: { _id: Types.ObjectId };
+  let otherApp: { _id: Types.ObjectId };
+  let emptyApp: { _id: Types.ObjectId };
 
   afterEach(() => {
     resetDalRepoOverrides(outLinkRepoOverrides);
@@ -47,9 +47,9 @@ describe('OutLink Count API', () => {
       teamId: rootUser.teamId
     };
     [testApp, otherApp, emptyApp] = await Promise.all([
-      MongoApp.create({ ...appData, name: 'Test App for OutLink Count' }),
-      MongoApp.create({ ...appData, name: 'Other App for OutLink Count' }),
-      MongoApp.create({ ...appData, name: 'Empty App for OutLink Count' })
+      insertAppDoc({ ...appData, name: 'Test App for OutLink Count' }),
+      insertAppDoc({ ...appData, name: 'Other App for OutLink Count' }),
+      insertAppDoc({ ...appData, name: 'Empty App for OutLink Count' })
     ]);
   });
 
@@ -185,7 +185,7 @@ describe('OutLink Count API', () => {
 
   it('preserves baseline session teamId scoping when counting channels on another team app', async () => {
     const otherOwner = await getUser('outlink-count-cross-team-owner');
-    const foreignApp = await MongoApp.create({
+    const foreignApp = await insertAppDoc({
       name: 'Foreign App for OutLink Count',
       type: 'simple',
       tmbId: otherOwner.tmbId,
@@ -252,7 +252,7 @@ describe('OutLink Count API', () => {
         teamId: String(rootUser.teamId),
         appIds: [String(foreignApp._id)]
       });
-      await MongoApp.deleteOne({ _id: foreignApp._id });
+      await deleteOneAppDoc({ _id: foreignApp._id });
     }
   });
 });

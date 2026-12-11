@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -12,13 +13,14 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   bridgeClientSessionToDbSession,
   bridgeDbSessionToClientSession,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
+import { findAppDocs, getAppCollection } from '@test/utils/appFixture';
 import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
@@ -59,18 +61,11 @@ describe.sequential('resource permission inheritance', () => {
     'scopes collection descendants to one dataset (root carries dataset=%s)',
     async (hasDataset) => {
       let calls = 0;
-      const find = vi.fn((_match: unknown) => ({
-        lean: () => ({
-          session: vi
-            .fn()
-            .mockResolvedValue(
-              calls++ === 0 ? [{ _id: 'child', parentId: 'root', inheritPermission: true }] : []
-            )
-        })
-      }));
-      const findOne = vi.fn(() => ({
-        lean: () => ({ session: vi.fn().mockResolvedValue({ datasetId: 'dataset-id' }) })
-      }));
+      const findDirectChildren = vi.fn(
+        async (_params: { teamId: string; datasetId?: string; parentIds: string[] }) =>
+          calls++ === 0 ? [{ _id: 'child', parentId: 'root', inheritPermission: true }] : []
+      );
+      const findCollectionDatasetId = vi.fn().mockResolvedValue('dataset-id');
       const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([]);
       const patchResources = vi.fn().mockResolvedValue(undefined);
       const service = new ResourcePermissionService({
@@ -87,17 +82,26 @@ describe.sequential('resource permission inheritance', () => {
             type: 'folder',
             ...(hasDataset ? { datasetId: 'dataset-id' } : {})
           },
-          resourceModel: { find, findOne } as any,
+          resourceTreeAdapter: {
+            findDirectChildren,
+            findCollectionDatasetId
+          },
           resourceType: PerResourceTypeEnum.collection,
           oldParentCollaborators: [],
           newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
           session: {} as any
         });
-        expect(find.mock.calls.map(([match]) => match)).toEqual([
-          { teamId: 'team-id', datasetId: 'dataset-id', parentId: { $in: ['root'] } },
-          { teamId: 'team-id', datasetId: 'dataset-id', parentId: { $in: ['child'] } }
+        expect(
+          findDirectChildren.mock.calls.map(([params]) => ({
+            teamId: params.teamId,
+            datasetId: params.datasetId,
+            parentIds: params.parentIds
+          }))
+        ).toEqual([
+          { teamId: 'team-id', datasetId: 'dataset-id', parentIds: ['root'] },
+          { teamId: 'team-id', datasetId: 'dataset-id', parentIds: ['child'] }
         ]);
-        expect(findOne).toHaveBeenCalledTimes(hasDataset ? 0 : 1);
+        expect(findCollectionDatasetId).toHaveBeenCalledTimes(hasDataset ? 0 : 1);
       } finally {
         vi.restoreAllMocks();
       }
@@ -105,19 +109,22 @@ describe.sequential('resource permission inheritance', () => {
   );
 
   it('does not traverse the team when the collection root cannot resolve a dataset', async () => {
-    const find = vi.fn();
-    const findOne = vi.fn(() => ({ lean: () => ({ session: vi.fn().mockResolvedValue(null) }) }));
+    const findDirectChildren = vi.fn();
+    const findCollectionDatasetId = vi.fn().mockResolvedValue(undefined);
     await expect(
       resourcePermissionService.syncResourceTreePermissions({
         resource: { _id: 'missing-root', teamId: 'team-id', type: 'folder' },
-        resourceModel: { find, findOne } as any,
+        resourceTreeAdapter: {
+          findDirectChildren,
+          findCollectionDatasetId
+        },
         resourceType: PerResourceTypeEnum.collection,
         oldParentCollaborators: [],
         newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
         session: {} as any
       })
     ).rejects.toThrow('Collection dataset not found');
-    expect(find).not.toHaveBeenCalled();
+    expect(findDirectChildren).not.toHaveBeenCalled();
   });
 
   const createApp = async ({
@@ -134,13 +141,16 @@ describe.sequential('resource permission inheritance', () => {
     inheritPermission?: boolean;
   }) =>
     mongoSessionRun(async (session) => {
-      const app = await MongoApp.create({
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        ...(parentId ? { parentId } : {}),
-        name,
-        type,
-        inheritPermission
+      const app = await injectRepo(AppRepoToken).create({
+        data: {
+          teamId: String(user.teamId),
+          tmbId: String(user.tmbId),
+          ...(parentId ? { parentId } : {}),
+          name,
+          type,
+          inheritPermission
+        },
+        tx: bridgeClientSessionToDbSession(session, 'main')
       });
       await createResourceDefaultCollaborators({
         resource: app,
@@ -173,7 +183,7 @@ describe.sequential('resource permission inheritance', () => {
     await mongoSessionRun(async (session) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: await getResourceOwnedClbs({
           teamId: String(users.owner.teamId),
@@ -209,14 +219,7 @@ describe.sequential('resource permission inheritance', () => {
       inheritPermission: true
     }));
     let findCalls = 0;
-    const find = vi.fn(() => {
-      findCalls += 1;
-      return {
-        lean: vi.fn(() => ({
-          session: vi.fn().mockResolvedValue(findCalls === 1 ? children : [])
-        }))
-      };
-    });
+    const findDirectChildren = vi.fn(async () => (++findCalls === 1 ? children : []));
     const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([]);
     const patchResources = vi.fn().mockResolvedValue(undefined);
     const service = new ResourcePermissionService({
@@ -233,7 +236,7 @@ describe.sequential('resource permission inheritance', () => {
           teamId: 'team-id',
           type: AppTypeEnum.folder
         },
-        resourceModel: { find } as any,
+        resourceTreeAdapter: { findDirectChildren },
         resourceType: PerResourceTypeEnum.app,
         oldParentCollaborators: [],
         newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
@@ -243,7 +246,7 @@ describe.sequential('resource permission inheritance', () => {
       vi.restoreAllMocks();
     }
 
-    expect(find).toHaveBeenCalledTimes(2);
+    expect(findDirectChildren).toHaveBeenCalledTimes(2);
     expect(findByResourceIdsAndCollaborators).toHaveBeenCalledTimes(1);
     expect(findByResourceIdsAndCollaborators.mock.calls[0][0].collaborators).toEqual([
       { tmbId: 'owner-id' }
@@ -265,14 +268,7 @@ describe.sequential('resource permission inheritance', () => {
       inheritPermission: true
     }));
     let findCalls = 0;
-    const find = vi.fn(() => {
-      findCalls += 1;
-      return {
-        lean: vi.fn(() => ({
-          session: vi.fn().mockResolvedValue(findCalls === 1 ? children : [])
-        }))
-      };
-    });
+    const findDirectChildren = vi.fn(async () => (++findCalls === 1 ? children : []));
     const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([
       { resourceId: 'update-child', tmbId: 'owner-id', permission: ReadRoleVal },
       { resourceId: 'delete-child', tmbId: 'removed-id', permission: ReadRoleVal }
@@ -292,7 +288,7 @@ describe.sequential('resource permission inheritance', () => {
           teamId: 'team-id',
           type: AppTypeEnum.folder
         },
-        resourceModel: { find } as any,
+        resourceTreeAdapter: { findDirectChildren },
         resourceType: PerResourceTypeEnum.app,
         oldParentCollaborators: [
           { tmbId: 'owner-id', permission: ReadRoleVal },
@@ -348,7 +344,7 @@ describe.sequential('resource permission inheritance', () => {
     await mongoSessionRun(async (session) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: await getResourceOwnedClbs({
           teamId: String(users.owner.teamId),
@@ -360,12 +356,15 @@ describe.sequential('resource permission inheritance', () => {
         session
       });
 
-      const inheritedChild = await MongoApp.create({
-        teamId: users.owner.teamId,
-        tmbId: users.members[0].tmbId,
-        parentId: parent._id,
-        name: 'created-inherited-child',
-        type: AppTypeEnum.simple
+      const inheritedChild = await injectRepo(AppRepoToken).create({
+        data: {
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.members[0].tmbId),
+          parentId: String(parent._id),
+          name: 'created-inherited-child',
+          type: AppTypeEnum.simple
+        },
+        tx: bridgeClientSessionToDbSession(session, 'main')
       });
       await resourcePermissionService.createResourcePermissions({
         resource: {
@@ -379,13 +378,16 @@ describe.sequential('resource permission inheritance', () => {
         session
       });
 
-      const isolatedChild = await MongoApp.create({
-        teamId: users.owner.teamId,
-        tmbId: users.members[0].tmbId,
-        parentId: parent._id,
-        name: 'created-isolated-child',
-        type: AppTypeEnum.simple,
-        inheritPermission: false
+      const isolatedChild = await injectRepo(AppRepoToken).create({
+        data: {
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.members[0].tmbId),
+          parentId: String(parent._id),
+          name: 'created-isolated-child',
+          type: AppTypeEnum.simple,
+          inheritPermission: false
+        },
+        tx: bridgeClientSessionToDbSession(session, 'main')
       });
       await resourcePermissionService.createResourcePermissions({
         resource: {
@@ -401,12 +403,13 @@ describe.sequential('resource permission inheritance', () => {
       });
     });
 
-    const [inheritedChild, isolatedChild] = await MongoApp.find({
-      teamId: users.owner.teamId,
-      name: { $in: ['created-inherited-child', 'created-isolated-child'] }
-    })
-      .sort({ name: 1 })
-      .lean();
+    const [inheritedChild, isolatedChild] = await findAppDocs(
+      {
+        teamId: users.owner.teamId,
+        name: { $in: ['created-inherited-child', 'created-isolated-child'] }
+      },
+      { sort: { name: 1 } }
+    );
     const inheritedCollaborators = await getResourceOwnedClbs({
       teamId: String(users.owner.teamId),
       resourceId: String(inheritedChild._id),
@@ -472,7 +475,7 @@ describe.sequential('resource permission inheritance', () => {
       });
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators,
         newCollaborators: [
@@ -534,7 +537,7 @@ describe.sequential('resource permission inheritance', () => {
     await mongoSessionRun(async (session) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: await getResourceOwnedClbs({
           teamId: String(users.owner.teamId),
@@ -569,7 +572,7 @@ describe.sequential('resource permission inheritance', () => {
 
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: parentBefore,
         newCollaborators: [owner, extra],
@@ -615,7 +618,7 @@ describe.sequential('resource permission inheritance', () => {
       });
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators,
         newCollaborators: [
@@ -686,7 +689,7 @@ describe.sequential('resource permission inheritance', () => {
           inheritPermission: child.inheritPermission
         },
         newParentId: String(newParent._id),
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         newParentCollaborators,
         session
@@ -695,9 +698,14 @@ describe.sequential('resource permission inheritance', () => {
         expect.objectContaining(toPermissionMap(newParentCollaborators))
       );
 
-      await MongoApp.updateOne(
-        { _id: child._id },
-        { parentId: newParent._id, inheritPermission: false },
+      await getAppCollection().updateOne(
+        { _id: new Types.ObjectId(child._id) },
+        {
+          $set: {
+            parentId: new Types.ObjectId(String(newParent._id)),
+            inheritPermission: false
+          }
+        },
         { session }
       );
       await resourcePermissionService.resumeResourcePermissionInheritance({
@@ -708,7 +716,7 @@ describe.sequential('resource permission inheritance', () => {
           parentId: newParent._id,
           inheritPermission: false
         },
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         session
       });
@@ -728,7 +736,9 @@ describe.sequential('resource permission inheritance', () => {
         [String(users.members[0].tmbId), ReadRoleVal]
       ])
     );
-    await expect(MongoApp.findById(child._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(AppRepoToken).findById({ id: String(child._id) })
+    ).resolves.toMatchObject({
       parentId: String(newParent._id),
       inheritPermission: true
     });
@@ -755,7 +765,7 @@ describe.sequential('resource permission inheritance', () => {
     await mongoSessionRun(async (session) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         oldCollaborators: await getResourceOwnedClbs({
           teamId: String(users.owner.teamId),
@@ -797,7 +807,7 @@ describe.sequential('resource permission inheritance', () => {
           inheritPermission: child.inheritPermission
         },
         newParentId: undefined,
-        resourceModel: MongoApp,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
         resourceType: PerResourceTypeEnum.app,
         newParentCollaborators: [],
         session
@@ -809,10 +819,16 @@ describe.sequential('resource permission inheritance', () => {
           [String(users.members[1].tmbId), ManageRoleVal]
         ])
       );
-      await MongoApp.updateOne({ _id: child._id }, { parentId: null }, { session });
+      await getAppCollection().updateOne(
+        { _id: new Types.ObjectId(child._id) },
+        { $set: { parentId: null } },
+        { session }
+      );
     });
 
-    await expect(MongoApp.findById(child._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(AppRepoToken).findById({ id: String(child._id) })
+    ).resolves.toMatchObject({
       parentId: null
     });
     expect(
@@ -847,20 +863,7 @@ describe.sequential('resource permission inheritance', () => {
       hasTx: boolean;
     }> = [];
     const adapter: WritableResourceTreePermissionAdapter = {
-      findDirectChildren: async ({ teamId, parentIds, tx }) => {
-        const session = bridgeDbSessionToClientSession(tx, 'main');
-        const rows = await MongoApp.find(
-          { teamId, parentId: { $in: parentIds } },
-          { _id: 1, parentId: 1, inheritPermission: 1 }
-        )
-          .lean()
-          .session(session ?? null);
-        return rows.map((row) => ({
-          _id: String(row._id),
-          parentId: row.parentId ? String(row.parentId) : null,
-          inheritPermission: row.inheritPermission
-        }));
-      },
+      findDirectChildren: appResourceTreePermissionAdapter.findDirectChildren,
       setInheritPermission: async ({ teamId, resourceId, inheritPermission, tx }) => {
         setInheritCalls.push({
           teamId,
@@ -868,12 +871,12 @@ describe.sequential('resource permission inheritance', () => {
           inheritPermission,
           hasTx: tx !== undefined
         });
-        const session = bridgeDbSessionToClientSession(tx, 'main');
-        await MongoApp.updateOne(
-          { _id: resourceId, teamId },
-          { inheritPermission },
-          session ? { session } : undefined
-        );
+        await appResourceTreePermissionAdapter.setInheritPermission({
+          teamId,
+          resourceId,
+          inheritPermission,
+          tx
+        });
       }
     };
     return { adapter, setInheritCalls };
@@ -990,7 +993,9 @@ describe.sequential('resource permission inheritance', () => {
       inheritPermission: false,
       hasTx: true
     });
-    await expect(MongoApp.findById(childFolder._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(AppRepoToken).findById({ id: String(childFolder._id) })
+    ).resolves.toMatchObject({
       inheritPermission: false
     });
 
@@ -1013,7 +1018,9 @@ describe.sequential('resource permission inheritance', () => {
       { dialect: 'mongo' }
     );
 
-    await expect(MongoApp.findById(childFolder._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(AppRepoToken).findById({ id: String(childFolder._id) })
+    ).resolves.toMatchObject({
       inheritPermission: true
     });
     expect(
@@ -1059,9 +1066,9 @@ describe.sequential('resource permission inheritance', () => {
           newParentCollaborators: targetParentCollaborators,
           tx
         });
-        await MongoApp.updateOne(
-          { _id: childFolder._id, teamId },
-          { parentId: targetParent._id },
+        await getAppCollection().updateOne(
+          { _id: new Types.ObjectId(childFolder._id), teamId: new Types.ObjectId(teamId) },
+          { $set: { parentId: new Types.ObjectId(String(targetParent._id)) } },
           { session: bridgeDbSessionToClientSession(tx, 'main') }
         );
       },
@@ -1189,25 +1196,7 @@ describe.sequential('resource permission inheritance', () => {
     try {
       await runInTransaction(
         async (tx: DbSession) => {
-          // 同时传 resourceTreeAdapter 与 resourceModel、两者皆空或写入口缺 setInheritPermission 时立即拒绝
-          await expect(
-            Reflect.apply(
-              resourcePermissionService.syncResourceTreePermissions,
-              resourcePermissionService,
-              [
-                {
-                  resource,
-                  resourceTreeAdapter: readOnlyAdapter,
-                  resourceModel: MongoApp,
-                  resourceType: PerResourceTypeEnum.app,
-                  oldParentCollaborators: [],
-                  newParentCollaborators: [],
-                  tx
-                }
-              ]
-            )
-          ).rejects.toThrow('not both');
-
+          // 缺省 resourceTreeAdapter 或写入口缺 setInheritPermission 时立即拒绝
           await expect(
             Reflect.apply(
               resourcePermissionService.syncResourceTreePermissions,
@@ -1222,21 +1211,19 @@ describe.sequential('resource permission inheritance', () => {
                 }
               ]
             )
-          ).rejects.toThrow('requires resourceTreeAdapter or resourceModel');
+          ).rejects.toThrow('requires resourceTreeAdapter');
 
           await expect(
             Reflect.apply(syncChildrenPermission, undefined, [
               {
                 resource,
-                resourceTreeAdapter: readOnlyAdapter,
-                resourceModel: MongoApp,
                 resourceType: PerResourceTypeEnum.app,
                 oldParentCollaborators: [],
                 newParentCollaborators: [],
                 tx
               }
             ])
-          ).rejects.toThrow('not both');
+          ).rejects.toThrow('requires resourceTreeAdapter');
 
           await expect(
             Reflect.apply(
@@ -1273,12 +1260,10 @@ describe.sequential('resource permission inheritance', () => {
             Reflect.apply(resumeInheritPermission, undefined, [
               {
                 resource,
-                resourceTreeAdapter: readOnlyAdapter,
-                resourceModel: MongoApp,
                 resourceType: PerResourceTypeEnum.app
               }
             ])
-          ).rejects.toThrow('not both');
+          ).rejects.toThrow('requires resourceTreeAdapter');
 
           // 表驱动校验 5 个多步写入入口：缺省双会话、双会话错配、跨方言 tx 均在读写前 fail-closed
           const { adapter: writableAdapter } = createAppTreeAdapter();
@@ -1499,7 +1484,9 @@ describe.sequential('resource permission inheritance', () => {
     ).rejects.toThrow('simulated tree sync failure');
 
     // 回滚验证：child 的 inheritPermission 与 ACL 均保持原值，没有留下半提交状态
-    await expect(MongoApp.findById(child._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(AppRepoToken).findById({ id: String(child._id) })
+    ).resolves.toMatchObject({
       inheritPermission: true
     });
     expect(

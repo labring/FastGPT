@@ -12,7 +12,7 @@ import type {
   TransitionWorkflowResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { countAppDocs, findAppById, insertAppDocs } from '@test/utils/appFixture';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import {
   countAppVersionDocs,
@@ -148,8 +148,9 @@ describe('Transition workflow', () => {
       body: { appId: sourceAppId, createNew }
     });
     const appId = createNew ? result.data?.id : sourceAppId;
+    if (!appId) throw new Error('Expected appId');
     const [app, version] = await Promise.all([
-      MongoApp.findById(appId).lean(),
+      findAppById(appId),
       createNew
         ? findOneAppVersionDoc({ appId })
         : findOneAppVersionDoc({ appId, isAutoSave: true })
@@ -186,7 +187,7 @@ describe('Transition workflow', () => {
       type: AppTypeEnum.simple,
       nodes: []
     });
-    await MongoApp.insertMany(
+    await insertAppDocs(
       Array.from({ length: 9 }, () => ({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -208,7 +209,7 @@ describe('Transition workflow', () => {
       body: { appId: sourceId, createNew: false }
     });
     expect(converted.code).toBe(200);
-    expect((await MongoApp.findById(sourceId).lean())?.type).toBe(AppTypeEnum.workflow);
-    expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(10);
+    expect((await findAppById(sourceId))?.type).toBe(AppTypeEnum.workflow);
+    expect(await countAppDocs({ teamId: owner.teamId })).toBe(10);
   });
 });

@@ -6,18 +6,18 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { findAppsForList } from '@fastgpt/service/core/app/entity';
+import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getInteractiveAppIdSet } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppListParentScope } from '@fastgpt/dal/db/repos/app/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -26,7 +26,15 @@ import {
   type ListAppBodyType,
   type ListAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
-import { Types } from '@fastgpt/service/common/mongo';
+
+const resolveListParentScope = (parentId: ParentIdType): AppListParentScope => {
+  if (parentId === undefined) return { kind: 'none' };
+  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
+  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
+};
+
+const getEntityCreatedTimestamp = (id: string) =>
+  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);
 
 /*
   获取 APP 列表权限
@@ -96,56 +104,20 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
       myOrgSet.has(String(item.orgId))
   );
 
-  const findAppsQuery = (() => {
-    const idList = { _id: { $in: myPerList.map((item) => item.resourceId) } };
-    const appPerQuery = teamPer.isOwner ? {} : idList;
-    const searchMatch = searchKey
-      ? {
-          $or: [
-            { name: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } },
-            { intro: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } }
-          ]
-        }
-      : {};
-    const _type = (() => {
-      if (type) {
-        return Array.isArray(type) ? { $in: type } : type;
-      }
-      return { $ne: AppTypeEnum.hidden } as const;
-    })();
-    const creatorMatch = tmbIds ? { tmbId: { $in: tmbIds } } : {};
-    if (searchKey) {
-      return {
-        ...appPerQuery,
-        teamId,
-        ...searchMatch,
-        type: _type,
-        ...creatorMatch
-      };
-    }
-    return {
-      ...appPerQuery,
-      teamId,
-      type: _type,
-      ...creatorMatch,
-      ...parseParentIdInMongo(parentId)
-    };
-  })();
-  const limit = (() => {
-    if (searchKey) return 50;
-    return;
-  })();
-
-  const listField = `_id parentId avatar type name intro tmbId createTime updateTime pluginData inheritPermission publishedVersionId${
-    pinnedFirst ? ' isPinned' : ''
-  }`;
-
-  const myApps = await findAppsForList({
-    filter: { ...findAppsQuery, deleteTime: null },
-    fields: listField,
+  const myApps = await injectRepo(AppRepoToken).findList({
+    filter: {
+      teamId: String(teamId),
+      allowedIds: teamPer.isOwner ? undefined : myPerList.map((item) => String(item.resourceId)),
+      types: type ? (Array.isArray(type) ? type : [type]) : undefined,
+      excludeHidden: !type,
+      tmbIds,
+      parentScope: searchKey ? { kind: 'none' } : resolveListParentScope(parentId),
+      searchKey
+    },
     sort,
     pinnedFirst,
-    limit
+    limit: searchKey ? 50 : undefined,
+    includePinnedFields: pinnedFirst
   });
 
   const interactiveAppIds = await getInteractiveAppIdSet(myApps);
@@ -180,7 +152,7 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
         ...rest,
         avatar: app.avatar,
         intro: app.intro ?? '',
-        createTime: app.createTime ?? new Types.ObjectId(String(app._id)).getTimestamp(),
+        createTime: app.createTime ?? getEntityCreatedTimestamp(String(app._id)),
         parentId: app.parentId,
         permission: Per,
         private: privateApp,

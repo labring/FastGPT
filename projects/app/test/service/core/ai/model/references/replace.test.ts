@@ -38,9 +38,10 @@ import { createAIModel, findAIModelDocById } from '@test/utils/aiModelFixture';
 import * as appResourceService from '@fastgpt/service/core/app/resource/service';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
 import {
   createWorkflowResourceContext,
@@ -48,6 +49,7 @@ import {
   hasWorkflowResource
 } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import {
   countAppVersionDocs,
   createAppVersionDoc,
@@ -68,16 +70,22 @@ import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const appRepoOverrides = vi.hoisted((): Partial<AppRepository> => ({}));
 const appVersionRepoOverrides = vi.hoisted((): Partial<AppVersionRepository> => ({}));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withAppVersion = createDalRepoContainerMock({
     actual,
     tokenName: 'AppVersionRepository',
     overrides: appVersionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withAppVersion,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
   });
 });
 
@@ -99,6 +107,7 @@ beforeEach(async () => {
   actor = { teamId, tmbId, isRoot };
 });
 afterEach(() => {
+  resetDalRepoOverrides(appRepoOverrides);
   resetDalRepoOverrides(appVersionRepoOverrides);
   vi.restoreAllMocks();
 });
@@ -212,7 +221,7 @@ const createPublishedApp = async (
   }: { nodes: StoreNodeItemType[]; modelIds: string[]; chatConfig?: AppChatConfigType },
   teamId = actor.teamId
 ) => {
-  const app = await MongoApp.create({
+  const app = await insertAppDoc({
     teamId,
     tmbId: actor.tmbId,
     type: AppTypeEnum.workflow,
@@ -220,12 +229,15 @@ const createPublishedApp = async (
   });
   const appId = String(app._id);
   const published = await createAppVersion(appId, nodes, modelIds, { chatConfig });
-  await MongoApp.updateOne({ _id: appId }, { $set: { publishedVersionId: published._id } });
+  await updateOneAppDoc({
+    filter: { _id: appId },
+    update: { $set: { publishedVersionId: published._id } }
+  });
   return { appId, published };
 };
 
 const readPublished = async (appId: string) => {
-  const app = await MongoApp.findById(appId).lean();
+  const app = await findAppById(appId);
   if (!app?.publishedVersionId) throw new Error('Expected a published version');
   const version = await findOneAppVersionDoc({ _id: app.publishedVersionId });
   if (!version) throw new Error('Expected the published version document');
@@ -433,7 +445,7 @@ describe('replace team model references', () => {
 
   it('retries against the version published concurrently and aborts an insert on a failed pointer update', async () => {
     const { disabledLlm, activeLlm } = createModels();
-    const { appId, published } = await createPublishedApp({
+    const { appId } = await createPublishedApp({
       nodes: [chatNode('original', disabledLlm.modelId)],
       modelIds: [disabledLlm.modelId]
     });
@@ -445,19 +457,20 @@ describe('replace team model references', () => {
     const originalResolver = appResourceService.resolveSelectedToolModelKeysResolver;
     vi.spyOn(appResourceService, 'resolveSelectedToolModelKeysResolver').mockImplementationOnce(
       async (input) => {
-        await MongoApp.collection.updateOne(
-          { _id: new Types.ObjectId(appId) },
-          { $set: { publishedVersionId: new Types.ObjectId(concurrent._id) } }
-        );
+        await updateOneAppDoc({
+          filter: { _id: appId },
+          update: { $set: { publishedVersionId: concurrent._id } }
+        });
         return originalResolver(input);
       }
     );
-    const update = MongoApp.updateOne.bind(MongoApp);
+    const appRepo = injectRepo(AppRepoToken);
+    const realCasUpdatePointer = appRepo.casUpdatePublishedVersionPointer.bind(appRepo);
     const updateOne = vi
-      .spyOn(MongoApp, 'updateOne')
-      .mockImplementationOnce((filter, patch, options) =>
-        update({ ...filter, publishedVersionId: published._id }, patch, options)
-      );
+      .fn<AppRepository['casUpdatePublishedVersionPointer']>()
+      .mockResolvedValueOnce(false)
+      .mockImplementation((params) => realCasUpdatePointer(params));
+    appRepoOverrides.casUpdatePublishedVersionPointer = updateOne;
     const result = await replaceTeamModelReferences(actor, {
       mode: 'specific',
       replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
@@ -485,12 +498,10 @@ describe('replace team model references', () => {
       nodes: [chatNode('source', teamModel.modelId)],
       modelIds: [teamModel.modelId]
     });
-    const update = MongoApp.updateOne.bind(MongoApp);
     const conflict = vi
-      .spyOn(MongoApp, 'updateOne')
-      .mockImplementation((filter, patch, options) =>
-        update({ ...filter, publishedVersionId: new Types.ObjectId() }, patch, options)
-      );
+      .fn<AppRepository['casUpdatePublishedVersionPointer']>()
+      .mockResolvedValue(false);
+    appRepoOverrides.casUpdatePublishedVersionPointer = conflict;
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
@@ -711,7 +722,8 @@ describe('replace team model references', () => {
         vectorModel: disabledEmbedding.model
       }
     });
-    const appFind = vi.spyOn(MongoApp, 'find');
+    const appScan = vi.fn();
+    appRepoOverrides.findTeamPublishedAppPointerPage = appScan;
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
@@ -720,7 +732,7 @@ describe('replace team model references', () => {
         ]
       })
     ).resolves.toEqual({ completed: true });
-    expect(appFind).not.toHaveBeenCalled();
+    expect(appScan).not.toHaveBeenCalled();
     await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       vectorModelId: activeEmbedding.modelId,
       vectorModel: disabledEmbedding.model,
@@ -748,7 +760,8 @@ describe('replace team model references', () => {
     addModelTestModel(noVoice);
     addModelTestModel(sourceStt);
     addModelTestModel(targetStt);
-    const scan = vi.spyOn(MongoApp, 'find');
+    const scan = vi.fn();
+    appRepoOverrides.findTeamPublishedAppPointerPage = scan;
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
@@ -792,7 +805,8 @@ describe('replace team model references', () => {
       tmbId: String(new Types.ObjectId())
     };
     await createAIModel({ ...privateTarget, _id: privateTarget.modelId });
-    const scan = vi.spyOn(MongoApp, 'find');
+    const scan = vi.fn();
+    appRepoOverrides.findTeamPublishedAppPointerPage = scan;
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
@@ -1359,45 +1373,40 @@ describe('replace team model references', () => {
       modelIds: [activeLlm.modelId, 'stale-v1-llm']
     });
 
-    const originalFindOne = MongoApp.collection.findOne.bind(MongoApp.collection);
+    const appRepo = injectRepo(AppRepoToken);
+    const realFindActiveById = appRepo.findActiveById.bind(appRepo);
     let injected = false;
     let concurrentV2Id = '';
-    const findOneSpy = vi
-      .spyOn(MongoApp.collection, 'findOne')
-      .mockImplementation(async (filter, options) => {
-        const doc = await originalFindOne(filter, options);
-        if (
-          !injected &&
-          filter &&
-          String(filter._id) === appId &&
-          String(filter.publishedVersionId) === String(archivedV1._id)
-        ) {
-          injected = true;
-          const v2 = await createAppVersionDoc({
-            appId,
-            tmbId: actor.tmbId,
-            versionName: '并发发布版本',
-            isPublish: true,
-            nodes: [chatNode('v2-expired', 'concurrent-expired-llm')],
-            edges: [],
-            resources: [{ type: 'model', id: 'concurrent-expired-llm' }]
-          });
-          concurrentV2Id = String(v2._id);
-          await MongoApp.updateOne(
-            { _id: appId },
-            { $set: { publishedVersionId: v2._id, updateTime: new Date(Date.now() + 1000) } }
-          );
-        }
-        return doc;
-      });
+    appRepoOverrides.findActiveById = vi.fn(async (params) => {
+      const doc = await realFindActiveById(params);
+      if (
+        !injected &&
+        doc &&
+        doc._id === appId &&
+        doc.publishedVersionId === String(archivedV1._id)
+      ) {
+        injected = true;
+        const v2 = await createAppVersionDoc({
+          appId,
+          tmbId: actor.tmbId,
+          versionName: '并发发布版本',
+          isPublish: true,
+          nodes: [chatNode('v2-expired', 'concurrent-expired-llm')],
+          edges: [],
+          resources: [{ type: 'model', id: 'concurrent-expired-llm' }]
+        });
+        concurrentV2Id = String(v2._id);
+        await updateOneAppDoc({
+          filter: { _id: appId },
+          update: { $set: { publishedVersionId: v2._id, updateTime: new Date(Date.now() + 1000) } }
+        });
+      }
+      return doc;
+    });
 
-    try {
-      await expect(
-        replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
-      ).resolves.toEqual({ completed: true });
-    } finally {
-      findOneSpy.mockRestore();
-    }
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
 
     expect(injected).toBe(true);
     // 已归档的 v1 未被误改写，当前发布版本已基于 v2 完成失效模型替换。
@@ -1416,7 +1425,7 @@ describe('replace team model references', () => {
 
   it('heals stale resources snapshots in-place without promoting unauthorized workflow resources', async () => {
     const { activeLlm, textLlm, invalidTargets } = createModels();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: actor.teamId,
       tmbId: actor.tmbId,
       type: AppTypeEnum.workflow,
@@ -1453,7 +1462,10 @@ describe('replace team model references', () => {
         { type: 'model', id: 'stale-removed-llm' }
       ]
     });
-    await MongoApp.updateOne({ _id: appId }, { $set: { publishedVersionId: published._id } });
+    await updateOneAppDoc({
+      filter: { _id: appId },
+      update: { $set: { publishedVersionId: published._id } }
+    });
 
     await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: true });
     await expect(

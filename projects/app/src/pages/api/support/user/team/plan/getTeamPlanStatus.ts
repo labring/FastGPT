@@ -4,8 +4,8 @@ import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 import { getVectorCountByTeamId } from '@fastgpt/service/common/vectorDB/controller';
 import { countEffectiveTeamMembers } from '@fastgpt/service/support/user/team/controller';
@@ -53,11 +53,9 @@ async function handler(
           teamId
         }),
         countEffectiveTeamMembers(teamId),
-        MongoApp.countDocuments({
-          teamId,
-          type: {
-            $in: AppTypeList
-          }
+        injectRepo(AppRepoToken).count({
+          teamId: String(teamId),
+          types: AppTypeList
         }),
         injectRepo(DatasetRepoToken).count({
           teamId: String(teamId),

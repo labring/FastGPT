@@ -8,7 +8,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -164,7 +164,7 @@ describe('read collection source S3 binding', () => {
     await connectionMongo.connection
       .db!.collection('dataset_collections')
       .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId } });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       name: 'source-read-app'

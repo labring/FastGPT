@@ -28,7 +28,7 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -78,8 +78,8 @@ afterEach(() => {
   resetDalRepoOverrides(datasetRepoOverrides);
 });
 
-const ownerOf = async (model: { findById: (id: unknown) => any }, id: unknown) =>
-  String((await model.findById(id).lean())?.tmbId);
+const ownerOf = async (id: unknown) =>
+  String((await findAppById(id as Types.ObjectId | string))?.tmbId);
 
 const permOf = async (query: Record<string, unknown>) =>
   (await findOneResourcePermissionDoc(query))?.permission ?? null;
@@ -88,7 +88,7 @@ const createTeamHelpers = (teamId: string) => ({
   perms: (rows: Omit<ResourcePermissionRawDocInput, 'teamId'>[]) =>
     insertResourcePermissionDocs(rows.map((row) => ({ teamId, ...row }))),
   app: (tmbId: string, name: string, extra: Record<string, unknown> = {}) =>
-    MongoApp.create({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
+    insertAppDoc({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
   col: async (
     tmbId: string,
     datasetId: unknown,
@@ -383,7 +383,7 @@ describe('transferTeamMemberResources', () => {
 
     // 资源与 Key 归属（外部托管集合保持原归属，个人 Key 停用且不转移）。
     for (const app of [ownedApp, workflowApp, pluginApp, hiddenApp, deletedApp]) {
-      expect(await ownerOf(MongoApp, app._id)).toBe(target.tmbId);
+      expect(await ownerOf(app._id)).toBe(target.tmbId);
     }
     expect((await outLinkRepo.findByIdInTeam({ id: ownAppOutLink._id, teamId }))?.tmbId).toBe(
       target.tmbId
@@ -467,7 +467,7 @@ describe('transferTeamMemberResources', () => {
       isTargetTeamOwner: true,
       disabledPersonalApiKeyCount: 1
     });
-    expect(await ownerOf(MongoApp, ownedApp._id)).toBe(owner.tmbId);
+    expect(await ownerOf(ownedApp._id)).toBe(owner.tmbId);
     expect(
       await permOf({
         teamId,
@@ -545,7 +545,7 @@ describe('transferTeamMemberResources', () => {
         })
       ).rejects.toBe(TeamErrEnum.userNotActive);
     }
-    expect(await ownerOf(MongoApp, app._id)).toBe(leaving.tmbId);
+    expect(await ownerOf(app._id)).toBe(leaving.tmbId);
     expect((await injectRepo(OpenApiRepoToken).findById({ id: personalKey._id }))?.disabled).toBe(
       false
     );
@@ -716,7 +716,7 @@ describe('transferTeamMemberResources', () => {
   it('transfers resources even when the target member has a malformed non-string name', async () => {
     const { owner, members } = await getFakeUsers(2);
     const [leaving, target] = members;
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: leaving.tmbId,
       name: 'App for malformed target',
@@ -733,7 +733,7 @@ describe('transferTeamMemberResources', () => {
       toTmbId: target.tmbId
     });
 
-    expect(await ownerOf(MongoApp, app._id)).toBe(target.tmbId);
+    expect(await ownerOf(app._id)).toBe(target.tmbId);
     expect(result.transferredResources).toContainEqual({
       kind: 'agent',
       name: 'App for malformed target'

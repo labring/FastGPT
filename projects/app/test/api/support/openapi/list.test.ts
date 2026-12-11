@@ -10,7 +10,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/support/openapi/list';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import {
@@ -102,7 +102,7 @@ describe('support/openapi/list', () => {
         $set: { name: '归属成员', avatar: '/imgs/owner.png', status: TeamMemberStatusEnum.leave }
       }
     );
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'test app',
@@ -188,7 +188,7 @@ describe('support/openapi/list', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'app',
@@ -219,7 +219,7 @@ describe('support/openapi/list', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'legacy-member-name-app',
@@ -375,7 +375,7 @@ describe('support/openapi/list', () => {
 
   it('returns persisted appName snapshot without filling missing appName on list', async () => {
     const user = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       name: '历史应用',
@@ -416,7 +416,7 @@ describe('support/openapi/list', () => {
 
   it('sorts personal keys by last used time without mixing bound keys', async () => {
     const user = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       name: '排序应用',
@@ -465,7 +465,7 @@ describe('support/openapi/list', () => {
 
   it('sorts by remaining points ascending with unlimited keys last', async () => {
     const user = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       name: '积分排序应用',

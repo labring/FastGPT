@@ -1,4 +1,5 @@
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -77,36 +78,34 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      const previousApp = await MongoApp.findOneAndUpdate(
-        { _id: appId, deleteTime: null },
-        {
+      const appRepo = injectRepo(AppRepoToken);
+      const previousApp = await appRepo.updateMetadataAndReturnPreviousAvatar({
+        id: appId,
+        data: {
           ...(name && { name }),
           ...(type && { type }),
           ...(nextAvatar && { avatar: nextAvatar }),
-          ...(intro !== undefined && { intro }),
+          ...(intro !== undefined && intro !== null && { intro }),
           updateTime: new Date()
         },
-        { session, new: false, projection: { avatar: 1 } }
-      ).lean();
+        tx
+      });
 
       if (!previousApp) {
         return Promise.reject(AppErrEnum.unExist);
       }
 
       if (app.type === AppTypeEnum.mcpToolSet && nextAvatar) {
-        await MongoApp.updateMany(
-          { parentId: appId, teamId: app.teamId },
-          { avatar: nextAvatar },
-          { session }
-        );
+        await appRepo.updateAvatarByParent({
+          teamId: String(app.teamId),
+          parentId: appId,
+          avatar: nextAvatar,
+          tx
+        });
       }
 
       if (nextAvatar) {
-        await getS3AvatarSource().refreshAvatar(
-          nextAvatar,
-          previousApp.avatar ?? undefined,
-          session
-        );
+        await getS3AvatarSource().refreshAvatar(nextAvatar, previousApp.previousAvatar, session);
       }
     },
     { dialect: 'mongo' }

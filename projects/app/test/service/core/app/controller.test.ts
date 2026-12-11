@@ -26,7 +26,8 @@ import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { beforeUpdateAppFormat } from '@fastgpt/service/core/app/controller';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { APP_COLLECTION_NAME, insertAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -746,7 +747,7 @@ describe('checkAppResourceReadPermissions', () => {
     const owner = await getUser(`legacy-inherit-owner-${getNanoid(6)}`);
     const member = await getUser(`legacy-inherit-member-${getNanoid(6)}`, owner.teamId);
     const [appFolder, datasetFolder] = await Promise.all([
-      MongoApp.create({
+      insertAppDoc({
         name: 'App folder',
         type: AppTypeEnum.folder,
         teamId: owner.teamId,
@@ -766,7 +767,7 @@ describe('checkAppResourceReadPermissions', () => {
 
     // 绕过 Schema 默认值，模拟升级前未写 inheritPermission 的历史数据。
     await Promise.all([
-      MongoApp.collection.insertOne({
+      connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
         _id: childAppId,
         name: 'Legacy child app',
         type: AppTypeEnum.workflow,
@@ -864,7 +865,7 @@ describe('resolveAppResourcesByPermission', () => {
   it('does not recheck resources already present in the draft baseline', async () => {
     const owner = await getUser(`draft-resource-owner-${getNanoid(6)}`);
     const member = await getUser(`draft-resource-member-${getNanoid(6)}`, owner.teamId);
-    const workflowApp = await MongoApp.create({
+    const workflowApp = await insertAppDoc({
       name: 'Workflow app',
       type: AppTypeEnum.workflow,
       modules: [],
@@ -872,7 +873,7 @@ describe('resolveAppResourcesByPermission', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const toolset = await MongoApp.create({
+    const toolset = await insertAppDoc({
       name: 'Protected toolset',
       type: AppTypeEnum.mcpToolSet,
       modules: [],
@@ -920,7 +921,7 @@ describe('resolveAppResourcesByPermission', () => {
   it('treats an invalid stored snapshot as empty for permission checks', async () => {
     const owner = await getUser(`invalid-draft-resource-owner-${getNanoid(6)}`);
     const member = await getUser(`invalid-draft-resource-member-${getNanoid(6)}`, owner.teamId);
-    const workflowApp = await MongoApp.create({
+    const workflowApp = await insertAppDoc({
       name: 'Workflow app with invalid snapshot',
       type: AppTypeEnum.workflow,
       modules: [],
@@ -928,7 +929,7 @@ describe('resolveAppResourcesByPermission', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const protectedToolset = await MongoApp.create({
+    const protectedToolset = await insertAppDoc({
       name: 'Protected toolset',
       type: AppTypeEnum.mcpToolSet,
       modules: [],
@@ -960,7 +961,7 @@ describe('resolveAppResourcesByPermission', () => {
     const owner = await getUser(`unmigrated-draft-owner-${getNanoid(6)}`);
     const member = await getUser(`unmigrated-draft-member-${getNanoid(6)}`, owner.teamId);
     const stranger = await getUser(`unmigrated-draft-stranger-${getNanoid(6)}`);
-    const workflowApp = await MongoApp.create({
+    const workflowApp = await insertAppDoc({
       name: 'Workflow app with unmigrated draft',
       type: AppTypeEnum.workflow,
       modules: [],
@@ -968,7 +969,7 @@ describe('resolveAppResourcesByPermission', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const protectedToolset = await MongoApp.create({
+    const protectedToolset = await insertAppDoc({
       name: 'Protected toolset',
       type: AppTypeEnum.mcpToolSet,
       modules: [],
@@ -1018,7 +1019,7 @@ describe('resolveAppResourcesByPermission', () => {
   it('retains authorized resources from an unmigrated draft based on app owner permissions', async () => {
     const owner = await getUser(`owner-baseline-${getNanoid(6)}`);
     const member = await getUser(`member-baseline-${getNanoid(6)}`, owner.teamId);
-    const workflowApp = await MongoApp.create({
+    const workflowApp = await insertAppDoc({
       name: 'Workflow app owned by owner',
       type: AppTypeEnum.workflow,
       modules: [],
@@ -1026,7 +1027,7 @@ describe('resolveAppResourcesByPermission', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const toolset = await MongoApp.create({
+    const toolset = await insertAppDoc({
       name: 'Toolset with owner permission',
       type: AppTypeEnum.mcpToolSet,
       modules: [],
@@ -1077,7 +1078,7 @@ describe('legacy AppVersion workflow compatibility', () => {
   it('loads a v4.8.6 version without tmbId via pinned version pointer, latest version, and draft workflow', async () => {
     const owner = await getUser(`legacy-v486-owner-${getNanoid(6)}`);
     const legacyVersionId = new Types.ObjectId();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Legacy v4.8.6 workflow plugin',
       type: AppTypeEnum.workflowTool,
       modules: [],
@@ -1127,7 +1128,7 @@ describe('legacy AppVersion workflow compatibility', () => {
     const owner = await getUser(`legacy-bad-res-owner-${getNanoid(6)}`);
     const corruptedResVersionId = new Types.ObjectId();
     const explicitEmptyResVersionId = new Types.ObjectId();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Legacy corrupted resources app',
       type: AppTypeEnum.workflow,
       modules: [],
@@ -1136,7 +1137,7 @@ describe('legacy AppVersion workflow compatibility', () => {
       tmbId: owner.tmbId,
       publishedVersionId: corruptedResVersionId
     });
-    const appDoc = await MongoApp.findById(app._id).lean();
+    const appDoc = await injectRepo(AppRepoToken).findById({ id: String(app._id) });
     expect(appDoc).not.toBeNull();
 
     const agentNode = {

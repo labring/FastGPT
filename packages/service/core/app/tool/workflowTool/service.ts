@@ -1,9 +1,10 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import {
   getWorkflowToolInputsFromStoreNodes,
   getWorkflowToolUnsupportedInputTypes
 } from '@fastgpt/global/core/app/tool/workflowTool/utils';
-import { MongoApp } from '../../schema';
 import { getAppLatestVersion } from '../../version/controller';
 
 const unsupportedInputMessage = '系统工具暂不支持关联包含文件、知识库、模型或外部动态输入的工作流';
@@ -15,7 +16,7 @@ const unsupportedInputMessage = '系统工具暂不支持关联包含文件、�
  * 因此不属于这里的禁止类型。
  */
 export const validateSystemToolWorkflowAssociation = async (appId: string) => {
-  const app = await MongoApp.findById(appId).lean();
+  const app = await injectRepo(AppRepoToken).findById({ id: appId });
   if (!app) {
     throw new UserError('Workflow app not found');
   }

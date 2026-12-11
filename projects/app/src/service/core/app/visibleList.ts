@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   getDescendantFolderIds,
@@ -5,8 +7,6 @@ import {
   defaultSubtreeMaxNodes
 } from '@fastgpt/global/common/parentFolder/subtree';
 import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { Types } from '@fastgpt/service/common/mongo';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 const appPathFolderTypes = [AppTypeEnum.folder, AppTypeEnum.toolFolder] as const;
@@ -27,33 +27,14 @@ export const getAppFolderListScope = async ({
   teamId: string;
   currentFolderId: string | null;
 }): Promise<{ folders: AppFolderPathItem[]; folderIds: string[] }> => {
-  const teamObjectId = new Types.ObjectId(teamId);
-  const loadFolders = async ({
-    type,
-    ids
-  }: {
-    type?: AppTypeEnum.folder | AppTypeEnum.toolFolder;
-    ids?: string[];
-  } = {}) =>
-    MongoApp.find(
-      {
-        teamId: teamObjectId,
-        deleteTime: null,
-        type: type ?? { $in: appPathFolderTypes },
-        ...(ids ? { _id: { $in: ids } } : {})
-      },
-      '_id parentId type ancestorIds'
-    ).lean();
+  const appRepo = injectRepo(AppRepoToken);
 
   const currentFolder = currentFolderId
-    ? await MongoApp.findOne({
-        _id: currentFolderId,
-        teamId: teamObjectId,
-        deleteTime: null,
-        type: { $in: appPathFolderTypes }
+    ? await appRepo.findActiveFolderScopeNodeById({
+        id: currentFolderId,
+        teamId,
+        types: appPathFolderTypes
       })
-        .select('_id parentId type')
-        .lean()
     : null;
   if (currentFolderId && !currentFolder) return { folders: [], folderIds: [] };
 
@@ -64,26 +45,21 @@ export const getAppFolderListScope = async ({
     ? await (async () => {
         const type = currentFolder?.type as AppTypeEnum.folder | AppTypeEnum.toolFolder;
         const [indexedDescendants, descendants] = await Promise.all([
-          MongoApp.find(
-            {
-              teamId: teamObjectId,
-              deleteTime: null,
-              type,
-              ancestorIds: new Types.ObjectId(currentFolderId)
-            },
-            '_id'
-          ).lean(),
+          appRepo.listDescendantFolderIdsByAncestor({
+            teamId,
+            type,
+            ancestorId: currentFolderId
+          }),
           getDescendantFolderIds({
             rootIds: [currentFolderId],
             maxDepth: defaultSubtreeMaxDepth,
             maxNodes: defaultSubtreeMaxNodes,
-            findChildFolders: async (parentIds) => {
-              const children = await MongoApp.find(
-                { teamId: teamObjectId, deleteTime: null, type, parentId: { $in: parentIds } },
-                '_id'
-              ).lean();
-              return children.map(({ _id }) => String(_id));
-            }
+            findChildFolders: (parentIds) =>
+              appRepo.listDirectChildFolderIds({
+                teamId,
+                type,
+                parentIds
+              })
           })
         ]);
         if (descendants.truncated) {
@@ -91,14 +67,17 @@ export const getAppFolderListScope = async ({
             `[getAppFolderListScope] parentId fallback traversal truncated: folderId=${currentFolderId}`
           );
         }
-        const ids = new Set([
-          currentFolderId,
-          ...indexedDescendants.map(({ _id }) => String(_id)),
-          ...descendants.ids
-        ]);
-        return loadFolders({ type, ids: [...ids] });
+        const ids = new Set([currentFolderId, ...indexedDescendants, ...descendants.ids]);
+        return appRepo.listFolderScopeNodes({
+          teamId,
+          types: [type],
+          ids: [...ids]
+        });
       })()
-    : await loadFolders();
+    : await appRepo.listFolderScopeNodes({
+        teamId,
+        types: appPathFolderTypes
+      });
 
   const folderNodes = folderDocs.map((folder) => ({
     id: String(folder._id),
@@ -144,12 +123,9 @@ export const hasReadableAppFolderChild = async ({
   readableResourceIds: string[];
 }) => {
   if (folderIds.length === 0 || readableResourceIds.length === 0) return false;
-  return Boolean(
-    await MongoApp.exists({
-      teamId,
-      deleteTime: null,
-      _id: { $in: readableResourceIds },
-      parentId: { $in: folderIds }
-    })
-  );
+  return injectRepo(AppRepoToken).existsActiveInFoldersByIds({
+    teamId,
+    ids: readableResourceIds,
+    parentIds: folderIds
+  });
 };

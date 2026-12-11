@@ -5,19 +5,20 @@ import {
   StreamableHTTPError
 } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { McpToolConfigType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { isPlainRecord, retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
 import { parseSecretValue } from '@fastgpt/global/common/secret/utils';
-import { Types } from '../../common/mongo';
-import { MongoApp } from './schema';
 import { isUserConfigError, UserError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
@@ -1111,7 +1112,7 @@ export const parseLegacyMcpChildApps = (
   children: Array<{
     name?: string;
     intro?: string;
-    modules?: Array<{ inputs?: Array<{ value?: unknown }> }>;
+    modules?: unknown[];
   }>
 ): {
   url?: string;
@@ -1124,14 +1125,19 @@ export const parseLegacyMcpChildApps = (
     [];
 
   for (const child of children) {
-    const rawVal = child.modules?.[0]?.inputs?.[0]?.value as any;
-    if (!rawVal || typeof rawVal !== 'object') continue;
+    const firstModule = Array.isArray(child.modules) ? child.modules[0] : undefined;
+    const firstInput =
+      isPlainRecord(firstModule) && Array.isArray(firstModule.inputs)
+        ? firstModule.inputs[0]
+        : undefined;
+    const rawVal = isPlainRecord(firstInput) ? firstInput.value : undefined;
+    if (!isPlainRecord(rawVal)) continue;
 
     const childHeaderSecret = normalizeLegacyMcpHeaderSecret(rawVal.headerSecret);
     const name = String(rawVal.name || child.name || '');
     const description = String(rawVal.description || child.intro || '');
     const urlVal = typeof rawVal.url === 'string' ? rawVal.url : undefined;
-    const inputSchema = rawVal.inputSchema;
+    const inputSchema = rawVal.inputSchema as McpToolConfigType['inputSchema'];
 
     if (!name) continue;
 
@@ -1154,7 +1160,7 @@ export const parseLegacyMcpChildApps = (
 
 /** Read the current or legacy MCP child tools from a toolset app. */
 export const getMCPChildren = async (
-  app: AppSchemaType,
+  app: AppEntityType,
   workflow?: AppPublishedWorkflow
 ): Promise<McpChildToolType[]> => {
   if (app.type !== AppTypeEnum.mcpToolSet) return [];
@@ -1178,14 +1184,14 @@ export const getMCPChildren = async (
   }
 
   // 兜底：未迁移或无 Version 的历史数据，按 parentId 回退查询旧子 App
-  if (!Types.ObjectId.isValid(id)) return [];
+  if (!isValidEntityId(id)) return [];
 
-  const legacyChildren = await MongoApp.find({
+  const legacyChildren = await injectRepo(AppRepoToken).listLegacyMcpChildApps({
     teamId: app.teamId,
     parentId: id
-  }).lean();
+  });
 
-  const { url, headerSecret, toolList } = parseLegacyMcpChildApps(legacyChildren as any);
+  const { url, headerSecret, toolList } = parseLegacyMcpChildApps(legacyChildren);
   return toolList.map((item) => ({
     name: item.name,
     description: item.description,

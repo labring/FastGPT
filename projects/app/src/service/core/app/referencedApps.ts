@@ -1,6 +1,8 @@
+import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import type {
+  AppEntityType,
   AppResourceType,
-  AppSchemaType,
   ReferencedAppsResponse
 } from '@fastgpt/global/core/app/type';
 import { ReferencedAppsResponseSchema } from '@fastgpt/global/core/app/type';
@@ -15,9 +17,18 @@ import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { findTeamAppsByPublishedResource } from '@fastgpt/service/core/app/resourceLookup';
 
 type PublishedApp = Pick<
-  AppSchemaType,
-  '_id' | 'avatar' | 'type' | 'name' | 'intro' | 'tmbId' | 'updateTime'
->;
+  AppEntityType,
+  '_id' | 'avatar' | 'name' | 'intro' | 'tmbId' | 'updateTime'
+> & {
+  type: AppTypeEnum | UnknownEnumValue;
+};
+
+const resolveReferencedAppType = (type: AppTypeEnum | UnknownEnumValue): AppTypeEnum => {
+  if (type === UNKNOWN_ENUM_VALUE) {
+    throw new Error('Unexpected unknown app type in referenced apps response');
+  }
+  return type;
+};
 
 export type ListReadableReferencedAppsParams = {
   teamId: string;
@@ -76,8 +87,8 @@ export const formatReadableReferencedApps = async ({
     avatar: app.avatar ?? undefined,
     intro: app.intro ?? '',
     tmbId: String(app.tmbId),
-    type: app.type,
-    updateTime: app.updateTime
+    type: resolveReferencedAppType(app.type),
+    updateTime: app.updateTime ?? new Date(0)
   }));
 
   const [list, hiddenAppsWithSourceMember] = await Promise.all([
@@ -107,7 +118,10 @@ export const listReadableReferencedApps = async ({
     type: resourceType,
     ids: resourceIds
   });
-  apps.sort((a, b) => +new Date(b.updateTime) - +new Date(a.updateTime));
+  apps.sort(
+    (a, b) =>
+      +(b.updateTime ? new Date(b.updateTime) : 0) - +(a.updateTime ? new Date(a.updateTime) : 0)
+  );
 
   return ReferencedAppsResponseSchema.parse(
     await formatReadableReferencedApps({ apps, teamId, tmbId, isTeamOwner })

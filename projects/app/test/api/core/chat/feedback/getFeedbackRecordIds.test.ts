@@ -10,7 +10,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatItemDoc } from '@test/utils/chatItemFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
@@ -26,7 +26,7 @@ describe('getFeedbackRecordIds api test', () => {
     testUser = await getUser(`test-user-get-feedback-ids-${Math.random()}`);
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { UpdatePlaygroundVisibilityConfigBody } from '@fastgpt/global/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { Call } from '@test/utils/request';
@@ -18,7 +18,7 @@ describe('Playground Visibility Update API', () => {
     rootUser = await getRootUser();
 
     // Create a test app owned by the root user
-    testApp = await MongoApp.create({
+    testApp = await insertAppDoc({
       name: 'Test App for Playground Update',
       type: 'simple',
       tmbId: rootUser.tmbId,
@@ -36,7 +36,7 @@ describe('Playground Visibility Update API', () => {
 
   afterAll(async () => {
     // Clean up test data
-    await MongoApp.deleteOne({ _id: testApp._id });
+    await deleteOneAppDoc({ _id: testApp._id });
   });
 
   it('should handle update request with valid data', async () => {
@@ -227,7 +227,7 @@ describe('Playground Visibility Update API', () => {
 
   it('should handle updates for different apps independently', async () => {
     // Create a second test app
-    const testApp2 = await MongoApp.create({
+    const testApp2 = await insertAppDoc({
       name: 'Test App 2 for Playground Update',
       type: 'simple',
       tmbId: rootUser.tmbId,
@@ -304,13 +304,13 @@ describe('Playground Visibility Update API', () => {
       teamId: String(rootUser.teamId),
       appIds: [String(testApp2._id)]
     });
-    await MongoApp.deleteOne({ _id: testApp2._id });
+    await deleteOneAppDoc({ _id: testApp2._id });
   });
 
   it('updates another team app playground config in place when managed by root without duplicating records', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-cross-team-owner');
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Foreign Team App for Playground Update',
       type: 'simple',
       tmbId: otherOwner.tmbId,
@@ -396,14 +396,14 @@ describe('Playground Visibility Update API', () => {
         teamId: String(crossTeamRoot.teamId),
         appIds: [String(otherApp._id)]
       });
-      await MongoApp.deleteOne({ _id: otherApp._id });
+      await deleteOneAppDoc({ _id: otherApp._id });
     }
   });
 
   it('preserves baseline session teamId/tmbId on initial playground upsert by root and remains readable by both teams', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-cross-team-init-owner');
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Foreign Team App Without Playground Config',
       type: 'simple',
       tmbId: otherOwner.tmbId,
@@ -458,7 +458,7 @@ describe('Playground Visibility Update API', () => {
         teamId: String(crossTeamRoot.teamId),
         appIds: [String(otherApp._id)]
       });
-      await MongoApp.deleteOne({ _id: otherApp._id });
+      await deleteOneAppDoc({ _id: otherApp._id });
     }
   });
 });

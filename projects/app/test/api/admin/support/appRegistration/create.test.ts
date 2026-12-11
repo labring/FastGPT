@@ -5,9 +5,11 @@ import type { GetTeamPlanStatusResponse } from '@fastgpt/global/openapi/support/
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { deleteAppDataProcessor } from '@fastgpt/service/core/app/controller';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { appRegistrationService } from '@fastgpt/service/support/appRegistration/service';
+import { updateOneAppDoc } from '@test/utils/appFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -34,19 +36,24 @@ describe('appRegistration create & plan integration', () => {
     });
 
     const { owner } = await getFakeUsers(0);
-    const [app1, app2] = await MongoApp.create([
-      {
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
-        name: 'app-1',
-        type: AppTypeEnum.simple
-      },
-      {
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
-        name: 'app-2',
-        type: AppTypeEnum.simple
-      }
+    const appRepo = injectRepo(AppRepoToken);
+    const [app1, app2] = await Promise.all([
+      appRepo.create({
+        data: {
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          name: 'app-1',
+          type: AppTypeEnum.simple
+        }
+      }),
+      appRepo.create({
+        data: {
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          name: 'app-2',
+          type: AppTypeEnum.simple
+        }
+      })
     ]);
 
     // 1. 未认证与非法 body 入参均被拦截
@@ -115,9 +122,9 @@ describe('appRegistration create & plan integration', () => {
 
     // 5. 标记应用待删除后，删除流程同步清理关联备案记录
     const deleteTime = new Date();
-    await MongoApp.updateOne({ _id: app1._id }, { $set: { deleteTime } });
+    await updateOneAppDoc({ filter: { _id: app1._id }, update: { $set: { deleteTime } } });
     await deleteAppDataProcessor({
-      app: { ...app1.toObject(), deleteTime } as any,
+      app: { ...app1, deleteTime },
       teamId: owner.teamId
     });
     expect(await appRegistrationService.countTeamRegistrations({ teamId: owner.teamId })).toBe(0);

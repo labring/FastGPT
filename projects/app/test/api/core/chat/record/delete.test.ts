@@ -7,7 +7,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   countChatItemDocs,
@@ -59,7 +59,7 @@ describe('delete chat record api', () => {
   beforeEach(async () => {
     testUser = await getUser(`test-user-delete-chat-record-${Math.random()}`);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

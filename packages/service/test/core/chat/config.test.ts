@@ -1,12 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { getChatSourceConfig } from '@fastgpt/service/core/chat/config';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 
+const { findAppById } = vi.hoisted(() => ({
+  findAppById: vi.fn<AppRepository['findById']>()
+}));
+
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({ getAppLatestVersion: vi.fn() }));
-vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: { findById: vi.fn() } }));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: { findById: findAppById }
+  });
+});
 
 describe('getChatSourceConfig', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -19,18 +33,16 @@ describe('getChatSourceConfig', () => {
       getChatSourceConfig({ sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1', app })
     ).resolves.toEqual(published);
     expect(getAppLatestVersion).toHaveBeenCalledExactlyOnceWith('app-1', app);
-    expect(MongoApp.findById).not.toHaveBeenCalled();
+    expect(findAppById).not.toHaveBeenCalled();
   });
 
   it('loads an App when the caller only has its target, and rejects a missing App', async () => {
-    vi.mocked(MongoApp.findById).mockReturnValueOnce({
-      lean: async () => ({ _id: 'app-1' })
-    } as any);
+    findAppById.mockResolvedValueOnce({ _id: 'app-1' } as any);
     vi.mocked(getAppLatestVersion).mockResolvedValueOnce({ nodes: [], chatConfig: {} } as any);
     await expect(
       getChatSourceConfig({ sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1' })
     ).resolves.toMatchObject({ nodes: [] });
-    vi.mocked(MongoApp.findById).mockReturnValueOnce({ lean: async () => null } as any);
+    findAppById.mockResolvedValueOnce(null);
     await expect(
       getChatSourceConfig({ sourceType: ChatSourceTypeEnum.app, sourceId: 'missing' })
     ).rejects.toBe(AppErrEnum.unExist);

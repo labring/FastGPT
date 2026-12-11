@@ -15,6 +15,7 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { getAgentRuntimeTools } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool/utils';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 
@@ -22,7 +23,7 @@ const {
   authAppByTmbIdMock,
   getAppVersionByIdMock,
   getAppLatestVersionMock,
-  mongoAppFindOneMock,
+  findActiveAppByIdMock,
   getMCPChildrenMock,
   getHTTPToolListMock,
   getSystemToolDetailMock,
@@ -31,19 +32,24 @@ const {
   authAppByTmbIdMock: vi.fn(),
   getAppVersionByIdMock: vi.fn(),
   getAppLatestVersionMock: vi.fn(),
-  mongoAppFindOneMock: vi.fn(),
+  findActiveAppByIdMock: vi.fn<AppRepository['findActiveById']>(),
   getMCPChildrenMock: vi.fn(),
   getHTTPToolListMock: vi.fn(),
   getSystemToolDetailMock: vi.fn(),
   assertTeamPluginSourceAccessMock: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/app/schema')>()),
-  MongoApp: {
-    findOne: mongoAppFindOneMock
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: { findActiveById: findActiveAppByIdMock }
+  });
+});
 
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authAppByTmbId: authAppByTmbIdMock
@@ -371,9 +377,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       chatConfig: app?.chatConfig ?? {}
     }));
 
-    mongoAppFindOneMock.mockImplementation((query: { _id?: string }) => ({
-      lean: vi.fn().mockResolvedValue(query?._id ? (appMap[query._id] ?? null) : null)
-    }));
+    findActiveAppByIdMock.mockImplementation(async ({ id }) => appMap[id] ?? null);
   });
 
   const appMap: Record<string, any> = {

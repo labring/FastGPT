@@ -27,7 +27,7 @@ import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import {
   prepareSandboxToolRuntime,
   runSandboxTools,
@@ -193,7 +193,7 @@ const expectTimedToolError = async ({
 };
 
 const createAppSandboxQuery = async (label: string): Promise<SandboxClientQuery> => {
-  const app = await MongoApp.create({
+  const app = await insertAppDoc({
     name: `Sandbox integration ${label}`,
     type: AppTypeEnum.simple,
     teamId: new Types.ObjectId(),
@@ -604,7 +604,10 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
 
     it('rejects command execution after the App source is soft-deleted', async () => {
       await withSandboxFixture(provider, 'deleted-source', async ({ query, sandbox }) => {
-        await MongoApp.updateOne({ _id: query.sourceId }, { $set: { deleteTime: new Date() } });
+        await updateOneAppDoc({
+          filter: { _id: query.sourceId },
+          update: { $set: { deleteTime: new Date() } }
+        });
 
         const blocked = await runTimedTool({
           operation: 'error.deleted-source-command',

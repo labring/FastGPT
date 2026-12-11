@@ -13,7 +13,7 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -32,13 +32,13 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     owner = await getUser('ig-owner');
     member = await getUser('ig-member', owner.teamId);
     outsider = await getUser('ig-outsider');
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'InputGuide Main App',
       type: AppTypeEnum.simple,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'InputGuide Other App',
       type: AppTypeEnum.simple,
       teamId: owner.teamId,

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceSideProps } from '@/web/common/i18n/utils';
 import {
@@ -57,7 +57,7 @@ const fallbackProps = {
 describe('getServerSideProps', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    await MongoApp.create({ _id: appId, teamId, tmbId, type: 'simple', ...metadata });
+    await insertAppDoc({ _id: appId, teamId, tmbId, type: 'simple', ...metadata });
   });
 
   it.each(Object.values(PublishChannelEnum).filter((type) => type !== PublishChannelEnum.share))(

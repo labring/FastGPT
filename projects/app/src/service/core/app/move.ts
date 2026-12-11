@@ -14,15 +14,19 @@ import {
   syncChildrenPermission,
   syncCollaborators
 } from '@fastgpt/service/support/permission/inheritPermission';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { shouldInheritResourcePermission } from '@fastgpt/service/support/permission/resourcePermissionPolicy';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import {
   getFolderAncestorIdsFromParentId,
   rewriteFolderSubtreeAncestorIds
 } from '@fastgpt/service/common/parentFolder/ancestorIds';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -104,25 +108,37 @@ export const moveApp = async ({
     AppFolderTypeList.includes(type as AppTypeEnum) &&
     (!folderTree || getAppFolderTree(type) === folderTree);
 
+  const appRepo = injectRepo(AppRepoToken);
+
   await checkMoveFolderDepth({
     resourceId: appId,
     targetParentId: parentId,
     findResource: (id) =>
-      MongoApp.findOne({ _id: id, teamId: app.teamId }, '_id parentId type').lean(),
-    findChildren: (parentId) => MongoApp.find({ parentId, teamId: app.teamId }, '_id type').lean(),
+      appRepo.findFolderStructureNode({
+        id: String(id),
+        teamId: String(app.teamId)
+      }),
+    findChildren: (childParentId) =>
+      appRepo.listFolderStructureChildren({
+        teamId: String(app.teamId),
+        parentId: String(childParentId)
+      }),
     isFolderType
   });
 
   await mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     const isPathFolder = app.type === AppTypeEnum.folder || app.type === AppTypeEnum.toolFolder;
     const ancestorIds = isPathFolder
       ? await getFolderAncestorIdsFromParentId({
           parentId: parentId ? String(parentId) : null,
           findFolder: (id) =>
-            MongoApp.findOne({ _id: id, teamId: app.teamId, type: app.type })
-              .select('_id parentId')
-              .session(session)
-              .lean()
+            appRepo.findFolderParentLink({
+              id: String(id),
+              teamId: String(app.teamId),
+              type: app.type,
+              tx
+            })
         })
       : undefined;
     const rewriteDescendantPaths = async () => {
@@ -133,34 +149,31 @@ export const moveApp = async ({
         // 不显式传 maxDepth：路径重写要用实例配置的绝对层级上限，
         // 不能沿用只读遍历的 defaultSubtreeMaxDepth。
         findChildFolders: (parentIds) =>
-          MongoApp.find({ teamId: app.teamId, parentId: { $in: parentIds }, type: app.type })
-            .select('_id parentId')
-            .session(session)
-            .lean(),
+          appRepo.listFolderLinksByParentIds({
+            teamId: String(app.teamId),
+            parentIds: parentIds.map(String),
+            type: app.type,
+            tx
+          }),
         writeAncestorIds: (updates) =>
-          MongoApp.bulkWrite(
-            updates.map(({ id, ancestorIds: childAncestorIds }) => ({
-              updateOne: {
-                filter: { _id: id, teamId: app.teamId, type: app.type },
-                update: { $set: { ancestorIds: childAncestorIds } }
-              }
-            })),
-            { session }
-          ).then(() => undefined)
+          appRepo.bulkUpdateFolderAncestorIds({
+            teamId: String(app.teamId),
+            type: app.type,
+            updates,
+            tx
+          })
       });
     };
 
     // 路径和 parentId 在同一事务写入；权限非继承分支也必须更新后代路径。
     if (!shouldInheritResourcePermission(app.inheritPermission)) {
-      await MongoApp.updateOne(
-        { _id: appId },
-        {
-          ...parseParentIdInMongo(parentId),
-          ...(ancestorIds ? { ancestorIds } : {}),
-          updateTime: new Date()
-        },
-        { session }
-      );
+      await appRepo.moveById({
+        id: appId,
+        parentId: parentId ? String(parentId) : null,
+        ...(ancestorIds ? { ancestorIds } : {}),
+        updateTime: new Date(),
+        tx
+      });
       await rewriteDescendantPaths();
       return;
     }
@@ -199,23 +212,21 @@ export const moveApp = async ({
     await syncChildrenPermission({
       resource: app,
       resourceType: PerResourceTypeEnum.app,
-      resourceModel: MongoApp,
+      resourceTreeAdapter: appResourceTreePermissionAdapter,
       folderTypeList: AppFolderTypeList,
       oldParentCollaborators: oldResourceClbs,
       newParentCollaborators: newResourceClbs,
       session
     });
 
-    await MongoApp.updateOne(
-      { _id: appId },
-      {
-        ...parseParentIdInMongo(parentId),
-        ...(ancestorIds ? { ancestorIds } : {}),
-        inheritPermission: true,
-        updateTime: new Date()
-      },
-      { session }
-    );
+    await appRepo.moveById({
+      id: appId,
+      parentId: parentId ? String(parentId) : null,
+      ...(ancestorIds ? { ancestorIds } : {}),
+      inheritPermission: true,
+      updateTime: new Date(),
+      tx
+    });
     await rewriteDescendantPaths();
   });
 

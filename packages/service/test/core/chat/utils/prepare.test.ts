@@ -23,7 +23,7 @@ import {
   type PrepareChatRoundParams,
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatItemDocs,
   findChatItemDocById,
@@ -145,7 +145,7 @@ describe('prepare chat round', () => {
     });
     testTmbId = String(teamMember._id);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: team._id,

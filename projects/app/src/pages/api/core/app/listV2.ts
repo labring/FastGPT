@@ -6,25 +6,29 @@ import {
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
+import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
-import { AppTypeEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
+import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   countTeamAppsByPublishedResourceGroups,
   getAppPublishedResourceType
 } from '@fastgpt/service/core/app/resourceLookup';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { findAppsPage } from '@fastgpt/service/core/app/entity';
 import { getInteractiveAppIdSet } from '@fastgpt/service/core/app/version/controller';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type {
+  AppListFilter,
+  AppListItemDTO,
+  AppListParentScope
+} from '@fastgpt/dal/db/repos/app/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -34,10 +38,24 @@ import {
   type ListAppV2BodyType,
   type ListAppV2ResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
-import { Types } from '@fastgpt/service/common/mongo';
 import { getAppFolderListScope, hasReadableAppFolderChild } from '@/service/core/app/visibleList';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
+
+const resolveListParentScope = (parentId: ParentIdType): AppListParentScope => {
+  if (parentId === undefined) return { kind: 'none' };
+  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
+  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
+};
+
+const getEntityCreatedTimestamp = (id: string) =>
+  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);
+
+const getListSortSpec = (sort?: AppListSortEnum): readonly [keyof AppListItemDTO, 1 | -1] => {
+  if (sort === AppListSortEnum.createTimeAsc) return ['createTime', 1];
+  if (sort === AppListSortEnum.createTimeDesc) return ['createTime', -1];
+  return ['updateTime', -1];
+};
 
 /** 分页或按 ID 列出可读应用；解析时优先保留 ID 查询字段，仍受团队、权限及公共筛选条件约束。 */
 async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListAppV2ResponseType> {
@@ -123,57 +141,34 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
     }
   }
 
-  const searchMatch = searchKey
-    ? {
-        $or: [
-          { name: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } },
-          { intro: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } }
-        ]
-      }
-    : undefined;
-  const appTypeFilter = type
-    ? Array.isArray(type)
-      ? { $in: type }
-      : type
-    : { $ne: AppTypeEnum.hidden };
-  const permissionQuery = teamPer.isOwner ? {} : { _id: { $in: readableResourceIds } };
-  const baseQuery = {
-    teamId,
-    type: appTypeFilter,
-    deleteTime: null,
-    ...permissionQuery,
-    ...(tmbIds ? { tmbId: { $in: tmbIds } } : {})
-  };
   const isMergedList = !isAppIdsQuery && !teamPer.isOwner && !searchKey;
-  const parentScopeQuery = (() => {
+  const parentScope: AppListParentScope = (() => {
     // ID 查询不参与目录导航，保留 ACL 与请求 ID 的交集。
-    if (isAppIdsQuery) return { _id: { $in: appIds } };
-    if (!searchKey && teamPer.isOwner) return parseParentIdInMongo(parentId);
-    if (parentId) return { parentId: { $in: folderScope.folderIds } };
-    return {
-      $or: [
-        { parentId: null },
-        ...(folderScope.folderIds.length ? [{ parentId: { $in: folderScope.folderIds } }] : [])
-      ]
-    };
+    if (isAppIdsQuery) return { kind: 'none' };
+    if (!searchKey && teamPer.isOwner) return resolveListParentScope(parentId);
+    if (parentId) return { kind: 'parentIds', parentIds: folderScope.folderIds };
+    return { kind: 'rootOrParentIds', parentIds: folderScope.folderIds };
   })();
-  const findAppsQuery = {
-    $and: [
-      baseQuery,
-      parentScopeQuery,
-      ...(excludeAppId ? [{ _id: { $ne: excludeAppId } }] : []),
-      ...(searchMatch ? [searchMatch] : [])
-    ]
+
+  const listFilter: AppListFilter = {
+    teamId: String(teamId),
+    allowedIds: teamPer.isOwner ? undefined : readableResourceIds.map(String),
+    appIds: isAppIdsQuery ? appIds.map(String) : undefined,
+    types: type ? (Array.isArray(type) ? type : [type]) : undefined,
+    excludeHidden: !type,
+    tmbIds,
+    excludeAppId,
+    parentScope,
+    searchKey
   };
-  const fields = `_id parentId avatar type name intro tmbId createTime updateTime pluginData inheritPermission publishedVersionId${
-    pinnedFirst ? ' isPinned pinnedAt' : ''
-  }`;
-  let myApps: Awaited<ReturnType<typeof findAppsPage>>['list'];
+
+  const appRepo = injectRepo(AppRepoToken);
+  let myApps: AppListItemDTO[];
   let total: number;
   const folderAccessModeMap = new Map<string, 'read' | 'navigate'>();
 
   if (isMergedList) {
-    const readableResources = await MongoApp.find(findAppsQuery, '_id parentId type').lean();
+    const readableResources = await appRepo.listTreeLinksForFilter({ filter: listFilter });
     const includedFolderTypes = type
       ? (Array.isArray(type) ? type : [type]).filter(
           (item): item is AppTypeEnum.folder | AppTypeEnum.toolFolder =>
@@ -197,11 +192,13 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
 
     const visibleIds = visibleChildren.map(({ id }) => id);
     const visibleApps = visibleIds.length
-      ? await MongoApp.find({ _id: { $in: visibleIds }, teamId, deleteTime: null }, fields).lean()
+      ? await appRepo.listListItemsByIds({
+          teamId: String(teamId),
+          ids: visibleIds,
+          includePinnedFields: pinnedFirst
+        })
       : [];
-    const sortField = sort
-      ? Object.entries(appListSortMongoMap[sort])[0]
-      : (['updateTime', -1] as const);
+    const sortField = getListSortSpec(sort);
     const compareValue = (left: unknown, right: unknown, direction: number) => {
       const leftValue = left instanceof Date ? left.getTime() : String(left ?? '');
       const rightValue = right instanceof Date ? right.getTime() : String(right ?? '');
@@ -217,11 +214,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
         const pinRank = Number(b.isPinned === true) - Number(a.isPinned === true);
         if (pinRank) return pinRank;
         const primarySort = sort
-          ? compareValue(
-              a[sortField[0] as keyof typeof a],
-              b[sortField[0] as keyof typeof b],
-              sortField[1]
-            )
+          ? compareValue(a[sortField[0]], b[sortField[0]], sortField[1])
           : compareValue(
               a.isPinned ? a.pinnedAt : a.updateTime,
               b.isPinned ? b.pinnedAt : b.updateTime,
@@ -229,11 +222,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
             );
         if (primarySort) return primarySort;
       } else {
-        const primarySort = compareValue(
-          a[sortField[0] as keyof typeof a],
-          b[sortField[0] as keyof typeof b],
-          sortField[1]
-        );
+        const primarySort = compareValue(a[sortField[0]], b[sortField[0]], sortField[1]);
         if (primarySort) return primarySort;
       }
       return String(a._id).localeCompare(String(b._id));
@@ -241,13 +230,13 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
     total = visibleApps.length;
     myApps = visibleApps.slice(offset, offset + pageSize);
   } else {
-    const result = await findAppsPage({
-      filter: findAppsQuery,
-      fields,
+    const result = await appRepo.findListPage({
+      filter: listFilter,
       sort,
       pinnedFirst,
       offset,
-      limit: isAppIdsQuery ? appIds.length : pageSize
+      limit: isAppIdsQuery ? appIds.length : pageSize,
+      includePinnedFields: pinnedFirst
     });
     myApps = result.list;
     total = result.total;
@@ -306,7 +295,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
       ...rest,
       avatar: app.avatar,
       intro: app.intro ?? '',
-      createTime: app.createTime ?? new Types.ObjectId(String(app._id)).getTimestamp(),
+      createTime: app.createTime ?? getEntityCreatedTimestamp(String(app._id)),
       parentId: app.parentId,
       permission: Per,
       private: privateApp,

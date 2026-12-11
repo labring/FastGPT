@@ -1,11 +1,15 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { AppFolderTypeList } from '@fastgpt/global/core/app/constants';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { findAppAndAllChildren, deleteAppsImmediate } from '@fastgpt/service/core/app/controller';
 import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -32,7 +36,12 @@ export const deleteApp = async ({
   const deleteIds = deleteAppsList.map((item) => item._id);
 
   await mongoSessionRun(async (session) => {
-    await MongoApp.updateMany({ _id: deleteIds, teamId }, { deleteTime: new Date() }, { session });
+    await injectRepo(AppRepoToken).markDeleted({
+      teamId: String(teamId),
+      appIds: deleteIds.map(String),
+      deleteTime: new Date(),
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
     await deleteAppsImmediate({ teamId, appIds: deleteIds, session });
     await addAppDeleteJob({ teamId, appId });
   });
@@ -42,7 +51,10 @@ export const deleteApp = async ({
     teamId,
     event: AuditEventEnum.DELETE_APP,
     resources: [
-      buildAppAuditResource({ _id: appId, name: app.name, avatar: app.avatar, type: app.type }, { deleted: true })
+      buildAppAuditResource(
+        { _id: appId, name: app.name, avatar: app.avatar, type: app.type },
+        { deleted: true }
+      )
     ],
     params: {
       appName: app.name,

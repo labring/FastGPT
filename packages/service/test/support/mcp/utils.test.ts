@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppDTO, AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
@@ -10,7 +11,6 @@ import {
   callMcpServerTool
 } from '@/service/support/mcp/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -20,8 +20,16 @@ import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 
-const { mockMcpKeyFindByKey, teamRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(() => ({
+const {
+  mockListMcpAppsByIds,
+  mockMcpKeyFindByKey,
+  appRepoOverrides,
+  teamRepoOverrides,
+  teamMemberRepoOverrides
+} = vi.hoisted(() => ({
+  mockListMcpAppsByIds: vi.fn<AppRepository['listMcpAppsByIds']>(),
   mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+  appRepoOverrides: {} as Partial<AppRepository>,
   teamRepoOverrides: {} as Partial<TeamRepository>,
   teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
 }));
@@ -31,8 +39,13 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  const withMcpKey = createDalRepoContainerMock({
+  const withApp = createDalRepoContainerMock({
     actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+  const withMcpKey = createDalRepoContainerMock({
+    actual: withApp,
     tokenName: 'McpKeyRepository',
     overrides: { findByKey: mockMcpKeyFindByKey }
   });
@@ -46,19 +59,6 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
   });
-});
-
-vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/schema')>();
-
-  return {
-    ...actual,
-    MongoApp: {
-      find: vi.fn().mockReturnValue({
-        lean: vi.fn()
-      })
-    }
-  };
 });
 
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
@@ -94,6 +94,25 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
   preChatRound: vi.fn()
 }));
 
+const createMockMcpApp = (
+  overrides: Partial<AppDTO> & Pick<AppDTO, '_id' | 'name' | 'type'>
+): AppDTO => ({
+  parentId: null,
+  teamId: 'test-team',
+  tmbId: 'test-tmb',
+  avatar: undefined,
+  intro: '',
+  templateId: undefined,
+  modules: [],
+  edges: [],
+  chatConfig: {},
+  resourceRefs: {},
+  pluginData: undefined,
+  scheduledTriggerConfig: undefined,
+  publishedVersionId: undefined,
+  ...overrides
+});
+
 const profilingMocks = vi.hoisted(() => ({
   markProfileError: vi.fn()
 }));
@@ -109,6 +128,8 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetDalRepoOverrides(appRepoOverrides);
+  appRepoOverrides.listMcpAppsByIds = mockListMcpAppsByIds;
   teamRepoOverrides.existsActiveById = vi.fn(async () => true);
   teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
     _id: 'test-tmb',
@@ -117,6 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDalRepoOverrides(appRepoOverrides);
   resetDalRepoOverrides(teamRepoOverrides);
   resetDalRepoOverrides(teamMemberRepoOverrides);
 });
@@ -236,15 +258,13 @@ describe('getMcpServerTools', () => {
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
+    mockListMcpAppsByIds.mockResolvedValue([
+      createMockMcpApp({
+        _id: 'test-app',
+        name: 'Test App',
+        type: AppTypeEnum.workflowTool
+      })
+    ]);
 
     vi.mocked(authAppByTmbId).mockResolvedValue(undefined);
 
@@ -284,15 +304,13 @@ describe('getMcpServerTools', () => {
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
+    mockListMcpAppsByIds.mockResolvedValue([
+      createMockMcpApp({
+        _id: 'test-app',
+        name: 'Test App',
+        type: AppTypeEnum.workflowTool
+      })
+    ]);
 
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
 
@@ -342,15 +360,13 @@ describe('getMcpServerTools', () => {
       ]
     });
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'valid-app',
-          name: 'Valid App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
+    mockListMcpAppsByIds.mockResolvedValue([
+      createMockMcpApp({
+        _id: 'valid-app',
+        name: 'Valid App',
+        type: AppTypeEnum.workflowTool
+      })
+    ]);
 
     vi.mocked(getAppLatestVersion).mockResolvedValue({
       nodes: [
@@ -366,12 +382,10 @@ describe('getMcpServerTools', () => {
     const tools = await getMcpServerTools('test-key');
     expect(tools).toHaveLength(1);
     expect(tools[0].name).toBe('valid-tool');
-    expect(MongoApp.find).toHaveBeenCalledWith(
-      expect.objectContaining({
-        _id: { $in: ['valid-app'] }
-      }),
-      expect.any(Object)
-    );
+    expect(mockListMcpAppsByIds).toHaveBeenCalledWith({
+      ids: ['valid-app'],
+      types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
+    });
 
     await expect(
       callMcpServerTool({
@@ -395,17 +409,15 @@ describe('callMcpServerTool profiling', () => {
       apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
     });
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflow,
-          teamId: 'test-team',
-          tmbId: 'test-tmb'
-        }
-      ]
-    });
+    mockListMcpAppsByIds.mockResolvedValue([
+      createMockMcpApp({
+        _id: 'test-app',
+        name: 'Test App',
+        type: AppTypeEnum.workflow,
+        teamId: 'test-team',
+        tmbId: 'test-tmb'
+      })
+    ]);
 
     vi.mocked(authAppByTmbId).mockResolvedValue(undefined as any);
     vi.mocked(getAppLatestVersion).mockResolvedValue({
@@ -489,7 +501,7 @@ describe('callMcpServerTool profiling', () => {
       id: 'inactive-tmb',
       teamId: 'test-team'
     });
-    expect(MongoApp.find).not.toHaveBeenCalled();
+    expect(mockListMcpAppsByIds).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });
