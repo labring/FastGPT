@@ -15,9 +15,7 @@ const runningStatus = { status: 'running', message: '', showResult: false };
 const userSelectResponse: ClientInteractiveCard = {
   type: 'userSelect',
   interruptId: 'int-debug-1',
-  continuationMode: 'submit',
   status: 'pending',
-  sourceNodeId: 'b',
   params: { description: 'pick one', userSelectOptions: [{ key: 'a', value: 'a' }] }
 };
 

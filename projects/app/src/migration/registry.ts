@@ -5,6 +5,11 @@ import type {
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
 import type { ZodType } from 'zod';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import {
+  CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
+  migrateChatInteractiveCheckpoints
+} from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -92,7 +97,39 @@ export type SystemMigration = {
  * 未来生产升级任务的唯一有序注册表。
  * 已发布任务只能从尾部追加，禁止修改 ID、顺序、调度模式、依赖或既有函数语义。
  */
-export const systemMigrations = [] as const satisfies readonly SystemMigration[];
+export const systemMigrations = [
+  {
+    id: CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    // 后台自动分批执行；多副本滚动升级场景可通过 SYSTEM_MIGRATION_DELAY_SECONDS 延迟待旧节点退出后再锁上界，默认 0 秒无额外等待。
+    delay: true,
+    nameKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name'
+    ),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.result'
+    ),
+    progressSteps: [
+      {
+        key: 'scan',
+        labelKey: i18nT(
+          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.scan'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.validation'
+        )
+      }
+    ],
+    run: migrateChatInteractiveCheckpoints
+  }
+] as const satisfies readonly SystemMigration[];
 
 /** 在 runner 启动前验证静态注册表，尽早暴露重复或不稳定的任务 ID。 */
 export const validateSystemMigrationRegistry = (migrations: readonly SystemMigration[]): void => {

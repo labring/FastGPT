@@ -535,7 +535,7 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
-  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，避免合成 preview responseData 误触发库 ID 格式约束。
+  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，将新旧格式 interactive 投影为扁平 PersistedInteractiveCard。
   const normalizedHistories = normalizeChatItemsInteractive({
     histories,
     hasMoreNext

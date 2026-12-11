@@ -9,8 +9,8 @@ import {
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import {
-  WORKFLOW_INTERRUPT_EXPIRED_ERROR,
-  workflowCheckpointService
+  chatCheckpointService,
+  WORKFLOW_INTERRUPT_EXPIRED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertChatDoc } from '@test/utils/chatFixture';
@@ -52,14 +52,14 @@ vi.mock('@fastgpt/service/core/workflow/dispatch', () => workflowMocks);
 type RouteHandler = (req: any, res: any) => Promise<unknown>;
 let v1Handler: RouteHandler;
 let v2Handler: RouteHandler;
-let runtimeCheckpointService: typeof workflowCheckpointService;
+let runtimeCheckpointService: typeof chatCheckpointService;
 
 beforeAll(async () => {
   vi.resetModules();
   v1Handler = (await import('@/pages/api/v1/chat/completions')).default as RouteHandler;
   v2Handler = (await import('@/pages/api/v2/chat/completions')).default as RouteHandler;
   runtimeCheckpointService = (await import('@fastgpt/service/core/workflow/checkpoint/service'))
-    .workflowCheckpointService;
+    .chatCheckpointService;
 });
 
 const callJsonRoute = async (handler: RouteHandler, url: string, body: Record<string, unknown>) => {
@@ -143,9 +143,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       const returnedCard = {
         type: 'userSelect' as const,
         interruptId: 'server-issued-int-1',
-        continuationMode: 'submit' as const,
         status: 'pending' as const,
-        sourceNodeId: 'select_node',
         params: {
           description: 'Please pick',
           userSelectOptions: [{ key: 'a', value: 'A' }]
@@ -161,7 +159,6 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
               {
                 interruptId: 'server-issued-int-1',
                 scopePath: 'root',
-                continuationMode: 'submit',
                 priority: 1,
                 rootEntryNodeId: 'select_node',
                 sourceNodeId: 'select_node',
@@ -207,7 +204,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       });
       expect(JSON.stringify(json)).not.toContain('server-issued-int-1');
 
-      const savedCkpt = await workflowCheckpointService.findActiveByChat({
+      const savedCkpt = await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId
@@ -218,9 +215,9 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
   );
 
   it.each(versions)(
-    '$version reconciles TTL-expired DB status=pending cards before dispatchWorkFlow with 0 extra checkpoint queries',
+    '$version projects legacy unanswered interactive cards as expired before dispatchWorkFlow with 1 checkpoint query',
     async ({ url, getHandler }) => {
-      const chatId = `ttl-expired-${getNanoid(8)}`;
+      const chatId = `legacy-expired-${getNanoid(8)}`;
       await insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
@@ -228,7 +225,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
         appId,
         chatId,
         source: ChatSourceEnum.api,
-        title: 'TTL Expired'
+        title: 'Legacy Expired'
       });
       await insertChatItemDoc({
         teamId: testUser.teamId,
@@ -242,16 +239,14 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
           {
             interactive: {
               type: 'userSelect',
-              interruptId: 'int-expired-1',
-              continuationMode: 'submit',
-              status: 'pending',
+              entryNodeIds: ['legacy-select'],
               params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
             }
           }
         ]
       });
 
-      const findActiveSpy = vi.spyOn(runtimeCheckpointService, 'findActiveByChat');
+      const findByChatSpy = vi.spyOn(runtimeCheckpointService, 'findByChat');
       workflowMocks.dispatchWorkFlow.mockResolvedValueOnce(baseDispatchResult());
       try {
         await callJsonRoute(getHandler(), url, {
@@ -265,10 +260,10 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
         expect((dispatchArgs.checkpointContext as WorkflowCheckpointContext).isResuming).toBe(
           false
         );
-        expect(findActiveSpy).toHaveBeenCalledTimes(1);
+        expect(findByChatSpy).toHaveBeenCalledTimes(1);
         expect(dispatchArgs.histories[0]?.value?.[0]?.interactive?.status).toBe('expired');
       } finally {
-        findActiveSpy.mockRestore();
+        findByChatSpy.mockRestore();
       }
     }
   );
@@ -297,14 +292,13 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
           interactive: {
             type: 'userSelect',
             interruptId: 'int-openai-1',
-            continuationMode: 'submit',
             status: 'pending',
             params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
           }
         }
       ]
     });
-    await workflowCheckpointService.saveSuspendedCheckpoint({
+    await chatCheckpointService.saveSuspendedCheckpoint({
       teamId: testUser.teamId,
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
@@ -316,7 +310,6 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
         {
           interruptId: 'int-openai-1',
           scopePath: 'root',
-          continuationMode: 'submit',
           priority: 1,
           rootEntryNodeId: 'select_1',
           sourceNodeId: 'select_1',
@@ -351,7 +344,7 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
     expect(dispatchArgs.responseChatItemId).toBe('ai-paused-1');
     expect(json.choices[0].message.content).toBe('Resumed answer');
     expect(
-      await workflowCheckpointService.findActiveByChat({
+      await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId

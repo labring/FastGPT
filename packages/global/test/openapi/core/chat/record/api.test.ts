@@ -143,9 +143,7 @@ describe('chat record pagination contracts', () => {
     const interactive = {
       type: 'userSelect' as const,
       interruptId: 'int-1',
-      continuationMode: 'submit' as const,
       status: 'pending' as const,
-      sourceNodeId: 'select-node-1',
       params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
     };
     const list = [
@@ -157,6 +155,7 @@ describe('chat record pagination contracts', () => {
           {
             interactive: {
               ...interactive,
+              parentToolCallId: 'parent-tool-1',
               entryNodeIds: ['select'],
               memoryEdges: [],
               nodeOutputs: [{ nodeId: 'chat', key: NodeOutputKeyEnum.answerText, value: 'secret' }]
@@ -194,7 +193,6 @@ describe('chat record pagination contracts', () => {
                 interactive: {
                   type: 'userSelect',
                   interruptId,
-                  continuationMode: 'submit',
                   status: 'pending',
                   params: { description: '', userSelectOptions: [] }
                 }

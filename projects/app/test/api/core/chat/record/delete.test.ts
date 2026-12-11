@@ -197,7 +197,7 @@ describe('delete chat record api', () => {
     expect(queryItem?.deleteTime).toBeNull();
   });
 
-  it('soft deletes an Ask reply without rewriting the original AI', async () => {
+  it('soft deletes an Ask reply and seals the exposed previous Ask card as expired', async () => {
     const source = {
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
@@ -205,28 +205,28 @@ describe('delete chat record api', () => {
       appId,
       chatId
     };
+    const interactiveParams = {
+      toolCallId: 'ask-1',
+      arguments: JSON.stringify({
+        reason: '',
+        blockerType: 'user_choice',
+        questions: [
+          {
+            question: 'Choose?',
+            options: [
+              { summary: 'A', value: 'A' },
+              { summary: 'B', value: 'B' }
+            ]
+          }
+        ]
+      })
+    };
     const interactive = {
       type: 'agentAsk',
-
       entryNodeIds: [],
       memoryEdges: [],
       nodeOutputs: [],
-      params: {
-        toolCallId: 'ask-1',
-        arguments: JSON.stringify({
-          reason: '',
-          blockerType: 'user_choice',
-          questions: [
-            {
-              question: 'Choose?',
-              options: [
-                { summary: 'A', value: 'A' },
-                { summary: 'B', value: 'B' }
-              ]
-            }
-          ]
-        })
-      }
+      params: interactiveParams
     };
     const previousAi = await insertChatItemDoc({
       ...source,
@@ -254,7 +254,16 @@ describe('delete chat record api', () => {
     });
     expect(res.code).toBe(200);
     const remaining = await findChatItemDocById(previousAi._id);
-    expect(remaining?.value).toEqual([{ interactive }]);
+    expect(remaining?.value).toEqual([
+      {
+        interactive: {
+          type: 'agentAsk',
+          interruptId: 'ask-1',
+          status: 'expired',
+          params: interactiveParams
+        }
+      }
+    ]);
     expect(await countChatItemDocs({ appId, chatId, deleteTime: null })).toBe(1);
   });
 

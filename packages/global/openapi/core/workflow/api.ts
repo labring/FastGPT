@@ -5,7 +5,7 @@ import { ObjectIdSchema } from '../../../common/type/mongo';
 import { LanguageSchema } from '../../../common/i18n/type';
 import { WorkflowTemplateBundleSchema } from '../../../core/workflow/template/type';
 import {
-  ChatItemMiniSchema,
+  ClientChatItemMiniSchema,
   UserChatItemValueItemSchema,
   type ChatHistoryItemResType
 } from '../../../core/chat/type';
@@ -112,7 +112,7 @@ export const WorkflowDebugBodySchema = z.object({
   query: z.array(UserChatItemValueItemSchema).default([]).meta({
     description: '本轮调试的用户输入内容'
   }),
-  history: z.array(ChatItemMiniSchema).default([]).meta({
+  history: z.array(ClientChatItemMiniSchema).default([]).meta({
     description: '调试所需的历史对话消息'
   }),
   chatConfig: AppChatConfigInputSchema.optional().meta({

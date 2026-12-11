@@ -14,12 +14,22 @@ const createMigration = (id: string): SystemMigration => ({
 });
 
 describe('validateSystemMigrationRegistry', () => {
-  it('keeps the active system migration registry empty after removing retired 4.18.0 tasks', () => {
+  it('registers the v4.19.0 chat interactive checkpoints delayed background migration', () => {
     const tasks: readonly SystemMigration[] = systemMigrations;
-    expect(tasks).toEqual([]);
+    expect(tasks.map(({ id }) => id)).toEqual(['20261210_migrate_chat_interactive_checkpoints']);
+    expect(tasks[0]).toMatchObject({
+      version: '4.19.0',
+      requiresLegacyMongo: true,
+      delay: true,
+      progressSteps: [{ key: 'scan' }, { key: 'validation' }]
+    });
+    expect(tasks.filter((task) => task.blockStartup)).toEqual([]);
+    expect(tasks.filter((task) => task.manual)).toEqual([]);
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.startupMigrations).toEqual([]);
-    expect(plan.backgroundMigrations).toEqual([]);
+    expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([
+      '20261210_migrate_chat_interactive_checkpoints'
+    ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 

@@ -709,7 +709,7 @@ describe('WorkflowCheckpoint runtime integration', () => {
       'formB',
       'selectA'
     ]);
-    expect(turn1.result.workflowInteractiveResponse?.pendingInterruptCount).toBe(2);
+    expect(turn1.result.workflowInteractiveResponse?.status).toBe('pending');
 
     const selectIdx = suspend1.pendingInterrupts.findIndex((i) => i.sourceNodeId === 'selectA');
     const turn2 = await resumeGraph(nodes, edges, turn1, 'YES', { interruptIndex: selectIdx });
@@ -888,7 +888,6 @@ describe('WorkflowCheckpoint runtime integration', () => {
     expect(loopTurn1.result.debugResponse.entryNodeIds).toEqual(['loop1']);
     expect(loopTurn1.result.debugResponse.nodeResponses.loop1.interactiveResponse).toMatchObject({
       type: 'userSelect',
-      sourceNodeId: 'loopSelect',
       status: 'pending'
     });
     expect(loopTurn1.result.workflowSuspendResult?.scopes.root?.dag).toBeUndefined();

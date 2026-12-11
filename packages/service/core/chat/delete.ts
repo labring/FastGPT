@@ -2,23 +2,57 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
-import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
 import type { ClientSession } from '../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
-import { workflowCheckpointService } from '../workflow/checkpoint/service';
-import { updateChatItemInteractiveCardStatus } from './utils/prepare';
+import { chatCheckpointService } from '../workflow/checkpoint/service';
+import { buildTailInteractiveSealPatches } from './interactiveCard';
 
 /**
- * 软删除指定消息并同事务严格按 3 步联动工作流断点：
+ * 软删除回滚截断消息后，定格剩余最后一条可见 AI 消息上的未闭环交互卡片为 expired：
+ * - 若末尾残留 status === 'pending' 卡片（对应断点已被清空），置为 'expired' 以解锁前端输入框；
+ * - 若末尾残留 query 模式（agentAsk / workflowBuilderPreview）卡片（其紧邻的 Human 回答已被回滚删除），
+ *   置为 'expired' 以闭合模型 tool 响应，防止回滚后的新提问被 chats2GPTMessages 误消费为旧 Ask 的回复；
+ * - 升级前无 status 的存量旧格式卡片同步归一化落盘。
+ */
+const expireTailOpenInteractiveOnSoftDelete = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  tx
+}: ChatSourceParams & { chatId: string; tx: DbSession }) => {
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+  const tailItem = await chatItemRepo.findLatestActiveInteractiveTail({
+    sourceType,
+    sourceId: String(sourceId),
+    chatId,
+    tx
+  });
+  if (!tailItem) return;
+
+  const updates = buildTailInteractiveSealPatches({
+    tailItem,
+    expireOpenCards: true
+  });
+  if (updates.length > 0) {
+    await chatItemRepo.patchValueInteractiveEntries({
+      id: tailItem._id,
+      updates,
+      tx
+    });
+  }
+};
+
+/**
+ * 软删除指定消息并同事务直接清理该会话活跃断点：
  * 1. 对目标 dataId 标记 deleteTime；
- * 2. 先删除以被删 AI 消息为宿主的断点（避免步骤 3 重开旧 consumed 断点撞单活唯一约束）；
- * 3. 若被删轮次曾回答过 query 模式 consumed 断点、且原提问仍可见且无更晚未删 AI，将其重开为 active。
+ * 2. 直接调用 chatCheckpointService.deleteByChat 清空该会话的活跃断点；
+ * 3. 将剩余可见尾条 AI 消息上未闭环的交互卡片定格为 expired，保证输入状态与模型历史闭合。
  */
 export const softDeleteChatItems = async (
   {
@@ -34,71 +68,29 @@ export const softDeleteChatItems = async (
   const execute = async (tx: DbSession) => {
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-    // 步骤 1：标记目标消息软删除时间
-    await chatItemRepo.softDeleteByDataIds({
+    // 步骤 1：标记目标消息软删除时间；未命中任何可见消息（不存在的 dataId 或重复软删）时幂等返回。
+    const modifiedCount = await chatItemRepo.softDeleteByDataIds({
       sourceType,
-      sourceId,
+      sourceId: String(sourceId),
       chatId,
       dataIds: contentIds,
       tx
     });
+    if (modifiedCount === 0) return;
 
-    // 步骤 2：先清理被删 AI 承载的断点，防止与步骤 3 重开的旧断点冲突于 fg_wf_ckpt_one_active_u
-    await workflowCheckpointService.deleteByAiChatItemDataIds({
+    await chatCheckpointService.deleteByChat({
       sourceType,
       sourceId,
       chatId,
-      aiChatItemDataIds: contentIds,
       tx
     });
 
-    // 步骤 3：仅在原提问仍未软删且其后已无更晚可见 AI 时，重开被删回复对应的 query consumed 断点并恢复原卡 pending 状态
-    const reopenedCheckpoint = await workflowCheckpointService.reopenConsumedOnSoftDelete({
+    await expireTailOpenInteractiveOnSoftDelete({
       sourceType,
       sourceId,
       chatId,
-      deletedDataIds: contentIds,
-      tx,
-      canReopen: async (candidate) => {
-        const originalAi = await chatItemRepo.findActiveRefByDataId({
-          sourceType,
-          sourceId,
-          chatId,
-          dataId: candidate.aiChatItemDataId,
-          obj: ChatRoleEnum.AI,
-          tx
-        });
-        if (!originalAi) return false;
-
-        const newerVisibleAi = await chatItemRepo.existsInIdDirection({
-          sourceType,
-          sourceId,
-          chatId,
-          includeDeleted: false,
-          obj: ChatRoleEnum.AI,
-          direction: 'after',
-          anchorId: originalAi._id,
-          tx
-        });
-
-        return !newerVisibleAi;
-      }
+      tx
     });
-
-    const reopenedHeadId = reopenedCheckpoint?.pendingInterrupts[0]?.interruptId;
-    if (reopenedCheckpoint && reopenedHeadId) {
-      await updateChatItemInteractiveCardStatus({
-        sourceType,
-        sourceId,
-        chatId,
-        aiChatItemDataId: reopenedCheckpoint.aiChatItemDataId,
-        interruptIds: [reopenedHeadId],
-        fromStatus: 'submitted',
-        toStatus: 'pending',
-        pendingInterruptCount: reopenedCheckpoint.pendingInterrupts.length,
-        tx
-      });
-    }
   };
 
   if (session) {
@@ -110,7 +102,7 @@ export const softDeleteChatItems = async (
   }
 
   await runInTransaction(execute, {
-    repos: [ChatItemRepoToken, WorkflowCheckpointRepoToken]
+    repos: [ChatItemRepoToken, ChatCheckpointRepoToken]
   });
 };
 
@@ -138,7 +130,7 @@ const getChatResourceUid = (chat: ChatResourceRecord) => {
 /**
  * 按统一 chat source 硬删除标准 chat 资源。
  *
- * 只处理 `chats`、`chatitems`、`chat_item_responses` 和 chat S3 文件。用户级 App
+ * 只处理 `chats`、`chatitems`、`chat_item_responses`、`chat_checkpoints` 和 chat S3 文件。用户级 App
  * Sandbox 不跟单个 Chat 生命周期绑定；App logs、usage、inputGuide 也不属于本函数。
  */
 export async function deleteChatResourcesBySource({
@@ -165,7 +157,7 @@ export async function deleteChatResourcesBySource({
     await runInTransaction(
       async (tx) => {
         await chatRepo.deleteBySource({ sourceType, sourceId: resolvedSourceId, tx });
-        await workflowCheckpointService.deleteBySource({
+        await chatCheckpointService.deleteBySource({
           sourceType,
           sourceId: resolvedSourceId,
           tx
@@ -235,14 +227,14 @@ export async function deleteChatResourcesBySource({
           tx
         });
         if (chatIds?.length) {
-          await workflowCheckpointService.deleteByChats({
+          await chatCheckpointService.deleteByChats({
             sourceType,
             sourceId: resolvedSourceId,
             chatIds,
             tx
           });
         } else {
-          await workflowCheckpointService.deleteBySource({
+          await chatCheckpointService.deleteBySource({
             sourceType,
             sourceId: resolvedSourceId,
             tx
@@ -284,7 +276,7 @@ export async function deleteChatResourcesBySource({
           scope,
           tx
         });
-        await workflowCheckpointService.deleteByChats({
+        await chatCheckpointService.deleteByChats({
           sourceType,
           sourceId: resolvedSourceId,
           chatIds: batchChatIds,

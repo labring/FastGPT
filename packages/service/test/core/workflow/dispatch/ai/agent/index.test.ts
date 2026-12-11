@@ -1655,7 +1655,6 @@ describe('dispatchRunAgent user context', () => {
       rootEntryNodeId: 'agent_node',
       sourceNodeId: 'agent_node',
       priority: 1 as const,
-      continuationMode: 'query' as const,
       prompt: askPrompt
     };
     const transcript = [
@@ -1669,7 +1668,6 @@ describe('dispatchRunAgent user context', () => {
             interactive: {
               ...askPrompt,
               interruptId: askInterrupt.interruptId,
-              continuationMode: 'query',
               status: 'pending'
             }
           }
@@ -1895,7 +1893,6 @@ describe('dispatchRunAgent user context', () => {
       rootEntryNodeId: 'agent_node',
       sourceNodeId: 'agent_node',
       priority: 1 as const,
-      continuationMode: 'query' as const,
       prompt: {
         type: 'agentAsk' as const,
         params: {

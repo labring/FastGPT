@@ -166,6 +166,14 @@ describe('registerNodeInstrumentation', () => {
     const legacyState = await getMigrationStateCollection().findOne({ _id: legacyMigrationId });
     const retiredState = await getMigrationStateCollection().findOne({ _id: retiredMigrationId });
 
+    let initialInteractiveMigrationStatus: SystemMigrationStatusEnum | undefined;
+    mocks.reloadModels.mockImplementationOnce(async () => {
+      initialInteractiveMigrationStatus = (
+        await getMigrationStateCollection().findOne({
+          _id: '20261210_migrate_chat_interactive_checkpoints'
+        })
+      )?.status as SystemMigrationStatusEnum | undefined;
+    });
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
     const registration = registerNodeInstrumentation();
     try {
@@ -197,6 +205,15 @@ describe('registerNodeInstrumentation', () => {
         expect(consumer).toHaveBeenCalledTimes(1);
       }
 
+      await global.systemMigrationRunner!.tick();
+      expect(initialInteractiveMigrationStatus).toBe(SystemMigrationStatusEnum.pending);
+      expect(
+        (
+          await getMigrationStateCollection().findOne({
+            _id: '20261210_migrate_chat_interactive_checkpoints'
+          })
+        )?.status
+      ).toBe(SystemMigrationStatusEnum.succeeded);
       expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
         legacyState
       );

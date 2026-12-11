@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { AgentAskInteractiveSchema, AgentPlanSchema } from '@fastgpt/global/core/ai/agent/type';
 import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
@@ -15,10 +16,10 @@ import {
   type ChatItemMiniType
 } from '@fastgpt/global/core/chat/type';
 import {
-  encodeScopeSegment,
   PendingInterruptEntrySchema,
   type PendingInterruptEntry
 } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { encodeScopeSegment } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
@@ -119,7 +120,9 @@ type AgentQueuedPausedTool = z.infer<typeof AgentQueuedPausedToolSchema>;
 const AgentCheckpointStateSchema = z.object({
   transcript: z.array(ChatItemMiniSchema),
   activePlan: AgentPlanSchema.optional(),
-  pauseReason: z.enum(['agentAsk', 'tool']),
+  pauseReason: strictEnum(['agentAsk', 'tool'], {
+    reason: 'Agent checkpoint pause reason discriminator'
+  }),
   originalUserChatInput: z.string().optional(),
   queuedPausedTools: z.array(AgentQueuedPausedToolSchema).optional(),
   childMemories: z.record(z.string(), z.any()).optional()
@@ -628,7 +631,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
             scopePath:
               checkpointContext?.scopePath ??
               `${ROOT_WORKFLOW_SCOPE_PATH}/${encodeScopeSegment(nodeId)}`,
-            continuationMode: 'query',
             priority: 1,
             rootEntryNodeId: nodeId,
             sourceNodeId: nodeId,

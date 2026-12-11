@@ -80,6 +80,8 @@
     "./db/repos/appVersion/repo.type": "./db/repos/appVersion/repo.type.ts",
     "./db/repos/chat/repo": "./db/repos/chat/repo.ts",
     "./db/repos/chat/repo.type": "./db/repos/chat/repo.type.ts",
+    "./db/repos/chatCheckpoint/repo": "./db/repos/chatCheckpoint/repo.ts",
+    "./db/repos/chatCheckpoint/repo.type": "./db/repos/chatCheckpoint/repo.type.ts",
     "./db/repos/chatFavouriteApp/repo": "./db/repos/chatFavouriteApp/repo.ts",
     "./db/repos/chatFavouriteApp/repo.type": "./db/repos/chatFavouriteApp/repo.type.ts",
     "./db/repos/chatInputGuide/repo": "./db/repos/chatInputGuide/repo.ts",
@@ -189,9 +191,7 @@
     "./db/repos/usageItem/repo": "./db/repos/usageItem/repo.ts",
     "./db/repos/usageItem/repo.type": "./db/repos/usageItem/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
-    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts",
-    "./db/repos/workflowCheckpoint/repo": "./db/repos/workflowCheckpoint/repo.ts",
-    "./db/repos/workflowCheckpoint/repo.type": "./db/repos/workflowCheckpoint/repo.type.ts"
+    "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts"
   },
   "scripts": {
     "test": "vitest run -c vitest.config.ts",

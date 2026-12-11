@@ -20,7 +20,6 @@ const askValue = {
   interactive: {
     ...ask,
     interruptId: 'int-ask-1',
-    continuationMode: 'query',
     status: 'pending'
   }
 } satisfies AIChatItemValueItemType;
@@ -42,7 +41,6 @@ const previewValue = {
   interactive: {
     ...preview,
     interruptId: 'int-preview-1',
-    continuationMode: 'query',
     status: 'pending'
   }
 } satisfies AIChatItemValueItemType;
@@ -84,7 +82,6 @@ describe('getAIChatDisplayGroups', () => {
       interactive: {
         type: 'userSelect',
         interruptId: 'int-select-1',
-        continuationMode: 'submit',
         status: 'pending',
         params: { description: '', userSelectOptions: [] }
       }

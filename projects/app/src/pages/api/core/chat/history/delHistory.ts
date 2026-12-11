@@ -1,9 +1,9 @@
 import type { NextApiResponse } from 'next';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { DelChatHistorySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
@@ -42,7 +42,7 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
       });
       // 仅对实际命中的会话清理断点，防止越权或不存在的 chatId 误删其他记录的断点。
       if (matchedCount > 0) {
-        await workflowCheckpointService.deleteByChat({
+        await chatCheckpointService.deleteByChat({
           sourceType: match.sourceType,
           sourceId: match.sourceId,
           chatId,
@@ -50,7 +50,7 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
         });
       }
     },
-    { repos: [ChatRepoToken, WorkflowCheckpointRepoToken] }
+    { repos: [ChatRepoToken, ChatCheckpointRepoToken] }
   );
 
   return;

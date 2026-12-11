@@ -15,7 +15,6 @@ import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isInlineImageDataUri } from '@fastgpt/global/common/file/image/utils';
 import { ChatCompletionToolMessageContentPartSchema } from '@fastgpt/global/core/ai/llm/type';
 import { WorkflowBuilderPreviewInteractiveSchema } from '@fastgpt/global/core/workflow/builder/type';
-import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 
 // 记录用于恢复的工具图片时保留小型内联图片；超过上限的 base64 仍参与当前请求，
 // 但不写入 ChatItem，避免单条 MongoDB 文档超过 16MB。
@@ -255,7 +254,6 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         group.interactive = {
           ...interactive,
           interruptId: interactive.params.toolCallId,
-          continuationMode: getInteractiveContinuationMode(interactive.type),
           status: 'pending'
         };
         group.toolCallIds ??= [event.call.id];

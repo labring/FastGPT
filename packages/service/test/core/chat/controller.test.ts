@@ -620,9 +620,7 @@ describe('getChatItems', () => {
       const card = aiItem.value[0].interactive;
       expect(card).toMatchObject({
         type: 'userSelect',
-        continuationMode: 'submit',
-        status: 'expired',
-        sourceNodeId: 'select_1'
+        status: 'expired'
       });
       expect(JSON.stringify(card)).not.toContain('TOP_SECRET');
       expect(JSON.stringify(card)).not.toContain('entryNodeIds');

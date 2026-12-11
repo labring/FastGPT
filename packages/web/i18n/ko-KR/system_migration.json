@@ -53,5 +53,10 @@
   "migrations.20261025_token_prices_per_million.name": "시스템 모델 가격을 백만 단위로 마이그레이션",
   "migrations.20261025_token_prices_per_million.description": "시스템 모델을 한 번 읽고 pricing을 일괄 저장합니다. Token/TTS 단가는 1000배로 변환하고 STT 단가는 그대로 복사합니다. 기존 최상위 가격을 유지하며 유효한 pricing은 건너뜁니다. 팀 모델은 무료입니다. 백그라운드에서 실행되며 실패 시 데이터를 수정하고 재시도할 수 있습니다.",
   "migrations.20261025_token_prices_per_million.models": "시스템 모델 단가 업데이트",
-  "migrations.20261025_token_prices_per_million.result": "시스템 모델 {{migratedCount}}개의 가격을 pricing으로 이전했습니다. 기존 가격과 팀 모델은 변경하지 않았습니다."
+  "migrations.20261025_token_prices_per_million.result": "시스템 모델 {{migratedCount}}개의 가격을 pricing으로 이전했습니다. 기존 가격과 팀 모델은 변경하지 않았습니다.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.name": "대화 인터랙티브 체크포인트 마이그레이션 및 기록 경량화",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.description": "백그라운드에서 대화 메시지를 배치 단위로 자동 스캔하여 복구 가능한 활성 마지막 인터랙티브 체크포인트를 chat_checkpoints 테이블로 이전하고, 복구할 수 없는 레거시 중첩 프롬프트를 만료 처리하며, 레거시 런타임 필드와 체크포인트 메모리를 정리하여 저장 공간을 확보합니다.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.result": "메시지 {{scannedItems}}개 스캔 완료: 활성 체크포인트 {{migratedCheckpoints}}개 이전, 마지막 인터랙티브 {{expiredTails}}개 만료 처리, 인터랙티브 카드 메시지 {{shrunkItems}}개 경량화, 레거시 메모리 {{prunedMemoryItems}}개 정리.",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "활성 체크포인트 이전 및 레거시 런타임 데이터 정리",
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "대화 체크포인트 및 메시지 경량화 결과 검증"
 }

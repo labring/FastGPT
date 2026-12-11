@@ -328,7 +328,7 @@ describe('handleSkillDebugChat', () => {
     };
   };
 
-  it('preserves Node rate limiting, SSE initialization, expired card reconciliation and sandbox preparation actions', async () => {
+  it('preserves Node rate limiting, SSE initialization, and sandbox preparation actions', async () => {
     const { res } = createMockApiResponse();
     const { agentSandboxPrepareActions } = createTransport();
     mocks.getChatItems.mockResolvedValueOnce({
@@ -341,8 +341,7 @@ describe('handleSkillDebugChat', () => {
               interactive: {
                 type: 'userSelect',
                 interruptId: 'int-skill-expired',
-                continuationMode: 'submit',
-                status: 'pending',
+                status: 'expired',
                 params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
               }
             }
