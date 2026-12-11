@@ -32,6 +32,15 @@ export const UserStatusWriteSchema = strictEnum(UserStatusEnum, {
 export const UserStatusReadSchema = requiredFallbackEnum(UserStatusEnum);
 export type UserStatusReadType = z.infer<typeof UserStatusReadSchema>;
 
+// cancelled 只用于管理端筛选与展示，不能写入 users.status。
+export const AdminUserStatusFilterSchema = strictEnum(
+  { ...UserStatusEnum, cancelled: 'cancelled' },
+  {
+    reason: '管理端用户状态多选筛选枚举（含虚拟 cancelled 状态），不可静默放宽或丢弃'
+  }
+);
+export type AdminUserStatusFilterType = z.infer<typeof AdminUserStatusFilterSchema>;
+
 export type UserMetaType = {
   isActivatedWecomLicense?: boolean;
 };

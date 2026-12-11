@@ -4,6 +4,10 @@ import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { accountCancellationAnonymizedUsernameReg } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  AdminUserStatusFilterSchema,
+  UserStatusWriteSchema
+} from '@fastgpt/global/support/user/type';
 import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -17,7 +21,6 @@ import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from 
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
-  AdminUserStatusFilterSchema,
   CreateUserWriteSchema,
   DEFAULT_USER_PAGE_LIMIT,
   hashUserPasswordForStorage,
@@ -40,7 +43,6 @@ import {
   UserReadSchema,
   UserRunningInfoReadSchema,
   UserStatusReadSchema,
-  UserStatusWriteSchema,
   UserTimezoneReadSchema,
   UserUsernameReadSchema,
   type AdminUserStatusFilter,

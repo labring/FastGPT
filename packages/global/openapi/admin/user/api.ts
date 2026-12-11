@@ -1,10 +1,13 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalEmptyToUndefined } from '../../../common/zod';
-import { strictEnum } from '../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../api';
-import { UserStatusEnum } from '../../../support/user/constant';
-import { UserStatusReadSchema, UserStatusWriteSchema } from '../../../support/user/type';
+import {
+  AdminUserStatusFilterSchema,
+  UserStatusReadSchema,
+  UserStatusWriteSchema,
+  type AdminUserStatusFilterType
+} from '../../../support/user/type';
 import { TeamMemberNameSchema } from '../../../support/user/team/memberName';
 import { TeamTmbItemSchema } from '../../../support/user/team/type';
 
@@ -52,14 +55,9 @@ export type UserItemType = z.infer<typeof UserItemSchema>;
  * Tags: ['Admin', 'Users', 'Read']
  * ============================================================================ */
 
-// cancelled 只用于管理端筛选与展示，不能写入 users.status。
-export const AdminUserStatusFilterEnum = strictEnum(
-  { ...UserStatusEnum, cancelled: 'cancelled' },
-  {
-    reason: '管理端用户状态筛选入参强校验，避免未知值被过滤后退化为全量查询'
-  }
-);
-export type AdminUserStatusFilterType = z.infer<typeof AdminUserStatusFilterEnum>;
+// cancelled 只用于管理端筛选与展示，不能写入 users.status；复用共享用户域唯一定义。
+export const AdminUserStatusFilterEnum = AdminUserStatusFilterSchema;
+export type { AdminUserStatusFilterType };
 
 export const GetUsersBodySchema = createPaginationSchema({
   username: z

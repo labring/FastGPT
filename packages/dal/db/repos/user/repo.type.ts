@@ -7,7 +7,13 @@ import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import type { FastGPTSemType } from '@fastgpt/global/support/marketing/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { UserTagsEnum, type UserTagsType } from '@fastgpt/global/support/user/type';
+import {
+  UserStatusWriteSchema,
+  UserTagsEnum,
+  UserTagsSchema,
+  type AdminUserStatusFilterType,
+  type UserTagsType
+} from '@fastgpt/global/support/user/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -23,9 +29,6 @@ export const MAX_USER_PAGE_LIMIT = PaginationPageSizeLimit;
 export const hashUserPasswordForStorage = (password: string): string =>
   password.length > 0 ? hashStr(password) : password;
 
-export const UserStatusWriteSchema = strictEnum(UserStatusEnum, {
-  reason: '用户状态直接决定登录、禁用与激活流程，写入路径不可静默降级'
-});
 export type UserStatus = z.infer<typeof UserStatusWriteSchema>;
 
 /**
@@ -35,19 +38,9 @@ export type UserStatus = z.infer<typeof UserStatusWriteSchema>;
  */
 export const UserStatusFieldReadSchema = fallbackEnum(UserStatusEnum).optional();
 
-export const UserTagWriteSchema = strictEnum(UserTagsEnum, {
-  reason: '用户标签写入路径仅接受受支持的平台标签枚举值'
-});
-
 const USER_TAG_VALUE_SET = new Set<string>(Object.values(UserTagsEnum));
 
-export const AdminUserStatusFilterSchema = strictEnum(
-  { ...UserStatusEnum, cancelled: 'cancelled' },
-  {
-    reason: '管理端用户状态多选筛选枚举（含虚拟 cancelled 状态），不可静默放宽或丢弃'
-  }
-);
-export type AdminUserStatusFilter = z.infer<typeof AdminUserStatusFilterSchema>;
+export type AdminUserStatusFilter = AdminUserStatusFilterType;
 
 export const UserDashboardGranularitySchema = strictEnum(['day', 'month', 'quarter'] as const, {
   reason: '管理端用户注册趋势聚合仅支持 day / month / quarter 三种粒度'
@@ -371,7 +364,7 @@ export const CreateUserWriteSchema = z.object({
   fastgpt_sem: WriteFastgptSemSchema.optional(),
   phonePrefix: z.number().finite().optional(),
   contact: z.string().nullish(),
-  tags: z.array(UserTagWriteSchema).optional(),
+  tags: z.array(UserTagsSchema).optional(),
   meta: z.object({ isActivatedWecomLicense: z.boolean().optional() }).optional(),
   avatar: z.string().optional()
 });
