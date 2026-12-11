@@ -2,7 +2,7 @@ import { AccountCancellationSummarySchema } from './account/cancellation/type';
 import z from 'zod';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { LanguageSchema, type LangEnum } from '../../common/i18n/type';
-import { fallbackEnum, strictEnum } from '../../common/zod/enum';
+import { requiredFallbackEnum, strictEnum } from '../../common/zod/enum';
 import { TeamPermission } from '../permission/user/controller';
 import { UserStatusEnum } from './constant';
 import { TeamMemberStatusEnum } from './team/constant';
@@ -29,7 +29,7 @@ export const UserTagsReadSchema = z.preprocess(
 export const UserStatusWriteSchema = strictEnum(UserStatusEnum, {
   reason: '用户账号状态写路径强校验，禁止未知状态写入数据库'
 });
-export const UserStatusReadSchema = fallbackEnum(UserStatusEnum);
+export const UserStatusReadSchema = requiredFallbackEnum(UserStatusEnum);
 export type UserStatusReadType = z.infer<typeof UserStatusReadSchema>;
 
 export type UserMetaType = {

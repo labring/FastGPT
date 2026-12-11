@@ -24,6 +24,8 @@ describe('admin user API enum contracts', () => {
     expect(UserItemSchema.parse({ ...base, status: 'suspended_v2' }).status).toBe(
       UNKNOWN_ENUM_VALUE
     );
+    expect(UserItemSchema.safeParse(base).success).toBe(false);
+    expect(UserItemSchema.safeParse({ ...base, status: '' }).success).toBe(false);
   });
 
   it('rejects unknown status filter and unknown write status (fail-closed)', () => {
