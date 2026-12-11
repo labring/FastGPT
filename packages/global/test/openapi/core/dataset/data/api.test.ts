@@ -45,4 +45,19 @@ describe('dataset data metadata API schemas', () => {
       nested: { source: 'crm' }
     });
   });
+
+  it('keeps strict structured score array on dataset search response items', () => {
+    expect(
+      SearchDataResponseItemSchema.safeParse({
+        id: objectId,
+        datasetId: objectId,
+        collectionId: objectId,
+        q: 'question',
+        updateTime: new Date(),
+        sourceName: 'collection',
+        chunkIndex: 0,
+        score: 0.75
+      }).success
+    ).toBe(false);
+  });
 });

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   GetRecordsV2BodyRawSchema,
-  GetRecordsV2ResponseSchema
+  GetRecordsV2ResponseSchema,
+  GetResDataResponseSchema
 } from '@fastgpt/global/openapi/core/chat/record/api';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { createSchema, createDocument } from 'zod-openapi';
@@ -291,7 +294,48 @@ describe('chat record pagination contracts', () => {
     });
   });
 
-  it('preserves legacy numeric quote scores in totalQuoteList when validating records', () => {
+  it('preserves legacy numeric quote scores and full-quote content in totalQuoteList and getResData', () => {
+    const legacyFullWithUpdateTime = {
+      id: itemId,
+      q: '历史问题',
+      a: '历史回答',
+      datasetId: '68ad85a7463006c963799a06',
+      collectionId: '68ad85a7463006c963799a07',
+      updateTime: '2025-01-01T00:00:00.000Z',
+      sourceId: 'src-legacy-full',
+      sourceName: 'legacy-full.md',
+      chunkIndex: 1,
+      score: 0.75
+    };
+    const legacyFullWithoutUpdateTime = {
+      id: '68ad85a7463006c963799a08',
+      q: '无更新时间历史问题',
+      datasetId: '68ad85a7463006c963799a06',
+      collectionId: '68ad85a7463006c963799a07',
+      sourceName: 'legacy-no-time.md',
+      chunkIndex: 2,
+      score: 0.68
+    };
+    const legacyBriefQuote = {
+      id: '68ad85a7463006c963799a09',
+      datasetId: '68ad85a7463006c963799a06',
+      collectionId: '68ad85a7463006c963799a07',
+      sourceId: 'src-1',
+      sourceName: 'legacy.md',
+      chunkIndex: 0,
+      score: 0.9
+    };
+    const modernFullQuote = {
+      id: '68ad85a7463006c963799a0a',
+      q: '现代问题',
+      datasetId: '68ad85a7463006c963799a06',
+      collectionId: '68ad85a7463006c963799a07',
+      updateTime: '2026-01-01T00:00:00.000Z',
+      sourceName: 'modern.md',
+      chunkIndex: 3,
+      score: [{ type: SearchScoreTypeEnum.embedding, value: 0.92, index: 0 }]
+    };
+
     const response = GetRecordsV2ResponseSchema.parse({
       list: [
         {
@@ -299,15 +343,10 @@ describe('chat record pagination contracts', () => {
           obj: ChatRoleEnum.AI,
           value: [{ text: { content: 'answer' } }],
           totalQuoteList: [
-            {
-              id: itemId,
-              datasetId: '68ad85a7463006c963799a06',
-              collectionId: '68ad85a7463006c963799a07',
-              sourceId: 'src-1',
-              sourceName: 'legacy.md',
-              chunkIndex: 0,
-              score: 0.9
-            }
+            legacyFullWithUpdateTime,
+            legacyFullWithoutUpdateTime,
+            legacyBriefQuote,
+            modernFullQuote
           ]
         }
       ],
@@ -318,6 +357,28 @@ describe('chat record pagination contracts', () => {
       nextCursor: null
     });
 
-    expect(response.list[0].totalQuoteList?.[0].score).toBe(0.9);
+    const parsedQuotes = response.list[0].totalQuoteList ?? [];
+    expect(parsedQuotes).toHaveLength(4);
+    expect(parsedQuotes[0]).toMatchObject({ q: '历史问题', a: '历史回答', score: 0.75 });
+    expect(parsedQuotes[1]).toMatchObject({ q: '无更新时间历史问题', score: 0.68 });
+    expect(parsedQuotes[2].score).toBe(0.9);
+    expect(parsedQuotes[3]).toMatchObject({
+      q: '现代问题',
+      score: [{ type: SearchScoreTypeEnum.embedding, value: 0.92, index: 0 }]
+    });
+
+    const detail = GetResDataResponseSchema.parse([
+      {
+        id: 'node-1',
+        nodeId: 'node-1',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        moduleName: '知识库检索',
+        quoteList: [legacyFullWithoutUpdateTime, legacyBriefQuote],
+        retrievalResults: [legacyFullWithUpdateTime, modernFullQuote]
+      }
+    ]);
+    expect(detail[0].quoteList?.[0]).toMatchObject({ q: '无更新时间历史问题', score: 0.68 });
+    expect(detail[0].quoteList?.[1].score).toBe(0.9);
+    expect(detail[0].retrievalResults?.[0]).toMatchObject({ q: '历史问题', score: 0.75 });
   });
 });
