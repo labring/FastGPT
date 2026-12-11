@@ -27,6 +27,7 @@ export type AgentLoopResultBase = {
   requestIds: string[];
   firstTokenTime?: number;
   contextCheckpoint?: string;
+  contextCheckpointTail?: ChatCompletionMessageParam[];
   finishReason: CompletionFinishReason;
   usages: AgentLoopUsage[];
 };

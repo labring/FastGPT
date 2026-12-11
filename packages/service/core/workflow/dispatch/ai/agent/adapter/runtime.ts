@@ -14,6 +14,7 @@ import {
   createAgentLoopCoreNodeRuntime,
   getAgentLoopCoreSystemToolInfo
 } from '../../agentLoopCore/interface';
+import { createAgentLoopCoreToolOutputSpill } from '../../agentLoopCore/application/runtime/systemTools';
 import { createWorkflowAgentToolProvider } from '../toolProvider';
 import type { AgentLoopCoreToolRunResult } from '../../agentLoopCore/interface';
 import { getDispatchModerationContext } from '../../../utils/runtime';
@@ -165,7 +166,14 @@ export const createWorkflowAgentLoopRuntime = ({
               maxFileAmount: toolProvider.readFileMaxFileAmount,
               execute: toolProvider.readFileExecutor
             }
-          : undefined
+          : undefined,
+        toolOutputSpill: createAgentLoopCoreToolOutputSpill({
+          teamId: context.runningAppInfo?.teamId ?? context.runningUserInfo.teamId,
+          sourceType: context.runningAppInfo?.sourceType,
+          sourceId: context.runningAppInfo?.sourceId,
+          chatId: context.chatId,
+          signal: workflowContext.stopSignal
+        })
       },
       checkIsStopping: workflowContext.checkIsStopping,
       stopSignal: workflowContext.stopSignal,

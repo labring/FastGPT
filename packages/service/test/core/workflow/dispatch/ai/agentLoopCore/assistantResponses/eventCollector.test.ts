@@ -535,4 +535,141 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
       tools: [expect.objectContaining({ id: 'good', params: '{"q":"ok"}' })]
     });
   });
+
+  it('isolates persisted tool responses, visibility flags, and child values when distinct model steps reuse call_0', () => {
+    const collector = createAgentLoopCoreAssistantEventCollector();
+    const step1Call = call('call_0', 'search', '{"q":"order-1"}');
+    const step2Call = call('call_0', 'read_tool_output', '{"spillId":"sp_1111222233334444"}');
+
+    // Step 1: public tool with id='call_0'
+    collector.emitEvent({
+      type: 'llm_request_start',
+      responseId: 'resp-step-1',
+      requestIndex: 1,
+      modelName: 'Model'
+    });
+    collector.emitEvent({ type: 'tool_call', call: step1Call });
+    collector.emitEvent({
+      ...end('req-step-1', [step1Call]),
+      responseId: 'resp-step-1',
+      finishReason: 'tool_calls'
+    });
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: step1Call,
+      response: 'PUBLIC_STEP_1_RESULT',
+      assistantResponses: [{ text: { content: 'Step 1 child' } }],
+      seconds: 0
+    });
+
+    // Step 2: internal read_tool_output reusing id='call_0'
+    collector.emitEvent({
+      type: 'llm_request_start',
+      responseId: 'resp-step-2',
+      requestIndex: 2,
+      modelName: 'Model'
+    });
+    collector.emitEvent({ type: 'tool_call', call: step2Call });
+    collector.emitEvent({
+      ...end('req-step-2', [step2Call]),
+      responseId: 'resp-step-2',
+      finishReason: 'tool_calls'
+    });
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: step2Call,
+      response: 'INTERNAL_STEP_2_SECRET',
+      internalOnly: true,
+      seconds: 0
+    });
+    // Duplicate tool_run_end within Step 2 must still be ignored.
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: call('call_0', 'read_tool_output', '{"spillId":"sp_1111222233334444"}'),
+      response: 'DUPLICATE_IGNORED',
+      seconds: 0
+    });
+
+    expect(collector.assistantResponses).toHaveLength(3);
+    expect(collector.assistantResponses[0]).toMatchObject({
+      modelResponseId: 'resp-step-1',
+      tools: [
+        expect.objectContaining({
+          id: 'call_0',
+          functionName: 'search',
+          params: '{"q":"order-1"}',
+          response: 'PUBLIC_STEP_1_RESULT'
+        })
+      ]
+    });
+    expect(collector.assistantResponses[0].tools?.[0]?.internalOnly).toBeUndefined();
+    expect(collector.assistantResponses[1]).toMatchObject({
+      displayOnly: true,
+      text: { content: 'Step 1 child' }
+    });
+    expect(collector.assistantResponses[2]).toMatchObject({
+      modelResponseId: 'resp-step-2',
+      tools: [
+        expect.objectContaining({
+          id: 'call_0',
+          functionName: 'read_tool_output',
+          params: '{"spillId":"sp_1111222233334444"}',
+          response: 'INTERNAL_STEP_2_SECRET',
+          internalOnly: true
+        })
+      ]
+    });
+    expect(
+      collector.assistantResponses.every((item) => AIChatItemValueSchema.safeParse(item).success)
+    ).toBe(true);
+  });
+
+  it('keeps a single persisted text block when L4 silent retry emits after_message_compress mid-response', () => {
+    const collector = createAgentLoopCoreAssistantEventCollector();
+
+    collector.emitEvent({
+      type: 'llm_request_start',
+      responseId: 'resp-l4-retry',
+      requestIndex: 1,
+      modelName: 'Model'
+    });
+    collector.emitEvent({
+      type: 'after_message_compress',
+      modelName: 'Model',
+      requestIds: ['req-l4-summary'],
+      seconds: 0.2,
+      contextCheckpoint: '<context_checkpoint>UI summary.</context_checkpoint>'
+    });
+    collector.emitEvent({ type: 'answer_delta', text: 'L4_SILENT_OK_' });
+    collector.emitEvent({ type: 'answer_delta', text: '7404a0' });
+    collector.emitEvent({
+      ...end('req-l4-retry-ok', []),
+      responseId: 'resp-l4-retry',
+      answerText: 'L4_SILENT_OK_7404a0',
+      assistantMessage: {
+        role: 'assistant',
+        content: 'L4_SILENT_OK_7404a0'
+      },
+      finishReason: 'stop'
+    });
+
+    const visibleTextBlocks = collector.assistantResponses.filter(
+      (item) => !item.hideInUI && item.text?.content
+    );
+    expect(visibleTextBlocks).toHaveLength(1);
+    expect(collector.assistantResponses).toMatchObject([
+      {
+        contextCheckpoint: '<context_checkpoint>UI summary.</context_checkpoint>',
+        hideInUI: true
+      },
+      {
+        modelResponseId: 'resp-l4-retry',
+        text: { content: 'L4_SILENT_OK_7404a0' },
+        hideInUI: false
+      }
+    ]);
+    expect(
+      collector.assistantResponses.every((item) => AIChatItemValueSchema.safeParse(item).success)
+    ).toBe(true);
+  });
 });

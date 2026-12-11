@@ -112,6 +112,77 @@ describe('persisted Agent context boundaries', () => {
     expect(messages).toEqual(before);
   });
 
+  it('preserves follow-up user turn after submit-mode child-tool interactive card resumes in place', () => {
+    const messages: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Call subtool and check TAIL_ANCHOR' } }]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'parent-response-1',
+            tools: [
+              {
+                id: 'parent-call',
+                functionName: 'sub_workflow_tool',
+                toolName: 'SubWorkflow',
+                toolAvatar: '',
+                params: '{}',
+                response: 'Waiting for user selection'
+              }
+            ]
+          },
+          {
+            interactive: {
+              type: 'userSelect',
+              interruptId: 'int-user-select',
+              status: 'submitted',
+              parentToolCallId: 'parent-call',
+              params: {
+                description: 'Proceed?',
+                userSelectOptions: [{ key: 'proceed', value: 'Proceed' }],
+                userSelectedVal: 'Proceed'
+              }
+            }
+          },
+          {
+            toolResponses: [
+              { id: 'parent-call', response: 'spilled preview with spillId=sp_subtool123456' }
+            ],
+            hideInUI: true
+          },
+          {
+            modelResponseId: 'parent-response-2',
+            text: { content: 'TAIL=SUBTOOL_TAIL_123' }
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Now query MID_ANCHOR from the snapshot' } }]
+      }
+    ];
+
+    const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+    expect(result.map((item) => item.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'user'
+    ]);
+    expect(result.at(-1)).toMatchObject({
+      role: 'user',
+      content: 'Now query MID_ANCHOR from the snapshot'
+    });
+    expect(result.find((item) => item.role === 'tool')).toMatchObject({
+      tool_call_id: 'parent-call',
+      content: 'spilled preview with spillId=sp_subtool123456'
+    });
+  });
+
   it('emits closed synthetic tool response for expired direct agentAsk and preserves next Human message', () => {
     const messages: ChatItemMiniType[] = [
       {

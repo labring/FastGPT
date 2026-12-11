@@ -7,14 +7,12 @@ import {
   CHECKPOINT_OUTPUT_TARGET_RATIO,
   CONTEXT_CHECKPOINT_END_TAG,
   CONTEXT_CHECKPOINT_START_TAG,
-  FINAL_HEAD_RATIO,
   MERGED_COMPRESSION_MAX_ROUNDS,
   REQUEST_CHECKPOINT_COMPLETION_ACCEPT_CONTEXT_RATIO,
   SOURCE_ANCHOR_APPEND_MAX_COUNT,
   SOURCE_ANCHOR_APPEND_SKIP_RATIO,
   TOOL_RESPONSE_DIRECT_RETURN_CONTEXT_RATIO,
   TOOL_RESPONSE_LIGHT_PROCESS_CONTEXT_RATIO,
-  TRUNCATED_MARKER,
   calculateCompressionThresholds,
   getCompressionTokenLimit
 } from './constants';
@@ -27,12 +25,27 @@ import type {
   ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import {
-  extractExactAnchors,
   getCompressLargeContentPrompt,
   getCompressLargeContentUserPrompt,
   getCompressRequestMessagesPrompt,
-  getCompressRequestMessagesUserPrompt
+  getCompressRequestMessagesUserPrompt,
+  extractExactAnchors
 } from './prompt';
+import type { AgentToolOutputSpillMetadata } from '../agentLoop/domain/systemTool/toolOutput/store';
+import { calculateContextBudget } from './budget';
+import {
+  buildBoundedCheckpointUserPrompt,
+  sanitizeCheckpointTailForPersistence,
+  shrinkContentToTokenBudget,
+  splitPrefixAndRetainedTail,
+  truncateContentByHeadTail
+} from './checkpoint';
+import { buildEmergencyFallbackCheckpoint, formatActiveToolOutputRefsBlock } from './overflow';
+import {
+  buildHeadTailTextPreview,
+  summarizeJsonStructure,
+  type ToolResponseCompressionKind
+} from './toolResponse';
 import type { ContextCheckpointValueType } from '@fastgpt/global/core/chat/type';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
@@ -64,127 +77,6 @@ const normalizeContextCheckpointContent = (content: string) => {
   return `${CONTEXT_CHECKPOINT_START_TAG}\n${withoutFence}\n${CONTEXT_CHECKPOINT_END_TAG}`;
 };
 
-// 只用于切分和兜底截断前的粗估；最终是否超限仍以真实 token 统计为准。
-const getApproxCharBudget = (tokenLimit: number) =>
-  Math.max(0, Math.floor(tokenLimit * APPROX_CHARS_PER_TOKEN));
-
-/**
- * 按字符预算做轻量截断，并保留头尾信息。
- *
- * 许多长文本的开头包含背景/定义，结尾包含结论/错误/结果；只保留头部会系统性丢失后半段事实。
- */
-const truncateByChars = (content: string, charBudget: number) => {
-  if (content.length <= charBudget) return content;
-  if (charBudget <= TRUNCATED_MARKER.length) return content.slice(0, Math.max(0, charBudget));
-
-  const availableCharBudget = charBudget - TRUNCATED_MARKER.length;
-  const headLength = Math.floor(availableCharBudget * FINAL_HEAD_RATIO);
-  const tailLength = availableCharBudget - headLength;
-  return [content.slice(0, headLength).trim(), content.slice(-tailLength).trim()]
-    .filter(Boolean)
-    .join(TRUNCATED_MARKER);
-};
-
-/**
- * 在最终 LLM 输出仍超预算时做结构感知兜底截断。
- *
- * 大内容的关键信息常同时分布在开头的背景/定义和结尾的结论/错误/结果中。这里按段落从 head 与 tail
- * 两侧取内容，并保留明确的省略标记，避免旧逻辑直接字符截半导致后半段事实全部丢失。
- */
-const truncateContentByHeadTail = (
-  content: string,
-  compressedTokenLimit: number,
-  currentTokens?: number
-) => {
-  const tokenRatioCharBudget =
-    currentTokens && currentTokens > compressedTokenLimit
-      ? Math.floor(content.length * (compressedTokenLimit / currentTokens) * 0.9)
-      : Number.POSITIVE_INFINITY;
-  const charBudget = Math.min(getApproxCharBudget(compressedTokenLimit), tokenRatioCharBudget);
-  if (charBudget <= TRUNCATED_MARKER.length) {
-    return content.slice(0, Math.max(0, charBudget)).trim();
-  }
-
-  const availableCharBudget = charBudget - TRUNCATED_MARKER.length;
-  if (content.length <= availableCharBudget) {
-    return content.trim();
-  }
-
-  const headBudget = Math.floor(availableCharBudget * FINAL_HEAD_RATIO);
-  const tailBudget = availableCharBudget - headBudget;
-  const sections = content
-    .trim()
-    .split(/\n{2,}/)
-    .map((section) => section.trim())
-    .filter(Boolean);
-
-  if (sections.length <= 1) {
-    return [content.slice(0, headBudget).trim(), content.slice(-tailBudget).trim()]
-      .filter(Boolean)
-      .join(TRUNCATED_MARKER);
-  }
-
-  const headSections: string[] = [];
-  let headLength = 0;
-  for (const section of sections) {
-    const nextLength = headLength + section.length + (headSections.length ? 2 : 0);
-    if (nextLength > headBudget) break;
-    headSections.push(section);
-    headLength = nextLength;
-  }
-
-  const tailSections: string[] = [];
-  let tailLength = 0;
-  for (let i = sections.length - 1; i >= 0; i--) {
-    const section = sections[i];
-    const nextLength = tailLength + section.length + (tailSections.length ? 2 : 0);
-    if (nextLength > tailBudget) break;
-    tailSections.unshift(section);
-    tailLength = nextLength;
-  }
-
-  const head =
-    headSections.join('\n\n') || sections[0]?.slice(0, Math.max(0, headBudget)).trim() || '';
-  const tail =
-    tailSections.join('\n\n') || sections.at(-1)?.slice(-Math.max(0, tailBudget)).trim() || '';
-
-  return [head, tail].filter(Boolean).join(TRUNCATED_MARKER).trim();
-};
-
-/**
- * 对最终大内容压缩结果做真实 token 预算收敛。
- *
- * LLM 的 max_tokens 约束不等于最终 message token 数；这里只在结果已经超预算时执行，并用真实
- * tokenizer 逐轮确认，避免“看起来截断了但评测/生产仍超上下文预算”。
- */
-const shrinkContentToTokenBudget = async ({
-  content,
-  tokenLimit
-}: {
-  content: string;
-  tokenLimit: number;
-}) => {
-  let candidate = content.trim();
-  let currentTokens = await countPromptTokens(candidate);
-  if (currentTokens <= tokenLimit) return candidate;
-
-  let budget = tokenLimit;
-  for (let round = 0; round < 8 && currentTokens > tokenLimit; round++) {
-    candidate = truncateContentByHeadTail(candidate, budget, currentTokens);
-    currentTokens = await countPromptTokens(candidate);
-    budget = Math.max(1, Math.floor(budget * 0.82));
-  }
-
-  let charBudget = Math.floor(getApproxCharBudget(tokenLimit) * 0.75);
-  while (currentTokens > tokenLimit && charBudget > 0) {
-    candidate = truncateByChars(candidate, charBudget).trim();
-    currentTokens = await countPromptTokens(candidate);
-    charBudget = Math.floor(charBudget * 0.72);
-  }
-
-  return candidate;
-};
-
 /**
  * LLM 偶尔会把长文本压成过短的泛化摘要，导致原文标签和关键事实丢失。
  *
@@ -209,11 +101,11 @@ const appendSourceExcerptForUnderfilledCompression = async ({
   const remainingTokens = targetLimit - compressedTokens;
   if (remainingTokens < 120 || sourceTokens <= tokenLimit) return compressed;
 
-  const sourceExcerpt = truncateContentByHeadTail(
-    source,
-    Math.floor(remainingTokens * 0.85),
-    sourceTokens
-  );
+  const sourceExcerpt = truncateContentByHeadTail({
+    content: source,
+    compressedTokenLimit: Math.floor(remainingTokens * 0.85),
+    currentTokens: sourceTokens
+  });
   const candidate = [
     compressed.trim(),
     'Source excerpts for exact labels and facts:',
@@ -280,131 +172,6 @@ const appendSourceAnchorsWithinBudget = async ({
 };
 
 /**
- * 将大型 JSON 工具返回压成通用结构摘要。
- *
- * 压缩上下文里通常不需要完整 JSON 原文，但必须保留 key、路径、数组规模和代表性标量值，后续模型才知道
- * 工具返回了什么结构、哪些字段可用、第一批真实值是什么。这里按 JSON 结构递归采样，不绑定任何业务字段名。
- */
-const summarizeJsonStructure = ({
-  compressedTokenLimit,
-  value
-}: {
-  compressedTokenLimit: number;
-  value: unknown;
-}) => {
-  const maxChars = Math.max(420, Math.floor(getApproxCharBudget(compressedTokenLimit) * 0.3));
-  const structureLines: string[] = [];
-  let usedChars = 0;
-  const keyPriority = new Map(
-    [
-      'id',
-      'name',
-      'type',
-      'function',
-      'arguments',
-      'tool_calls',
-      'tools',
-      'messages',
-      'role',
-      'content'
-    ].map((key, index) => [key, index])
-  );
-  const importantScalars: string[] = [];
-  const seenImportantScalars = new Set<string>();
-
-  const stringifyScalar = (current: unknown) => {
-    if (typeof current === 'string') return current;
-    if (typeof current === 'number' || typeof current === 'boolean' || current === null) {
-      return String(current);
-    }
-    return '';
-  };
-
-  const pushLine = (line: string) => {
-    const normalized = line.replace(/\s+/g, ' ').trim();
-    if (!normalized) return false;
-    const nextChars = usedChars + normalized.length + 1;
-    if (nextChars > maxChars) return false;
-    structureLines.push(normalized);
-    usedChars = nextChars;
-    return true;
-  };
-
-  const collectImportantScalars = (current: unknown, key = ''): void => {
-    if (importantScalars.length >= 80) return;
-
-    if (Array.isArray(current)) {
-      for (const item of current) {
-        collectImportantScalars(item);
-        if (importantScalars.length >= 80) return;
-      }
-      return;
-    }
-
-    if (current && typeof current === 'object') {
-      for (const [childKey, child] of Object.entries(current as Record<string, unknown>)) {
-        collectImportantScalars(child, childKey);
-        if (importantScalars.length >= 80) return;
-      }
-      return;
-    }
-
-    const scalar = stringifyScalar(current);
-    const normalized = scalar.trim();
-    if (!normalized || normalized.length > 100) return;
-
-    const scalarWithKey = key ? `${key}=${normalized}` : normalized;
-    const dedupeKey = scalarWithKey.toLowerCase();
-    if (seenImportantScalars.has(dedupeKey)) return;
-    seenImportantScalars.add(dedupeKey);
-    importantScalars.push(scalarWithKey);
-  };
-
-  const visit = (current: unknown, path: string, depth: number): boolean => {
-    if (depth > 6) return true;
-
-    if (Array.isArray(current)) {
-      if (!pushLine(`${path}: array(length=${current.length})`)) return false;
-
-      const sampleIndexes = Array.from(new Set([0, current.length - 1])).filter(
-        (index) => index >= 0 && index < current.length
-      );
-      for (const index of sampleIndexes) {
-        if (!visit(current[index], `${path}[${index}]`, depth + 1)) return false;
-      }
-      return true;
-    }
-
-    if (current && typeof current === 'object') {
-      const entries = Object.entries(current as Record<string, unknown>).sort(
-        ([left], [right]) =>
-          (keyPriority.get(left) ?? Number.MAX_SAFE_INTEGER) -
-          (keyPriority.get(right) ?? Number.MAX_SAFE_INTEGER)
-      );
-      const keys = entries.map(([key]) => key);
-      if (!pushLine(`${path || 'root'} keys: ${keys.join(', ')}`)) return false;
-
-      for (const [key, child] of entries.slice(0, 12)) {
-        const nextPath = path ? `${path}.${key}` : key;
-        if (!visit(child, nextPath, depth + 1)) return false;
-      }
-      return true;
-    }
-
-    return true;
-  };
-
-  collectImportantScalars(value);
-  visit(value, '', 0);
-
-  return JSON.stringify({
-    summaryType: 'JSON structural summary',
-    importantScalarValues: importantScalars,
-    structure: structureLines
-  });
-};
-
-/**
  * 对中等大小工具响应做本地轻量精简。
  *
  * 这个阶段不调用 LLM，只做结构化 JSON 精简和低语义噪声清理；目标是减少上下文占用，同时避免
@@ -412,37 +179,62 @@ const summarizeJsonStructure = ({
  */
 const lightProcessToolResponse = async ({
   response,
-  targetTokenLimit
+  targetTokenLimit,
+  includeRecordSamples = false
 }: {
   response: string;
   targetTokenLimit: number;
-}) => {
+  includeRecordSamples?: boolean;
+}): Promise<{
+  processed: string;
+  compressionKind: ToolResponseCompressionKind;
+  isLossy: boolean;
+  sourceFormat: 'json' | 'text';
+}> => {
   try {
     const parsed = JSON.parse(response);
-    if (parsed) {
+    if (parsed !== null && typeof parsed === 'object') {
       const compressed = JSON.stringify(parsed);
       const compressedTokens = await countPromptTokens(compressed);
-      if (compressedTokens <= targetTokenLimit) return compressed;
+      if (compressedTokens <= targetTokenLimit) {
+        return {
+          processed: compressed,
+          compressionKind: 'json_minify',
+          isLossy: false,
+          sourceFormat: 'json'
+        };
+      }
 
       const structuralSummary = summarizeJsonStructure({
         compressedTokenLimit: targetTokenLimit,
-        value: parsed
+        value: parsed,
+        includeRecordSamples
       });
       const structuralSummaryTokens = await countPromptTokens(structuralSummary);
       if (
         structuralSummaryTokens <= targetTokenLimit &&
         structuralSummaryTokens < compressedTokens
       ) {
-        return structuralSummary;
+        return {
+          processed: structuralSummary,
+          compressionKind: 'json_summary',
+          isLossy: true,
+          sourceFormat: 'json'
+        };
       }
 
-      return compressed;
+      return {
+        processed: compressed,
+        compressionKind: 'json_minify',
+        isLossy: false,
+        sourceFormat: 'json'
+      };
     }
   } catch {
     // Non-JSON tool responses continue through text cleanup.
   }
 
-  return response
+  const cleaned = response
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '[$1]')
     .replace(/https?:\/\/[^\s"'(),}\]]+/gi, '')
     .replace(/\b[a-zA-Z0-9+\/]{100,}={0,2}\b/g, '[BASE64_DATA]')
@@ -456,6 +248,13 @@ const lightProcessToolResponse = async ({
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  return {
+    processed: cleaned,
+    compressionKind: cleaned !== response ? 'text_cleanup' : 'none',
+    isLossy: cleaned !== response,
+    sourceFormat: 'text'
+  };
 };
 
 /**
@@ -486,27 +285,36 @@ const createContextCheckpointMessage = (
 });
 
 /**
- * 将运行时 active plan 和模型生成的 checkpoint 合并成唯一的隐藏上下文消息。
- * plan 放在 checkpoint 前部，并直接序列化结构化状态，避免摘要模型改写步骤 ID、状态和备注。
+ * 将运行时 active plan、活跃工具快照引用清单与模型生成的 checkpoint 合并成唯一的隐藏上下文消息。
+ * 确定性状态均放在 checkpoint 前部，避免摘要模型改写步骤 ID、状态、备注或 spillId。
  */
 const createCompressedContextContent = ({
   activePlan,
+  activeSpillRefs,
   checkpointContent
 }: {
   activePlan?: AgentPlanType;
+  activeSpillRefs?: readonly AgentToolOutputSpillMetadata[];
   checkpointContent: ContextCheckpointValueType;
 }): ContextCheckpointValueType => {
-  if (!activePlan) return checkpointContent;
+  const parts: string[] = [];
 
-  // 避免 plan 字段中的同名闭合标签提前结束结构；转义后的内容仍是合法 JSON。
-  const serializedActivePlan = JSON.stringify(activePlan, null, 2).replaceAll(
-    ACTIVE_PLAN_END_TAG,
-    '<\\/active_plan>'
-  );
+  if (activePlan) {
+    // 避免 plan 字段中的同名闭合标签提前结束结构；转义后的内容仍是合法 JSON。
+    const serializedActivePlan = JSON.stringify(activePlan, null, 2).replaceAll(
+      ACTIVE_PLAN_END_TAG,
+      '<\\/active_plan>'
+    );
+    parts.push([ACTIVE_PLAN_START_TAG, serializedActivePlan, ACTIVE_PLAN_END_TAG].join('\n'));
+  }
 
-  return [ACTIVE_PLAN_START_TAG, serializedActivePlan, ACTIVE_PLAN_END_TAG, checkpointContent].join(
-    '\n'
-  );
+  const spillRefsBlock = formatActiveToolOutputRefsBlock(activeSpillRefs);
+  if (spillRefsBlock) {
+    parts.push(spillRefsBlock);
+  }
+
+  parts.push(checkpointContent);
+  return parts.join('\n');
 };
 
 const getRequestCheckpointOutputTargetTokens = (maxContext: number) =>
@@ -537,34 +345,45 @@ const getToolResponseCompressionLimits = ({ maxContext }: { maxContext: number }
  */
 export const compressRequestMessages = async ({
   activePlan,
+  activeSpillRefs,
   getCheckpointContext,
   checkIsStopping,
   signal,
   messageTokens: cachedMessageTokens,
   messages,
   model,
+  maxTokens,
   reasoningEffort,
   tools,
   userKey,
-  teamId
+  teamId,
+  retainTail = false,
+  force = false,
+  aggressive = false
 }: {
   activePlan?: AgentPlanType;
+  activeSpillRefs?: readonly AgentToolOutputSpillMetadata[];
   getCheckpointContext?: () => Promise<string>;
   checkIsStopping?: CreateLLMResponseProps['isAborted'];
   signal?: AbortSignal;
   messageTokens?: number;
   messages: ChatCompletionMessageParam[];
   model: LLMModelDataType;
+  maxTokens?: number;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   tools?: ChatCompletionTool[];
   userKey?: OpenaiAccountType;
   teamId: string;
+  retainTail?: boolean;
+  force?: boolean;
+  aggressive?: boolean;
 }): Promise<{
   messages: ChatCompletionMessageParam[];
   messageTokens?: number;
   usage?: ChatNodeUsageType;
   requestIds?: string[];
   contextCheckpoint?: ContextCheckpointValueType;
+  contextCheckpointTail?: ChatCompletionMessageParam[];
 }> => {
   if (!messages || messages.length === 0) {
     return {
@@ -605,8 +424,17 @@ export const compressRequestMessages = async ({
   }
 
   const thresholds = calculateCompressionThresholds(model.config.maxContext).messages;
+  const contextBudget = calculateContextBudget({
+    maxContext: model.config.maxContext,
+    maxTokens,
+    maxResponse: model.config.maxResponse
+  });
+  const effectiveThreshold =
+    retainTail || maxTokens !== undefined
+      ? contextBudget.effectiveInputLimit
+      : thresholds.threshold;
 
-  if (messageTokens <= thresholds.threshold) {
+  if (!force && messageTokens <= effectiveThreshold) {
     return {
       messages,
       messageTokens
@@ -633,15 +461,120 @@ export const compressRequestMessages = async ({
 
   logger.info('Message compression started');
 
+  const buildEmergencyRecovery = async (params: {
+    checkpointContext?: string;
+    usage?: ChatNodeUsageType;
+    requestIds?: string[];
+  }) => {
+    const existingCheckpoint = otherMessages.find(
+      (msg) =>
+        msg.role === ChatCompletionRequestMessageRoleEnum.User &&
+        msg.hideInUI &&
+        typeof msg.content === 'string' &&
+        msg.content.includes(CONTEXT_CHECKPOINT_START_TAG)
+    );
+    const latestUserMessage = [...otherMessages]
+      .reverse()
+      .find((msg) => msg.role === ChatCompletionRequestMessageRoleEnum.User && !msg.hideInUI);
+    const latestUserText = (() => {
+      if (typeof latestUserMessage?.content === 'string') return latestUserMessage.content;
+      if (Array.isArray(latestUserMessage?.content)) {
+        const text = latestUserMessage.content
+          .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+          .map((part) => part.text)
+          .join('\n')
+          .trim();
+        return text || undefined;
+      }
+      return undefined;
+    })();
+    const emergencyCheckpoint = buildEmergencyFallbackCheckpoint({
+      activePlan,
+      activeSpillRefs,
+      existingCheckpoint:
+        typeof existingCheckpoint?.content === 'string' ? existingCheckpoint.content : undefined,
+      checkpointContext: params.checkpointContext,
+      latestUserText
+    });
+    const emergencyMessage = createContextCheckpointMessage(emergencyCheckpoint);
+    // 紧急兜底路径剥离全部大体积图片/音视频 part 并直接复用脱敏后的 sanitizedTail，
+    // 避免把未清理媒体的原消息发给上游导致 L4 唯一一次自愈重试再次超限失败。
+    const stripMediaForEmergencyRecovery = (
+      message: ChatCompletionMessageParam
+    ): ChatCompletionMessageParam => {
+      if (!('content' in message) || !Array.isArray(message.content)) {
+        return message;
+      }
+      const nextParts = message.content.map((part) => {
+        if (part.type === 'text') return part;
+        const mediaLabel =
+          part.type === 'image_url'
+            ? 'image'
+            : part.type === 'input_audio'
+              ? 'audio'
+              : part.type === 'video_url'
+                ? 'video'
+                : 'media';
+        return {
+          type: 'text' as const,
+          text: `[${mediaLabel} omitted during emergency overflow recovery]`
+        };
+      });
+      return {
+        ...message,
+        content: nextParts
+      } as ChatCompletionMessageParam;
+    };
+    const candidateTail = latestUserMessage
+      ? [stripMediaForEmergencyRecovery(latestUserMessage)]
+      : [];
+    const sanitizedTail = sanitizeCheckpointTailForPersistence({ messages: candidateTail });
+    const finalMessages = [...systemMessages, emergencyMessage, ...sanitizedTail];
+    const compressedTokens = await countRequestMessagesTokens({
+      messages: finalMessages,
+      tools
+    });
+
+    return {
+      messages: finalMessages,
+      messageTokens: compressedTokens,
+      ...(params.usage ? { usage: params.usage } : {}),
+      ...(params.requestIds ? { requestIds: params.requestIds } : {}),
+      contextCheckpoint: emergencyCheckpoint,
+      ...(sanitizedTail.length > 0 ? { contextCheckpointTail: sanitizedTail } : {})
+    };
+  };
+
   try {
     // 业务恢复快照只在真正压缩时生成；读取失败保留原上下文，不能发布缺少入口的 checkpoint。
     const checkpointContext = await getCheckpointContext?.();
-    // 触发压缩后，全部非 system/developer 历史都写进 checkpoint，避免继续保留大量原始 history。
+
+    const { prefixToCompact, retainedTail, sanitizedTail } =
+      retainTail && !aggressive
+        ? await splitPrefixAndRetainedTail({
+            otherMessages,
+            retainTailTokens: contextBudget.l3RetainTailTokens
+          })
+        : {
+            prefixToCompact: otherMessages,
+            retainedTail: [] as ChatCompletionMessageParam[],
+            sanitizedTail: [] as ChatCompletionMessageParam[]
+          };
+
     const compressPrompt = await getCompressRequestMessagesPrompt();
-    const userPrompt = await getCompressRequestMessagesUserPrompt({
-      messages: otherMessages,
-      outputTokenLimit: checkpointTargetTokenLimit
-    });
+    const userPrompt =
+      retainTail || force
+        ? await buildBoundedCheckpointUserPrompt({
+            messages: prefixToCompact,
+            outputTokenLimit: checkpointTargetTokenLimit,
+            maxInputTokens: contextBudget.l3SummaryInputHardCap,
+            systemPrompt: compressPrompt
+          })
+        : await getCompressRequestMessagesUserPrompt({
+            messages: prefixToCompact,
+            outputTokenLimit: checkpointTargetTokenLimit
+          });
+
     const { answerText, usage, requestId, finish_reason } = await createLLMResponse({
       throwError: false,
       isAborted: checkIsStopping,
@@ -689,10 +622,17 @@ export const compressRequestMessages = async ({
       logger.warn('Message compression failed', {
         reason: 'empty_response',
         originalTokens: messageTokens,
-        threshold: thresholds.threshold,
+        threshold: effectiveThreshold,
         requestId,
         finishReason: finish_reason
       });
+      if (force) {
+        return buildEmergencyRecovery({
+          checkpointContext,
+          usage: compressedUsage,
+          requestIds: [requestId]
+        });
+      }
       return { messages, messageTokens, usage: compressedUsage, requestIds: [requestId] };
     }
 
@@ -700,7 +640,7 @@ export const compressRequestMessages = async ({
       logger.info('Message compression skipped', {
         reason: 'request_closed',
         originalTokens: messageTokens,
-        threshold: thresholds.threshold,
+        threshold: effectiveThreshold,
         requestId
       });
       return { messages, messageTokens, usage: compressedUsage, requestIds: [requestId] };
@@ -712,21 +652,28 @@ export const compressRequestMessages = async ({
       logger.warn('Message compression failed', {
         reason: 'invalid_checkpoint_content',
         originalTokens: messageTokens,
-        threshold: thresholds.threshold,
+        threshold: effectiveThreshold,
         requestId,
         answerTextLength: answerText.length
       });
+      if (force) {
+        return buildEmergencyRecovery({
+          checkpointContext,
+          usage: compressedUsage,
+          requestIds: [requestId]
+        });
+      }
       return { messages, messageTokens, usage: compressedUsage, requestIds: [requestId] };
     }
 
     const compressedContextContent = [
-      createCompressedContextContent({ activePlan, checkpointContent }),
+      createCompressedContextContent({ activePlan, activeSpillRefs, checkpointContent }),
       checkpointContext
     ]
       .filter(Boolean)
       .join('\n\n');
     const checkpointMessage = createContextCheckpointMessage(compressedContextContent);
-    const finalMessages = [...systemMessages, checkpointMessage];
+    const finalMessages = [...systemMessages, checkpointMessage, ...retainedTail];
     const compressedTokens = await countRequestMessagesTokens({
       messages: finalMessages,
       tools
@@ -759,7 +706,8 @@ export const compressRequestMessages = async ({
 
     logger.info('Message compression succeeded', {
       originalTokens: messageTokens,
-      compressedTokens
+      compressedTokens,
+      retainedTailCount: retainedTail.length
     });
 
     return {
@@ -767,15 +715,19 @@ export const compressRequestMessages = async ({
       messageTokens: compressedTokens,
       usage: compressedUsage,
       requestIds: [requestId],
-      contextCheckpoint: compressedContextContent
+      contextCheckpoint: compressedContextContent,
+      ...(sanitizedTail.length > 0 ? { contextCheckpointTail: sanitizedTail } : {})
     };
   } catch (error) {
     logger.error('Message compression failed', {
       reason: 'exception',
       originalTokens: messageTokens,
-      threshold: thresholds.threshold,
+      threshold: effectiveThreshold,
       error
     });
+    if (force) {
+      return buildEmergencyRecovery({});
+    }
     return { messages, messageTokens };
   }
 };
@@ -1086,7 +1038,11 @@ export const compressLargeContent = async ({
           exceedRatio: (finalTokens / compressedTokenLimit).toFixed(2)
         });
 
-        merged = truncateContentByHeadTail(merged, compressedTokenLimit, finalTokens);
+        merged = truncateContentByHeadTail({
+          content: merged,
+          compressedTokenLimit,
+          currentTokens: finalTokens
+        });
         merged = await shrinkContentToTokenBudget({
           content: merged,
           tokenLimit: compressedTokenLimit
@@ -1223,7 +1179,8 @@ export const compressToolResponse = async ({
   userKey,
   teamId,
   checkIsStopping,
-  signal
+  signal,
+  spillEnabled = false
 }: {
   response: string;
   model: LLMModelDataType;
@@ -1232,15 +1189,23 @@ export const compressToolResponse = async ({
   teamId: string;
   checkIsStopping?: CreateLLMResponseProps['isAborted'];
   signal?: AbortSignal;
+  /** 启用外置快照后采用双封顶与确定性预览，跳过破坏性正则清洗与高成本分块 LLM 压缩。 */
+  spillEnabled?: boolean;
 }): Promise<{
   compressed: string;
+  compressionKind: ToolResponseCompressionKind;
+  isLossy: boolean;
+  sourceFormat: 'json' | 'text';
   usage?: ChatNodeUsageType;
   requestIds?: string[];
 }> => {
   const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
   if (!response || isStopped()) {
     return {
-      compressed: response
+      compressed: response,
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
     };
   }
 
@@ -1249,30 +1214,86 @@ export const compressToolResponse = async ({
     getToolResponseCompressionLimits({
       maxContext: model.config.maxContext
     });
+  const effectiveDirectLimit = spillEnabled
+    ? calculateContextBudget({
+        maxContext: model.config.maxContext,
+        maxResponse: model.config.maxResponse
+      }).toolSpillDirectReturnLimit
+    : directReturnTokenLimit;
 
-  // 不超过 20% context 的工具结果直接发给模型，保持原始结构和可读性。
-  if (responseTokens <= directReturnTokenLimit || isStopped()) {
+  // 预算内工具结果直接发给模型，保持原始结构和可读性。
+  if (responseTokens <= effectiveDirectLimit || isStopped()) {
     return {
-      compressed: response
+      compressed: response,
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
     };
   }
 
-  const lightProcessedResponse = await lightProcessToolResponse({
+  if (spillEnabled) {
+    // 启用外置快照后：JSON 走无损 minify 或保归属结构预览；纯文本走非破坏性头尾预览（保留 URL/UUID/时间戳，0 LLM 成本）。
+    try {
+      const parsed = JSON.parse(response);
+      if (parsed !== null && typeof parsed === 'object') {
+        const minified = JSON.stringify(parsed);
+        const minifiedTokens = await countPromptTokens(minified);
+        if (minifiedTokens <= effectiveDirectLimit) {
+          return {
+            compressed: minified,
+            compressionKind: 'json_minify',
+            isLossy: false,
+            sourceFormat: 'json'
+          };
+        }
+
+        const structuralSummary = summarizeJsonStructure({
+          compressedTokenLimit: effectiveDirectLimit,
+          value: parsed,
+          includeRecordSamples: true
+        });
+        return {
+          compressed: structuralSummary,
+          compressionKind: 'json_summary',
+          isLossy: true,
+          sourceFormat: 'json'
+        };
+      }
+    } catch {
+      // Non-JSON responses fall through to non-destructive head-tail preview.
+    }
+
+    const preview = buildHeadTailTextPreview({
+      content: response,
+      targetTokenLimit: effectiveDirectLimit
+    });
+    return {
+      compressed: preview,
+      compressionKind: 'text_preview',
+      isLossy: preview !== response,
+      sourceFormat: 'text'
+    };
+  }
+
+  const lightProcessed = await lightProcessToolResponse({
     response,
     targetTokenLimit: directReturnTokenLimit
   });
-  const lightProcessedTokens = await countPromptTokens(lightProcessedResponse);
+  const lightProcessedTokens = await countPromptTokens(lightProcessed.processed);
 
   // 大于 20% context 的工具结果先做本地精简；精简后不超过 50% context 则不进入 LLM 压缩。
   if (lightProcessedTokens <= lightProcessTokenLimit || isStopped()) {
     return {
-      compressed: lightProcessedResponse
+      compressed: lightProcessed.processed,
+      compressionKind: lightProcessed.compressionKind,
+      isLossy: lightProcessed.isLossy,
+      sourceFormat: lightProcessed.sourceFormat
     };
   }
 
   // 调用通用压缩函数
   const result = await compressLargeContent({
-    content: lightProcessedResponse,
+    content: lightProcessed.processed,
     model,
     compressedTokenLimit: llmCompressedTokenLimit,
     moduleName: i18nT('account_usage:tool_response_compress'),
@@ -1284,7 +1305,12 @@ export const compressToolResponse = async ({
   });
 
   if (isStopped()) {
-    return result;
+    return {
+      ...result,
+      compressionKind: 'llm_compress',
+      isLossy: result.compressed !== response,
+      sourceFormat: lightProcessed.sourceFormat
+    };
   }
 
   const compressedTokens = await countPromptTokens(result.compressed);
@@ -1300,5 +1326,10 @@ export const compressToolResponse = async ({
     });
   }
 
-  return result;
+  return {
+    ...result,
+    compressionKind: 'llm_compress',
+    isLossy: true,
+    sourceFormat: lightProcessed.sourceFormat
+  };
 };

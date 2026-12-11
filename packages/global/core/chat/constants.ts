@@ -208,10 +208,10 @@ export const CHAT_FIXED_TITLE_I18N = {
 export const STREAM_RESUME_REQUEST_HEADER = 'x-fastgpt-stream-resume';
 export const STREAM_RESUME_REQUEST_HEADER_ENABLED = '1';
 
-/** 不落库运行的占位 chatId 标记。 */
+/** 表示不持久化聊天记录与外置快照的无状态会话哨兵 ID。 */
 export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
 
-/** 判断当前 chatId 是否为不落库的运行标记。 */
+/** 判断当前 chatId 是否为不落库的无状态运行标记。 */
 export const isSkipSaveChatId = (chatId?: string) => chatId === NO_RECORD_CHAT_ID;
 
 /** 子 Agent 单轮运行的终态状态（供 `SubAgentToolRefSchema` 与 `chat_subagent_items` 共用）。 */

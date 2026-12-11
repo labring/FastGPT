@@ -59,11 +59,38 @@ export const createAgentLoopCoreAssistantEventCollector = ({
   let current: AIChatItemValueItemType | undefined;
   const groupsByResponse = new Map<string, AIChatItemValueItemType>();
   const groupsByCall = new Map<string, AIChatItemValueItemType>();
+  const groupsByCallObject = new WeakMap<object, AIChatItemValueItemType>();
   const completedRequests = new Set<string>();
-  const completedCalls = new Set<string>();
   const checkpoints = new Set<string>();
-  const childValues = new Map<string, AIChatItemValueItemType[]>();
-  const interactiveCallIds = new Set<string>();
+  const groupStates = new WeakMap<
+    AIChatItemValueItemType,
+    {
+      completedCalls: Set<string>;
+      interactiveCallIds: Set<string>;
+      childValues: Map<string, AIChatItemValueItemType[]>;
+    }
+  >();
+
+  const getGroupState = (group: AIChatItemValueItemType) => {
+    let state = groupStates.get(group);
+    if (!state) {
+      state = {
+        completedCalls: new Set<string>(),
+        interactiveCallIds: new Set<string>(),
+        childValues: new Map<string, AIChatItemValueItemType[]>()
+      };
+      groupStates.set(group, state);
+    }
+    return state;
+  };
+
+  const resolveCallGroup = (
+    call: { id: string } & object,
+    fallbackToCurrent = true
+  ): AIChatItemValueItemType =>
+    groupsByCallObject.get(call) ??
+    groupsByCall.get(call.id) ??
+    (fallbackToCurrent ? ensureCurrent() : createGroup());
 
   const createGroup = (responseId = getNanoid()) => {
     const group: AIChatItemValueItemType = { modelResponseId: responseId };
@@ -85,11 +112,9 @@ export const createAgentLoopCoreAssistantEventCollector = ({
       toolAvatar: info?.avatar ?? ''
     };
   };
-  const ensureTool = (
-    call: Parameters<typeof createTool>[0],
-    group = groupsByCall.get(call.id) ?? ensureCurrent()
-  ) => {
+  const ensureTool = (call: Parameters<typeof createTool>[0], group = resolveCallGroup(call)) => {
     groupsByCall.set(call.id, group);
+    groupsByCallObject.set(call, group);
     group.tools ??= [];
     let tool = group.tools.find((tool) => tool.id === call.id);
     if (!tool) {
@@ -170,20 +195,25 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         return;
       }
       case 'tool_call':
-        ensureTool(event.call);
+        // 流式期间（current 存在）始终归属当前活跃响应，避免跨步复用 call_0 时被旧组劫持；
+        // 若 llm_request_end 已结束（current 为空）后才收到 tool_call，则回落到该调用既有的响应组。
+        ensureTool(event.call, current ?? resolveCallGroup(event.call));
         return;
       case 'tool_params': {
-        const tool = groupsByCall
-          .get(event.callId)
-          ?.tools?.find((tool) => tool.id === event.callId);
+        const targetGroup = current ?? groupsByCall.get(event.callId);
+        const tool = targetGroup?.tools?.find((tool) => tool.id === event.callId);
         if (tool) tool.params += event.argsDelta;
         return;
       }
       case 'tool_activity': {
-        const { tool } = ensureTool({
-          id: event.callId,
-          function: { name: event.toolName, arguments: '' }
-        });
+        const targetGroup = current ?? groupsByCall.get(event.callId) ?? ensureCurrent();
+        const { tool } = ensureTool(
+          {
+            id: event.callId,
+            function: { name: event.toolName, arguments: '' }
+          },
+          targetGroup
+        );
         tool.hideDetails = true;
         if (event.status === 'done') tool.response = '';
         return;
@@ -215,10 +245,17 @@ export const createAgentLoopCoreAssistantEventCollector = ({
           );
           return;
         }
-        // 有效 Ask/Preview 由 interactive 唯一保存，等待占位不再写第二份 tool。
-        if (interactiveCallIds.has(event.call.id) || completedCalls.has(event.call.id)) return;
-        completedCalls.add(event.call.id);
-        const { group, tool } = ensureTool(event.call);
+        const targetGroup = resolveCallGroup(event.call);
+        const state = getGroupState(targetGroup);
+        // 有效 Ask/Preview 由 interactive 唯一保存，等待占位不再写第二份 tool；按响应组隔离去重，支持跨步复用 call_0。
+        if (
+          state.interactiveCallIds.has(event.call.id) ||
+          state.completedCalls.has(event.call.id)
+        ) {
+          return;
+        }
+        state.completedCalls.add(event.call.id);
+        const { group, tool } = ensureTool(event.call, targetGroup);
         tool.params = event.call.function.arguments;
         tool.response = event.response;
         if (content?.length) tool.content = content;
@@ -227,12 +264,12 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         if (event.internalOnly) tool.internalOnly = true;
         refreshVisibility(group);
 
-        // 展示输出按调用顺序插入，但永远不参与父模型恢复。
+        // 展示输出按调用顺序插入，但永远不参与父模型恢复；按响应组隔离，避免跨步复用 call_0 相互覆盖。
         const previousChildren = new Set(
-          (group.toolCallIds ?? []).flatMap((id) => childValues.get(id) ?? [])
+          (group.toolCallIds ?? []).flatMap((id) => state.childValues.get(id) ?? [])
         );
         if (event.assistantResponses?.length)
-          childValues.set(
+          state.childValues.set(
             event.call.id,
             event.assistantResponses.map((value) => {
               const { interactive: _omitInteractive, ...rest } = value;
@@ -245,7 +282,7 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         assistantResponses.splice(
           assistantResponses.indexOf(group) + 1,
           0,
-          ...(group.toolCallIds ?? []).flatMap((id) => childValues.get(id) ?? [])
+          ...(group.toolCallIds ?? []).flatMap((id) => state.childValues.get(id) ?? [])
         );
         return;
       }
@@ -255,8 +292,8 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         const preview = WorkflowBuilderPreviewInteractiveSchema.safeParse(event.interactive);
         const interactive = ask.success ? ask.data : preview.success ? preview.data : undefined;
         if (!interactive || interactive.params.toolCallId !== event.call.id) return;
-        const group = groupsByCall.get(event.call.id) ?? ensureCurrent();
-        interactiveCallIds.add(event.call.id);
+        const group = resolveCallGroup(event.call);
+        getGroupState(group).interactiveCallIds.add(event.call.id);
         group.tools = group.tools?.filter((tool) => tool.id !== event.call.id);
         if (!group.tools?.length) delete group.tools;
         group.interactive = {
@@ -300,8 +337,57 @@ export const createAgentLoopCoreAssistantEventCollector = ({
       case 'after_message_compress': {
         if (!event.contextCheckpoint || checkpoints.has(event.contextCheckpoint)) return;
         checkpoints.add(event.contextCheckpoint);
-        assistantResponses.push({ contextCheckpoint: event.contextCheckpoint, hideInUI: true });
+        // 同一轮若出现多次 checkpoint，仅保留最新检查点的热尾快照，控制 MongoDB 单文档体积。
+        assistantResponses.forEach((value) => {
+          if (value.contextCheckpointTail) {
+            delete value.contextCheckpointTail;
+          }
+        });
+        const checkpointItem: AIChatItemValueItemType = {
+          contextCheckpoint: event.contextCheckpoint,
+          ...(event.contextCheckpointTail?.length
+            ? { contextCheckpointTail: event.contextCheckpointTail }
+            : {}),
+          hideInUI: true
+        };
+        // L4 静默溢出重试发生在 llm_request_start 与 llm_request_end 之间（同一 responseId 尚未产出任何内容）：
+        // 仅当 current 是未产出任何内容的活跃空组时，将 checkpoint 插在 current 之前并保留 current，
+        // 避免重试流式 delta 新建第二个可见块而 llm_request_end 又回填首个组造成重复正文；
+        // 若 current 已有内容，则 checkpoint 落在其后并开启新组。
+        const isEmptyPendingGroup = (group: AIChatItemValueItemType) =>
+          !hasVisibleAIChatValueContent(group) &&
+          !group.reasoning?.content &&
+          !group.tools?.length &&
+          !group.toolResponses?.length &&
+          !group.plan &&
+          !group.interactive;
+        if (current && isEmptyPendingGroup(current)) {
+          const currentIndex = assistantResponses.indexOf(current);
+          if (currentIndex >= 0) {
+            assistantResponses.splice(currentIndex, 0, checkpointItem);
+            return;
+          }
+        }
+        assistantResponses.push(checkpointItem);
         current = undefined;
+        return;
+      }
+      case 'after_context_prune': {
+        if (!event.prunedToolCalls || Object.keys(event.prunedToolCalls).length === 0) return;
+        const existingPrune = assistantResponses.find(
+          (value) => !value.displayOnly && value.contextPrunedToolCalls
+        );
+        if (existingPrune?.contextPrunedToolCalls) {
+          existingPrune.contextPrunedToolCalls = {
+            ...existingPrune.contextPrunedToolCalls,
+            ...event.prunedToolCalls
+          };
+        } else {
+          assistantResponses.push({
+            contextPrunedToolCalls: { ...event.prunedToolCalls },
+            hideInUI: true
+          });
+        }
         return;
       }
     }

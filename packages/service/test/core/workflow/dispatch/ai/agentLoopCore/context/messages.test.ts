@@ -8,7 +8,14 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context';
 import { buildAgentLoopCoreRequestMessages } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/messages';
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
-import { describe, expect, it } from 'vitest';
+import { pruneHistoryMessages } from '@fastgpt/service/core/ai/llm/compress/prune';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
+  countGptMessagesTokens: vi.fn(async ({ messages }: { messages: unknown[] }) =>
+    Math.ceil(JSON.stringify(messages).length / 4)
+  )
+}));
 
 describe('buildAgentLoopCoreRequestMessages', () => {
   it('keeps tool context and removes system messages by default', () => {
@@ -133,6 +140,94 @@ describe('buildAgentLoopCoreRequestMessages', () => {
         content: 'system prompt'
       }
     ]);
+  });
+
+  it('preserves dataId across sliding history windows so pruned call_0 from Turn 1 never overwrites Turn 2 call_0', async () => {
+    const turn1User = {
+      dataId: 'u-1',
+      obj: ChatRoleEnum.Human as const,
+      value: [{ text: { content: 'Turn 1 question' } }]
+    };
+    const turn1Ai = {
+      dataId: 'ai-1',
+      obj: ChatRoleEnum.AI as const,
+      value: [
+        {
+          tools: [
+            {
+              id: 'call_0',
+              toolName: 'search',
+              toolAvatar: '',
+              functionName: 'search',
+              params: '{"q":"turn1"}',
+              response: 'OLD_TURN_1_HEAVY_PAYLOAD '.repeat(200)
+            }
+          ]
+        },
+        { text: { content: 'Turn 1 answer' } }
+      ]
+    };
+    const turn2User = {
+      dataId: 'u-2',
+      obj: ChatRoleEnum.Human as const,
+      value: [{ text: { content: 'Turn 2 question' } }]
+    };
+    const turn2Ai = {
+      dataId: 'ai-2',
+      obj: ChatRoleEnum.AI as const,
+      value: [
+        {
+          tools: [
+            {
+              id: 'call_0',
+              toolName: 'search',
+              toolAvatar: '',
+              functionName: 'search',
+              params: '{"q":"turn2"}',
+              response: 'FRESH_TURN_2_RESULT'
+            }
+          ]
+        },
+        { text: { content: 'Turn 2 answer' } }
+      ]
+    };
+    const turn3User = {
+      dataId: 'u-3',
+      obj: ChatRoleEnum.Human as const,
+      value: [{ text: { content: 'Turn 3 question' } }]
+    };
+
+    // Round A: window contains Turns 1-3; L2 prunes Turn 1's call_0 and records persisted prunedToolCalls keyed by dataId='ai-1'.
+    const initialRequestMessages = buildAgentLoopCoreRequestMessages({
+      messages: [turn1User, turn1Ai, turn2User, turn2Ai, turn3User]
+    });
+    const pruned = await pruneHistoryMessages({
+      messages: initialRequestMessages,
+      triggerTokens: 500,
+      targetTokens: 200,
+      currentTextTokens: 1500
+    });
+    expect(Object.keys(pruned.prunedToolCalls)).toContain('d:ai-1:call_0#0');
+
+    // Round B: history window slides to Turns 2-4 (Turn 1 dropped), with Turn 3 carrying Turn 1's prunedToolCalls.
+    const turn3Ai = {
+      dataId: 'ai-3',
+      obj: ChatRoleEnum.AI as const,
+      value: [
+        {
+          contextPrunedToolCalls: pruned.prunedToolCalls
+        },
+        { text: { content: 'Turn 3 answer' } }
+      ]
+    };
+    const slidWindowMessages = buildAgentLoopCoreRequestMessages({
+      messages: [turn2User, turn2Ai, turn3User, turn3Ai]
+    });
+    const turn2ToolMsg = slidWindowMessages.find(
+      (msg) =>
+        msg.role === ChatCompletionRequestMessageRoleEnum.Tool && msg.tool_call_id === 'call_0'
+    );
+    expect(turn2ToolMsg?.content).toBe('FRESH_TURN_2_RESULT');
   });
 });
 

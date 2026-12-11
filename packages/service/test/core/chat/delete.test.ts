@@ -458,12 +458,14 @@ describe('deleteChatResourcesBySource', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetDalRepoOverrides(chatRepoOverrides);
+    resetDalRepoOverrides(chatItemRepoOverrides);
     mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue(undefined);
     mocks.scheduleChatFilesDeletionByPrefixes.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     resetDalRepoOverrides(chatRepoOverrides);
+    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   it('deletes app legacy and source-aware chat resources by source including checkpoints', async () => {
@@ -795,6 +797,91 @@ describe('deleteChatResourcesBySource', () => {
       })
     ).rejects.toThrow();
     expect(await countChatDocs({ appId: sourceId })).toBe(1);
+  });
+
+  it('deletes single-chat tool output spills via bounded s3_ttls exact-key lookup without scanning chatitems.value', async () => {
+    const { S3TtlRepoToken } = await import('@fastgpt/dal/db/repos/s3Ttl/repo');
+    const { buildToolOutputSpillS3Key, getS3ToolOutputSpillSource } =
+      await import('@fastgpt/service/common/s3/sources/toolOutputSpill');
+    const spillSource = getS3ToolOutputSpillSource();
+    const byKeysSpy = vi.spyOn(spillSource, 'scheduleDeletionByKeys').mockResolvedValue(undefined);
+    const byPrefixSpy = vi
+      .spyOn(spillSource, 'scheduleDeletionByPrefix')
+      .mockResolvedValue(undefined);
+    const chatItemListSpy = vi.fn();
+    chatItemRepoOverrides.listByChat = chatItemListSpy;
+
+    try {
+      const sourceId = '65f000000000000000000019';
+      const fixedWechatChatId = 'wechat_fixed_user_chat';
+      const siblingChatId = 'wechat_fixed_user_chat_2';
+      const { teamId, tmbId } = await createChatTree({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId
+      });
+      await createChatTree({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: siblingChatId
+      });
+
+      const oldSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId,
+        spillId: 'sp_111122223333444455556666'
+      });
+      const abortedUnpersistedSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId,
+        spillId: 'sp_aaaaaaaaaaaaaaaaaaaaaaaa'
+      });
+      const siblingSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: siblingChatId,
+        spillId: 'sp_999988887777666655554444'
+      });
+
+      const ttlRepo = injectRepo(S3TtlRepoToken);
+      const future = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: oldSpillKey,
+        expiredTime: future
+      });
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: abortedUnpersistedSpillKey,
+        expiredTime: future
+      });
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: siblingSpillKey,
+        expiredTime: future
+      });
+
+      await deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatIds: [fixedWechatChatId],
+        scope: { teamId, tmbId }
+      });
+
+      // 绝不回扫 chatitems.value，也绝不使用可复用 chatId 前缀删除。
+      expect(chatItemListSpy).not.toHaveBeenCalled();
+      expect(byPrefixSpy).not.toHaveBeenCalled();
+      expect(byKeysSpy).toHaveBeenCalledWith({
+        keys: [oldSpillKey, abortedUnpersistedSpillKey],
+        tx: expect.anything()
+      });
+    } finally {
+      resetDalRepoOverrides(chatItemRepoOverrides);
+      byKeysSpy.mockRestore();
+      byPrefixSpy.mockRestore();
+    }
   });
 
   it('keeps chat_subagent_items untouched on soft delete (Option A) and rebinds/deletes all 5 tables', async () => {

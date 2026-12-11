@@ -160,7 +160,9 @@ describe('getChatItems', () => {
                   ]
                 }
               ],
-              inputContext: { content: 'Private prepared input' }
+              inputContext: { content: 'Private prepared input' },
+              contextCheckpointTail: [{ role: 'user', content: 'private retained tail' }],
+              contextPrunedToolCalls: { private: '[Tool output pruned to save context.]' }
             }
           ]
         }
@@ -186,7 +188,9 @@ describe('getChatItems', () => {
           ]
         }
       ],
-      inputContext: { content: 'Private prepared input' }
+      inputContext: { content: 'Private prepared input' },
+      contextCheckpointTail: [{ role: 'user', content: 'private retained tail' }],
+      contextPrunedToolCalls: { private: '[Tool output pruned to save context.]' }
     });
     const displayed = await getChatItems({
       ...chatSource(),
@@ -202,6 +206,8 @@ describe('getChatItems', () => {
     expect(displayedAi.value[0].tools?.[0]).not.toHaveProperty('content');
     expect(displayedAi.value[0].toolResponses?.[0]).not.toHaveProperty('content');
     expect(displayedAi.value[0]).not.toHaveProperty('inputContext');
+    expect(displayedAi.value[0]).not.toHaveProperty('contextCheckpointTail');
+    expect(displayedAi.value[0]).not.toHaveProperty('contextPrunedToolCalls');
   });
 
   it('ignores invalid persisted selects in display and recovery without rewriting stored messages', async () => {

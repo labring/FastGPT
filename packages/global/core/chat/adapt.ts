@@ -40,6 +40,7 @@ import type {
   InteractiveCardStatus,
   PersistedInteractiveCard
 } from '../workflow/template/system/interactive/type';
+import { getInteractiveContinuationMode } from '../workflow/template/system/interactive/constants';
 import {
   formatAgentAskAnswers,
   parseAgentAskAnswers,
@@ -330,6 +331,8 @@ const isPureTextAiValue = (item: AIChatItemValueItemType) =>
   !item.agentPlanUpdate &&
   !item.agentAsk &&
   !item.contextCheckpoint &&
+  !item.contextCheckpointTail &&
+  !item.contextPrunedToolCalls &&
   !item.workflowBuilderVersion &&
   !item.chatAgentBuilderVersion &&
   !item.tool &&
@@ -643,6 +646,34 @@ export const mergeResumedAssistantValues = ({
  * - reserveId=true 时保留 dataId，供需要按轮次追踪的调用方使用。
  * - 输出前会调用 mergeAssistantFieldMessages，保证 reasoning 不以独立 assistant message 出现。
  */
+export const formatDataIdPrunedToolKey = ({
+  dataId,
+  callId,
+  occurrence
+}: {
+  dataId: string;
+  callId: string;
+  occurrence: number;
+}) => `d:${dataId}:${callId}#${occurrence}`;
+
+export const formatSelfPrunedToolKey = ({
+  callId,
+  occurrence
+}: {
+  callId: string;
+  occurrence: number;
+}) => `s:${callId}#${occurrence}`;
+
+export const formatTurnPrunedToolKey = ({
+  turnIndex,
+  callId,
+  occurrence
+}: {
+  turnIndex: number;
+  callId: string;
+  occurrence: number;
+}) => `t:${turnIndex}:${callId}#${occurrence}`;
+
 export const chats2GPTMessages = ({
   messages,
   reserveId,
@@ -686,12 +717,37 @@ export const chats2GPTMessages = ({
       subAgentRef?: ToolModuleResponseItemType['subAgentRef'];
     }
   >();
+  // L2 剪枝记录按调用实例作用域分桶：
+  // - `d:<dataId>:<callId>#<occ>` 绑定到历史 ChatItem 及同 item 内序次；
+  // - `s:<callId>#<occ>` 仅作用于保存该剪枝记录的同一轮 ChatItem；
+  // - `t:<turnIndex>:<callId>#<occ>` 用于无 dataId 场景，绑定到 checkpoint 后轮次及轮内序次。
+  const prunedByDataIdKey = new Map<string, string>();
+  const prunedBySelfItem = new Map<number, Map<string, string>>();
+  const prunedByTurnKey = new Map<string, string>();
+  const toolMessageOrigin = new WeakMap<
+    ChatCompletionMessageParam,
+    { itemIndex: number; itemDataId?: string }
+  >();
   if (restoreAgentContext)
-    sourceMessages.forEach((item) => {
+    sourceMessages.forEach((item, itemIndex) => {
       if (item.obj === ChatRoleEnum.AI)
         item.value.forEach((value) => {
-          if (!value.displayOnly)
-            value.toolResponses?.forEach((result) => resumedToolResponses.set(result.id, result));
+          if (value.displayOnly) return;
+          value.toolResponses?.forEach((result) => resumedToolResponses.set(result.id, result));
+          if (value.contextPrunedToolCalls) {
+            Object.entries(value.contextPrunedToolCalls).forEach(([key, placeholder]) => {
+              if (!key || typeof placeholder !== 'string') return;
+              if (key.startsWith('d:')) {
+                prunedByDataIdKey.set(key, placeholder);
+              } else if (key.startsWith('s:')) {
+                const selfMap = prunedBySelfItem.get(itemIndex) ?? new Map<string, string>();
+                selfMap.set(key, placeholder);
+                prunedBySelfItem.set(itemIndex, selfMap);
+              } else if (key.startsWith('t:')) {
+                prunedByTurnKey.set(key, placeholder);
+              }
+            });
+          }
         });
     });
 
@@ -844,9 +900,39 @@ export const chats2GPTMessages = ({
         !isClosedInteractiveCard(previousPreview.status) &&
         getWorkflowBuilderPreviewDecision({ preview: previousPreview.preview, userContent: item })
       );
-      const parentToolId = getLatestInteractiveCard(previous)?.parentToolCallId;
-      const isChildToolReply =
-        !reserveSelect && reserveTool && parentToolId && resumedToolResponses.has(parentToolId);
+      const previousInteractiveIndex =
+        previous?.obj === ChatRoleEnum.AI
+          ? previous.value.findLastIndex((value) => !value.displayOnly && value.interactive)
+          : -1;
+      const previousInteractive =
+        previousInteractiveIndex >= 0 && previous?.obj === ChatRoleEnum.AI
+          ? previous.value[previousInteractiveIndex]?.interactive
+          : undefined;
+      const parentToolId = previousInteractive?.parentToolCallId;
+      // submit 模式恢复时原地更新上一条 AI 消息（不会落盘独立的 Human 回复项）；
+      // 若上一条 AI 自身在交互卡之后已写入对应 parentToolId 的 toolResponses，也说明该暂停已在本条内恢复完成。
+      // 注意：多次连续暂停的 query 场景中，中间 AI 消息会在新交互卡之前携带前一次的过渡 toolResponses，因此仅检查交互卡之后的切片。
+      const previousResumedAfterInteractive = Boolean(
+        parentToolId &&
+        previous?.obj === ChatRoleEnum.AI &&
+        previous.value
+          .slice(previousInteractiveIndex + 1)
+          .some(
+            (value) =>
+              !value.displayOnly &&
+              value.toolResponses?.some((result) => result.id === parentToolId)
+          )
+      );
+      const isChildToolReply = Boolean(
+        !reserveSelect &&
+        reserveTool &&
+        previousInteractive &&
+        parentToolId &&
+        getInteractiveContinuationMode(previousInteractive.type) !== 'submit' &&
+        !isClosedInteractiveCard(previousInteractive.status) &&
+        !previousResumedAfterInteractive &&
+        resumedToolResponses.has(parentToolId)
+      );
       const value = item.value
         // Ask 和 Preview 的回答只作为紧邻工具的 response 消费一次，文件仍保留为多模态输入。
         .filter((value) => !isChildToolReply && ((!isAskReply && !isPreviewReply) || !!value.file))
@@ -978,12 +1064,14 @@ export const chats2GPTMessages = ({
       };
 
       const appendToolMessage = ({ id, response }: { id: string; response: string }) => {
-        aiResults.push({
+        const msg: ChatCompletionMessageParam = {
           dataId,
           role: ChatCompletionRequestMessageRoleEnum.Tool,
           tool_call_id: id,
           content: normalizeToolResponseContent(response)
-        });
+        };
+        toolMessageOrigin.set(msg, { itemIndex: index, itemDataId: item.dataId });
+        aiResults.push(msg);
       };
 
       const pendingRuntimeToolResponses: ChatCompletionToolMessageParam[] = [];
@@ -1084,7 +1172,9 @@ export const chats2GPTMessages = ({
                 );
               }
             }
-            aiResults.push({ ...toolResponse, dataId });
+            const msg: ChatCompletionMessageParam = { ...toolResponse, dataId };
+            toolMessageOrigin.set(msg, { itemIndex: index, itemDataId: item.dataId });
+            aiResults.push(msg);
           });
           return;
         }
@@ -1116,7 +1206,13 @@ export const chats2GPTMessages = ({
 
         if (value.contextCheckpoint) {
           // checkpoint 会重置之前累积的 AI 字段；同一个 value 上的其他字段不再参与上下文。
-          results = results.concat(mergeAssistantFieldMessages(aiResults, responseIds));
+          const mergedBeforeCheckpoint = mergeAssistantFieldMessages(aiResults, responseIds);
+          mergedBeforeCheckpoint.forEach((msg) => {
+            if (msg.role === ChatCompletionRequestMessageRoleEnum.Tool) {
+              toolMessageOrigin.set(msg, { itemIndex: index, itemDataId: item.dataId });
+            }
+          });
+          results = results.concat(mergedBeforeCheckpoint);
           aiResults.length = 0;
           results.push({
             dataId,
@@ -1124,6 +1220,51 @@ export const chats2GPTMessages = ({
             content: value.contextCheckpoint,
             hideInUI: true
           });
+          if (
+            Array.isArray(value.contextCheckpointTail) &&
+            value.contextCheckpointTail.length > 0
+          ) {
+            value.contextCheckpointTail.forEach((tailMessage) => {
+              if (tailMessage.role === ChatCompletionRequestMessageRoleEnum.Tool) {
+                if (!reserveTool) return;
+                const msg: ChatCompletionMessageParam = {
+                  ...tailMessage,
+                  ...(dataId ? { dataId } : {})
+                };
+                toolMessageOrigin.set(msg, { itemIndex: index, itemDataId: item.dataId });
+                results.push(msg);
+                return;
+              }
+
+              if (tailMessage.role === ChatCompletionRequestMessageRoleEnum.Assistant) {
+                const nextAssistant: ChatCompletionMessageParam = {
+                  ...tailMessage,
+                  ...(dataId ? { dataId } : {})
+                };
+                if (!reserveReason) delete nextAssistant.reasoning_content;
+                if (!reserveTool) delete nextAssistant.tool_calls;
+
+                const hasContent =
+                  (typeof nextAssistant.content === 'string' && nextAssistant.content.length > 0) ||
+                  (Array.isArray(nextAssistant.content) && nextAssistant.content.length > 0);
+                if (
+                  hasContent ||
+                  nextAssistant.reasoning_content ||
+                  (nextAssistant.tool_calls && nextAssistant.tool_calls.length > 0)
+                ) {
+                  results.push(nextAssistant);
+                }
+                return;
+              }
+
+              if (tailMessage.role === ChatCompletionRequestMessageRoleEnum.User) {
+                results.push({
+                  ...tailMessage,
+                  ...(dataId ? { dataId } : {})
+                });
+              }
+            });
+          }
           return;
         }
 
@@ -1190,16 +1331,17 @@ export const chats2GPTMessages = ({
           if (normalizedToolContexts.length) {
             const tool_calls = normalizedToolContexts.map((item) => item.toolCall);
             const toolResponse = normalizedToolContexts.map(({ toolCall, toolResponse }) => {
-              if (toolCall.id !== previewContext?.toolCallId) return toolResponse;
+              const withDataId = dataId ? { ...toolResponse, dataId } : toolResponse;
+              if (toolCall.id !== previewContext?.toolCallId) return withDataId;
               if (previewClosed) {
                 return {
-                  ...toolResponse,
+                  ...withDataId,
                   content: EXPIRED_INTERACTIVE_RESPONSE
                 };
               }
-              if (!previewDecision) return toolResponse;
+              if (!previewDecision) return withDataId;
               return {
-                ...toolResponse,
+                ...withDataId,
                 content: JSON.stringify(getWorkflowBuilderPreviewToolResponse(previewDecision))
               };
             });
@@ -1219,9 +1361,79 @@ export const chats2GPTMessages = ({
 
       // AI value 遍历结束后统一合并，处理 reasoning/text/tools 分散存储的兼容格式。
       flushPendingRuntimeToolResponses();
-      results = results.concat(mergeAssistantFieldMessages(aiResults, responseIds));
+      const mergedAiResults = mergeAssistantFieldMessages(aiResults, responseIds);
+      mergedAiResults.forEach((msg) => {
+        if (msg.role === ChatCompletionRequestMessageRoleEnum.Tool) {
+          toolMessageOrigin.set(msg, { itemIndex: index, itemDataId: item.dataId });
+        }
+      });
+      results = results.concat(mergedAiResults);
     }
   });
+
+  // 统一按调用实例（历史 ChatItem dataId / 本轮 self / 无 dataId 轮次序次）回填 L2 剪枝占位，
+  // 普通工具记录与 contextCheckpointTail 共用同一套匹配规则，避免跨轮复用 call_0 互相覆写。
+  if (
+    restoreAgentContext &&
+    (prunedByDataIdKey.size > 0 || prunedBySelfItem.size > 0 || prunedByTurnKey.size > 0)
+  ) {
+    let turnIndex = 0;
+    const occByDataIdCall = new Map<string, number>();
+    const occByItemCall = new Map<string, number>();
+    const occByTurnCall = new Map<string, number>();
+
+    results = results.map((msg) => {
+      if (msg.role === ChatCompletionRequestMessageRoleEnum.User && !msg.hideInUI) {
+        turnIndex++;
+        return msg;
+      }
+      if (msg.role !== ChatCompletionRequestMessageRoleEnum.Tool || !msg.tool_call_id) {
+        return msg;
+      }
+
+      const callId = msg.tool_call_id;
+      const origin = toolMessageOrigin.get(msg);
+      const itemDataId = origin?.itemDataId ?? msg.dataId;
+
+      let placeholder: string | undefined;
+
+      if (itemDataId) {
+        const dataIdCallKey = `${itemDataId}\0${callId}`;
+        const occ = occByDataIdCall.get(dataIdCallKey) ?? 0;
+        occByDataIdCall.set(dataIdCallKey, occ + 1);
+        placeholder = prunedByDataIdKey.get(
+          formatDataIdPrunedToolKey({ dataId: itemDataId, callId, occurrence: occ })
+        );
+      }
+
+      if (origin !== undefined) {
+        const itemCallKey = `${origin.itemIndex}\0${callId}`;
+        const itemOcc = occByItemCall.get(itemCallKey) ?? 0;
+        occByItemCall.set(itemCallKey, itemOcc + 1);
+        if (!placeholder) {
+          placeholder = prunedBySelfItem
+            .get(origin.itemIndex)
+            ?.get(formatSelfPrunedToolKey({ callId, occurrence: itemOcc }));
+        }
+      }
+
+      const turnCallKey = `${turnIndex}\0${callId}`;
+      const turnOcc = occByTurnCall.get(turnCallKey) ?? 0;
+      occByTurnCall.set(turnCallKey, turnOcc + 1);
+      // 存在稳定 ChatItem dataId 时严禁回退到窗口相对 turnIndex 键，避免历史窗口前移后误覆写新轮次工具结果。
+      if (!placeholder && !itemDataId) {
+        placeholder = prunedByTurnKey.get(
+          formatTurnPrunedToolKey({ turnIndex, callId, occurrence: turnOcc })
+        );
+      }
+
+      if (!placeholder) return msg;
+      return {
+        ...msg,
+        content: normalizeToolResponseContent(placeholder)
+      };
+    });
+  }
 
   return results;
 };

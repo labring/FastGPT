@@ -98,8 +98,9 @@ type CompleteChatItemFieldPattern =
   | `${string}value${string}obj${string}`;
 
 /**
- * 裁剪对外可见的 AI 响应值数组：剥离仅用于服务端恢复的 `inputContext`、`tool.content` 图片载荷与
- * `internalOnly` 工具敏感参数/响应，供普通历史读取与子 Agent 懒加载 API 共用。
+ * 裁剪对外可见的 AI 响应值数组：剥离仅用于服务端恢复的 `inputContext`、`contextCheckpointTail`、
+ * `contextPrunedToolCalls`、`tool.content` 图片载荷与 `internalOnly` 工具敏感参数/响应，
+ * 供普通历史读取与子 Agent 懒加载 API 共用。
  */
 export function sanitizeVisibleAIResponseValues(
   values: readonly AIChatItemValueItemType[]
@@ -108,7 +109,12 @@ export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unk
 export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unknown[] {
   return values.map((value) => {
     if (!isPlainRecord(value)) return value;
-    const { inputContext: _inputContext, ...rest } = value;
+    const {
+      inputContext: _inputContext,
+      contextCheckpointTail: _contextCheckpointTail,
+      contextPrunedToolCalls: _contextPrunedToolCalls,
+      ...rest
+    } = value;
     const next: Record<string, unknown> = { ...rest };
     if (Array.isArray(next.tools)) {
       next.tools = next.tools.map((tool) => {

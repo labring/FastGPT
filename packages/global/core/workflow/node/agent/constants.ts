@@ -12,7 +12,8 @@ export enum SubAppIds {
   ask = 'ask_agent',
   model = 'model_agent',
   readFiles = 'read_files',
-  datasetSearch = 'dataset_search'
+  datasetSearch = 'dataset_search',
+  readToolOutput = 'read_tool_output'
 }
 
 // TODO: 移除部分
@@ -38,6 +39,16 @@ export const systemSubInfo: Record<
     avatar: 'core/workflow/template/datasetSearch',
     toolDescription:
       '搜索知识库获取相关信息，当有相关知识库信息的时候可以使用此工具来对知识库进行检索'
+  },
+  [SubAppIds.readToolOutput]: {
+    name: {
+      'zh-CN': '查看压缩快照',
+      'zh-Hant': '查看壓縮快照',
+      en: 'ViewCompressedSnapshot'
+    },
+    avatar: 'core/workflow/template/readFiles',
+    toolDescription:
+      '按需只读查询压缩后的工具原始输出快照，支持路径、字段过滤、行号分页与关键词检索'
   },
   [AGENT_SANDBOX_TOOLSET_ID]: {
     name: SANDBOX_NAME,

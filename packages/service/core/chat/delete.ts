@@ -9,6 +9,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { retryFn } from '@fastgpt/global/common/system/utils';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
+import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSpill';
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
 import type { ClientSession } from '../../common/mongo';
@@ -270,6 +271,14 @@ export async function deleteChatBatchBySource({
             tx
           });
         }
+        // 单会话快照清理通过 s3_ttls 覆盖索引分页按确切对象 key 登记 Outbox，
+        // 既不加载 chatitems.value，也避免复用 chatId（如微信入口）重建后被延迟前缀删除误伤。
+        await getS3ToolOutputSpillSource().scheduleDeletionForChats({
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatIds: batchChatIds,
+          tx
+        });
       },
       { dialect: 'mongo' }
     );
@@ -375,6 +384,11 @@ export async function deleteChatResourcesBySource({
           sourceId: resolvedSourceId,
           tx
         });
+        await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({
+          sourceType,
+          sourceId: resolvedSourceId,
+          tx
+        });
       },
       { dialect: 'mongo' }
     );
@@ -412,6 +426,11 @@ export async function deleteChatResourcesBySource({
           tx
         });
         await chatCheckpointService.deleteBySource({
+          sourceType,
+          sourceId: resolvedSourceId,
+          tx
+        });
+        await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({
           sourceType,
           sourceId: resolvedSourceId,
           tx
