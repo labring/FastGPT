@@ -352,15 +352,27 @@ describe('jsonRes HTTP status mapping', () => {
     );
   });
 
-  it('sets x-fastgpt-error-retryable header for ModelRequestError without changing JSON body', () => {
+  it('only sets x-fastgpt-error-retryable header when includeRetryableHeader is explicitly enabled', () => {
+    const modelError = new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+      category: 'imageDownloadFailed',
+      retryable: false,
+      errorCode: ModelErrEnum.imageDownloadFailed,
+      upstreamStatus: 400
+    });
+
+    // 默认公开路径不得向外透出内部重试标记头
+    const publicRes = createResponse();
+    jsonRes(publicRes, { error: modelError });
+    expect(publicRes.status).toHaveBeenCalledWith(502);
+    expect(publicRes.setHeader).not.toHaveBeenCalledWith(
+      FASTGPT_ERROR_RETRYABLE_HEADER,
+      expect.anything()
+    );
+
     const permanentRes = createResponse();
     jsonRes(permanentRes, {
-      error: new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
-        category: 'imageDownloadFailed',
-        retryable: false,
-        errorCode: ModelErrEnum.imageDownloadFailed,
-        upstreamStatus: 400
-      })
+      error: modelError,
+      includeRetryableHeader: true
     });
 
     expect(permanentRes.status).toHaveBeenCalledWith(502);
@@ -381,12 +393,13 @@ describe('jsonRes HTTP status mapping', () => {
         retryable: true,
         errorCode: ModelErrEnum.imageDownloadFailed,
         upstreamStatus: 400
-      })
+      }),
+      includeRetryableHeader: true
     });
     expect(retryableRes.setHeader).toHaveBeenCalledWith(FASTGPT_ERROR_RETRYABLE_HEADER, 'true');
 
     const userRes = createResponse();
-    jsonRes(userRes, { error: new UserError(ModelErrEnum.unExist) });
+    jsonRes(userRes, { error: new UserError(ModelErrEnum.unExist), includeRetryableHeader: true });
     expect(userRes.setHeader).not.toHaveBeenCalledWith(
       FASTGPT_ERROR_RETRYABLE_HEADER,
       expect.anything()

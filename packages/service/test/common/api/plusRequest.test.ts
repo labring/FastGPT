@@ -21,7 +21,9 @@ const { mockCreateProxyAxios, mockRequest, mockRequestInterceptor } = vi.hoisted
 }));
 const configuredProToken = 'configured_pro_token_32_chars_min';
 
+vi.unmock('@fastgpt/service/common/http/entry');
 vi.unmock('@fastgpt/service/common/response');
+vi.unmock('@fastgpt/service/common/logger');
 
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   createProxyAxios: mockCreateProxyAxios.mockImplementation(() => ({
@@ -193,15 +195,24 @@ describe('plusRequest', () => {
     }
   );
 
-  it('通过 jsonRes 与 plusRequest 往返保留永久 403 拉图失败的不可重试判定，并兼容瞬时 500 与缺省头', async () => {
+  it('通过已鉴权 Pro RPC 入口与 plusRequest 往返保留永久 403 拉图失败的不可重试判定，并兼容瞬时 500 与缺省头', async () => {
     vi.stubEnv('PRO_URL', 'https://pro.example.com');
     vi.stubEnv('PRO_TOKEN', configuredProToken);
-    const { jsonRes } = await import('@fastgpt/service/common/response');
     const { POST } = await importPlusRequest();
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const { createApiI18n } = await import('@fastgpt/service/common/i18n/request');
+    const { generatedLoaders } = await import('@fastgpt/web/i18n/resourceLoaders.generated');
+    const requestI18n = createApiI18n(generatedLoaders);
 
-    const serializeWithJsonRes = (error: unknown) => {
-      const { res } = createNextHttpContext({ url: '/api/core/dataset/training/enhance' });
-      jsonRes(res, { error, url: '/api/core/dataset/training/enhance' });
+    const serializeWithProEntry = async (error: unknown, includeProToken = true) => {
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/dataset/training/enhance',
+        headers: includeProToken ? { [FASTGPT_PRO_TOKEN_HEADER]: configuredProToken } : {}
+      });
+      await createApiEntry({ requestI18n })(async () => {
+        throw error;
+      })(req, res);
       const rawHeaders = res.getHeaders();
       const headers: Record<string, string> = {};
       for (const [key, value] of Object.entries(rawHeaders)) {
@@ -213,7 +224,7 @@ describe('plusRequest', () => {
       return { status: res.statusCode, headers, data };
     };
 
-    // 1. 火山方舟 400 内嵌图片站点 403 -> ModelRequestError(retryable: false) -> 经过 RPC 后仍判定为不可重试
+    // 1. 火山方舟 400 内嵌图片站点 403 -> ModelRequestError(retryable: false) -> 经过已鉴权 Pro RPC 仍判定不可重试
     const upstream403 = Object.assign(
       new Error(
         '400 Error while downloading: https://example.com/a.png, status code: 403 Request id: req-1'
@@ -229,12 +240,14 @@ describe('plusRequest', () => {
     expect(isFixedUpstreamModelError(classified403)).toBe(true);
     if (!isFixedUpstreamModelError(classified403)) return;
 
-    const pro403Response = serializeWithJsonRes(
-      new ModelRequestError(classified403.errorCode, {
-        ...classified403,
-        cause: upstream403
-      })
-    );
+    const model403Error = new ModelRequestError(classified403.errorCode, {
+      ...classified403,
+      cause: upstream403
+    });
+    const public403Response = await serializeWithProEntry(model403Error, false);
+    expect(public403Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBeUndefined();
+
+    const pro403Response = await serializeWithProEntry(model403Error, true);
     expect(pro403Response.status).toBe(502);
     expect(pro403Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBe('false');
 
@@ -267,7 +280,7 @@ describe('plusRequest', () => {
       }
     );
     expect(isFixedUpstreamModelError(classifyModelUpstreamError(upstream500))).toBe(false);
-    const pro500Response = serializeWithJsonRes(upstream500);
+    const pro500Response = await serializeWithProEntry(upstream500, true);
     expect(pro500Response.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBeUndefined();
 
     mockRequest.mockRejectedValueOnce({ response: pro500Response });
@@ -278,13 +291,14 @@ describe('plusRequest', () => {
     expect(isNonRetryableModelError(rpc500Error)).toBe(false);
 
     // 3. 显式 retryable: true 的 ModelRequestError 与旧版缺失头的 Pro 响应均保持默认可重试
-    const proRetryableResponse = serializeWithJsonRes(
+    const proRetryableResponse = await serializeWithProEntry(
       new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
         category: 'imageDownloadFailed',
         retryable: true,
         errorCode: ModelErrEnum.imageDownloadFailed,
         upstreamStatus: 400
-      })
+      }),
+      true
     );
     expect(proRetryableResponse.headers[FASTGPT_ERROR_RETRYABLE_HEADER]).toBe('true');
     mockRequest.mockRejectedValueOnce({ response: proRetryableResponse });
