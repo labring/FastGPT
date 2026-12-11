@@ -6,11 +6,7 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import type {
-  AIChatItemValueItemType,
-  SandboxStatusPhase,
-  UserChatItemValueItemType
-} from '@fastgpt/global/core/chat/type';
+import type { SandboxStatusPhase, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
@@ -37,7 +33,9 @@ import {
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '../utils/interactive';
-import { shouldAppendResumeInteractive, getLastAiDataId } from '../utils/resume';
+import { getLastAiDataId } from '../utils/resume';
+import { applyChatStreamEvent } from '../utils/streamValues';
+import { isTerminalToolWithoutSubAgentRef } from '../utils/subAgentStreamStore';
 import { formatChatRequestVariables } from '../utils/requestVariables';
 import {
   createStreamRenderScheduler,
@@ -49,8 +47,7 @@ import type {
   SendPromptFnType,
   ChatGeneratingConflictRecovery
 } from '../type';
-import type { StartChatFnProps, generatingMessageProps } from '../../type';
-import { cloneDeep } from 'lodash-es';
+import type { StartChatFnProps, SubAgentStreamMessage, generatingMessageProps } from '../../type';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import { useChatAuthApiTarget } from '@/web/core/chat/utils';
 import { getChatItemErrorText } from '@/global/core/chat/utils';
@@ -189,37 +186,27 @@ export const useChatGenerate = ({
   const splitText2Audio = useContextSelector(ChatBoxContext, (v) => v.splitText2Audio);
   const sourceTarget = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceTarget);
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
+  const subAgentStreamStore = useContextSelector(ChatBoxContext, (v) => v.subAgentStreamStore);
   const chatAuthTarget = useChatAuthApiTarget({ sourceTarget, outLinkAuthData });
 
   const generatingMessageQueueRef = useRef<QueuedGeneratingMessage[]>([]);
+  const subAgentMessageQueueRef = useRef<SubAgentStreamMessage[]>([]);
   // React 状态提交前也要同步锁住发送，避免同一渲染周期创建两条本地生成流。
   const chatRequestActiveRef = useRef(false);
   const activeStreamPromiseRef = useRef<Promise<void>>();
 
   const applyGeneratingMessage = useMemoizedFn(
-    (
-      state: ChatSiteItemType[],
-      {
-        responseValueId,
+    (state: ChatSiteItemType[], message: QueuedGeneratingMessage) => {
+      const {
         event,
-        text = '',
-        reasoningText,
         status,
         name,
-        tool,
-        displayOnly,
-        interactive,
-        plan,
         sandboxStatus,
-        skill,
-        workflowBuilderVersion,
-        chatAgentBuilderVersion,
         variables,
         nodeResponse,
         durationSeconds,
         autoTTSResponse
-      }: QueuedGeneratingMessage
-    ) => {
+      } = message;
       const histories = nodeResponse?.formInputResult
         ? refreshSubmittedFormInteractiveValues({
             histories: state,
@@ -265,7 +252,7 @@ export const useChatGenerate = ({
         }
         if (event === SseResponseEventEnum.sandboxStatus && sandboxStatus) {
           const getSandboxPhaseLabel = (): string => {
-            const { phase, isWarmStart, skillName, message } = sandboxStatus;
+            const { phase, isWarmStart, skillName, message: statusMsg } = sandboxStatus;
             const phaseLabelMap: Record<Exclude<SandboxStatusPhase, 'ready' | 'failed'>, string> = {
               checkExisting: t('chat:sandbox_status_checkExisting'),
               connecting: t('chat:sandbox_status_connecting'),
@@ -287,8 +274,8 @@ export const useChatGenerate = ({
                 : t('chat:sandbox_status_ready_cold');
             }
             if (phase === 'failed') {
-              return message
-                ? t('chat:sandbox_status_failed_with_message', { message })
+              return statusMsg
+                ? t('chat:sandbox_status_failed_with_message', { message: statusMsg })
                 : t('chat:sandbox_status_failed');
             }
 
@@ -300,233 +287,24 @@ export const useChatGenerate = ({
             moduleName: getSandboxPhaseLabel()
           };
         }
-        if (event === SseResponseEventEnum.skillCall && skill) {
-          const alreadyExists = item.value.some(
-            (v) =>
-              v.id === responseValueId && v.skills?.some((s) => s.skillMdPath === skill.skillMdPath)
-          );
-          if (alreadyExists) return item;
-
-          const skillId = skill.id || responseValueId || getNanoid(10);
-          const val: AIChatItemValueItemType = {
-            id: responseValueId,
-            skills: [
-              {
-                id: skillId,
-                skillName: skill.skillName,
-                skillAvatar: skill.skillAvatar || '',
-                description: skill.description,
-                skillMdPath: skill.skillMdPath
-              }
-            ]
-          };
-          return {
-            ...item,
-            value: [...item.value, val]
-          };
-        }
-        if (event === SseResponseEventEnum.answer || event === SseResponseEventEnum.fastAnswer) {
-          const answerUpdateIndex = (() => {
-            if (responseValueId) {
-              return item.value.findIndex((item) => item.id === responseValueId);
-            }
-
-            const latestIndex = item.value.length - 1;
-            const latestValue = item.value[latestIndex];
-
-            // reason 流只能续写“纯 reasoning”占位；否则说明上一段回答已成型，需要新起一段。
-            if (
-              reasoningText &&
-              latestValue?.reasoning &&
-              !latestValue.text?.content &&
-              !latestValue.tools?.length &&
-              !latestValue.tool &&
-              !latestValue.skills?.length &&
-              !latestValue.interactive &&
-              !latestValue.plan &&
-              !latestValue.agentPlanUpdate &&
-              !latestValue.agentAsk &&
-              !latestValue.contextCheckpoint
-            ) {
-              return latestIndex;
-            }
-
-            if (text) return latestIndex;
-
-            return -1;
-          })();
-          const answerUpdateValue: AIChatItemValueItemType | undefined =
-            answerUpdateIndex >= 0 ? cloneDeep(item.value[answerUpdateIndex]) : undefined;
-          const replaceUpdateValue = (nextValue: AIChatItemValueItemType) => ({
-            ...item,
-            value: [
-              ...item.value.slice(0, answerUpdateIndex),
-              nextValue,
-              ...item.value.slice(answerUpdateIndex + 1)
-            ]
-          });
-
-          if (reasoningText) {
-            if (answerUpdateValue?.reasoning) {
-              answerUpdateValue.reasoning.content += reasoningText;
-              return replaceUpdateValue(answerUpdateValue);
-            } else if (answerUpdateValue?.text && !answerUpdateValue.text.content) {
-              answerUpdateValue.reasoning = {
-                content: reasoningText
-              };
-              return replaceUpdateValue(answerUpdateValue);
-            } else {
-              const val: AIChatItemValueItemType = {
-                id: responseValueId,
-                reasoning: {
-                  content: reasoningText
-                }
-              };
-              return {
-                ...item,
-                value: [...item.value, val]
-              };
-            }
-          }
-          if (text) {
-            if (answerUpdateValue?.text) {
-              answerUpdateValue.text.content += text;
-              return replaceUpdateValue(answerUpdateValue);
-            } else if (answerUpdateValue?.reasoning) {
-              answerUpdateValue.text = {
-                content: text
-              };
-              return replaceUpdateValue(answerUpdateValue);
-            } else {
-              const newValue: AIChatItemValueItemType = {
-                id: responseValueId,
-                text: {
-                  content: text
-                }
-              };
-              return {
-                ...item,
-                value: item.value.concat(newValue)
-              };
-            }
-          }
-        }
-
-        if (event === SseResponseEventEnum.toolCall && tool) {
-          const val: AIChatItemValueItemType = {
-            id: responseValueId || tool.id,
-            tools: [tool],
-            ...(displayOnly ? { displayOnly: true } : {})
-          };
-          return {
-            ...item,
-            value: [...item.value, val]
-          };
-        }
-        if (
-          (event === SseResponseEventEnum.toolParams ||
-            event === SseResponseEventEnum.toolResponse) &&
-          tool
-        ) {
-          const field = event === SseResponseEventEnum.toolParams ? 'params' : 'response';
-          const delta = tool[field];
-          if (typeof delta !== 'string' || (field === 'params' && !delta)) return item;
-
-          // 仅按工具 ID 合并；孤立增量不能落到最后一个正文或尚为空的新 AI 占位上。
-          return {
-            ...item,
-            value: item.value.map((value) => {
-              if (!value.tools?.some((currentTool) => currentTool.id === tool.id)) return value;
-
-              return {
-                ...value,
-                tools: value.tools.map((currentTool) =>
-                  currentTool.id === tool.id
-                    ? { ...currentTool, [field]: `${currentTool[field] || ''}${delta}` }
-                    : currentTool
-                )
-              };
-            })
-          };
-        }
-
-        if (event === SseResponseEventEnum.plan && plan) {
-          const planIndex = item.value.findIndex(
-            (value) =>
-              !value.displayOnly &&
-              (plan.planId
-                ? value.plan?.planId === plan.planId
-                : Boolean(responseValueId) && value.id === responseValueId && !value.plan?.planId)
-          );
-          const nextPlanValue: AIChatItemValueItemType = {
-            id: responseValueId || plan.planId,
-            plan
-          };
-
-          if (planIndex >= 0) {
-            return {
-              ...item,
-              value: item.value.map((value, index) =>
-                index === planIndex
-                  ? {
-                      ...value,
-                      ...nextPlanValue,
-                      id: responseValueId || value.id || plan.planId
-                    }
-                  : value
-              )
-            };
-          }
-
-          return {
-            ...item,
-            value: [...item.value, nextPlanValue]
-          };
-        }
         if (event === SseResponseEventEnum.updateVariables && variables) {
           resetVariables({ variables });
+          return item;
         }
-        if (event === SseResponseEventEnum.interactive && interactive) {
-          if (
-            !shouldAppendResumeInteractive({
-              existingValues: item.value,
-              incomingInteractive: interactive
-            })
-          ) {
-            return item;
-          }
-
-          const val: AIChatItemValueItemType = {
-            interactive
-          };
-
-          return {
-            ...item,
-            value: item.value.concat(val)
-          };
-        }
-        if (event === AuxiliaryGenerationEventEnum.chatAgentConfig && chatAgentBuilderVersion) {
-          // 一轮内多次生成时展示最后一次成功配置，与最终落库的引用保持一致。
-          return {
-            ...item,
-            value: item.value
-              .filter((value) => !value.chatAgentBuilderVersion)
-              .concat({ chatAgentBuilderVersion })
-          };
-        }
-        if (event === SseResponseEventEnum.workflowBuilderVersion && workflowBuilderVersion) {
-          return {
-            ...item,
-            value: item.value.concat({ workflowBuilderVersion })
-          };
-        }
-
         if (event === SseResponseEventEnum.workflowDuration && durationSeconds) {
           return {
             ...item,
             durationSeconds: item.durationSeconds
               ? +(item.durationSeconds + durationSeconds).toFixed(2)
               : durationSeconds
+          };
+        }
+
+        const nextValue = applyChatStreamEvent(item.value, message);
+        if (nextValue !== item.value) {
+          return {
+            ...item,
+            value: nextValue
           };
         }
 
@@ -537,14 +315,23 @@ export const useChatGenerate = ({
 
   const commitGeneratingMessageQueue = useMemoizedFn(() => {
     const queue = generatingMessageQueueRef.current;
-    if (queue.length === 0) return false;
+    const subQueue = subAgentMessageQueueRef.current;
+    if (queue.length === 0 && subQueue.length === 0) return false;
 
-    generatingMessageQueueRef.current = [];
-    setChatRecords((state) =>
-      queue.reduce((histories, message) => applyGeneratingMessage(histories, message), state)
-    );
+    if (subQueue.length > 0) {
+      subAgentMessageQueueRef.current = [];
+      subAgentStreamStore.applyEvents(subQueue);
+    }
 
-    generatingScroll(queue.some((message) => message.event === SseResponseEventEnum.interactive));
+    if (queue.length > 0) {
+      generatingMessageQueueRef.current = [];
+      setChatRecords((state) =>
+        queue.reduce((histories, message) => applyGeneratingMessage(histories, message), state)
+      );
+
+      generatingScroll(queue.some((message) => message.event === SseResponseEventEnum.interactive));
+    }
+
     return true;
   });
   const getStreamRenderInterval = useMemoizedFn(() => {
@@ -586,10 +373,29 @@ export const useChatGenerate = ({
   const cancelGeneratingMessageQueue = useMemoizedFn(() => {
     streamRenderScheduler.cancel();
     generatingMessageQueueRef.current = [];
+    subAgentMessageQueueRef.current = [];
+  });
+
+  /** 子 Agent 事件全程走独立队列与 subAgentStreamStore，零触碰根 chatRecords 与滚动。 */
+  const handleSubAgentMessage = useMemoizedFn((event: SubAgentStreamMessage) => {
+    if (!shouldScheduleStreamRender(event.message.event)) {
+      const batch = subAgentMessageQueueRef.current;
+      subAgentMessageQueueRef.current = [];
+      batch.push(event);
+      subAgentStreamStore.applyEvents(batch);
+      return;
+    }
+    subAgentMessageQueueRef.current.push(event);
+    streamRenderScheduler.schedule();
   });
 
   const generatingMessage = useMemoizedFn(
     (message: generatingMessageProps & { autoTTSResponse?: boolean }) => {
+      if (message.event === SseResponseEventEnum.subAgentEvent) {
+        if (message.subAgent) handleSubAgentMessage(message.subAgent);
+        return;
+      }
+
       onGeneratingMessage?.(message);
 
       if (message.event === SseResponseEventEnum.chatTitle && message.title) {
@@ -610,8 +416,23 @@ export const useChatGenerate = ({
       }
 
       if (!shouldScheduleStreamRender(message.event)) {
+        // 无 subAgentRef 的终态 toolResponse 先丢弃同路径未提交缓冲，再清理已入库实时轨迹，防止审核拦截内容残留至刷新前。
+        const retractedToolId =
+          message.event === SseResponseEventEnum.toolResponse &&
+          isTerminalToolWithoutSubAgentRef(message.tool)
+            ? message.tool.id
+            : undefined;
+        if (retractedToolId && subAgentMessageQueueRef.current.length > 0) {
+          subAgentMessageQueueRef.current = subAgentMessageQueueRef.current.filter(
+            (item) => item.toolCallPath[0] !== retractedToolId
+          );
+        }
+
         // 先提交之前的文本，保证工具和状态事件与 SSE 到达顺序一致。
         streamRenderScheduler.flush();
+        if (retractedToolId) {
+          subAgentStreamStore.clearPath([retractedToolId]);
+        }
         setChatRecords((state) => applyGeneratingMessage(state, message));
         generatingScroll(message.event === SseResponseEventEnum.interactive);
         return;

@@ -58,6 +58,8 @@ const AIChatBubble = ({
   const chatType = useContextSelector(ChatBoxContext, (v) => v.chatType);
   const boxBodyProps = useContextSelector(ChatBoxContext, (v) => v.boxBodyProps);
   const showWholeResponse = useContextSelector(ChatItemContext, (v) => v.showWholeResponse ?? true);
+  const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
+  const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
   const chatGenerateStatus = useContextSelector(
     ChatItemContext,
     (v) => v.chatBoxData.chatGenerateStatus
@@ -70,7 +72,9 @@ const AIChatBubble = ({
   const showFooterActions = isLastValueGroup && (!isLastChild || !isChatting);
   const canShowWholeResponse = chatType !== 'share' && showWholeResponse;
   const showLoading = isLastChild && isLastValueGroup && isChatting;
-  const hasProcessingContent = chatValue.some((item) => hasAiProcessingContent(item));
+  const hasProcessingContent = chatValue.some((item) =>
+    hasAiProcessingContent(item, { showRunningStatus, showSkillReferences })
+  );
   const isCurrentChatGenerateStatusReady = chatGenerateStatus !== undefined;
   const isCurrentChatGenerating = chatGenerateStatus === ChatGenerateStatusEnum.generating;
   const shouldWaitCurrentChatStatus =
