@@ -2,6 +2,7 @@ import { GET, POST, PUT } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import {
   ModelStatusProbeStatusReadSchema,
+  ModelStatusProbeTypeReadSchema,
   summarizeModelStatuses
 } from '@fastgpt/global/core/ai/model/status';
 import type {
@@ -26,10 +27,12 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
     const model = assertResponseObject(rawModel, 'model status item');
     return {
       ...model,
+      type: ModelStatusProbeTypeReadSchema.parse(model.type),
       status: ModelStatusProbeStatusReadSchema.parse(model.status),
       latest: model.latest
         ? {
             ...assertResponseObject(model.latest, 'model status latest'),
+            type: ModelStatusProbeTypeReadSchema.parse(model.latest.type),
             status: ModelStatusProbeStatusReadSchema.parse(model.latest.status)
           }
         : null,
@@ -65,6 +68,7 @@ export const postModelStatusProbe = async (): Promise<RunModelStatusProbeRespons
       const record = assertResponseObject(rawRecord, 'model status probe record');
       return {
         ...record,
+        type: ModelStatusProbeTypeReadSchema.parse(record.type),
         status: ModelStatusProbeStatusReadSchema.parse(record.status)
       };
     })

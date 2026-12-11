@@ -3,9 +3,10 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
   ModelStatusProbeStatusReadSchema,
-  ModelStatusProbeStatusSchema
+  ModelStatusProbeStatusSchema,
+  ModelStatusProbeTypeReadSchema,
+  ModelStatusProbeTypeWriteSchema
 } from '@fastgpt/global/core/ai/model/status';
-import { ModelStatusProbeRecordSchema } from '@fastgpt/global/openapi/admin/system/model/status';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
@@ -17,16 +18,16 @@ export const MODEL_STATUS_PROBE_RECORD_TTL_MS = MODEL_STATUS_PROBE_RECORD_TTL_SE
 /**
  * ModelStatusProbeRecord 读路径归一化基准 Schema。
  *
- * 复用 `@fastgpt/global` 模型类型、状态与 OpenAPI 字段契约；`modelId` 按字符串标识校验
+ * 复用 `@fastgpt/global/core/ai/model/status` 领域读契约（避免反向依赖 OpenAPI 层）；`modelId` 按字符串标识校验
  * （系统模型 ID 可能为非 24-hex 字符串），可选 `latencyMs`/`error` 将历史 `null` 归一为 `undefined`。
  */
 export const ModelStatusProbeRecordDomainReadSchema = z.object({
   _id: EntityIdSchema,
   modelId: z.string().min(1),
-  name: ModelStatusProbeRecordSchema.shape.name,
-  model: ModelStatusProbeRecordSchema.shape.model,
-  provider: ModelStatusProbeRecordSchema.shape.provider,
-  type: ModelStatusProbeRecordSchema.shape.type,
+  name: z.string(),
+  model: z.string(),
+  provider: z.string(),
+  type: ModelStatusProbeTypeReadSchema,
   status: ModelStatusProbeStatusReadSchema,
   latencyMs: optionalNullToUndefined(z.number().finite().nonnegative()),
   attempts: z.number().int().min(1).max(4),
@@ -55,7 +56,7 @@ export const CreateModelStatusProbeRecordWriteSchema = z.object({
   name: z.string().min(1),
   model: z.string().min(1),
   provider: z.string().min(1),
-  type: ModelStatusProbeRecordSchema.shape.type,
+  type: ModelStatusProbeTypeWriteSchema,
   status: ModelStatusProbeStatusSchema,
   latencyMs: z.number().finite().nonnegative().optional(),
   attempts: z.number().int().min(1).max(4),

@@ -570,17 +570,39 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           status: ModelStatusProbeStatusEnum.red
         });
 
-        // 列表查询走 Warn & Skip，坏结构行跳过，未知状态行以 status='unknown' 保留
+        // 列表查询走 Warn & Skip，坏结构行跳过，未知状态/未知模型类型行以 'unknown' 保留
+        const futureTypeId = createEntityId();
+        await ctx.insertRawRow({
+          table: ModelStatusProbeRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(futureTypeId),
+            modelId: 'corrupt-check-model',
+            name: 'Future Model Type',
+            model: 'video-v2',
+            provider: 'OpenAI',
+            type: 'video_v2',
+            status: 'green',
+            attempts: 1,
+            startedAt: new Date(tValid.getTime() - 2000),
+            requestStartedAt: new Date(tValid.getTime() - 2000),
+            requestEndedAt: new Date(tValid.getTime() - 2000)
+          }
+        });
         const rows = await repo.findByModelIdsSince({
           modelIds: ['corrupt-check-model'],
           since: new Date(tValid.getTime() - 60_000)
         });
-        expect(rows).toHaveLength(2);
-        expect(rows[0]).toMatchObject({
+        expect(rows).toHaveLength(3);
+        expect(rows.find((row) => row._id === futureTypeId)).toMatchObject({
+          _id: futureTypeId,
+          type: UNKNOWN_ENUM_VALUE,
+          status: ModelStatusProbeStatusEnum.green
+        });
+        expect(rows.find((row) => row._id === futureStatusId)).toMatchObject({
           _id: futureStatusId,
           status: UNKNOWN_ENUM_VALUE
         });
-        expect(rows[1]).toEqual(valid);
+        expect(rows.find((row) => row._id === valid._id)).toEqual(valid);
       });
 
       it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {

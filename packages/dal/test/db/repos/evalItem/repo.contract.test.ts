@@ -951,6 +951,13 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(byId.get(unknownStatusId)?.status).toBeUndefined();
         expect(byId.get(legacyNullStatusId)?.status).toBe(EvaluationStatusEnum.queuing);
 
+        // 导出读契约与列表保持一致：未知数字状态不丢行且归一为 undefined
+        const exportBatch = await repo.findExportBatchByEvalId({ evalId });
+        expect(exportBatch.items).toHaveLength(2);
+        const exportById = new Map(exportBatch.items.map((item) => [item._id, item]));
+        expect(exportById.get(unknownStatusId)?.status).toBeUndefined();
+        expect(exportById.get(legacyNullStatusId)?.status).toBe(EvaluationStatusEnum.queuing);
+
         // 单行 findById 仍对未知状态 Fail-Fast，同时兼容历史 null 归约为 queuing
         await expect(repo.findById({ id: unknownStatusId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError

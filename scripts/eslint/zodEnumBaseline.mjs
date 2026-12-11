@@ -69,7 +69,6 @@ export const legacyZodEnumFiles = [
   'packages/global/openapi/admin/ops/performance.ts',
   'packages/global/openapi/admin/system/inform/api.ts',
   'packages/global/openapi/admin/system/instanceConfig/testDocumentParse.ts',
-  'packages/global/openapi/admin/system/model/status.ts',
   'packages/global/openapi/admin/wallet/coupon/api.ts',
   'packages/global/openapi/admin/wallet/pay/api.ts',
   'packages/global/openapi/admin/wallet/plan/api.ts',
